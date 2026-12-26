@@ -54,6 +54,12 @@ pub struct AddressedMessage {
     pub id: MessageId,
     pub session_id: Option<String>,
     pub message: Message,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_turn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<kuru_core::items::Origin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derived: Option<Box<episodes::Derived>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -429,6 +435,16 @@ impl MessagePage {
             "'text-v1'"
         };
         let session = if version >= 5 { "session_id" } else { "NULL" };
+        let items = if version >= migrations::ITEM_VERSION {
+            "item_origin"
+        } else {
+            "NULL"
+        };
+        let (turn, derived) = if version >= migrations::EPISODE_VERSION {
+            ("origin_turn", "derived")
+        } else {
+            ("NULL", "NULL")
+        };
         let filter = match &scope.session_id {
             None => "",
             Some(_) if version >= 5 => "AND session_id = ?",
@@ -437,10 +453,15 @@ impl MessagePage {
         let commit = migrations::commit_hash(&cursor.revision)?;
         let mut query = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT sequence, role, {format} AS content_format, {session} AS session_id,
+                    {turn} AS origin_turn,
+                    IF(OCTET_LENGTH({items}) > {item_bound}, '', {items}) AS item_origin,
+                    IF(OCTET_LENGTH({derived}) > {derived_bound}, '', {derived}) AS derived,
                     IF(OCTET_LENGTH(content) <= {MAX_SESSION_SOURCE_BYTES}, content, NULL) AS content
              FROM messages AS OF '{commit}'
              WHERE namespace = ? {filter} AND sequence {compare} ?
-             ORDER BY sequence {order} LIMIT ?"
+             ORDER BY sequence {order} LIMIT ?",
+            item_bound = items::MAX_ORIGIN,
+            derived_bound = episodes::MAX_DERIVED,
         ))).bind(namespace.as_bytes());
         if let Some(session) = &scope.session_id
             && version >= 5
@@ -468,7 +489,11 @@ impl MessagePage {
                 ensure!(!self.rows.is_empty(), MessageRefusal::RowTooLarge);
                 return Ok(());
             };
+            let role = String::from_utf8(row.try_get("role")?)?;
             let entry = AddressedMessage {
+                origin_turn: episodes::row_turn(&row, version)?,
+                origin: items::row_origin(&namespace, &role, &row, version)?,
+                derived: episodes::row_mark(&namespace, &role, &row, version)?,
                 id: MessageId {
                     namespace: scope.namespace.clone(),
                     sequence,
@@ -478,7 +503,7 @@ impl MessagePage {
                     .map(String::from_utf8)
                     .transpose()?,
                 message: decode_message(
-                    String::from_utf8(row.try_get("role")?)?,
+                    role,
                     &row.try_get::<String, _>("content_format")?,
                     &content,
                 )?,

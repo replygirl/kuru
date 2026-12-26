@@ -42,6 +42,7 @@ mod attention;
 mod batch_outcomes;
 mod conditions;
 mod conversation;
+mod episodes;
 mod experience;
 mod expression;
 mod facing;

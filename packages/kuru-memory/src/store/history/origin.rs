@@ -132,12 +132,15 @@ impl MemoryStore {
                    AND (d.from_sequence IS NULL OR d.from_role <> d.to_role
                         OR BINARY d.from_content <> BINARY d.to_content
                         OR COALESCE({}, 'text-v1') <> COALESCE({}, 'text-v1')
+                        OR NOT (BINARY {} <=> BINARY {})
                         OR NOT (BINARY {} <=> BINARY {}))
                  ORDER BY l.commit_order, d.to_commit",
                 rows::format_column("d.from_", version),
                 rows::format_column("d.to_", version),
                 rows::origin_column("d.from_", version),
                 rows::origin_column("d.to_", version),
+                rows::derived_column("d.from_", version),
+                rows::derived_column("d.to_", version),
             );
             let mut changes = sqlx::query(sqlx::AssertSqlSafe(sql))
                 .bind(sequence)

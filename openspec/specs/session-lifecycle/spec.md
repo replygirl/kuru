@@ -182,11 +182,11 @@ CLI session commands and the TUI picker SHALL use the same typed catalog, live-p
 
 #### Scenario: Independent ordinary conversations
 - **WHEN** two ordinary invocations start from the same project without resume selectors
-- **THEN** both are admitted to distinct fresh sessions on one memory owner, each surface identifies its own selection, and a second surface requesting either active session is refused.
+- **THEN** both are admitted to distinct fresh sessions on one memory owner, each surface identifies its own selection, and a second driver requesting either active session is refused. A client explicitly attached to an existing host may observe its current session without taking a driver claim.
 
 #### Scenario: P30 admission remains absent
 - **WHEN** a historical P11 caller without validated session claims attempts another conversation while the project has an active driver
-- **THEN** ordinary inspection remains available where its compatible read-only authority permits it, but that caller cannot infer a live-session claim, admit an unclaimed second driver or attach a second surface to the active session.
+- **THEN** ordinary inspection remains available where its compatible read-only authority permits it, but that caller cannot infer a live-session claim, admit an unclaimed second driver or attach to the active session through a storage connection.
 
 ### Requirement: Atomic checked selection and claimed lifecycle exclusion
 

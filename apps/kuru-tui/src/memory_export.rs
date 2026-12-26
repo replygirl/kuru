@@ -543,6 +543,8 @@ mod render_tests {
             role: "note".into(),
             content_format: "text-v1".into(),
             content: "unchanged wording".into(),
+            origin_turn: None,
+            derived: None,
             item_origin: Some(Box::new(kuru_core::items::Origin {
                 owner: "a".into(),
                 kind: "example".into(),
@@ -561,6 +563,8 @@ mod render_tests {
     fn markdown_keeps_typed_content_structured_and_bumps_the_outer_format() {
         let record = StorageRecord::Message {
             sequence: 7,
+            origin_turn: None,
+            derived: None,
             item_origin: None,
             namespace: "project/transcript/session".into(),
             session_id: Some("session".into()),

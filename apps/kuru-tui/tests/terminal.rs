@@ -5613,11 +5613,12 @@ impl CatalogStdioPeer {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct MixedCatalogState {
     calls: Arc<Mutex<Vec<String>>>,
     provider_receipts: Arc<Mutex<Vec<Value>>>,
     issued: Arc<AtomicBool>,
+    release: Arc<tokio::sync::Notify>,
 }
 
 fn mcp_response(alias: &str, request: &Value, state: &MixedCatalogState) -> Value {
@@ -5646,11 +5647,29 @@ fn mcp_response(alias: &str, request: &Value, state: &MixedCatalogState) -> Valu
     json!({"jsonrpc":"2.0","id":request["id"],"result":result})
 }
 
-async fn live_mcp(
-    State(state): State<MixedCatalogState>,
-    Json(request): Json<Value>,
-) -> Json<Value> {
-    Json(mcp_response("live", &request, &state))
+async fn live_mcp(State(state): State<MixedCatalogState>, Json(request): Json<Value>) -> Response {
+    use futures::StreamExt;
+    let result = mcp_response("live", &request, &state);
+    if request["method"] != "tools/call" {
+        return Json(result).into_response();
+    }
+    let token = &request["params"]["_meta"]["progressToken"];
+    assert!(token.is_number());
+    let progress = json!({"jsonrpc":"2.0","method":"notifications/progress","params":{
+        "progressToken":token, "progress":7, "total":12, "message":"MCP_PRIVATE_PROGRESS"
+    }});
+    let start = stream::once(async move { Ok::<_, io::Error>(format!("data: {progress}\n\n")) });
+    let finish = stream::once(async move {
+        tokio::time::timeout(IO_TIMEOUT, state.release.notified())
+            .await
+            .expect("terminal never received a progress frame");
+        Ok::<_, io::Error>(format!("data: {result}\n\n"))
+    });
+    (
+        [(CONTENT_TYPE, "text/event-stream")],
+        Body::from_stream(start.chain(finish)),
+    )
+        .into_response()
 }
 
 async fn denied_mcp(
@@ -5690,6 +5709,10 @@ async fn mixed_catalog_complete(
             "type":"output_text","text":"MCP_CATALOG_READY"
         }]}])
     } else if !receipts.is_empty() {
+        let wire = request.to_string();
+        assert!(!wire.contains("MCP_PRIVATE_PROGRESS"));
+        assert!(!wire.contains("progressToken"));
+        assert!(!wire.contains("Pending 7/12"));
         state
             .provider_receipts
             .lock()
@@ -5771,11 +5794,7 @@ async fn real_pty_mcp_catalog_parity_and_mixed_call_batch_are_fail_closed() -> R
         let disabled = CatalogStdioPeer::new()?;
         disabled.plan("eof\n")?;
 
-        let state = MixedCatalogState {
-            calls: Arc::new(Mutex::new(vec![])),
-            provider_receipts: Arc::new(Mutex::new(vec![])),
-            issued: Arc::new(AtomicBool::new(false)),
-        };
+        let state = MixedCatalogState::default();
         let app = Router::new()
             .route("/mcp/live", post(live_mcp))
             .route("/mcp/denied", post(denied_mcp))
@@ -5960,8 +5979,13 @@ async fn real_pty_mcp_catalog_parity_and_mixed_call_batch_are_fail_closed() -> R
                 "/tools disagreed with CLI state for {alias}: {tools_frame}"
             );
         }
-        terminal.command("Exercise the mixed MCP batch", None)?;
+        terminal.submit("Exercise the mixed MCP batch")?;
+        terminal.wait_composer_frame(&["Pending 7/12"], READY_TIMEOUT)?;
+        assert!(!terminal.screen().contains("MCP_PRIVATE_PROGRESS"));
+        assert!(state.provider_receipts.lock().unwrap().is_empty());
+        state.release.notify_one();
         terminal.wait_composer_frame(&["MCP_MIXED_FINAL", "↵ send"], READY_TIMEOUT)?;
+        assert!(!terminal.screen().contains("Pending 7/12"));
         terminal.send(b"/quit\r")?;
         terminal.wait_exit(EXIT_TIMEOUT)?;
         terminal.assert_restored()?;

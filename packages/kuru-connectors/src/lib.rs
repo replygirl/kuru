@@ -86,7 +86,8 @@ pub use redaction::{
     truncate_tool_output,
 };
 pub use shell_diagnostic::{
-    MAX_SHELL_PREVIEW_BYTES, ShellPreview, ShellPreviewSnapshot, ShellProgress, ShellStream,
+    MAX_SHELL_PREVIEW_BYTES, McpProgress, ShellPreview, ShellPreviewSnapshot, ShellProgress,
+    ShellStream, ToolPreviewSnapshot, ToolProgress,
 };
 pub use tool_output::is_permission_denied;
 pub use tool_result::{ProjectedToolResult, RETAINED_TOOL_BYTES, ToolResultBudget};

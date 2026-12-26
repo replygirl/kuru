@@ -46,6 +46,15 @@ pub struct ItemNotes {
     pub decisions: Vec<kuru_core::items::Decision>,
 }
 
+/// A single participant's private reflection, bound to its captured project
+/// candidate. No public constructor, clone or serialization exposes a way to
+/// swap the text or its source between reservation and personal publication.
+pub struct RecordedReflection {
+    source: store::episodes::Reflection,
+    branch: String,
+    personal: Option<(crate::WriteProvenance, String)>,
+}
+
 pub struct ActorMemory {
     store: MemoryStore,
     grant: Arc<NamespaceGrant>,
@@ -155,6 +164,22 @@ impl MemoryStore {
                 ServiceValue::NoteEdits(edits) => Ok(edits),
                 _ => bail!("memory service returned the wrong note history response"),
             },
+        }
+    }
+
+    pub(super) async fn write_reflection(&self, write: store::episodes::Write) -> Result<()> {
+        match &self.backend {
+            Backend::Local(store) => store.write_reflection(write).await,
+            Backend::Remote(remote) => {
+                remote.ensure_writable()?;
+                unit(
+                    remote
+                        .call(ViewOperation::Reflect {
+                            write: Box::new(write),
+                        })
+                        .await?,
+                )
+            }
         }
     }
 
@@ -493,11 +518,111 @@ impl ActorMemory {
         self.personal_location(store, true).map(drop)
     }
 
+    async fn prepare_reflection(
+        &self,
+        dream: &str,
+        text: &str,
+    ) -> Result<Option<RecordedReflection>> {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let grant = self.grant.request();
+        ensure!(
+            text.len() <= 8192 && !text.trim().is_empty(),
+            "invalid reflection text"
+        );
+        ensure!(
+            grant.phase == kuru_core::ActorPhase::Dream,
+            "a reflection requires dream authority"
+        );
+        let history = crate::MessageNamespace {
+            history_scope: grant.scope.into(),
+            stream: crate::MessageStream::History {
+                mode: self.grant.mode(),
+                owner: grant.actor.into(),
+            },
+        };
+        let session = grant.session.to_owned();
+        let window = match &self.store.backend {
+            // The mode withholds the rows a span would name. Keep the wording
+            // alone and claim neither a source nor its coverage.
+            _ if !self.grant.history() => Some(store::episodes::Window {
+                revision: self.store.revision().await?,
+                span: None,
+            }),
+            Backend::Local(store) => store.episode_window(&history, &session).await?,
+            Backend::Remote(remote) => match remote
+                .call(ViewOperation::EpisodeWindow {
+                    history: history.clone(),
+                    session: session.clone(),
+                })
+                .await?
+            {
+                ServiceValue::EpisodeWindow(window) => window,
+                _ => bail!("memory service returned the wrong episode response"),
+            },
+        };
+        let Some(window) = window else {
+            return Ok(None);
+        };
+        let source = store::episodes::Reflection {
+            history,
+            session,
+            dream: dream.into(),
+            recorded_at_unix_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)?
+                .as_millis()
+                .try_into()?,
+            window,
+        };
+        let personal = if self.grant.personal_notes() {
+            Some((self.personal_writer()?.clone(), text.into()))
+        } else {
+            None
+        };
+        Ok(Some(RecordedReflection {
+            source,
+            branch: self.view().into(),
+            personal,
+        }))
+    }
+
+    /// Record a summary or reserve its project coverage for the paired
+    /// personal candidate. A blank response advances neither store.
+    pub async fn record_reflection(
+        &self,
+        dream: &str,
+        text: &str,
+    ) -> Result<Option<RecordedReflection>> {
+        if text.trim().is_empty() {
+            return Ok(None);
+        }
+        let Some(reflection) = self.prepare_reflection(dream, text).await? else {
+            return Ok(None);
+        };
+        if !self.grant.history() {
+            if reflection.personal.is_none() {
+                self.note("dream", text).await?;
+            }
+            return Ok(Some(reflection));
+        }
+        // Only this project’s own note may enter its operation receipt.
+        let note = reflection
+            .personal
+            .is_none()
+            .then(|| (self.grant.notes_namespace().into(), text.into()));
+        self.store
+            .write_reflection(store::episodes::Write {
+                reflection: reflection.source.clone(),
+                note,
+            })
+            .await?;
+        Ok(Some(reflection))
+    }
+
     pub async fn consolidate_personal(
         &self,
         access: &PersonalAccess,
         candidate: &mut super::PersonalCandidate,
-        text: &str,
+        reflection: RecordedReflection,
     ) -> Result<()> {
         let location = self.personal_location(None, true)?;
         let personal = access.checked_view(&self.store)?;
@@ -506,12 +631,29 @@ impl ActorMemory {
             grant.phase == kuru_core::ActorPhase::Dream,
             "personal consolidation requires dream authority"
         );
+        let (writer, text) = reflection
+            .personal
+            .context("expected a personal reflection")?;
         let writes = self.personal_writer()?;
+        ensure!(
+            self.view() == reflection.branch
+                && *writes == writer
+                && reflection.source.session == grant.session
+                && reflection.source.history.history_scope == grant.scope,
+            "personal reflection belongs to another project candidate or writer"
+        );
         let name = kuru_core::MemoryScope::parse(personal.scope())?
             .namespace(self.grant.mode(), location)?;
         access.check().await?;
         candidate
-            .append(personal, self.view(), &name, grant.session, writes, text)
+            .append(
+                personal,
+                self.view(),
+                &name,
+                reflection.source,
+                writes,
+                &text,
+            )
             .await
     }
 

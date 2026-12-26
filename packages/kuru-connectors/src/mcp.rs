@@ -1,3 +1,4 @@
+pub(crate) mod notifications;
 pub mod server;
 mod stream;
 
@@ -17,9 +18,10 @@ use std::path::Path;
 use anyhow::{Context, Result, bail, ensure};
 use futures::future::join_all;
 use kuru_core::{McpConfig, McpOAuthConfig, PermissionSelector, ToolSpec};
-use kuru_platform::fs::Directory;
+use kuru_platform::fs::{Directory, DirectoryExclusion};
 #[cfg(test)]
 use kuru_platform::fs::{NameRetention, Privacy};
+use notifications::Request;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, WWW_AUTHENTICATE};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -62,6 +64,7 @@ pub(crate) struct McpHosts {
 
 pub(crate) struct Admission {
     closed: AtomicBool,
+    exclusion: OnceLock<Arc<DirectoryExclusion>>,
     #[cfg(test)]
     pause_launch: AtomicBool,
     #[cfg(test)]
@@ -76,6 +79,7 @@ impl Admission {
     pub(crate) fn new() -> Self {
         Self {
             closed: AtomicBool::new(false),
+            exclusion: OnceLock::new(),
             #[cfg(test)]
             pause_launch: AtomicBool::new(false),
             #[cfg(test)]
@@ -487,6 +491,13 @@ impl McpHosts {
             cache: OnceLock::new(),
             credentials: OnceLock::new(),
         })
+    }
+
+    pub(crate) fn install_exclusion(&self, exclusion: Arc<DirectoryExclusion>) -> Result<()> {
+        self.admission
+            .exclusion
+            .set(exclusion)
+            .map_err(|_| anyhow::anyhow!("MCP directory exclusion is already installed"))
     }
 
     pub(crate) fn install_cache(&self, cache: Arc<McpCatalogStore>) -> Result<()> {
@@ -1190,12 +1201,13 @@ impl McpHosts {
             .context("MCP catalog cache writer stopped")?
     }
 
+    #[cfg(test)]
     pub(crate) async fn execute(
         &self,
         name: &str,
         arguments: Value,
     ) -> std::result::Result<McpExecution, McpCallFailure> {
-        self.execute_held(name, arguments, None, None).await
+        self.execute_held(name, arguments, None, None, None).await
     }
 
     pub(crate) async fn execute_held(
@@ -1204,6 +1216,7 @@ impl McpHosts {
         arguments: Value,
         hold: Option<crate::InvocationHold>,
         effect: Option<&AtomicBool>,
+        preview: Option<&crate::ToolProgress>,
     ) -> std::result::Result<McpExecution, McpCallFailure> {
         let route = self.routes.read().await.get(name).cloned();
         let (alias, original) = route.ok_or_else(|| {
@@ -1234,14 +1247,8 @@ impl McpHosts {
         if let Some(effect) = effect {
             effect.store(true, Ordering::Release);
         }
-        let result = match &hold {
-            Some(hold) => {
-                client
-                    .call_held(&mut state, &original, arguments, Some(hold.clone()))
-                    .await
-            }
-            None => client.call(&mut state, &original, arguments).await,
-        };
+        let request = Request::tool(&original, arguments, preview);
+        let result = client.request_held(&mut state, request, hold.clone()).await;
         let result = match result {
             Ok(result) => {
                 disable.disarm();
@@ -1695,7 +1702,8 @@ impl McpClient {
                 .as_mut()
                 .context("MCP initialization failed")?;
             self.while_open(transport.ready()).await?;
-            let result = self.while_open(transport.request_held("initialize", json!({"protocolVersion":VERSION,"capabilities":{},"clientInfo":{"name":"kuru","version":env!("CARGO_PKG_VERSION")}}), hold.clone())).await?;
+            let request = Request::new("initialize", json!({"protocolVersion":VERSION,"capabilities":{"roots":{}},"clientInfo":{"name":"kuru","version":env!("CARGO_PKG_VERSION")}}));
+            let result = self.while_open(transport.request_held(request, hold.clone())).await?;
             let version = result["protocolVersion"].as_str().context("MCP initialize lacks protocolVersion")?;
             ensure!(SUPPORTED.contains(&version), "unsupported MCP protocol version: {version}");
             ensure!(result["capabilities"]["tools"].is_object(), "MCP server did not advertise tools capability");
@@ -1709,15 +1717,10 @@ impl McpClient {
         Ok(())
     }
 
-    async fn request(&self, state: &mut ClientState, method: &str, params: Value) -> Result<Value> {
-        self.request_held(state, method, params, None).await
-    }
-
     async fn request_held(
         &self,
         state: &mut ClientState,
-        method: &str,
-        params: Value,
+        request: Request,
         hold: Option<crate::InvocationHold>,
     ) -> Result<Value> {
         ensure!(
@@ -1730,7 +1733,10 @@ impl McpClient {
                     .transport
                     .as_mut()
                     .context("MCP initialization failed")?
-                    .request_held(method, params, hold.clone()),
+                    .request_held(
+                        request.with_workspace(&self.root_guard, self.admission.exclusion.get()),
+                        hold.clone(),
+                    ),
             )
             .await;
         if result.is_err() {
@@ -1774,13 +1780,9 @@ impl McpClient {
             } else {
                 json!({"cursor":cursor})
             };
-            let result = match &hold {
-                Some(hold) => {
-                    self.request_held(state, "tools/list", params, Some(hold.clone()))
-                        .await?
-                }
-                None => self.request(state, "tools/list", params).await?,
-            };
+            let result = self
+                .request_held(state, Request::new("tools/list", params), hold.clone())
+                .await?;
             tools.extend(
                 result["tools"]
                     .as_array()
@@ -1801,26 +1803,6 @@ impl McpClient {
             );
         }
         Ok(tools)
-    }
-
-    async fn call(&self, state: &mut ClientState, name: &str, arguments: Value) -> Result<Value> {
-        self.call_held(state, name, arguments, None).await
-    }
-
-    async fn call_held(
-        &self,
-        state: &mut ClientState,
-        name: &str,
-        arguments: Value,
-        hold: Option<crate::InvocationHold>,
-    ) -> Result<Value> {
-        self.request_held(
-            state,
-            "tools/call",
-            json!({"name":name,"arguments":arguments}),
-            hold,
-        )
-        .await
     }
 
     async fn close(&self) -> Result<()> {
@@ -2104,19 +2086,12 @@ impl Transport {
     }
     async fn request_held(
         &mut self,
-        method: &str,
-        params: Value,
+        request: Request,
         hold: Option<crate::InvocationHold>,
     ) -> Result<Value> {
         match self {
-            Self::Stdio(rpc) => match hold {
-                Some(hold) => {
-                    rpc.request_held(method, params, IO_TIMEOUT, Some(hold))
-                        .await
-                }
-                None => rpc.request(method, params, IO_TIMEOUT).await,
-            },
-            Self::Http(rpc) => rpc.request(method, params).await,
+            Self::Stdio(rpc) => rpc.request_held(request, IO_TIMEOUT, hold).await,
+            Self::Http(rpc) => rpc.exchange(request).await,
         }
     }
     async fn notify_held(
@@ -2331,16 +2306,21 @@ impl HttpRpc {
         Ok(response)
     }
 
-    async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+    #[cfg(test)]
+    async fn request(&mut self, method: &'static str, params: Value) -> Result<Value> {
+        self.exchange(Request::new(method, params)).await
+    }
+
+    async fn exchange(&mut self, request: Request) -> Result<Value> {
         self.next_id += 1;
         let id = json!(self.next_id);
-        let message = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        let (message, notifications) = request.frame(&id);
         ensure!(
             message.to_string().len() <= MAX_BYTES,
             "MCP request exceeds size limit"
         );
         let response = self.post(&message).await?;
-        stream::read(self, response, &id).await
+        stream::read(self, response, &id, notifications).await
     }
 }
 
@@ -2348,6 +2328,7 @@ impl HttpRpc {
 mod tests {
     mod client_metadata;
     mod recovery;
+    mod roots;
 
     use super::*;
     #[cfg(unix)]
@@ -5151,7 +5132,7 @@ mod tests {
                     "method": "initialize",
                     "params": {
                         "protocolVersion": VERSION,
-                        "capabilities": {},
+                        "capabilities": {"roots":{}},
                         "clientInfo": {
                             "name": "kuru",
                             "version": env!("CARGO_PKG_VERSION"),

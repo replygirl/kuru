@@ -53,7 +53,7 @@ use kuru_memory::{
 use kuru_platform::fs::{Directory, DirectoryExclusion, NameRetention, Privacy};
 use kuru_runtime::{
     Event, HOOK_ANNOTATION_UNRESOLVED_AFTER_ANSWER, Harness, edit_note, forget_note,
-    read_note_edits, read_notes,
+    read_note_edits, read_notes_page,
 };
 use tokio::sync::Mutex;
 
@@ -253,6 +253,11 @@ pub enum Command {
     Mcp {
         #[command(subcommand)]
         command: McpCommand,
+    },
+    /// Host or attach to a private local session over JSON-RPC.
+    Control {
+        #[command(subcommand)]
+        command: ControlCommand,
     },
     /// Serve authenticated A2A 1.0 on loopback.
     Serve {
@@ -478,6 +483,32 @@ mod shell_support_tests {
                 .is_none()
         );
     }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum ToolReviewLevel {
+    /// Permit one exact call or deny it.
+    Once,
+    /// Also allow the evaluator's session and persistent grants.
+    Grants,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ControlCommand {
+    /// Host one session with its first client on standard input and output.
+    Host {
+        /// Offer tool permission questions to this original client.
+        #[arg(long, value_enum)]
+        review_tools: Option<ToolReviewLevel>,
+        /// Offer separate project instruction and skill trust questions to this client.
+        #[arg(long)]
+        review_instructions: bool,
+    },
+    /// Relay a running session's control protocol over standard input and output.
+    Attach {
+        /// Exact active session ID from the host handshake.
+        session: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -817,6 +848,9 @@ pub enum MemoryCommand {
         /// Maximum number of notes to show, from 1 to 1000.
         #[arg(long, default_value_t = 100)]
         limit: usize,
+        /// Continue at the pinned revision using the previous page's next token.
+        #[arg(long)]
+        cursor: Option<String>,
     },
     /// Read modeled state reports for one part or relationship, newest first.
     Timeline {
@@ -1174,32 +1208,38 @@ async fn memory_json(value: impl serde::Serialize + Send + 'static) -> Result<()
     .await?
 }
 
-fn timeline_cursor(value: &str) -> Result<kuru_memory::MessageCursor> {
+fn memory_cursor(value: &str) -> Result<kuru_memory::MessageCursor> {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-    ensure!(value.len() <= 16_384, "timeline cursor too long");
+    ensure!(value.len() <= 16_384, "memory cursor too long");
     let bytes = URL_SAFE_NO_PAD
         .decode(value)
-        .context("invalid timeline cursor")?;
-    serde_json::from_slice(&bytes).context("invalid timeline cursor")
+        .context("invalid memory cursor")?;
+    serde_json::from_slice(&bytes).context("invalid memory cursor")
 }
 
-async fn write_timeline(page: kuru_memory::TimelinePage) -> Result<()> {
+fn next_memory_cursor(cursor: Option<kuru_memory::MessageCursor>) -> Result<Option<String>> {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-    #[derive(serde::Serialize)]
-    struct Page {
-        snapshot: kuru_memory::MessageSnapshot,
-        rows: Vec<kuru_memory::TimelineEntry>,
-        next: Option<String>,
-    }
-    let next = page
-        .next
+    Ok(cursor
         .map(|item| serde_json::to_vec(&item))
         .transpose()?
-        .map(|bytes| URL_SAFE_NO_PAD.encode(bytes));
+        .map(|bytes| URL_SAFE_NO_PAD.encode(bytes)))
+}
+
+async fn write_rows<T: serde::Serialize + Send + 'static>(
+    snapshot: kuru_memory::MessageSnapshot,
+    rows: Vec<T>,
+    cursor: Option<kuru_memory::MessageCursor>,
+) -> Result<()> {
+    #[derive(serde::Serialize)]
+    struct Page<T> {
+        snapshot: kuru_memory::MessageSnapshot,
+        rows: Vec<T>,
+        next: Option<String>,
+    }
     memory_json(Page {
-        snapshot: page.snapshot,
-        rows: page.rows,
-        next,
+        snapshot,
+        rows,
+        next: next_memory_cursor(cursor)?,
     })
     .await
 }
@@ -1322,6 +1362,18 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             .map_err(|error| data_directory_error(&requested_data, error))?,
     );
     let data = exclusion.path().to_path_buf();
+    if let Some(Command::Control {
+        command: ControlCommand::Attach { session },
+    }) = &cli.command
+    {
+        ensure!(
+            cli.resume.is_none() && !cli.continue_session,
+            "control attach uses its own session ID"
+        );
+        let project = Project::from_root(root).await?;
+        project.revalidate_async().await?;
+        return crate::control::attach(data, &project.scope(), session).await;
+    }
 
     if let Some(Command::Memory {
         personal: true,
@@ -1746,6 +1798,9 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             cli.command,
             None | Some(
                 Command::Run { .. }
+                    | Command::Control {
+                        command: ControlCommand::Host { .. }
+                    }
                     | Command::Dream
                     | Command::UndoDream
                     | Command::Serve { .. }
@@ -1760,7 +1815,13 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     let runtime_owner = matches!(
         cli.command,
         None | Some(
-            Command::Run { .. } | Command::Dream | Command::UndoDream | Command::Serve { .. }
+            Command::Run { .. }
+                | Command::Dream
+                | Command::UndoDream
+                | Command::Serve { .. }
+                | Command::Control {
+                    command: ControlCommand::Host { .. }
+                }
         )
     );
     let purge = matches!(
@@ -2128,18 +2189,22 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                     MemoryCommand::Export { format, output } => {
                         memory_export::export(memory, *format, output.as_deref(), &cwd).await?;
                     }
-                    MemoryCommand::Notes { identity, limit } => {
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(
-                                &read_notes(memory, &cwd, config.mode, identity, *limit).await?
-                            )?
-                        );
+                    MemoryCommand::Notes { identity, limit, cursor } => {
+                        #[derive(serde::Serialize)]
+                        struct Page {
+                            #[serde(flatten)]
+                            data: kuru_runtime::NotesView,
+                            snapshot: kuru_memory::MessageSnapshot,
+                            next: Option<String>,
+                        }
+                        let cursor = cursor.as_deref().map(memory_cursor).transpose()?;
+                        let (data, snapshot, next) = read_notes_page(memory, &cwd, config.mode, identity, cursor, *limit).await?;
+                        memory_json(Page { data, snapshot, next: next_memory_cursor(next)? }).await?;
                     }
                     MemoryCommand::Timeline { identity, limit, cursor } => {
-                        let cursor = cursor.as_deref().map(timeline_cursor).transpose()?;
+                        let cursor = cursor.as_deref().map(memory_cursor).transpose()?;
                         let page = kuru_runtime::read_timeline(memory, &cwd, config.mode, identity, cursor, *limit).await?;
-                        write_timeline(page).await?;
+                        write_rows(page.snapshot, page.rows, page.next).await?;
                     }
                     MemoryCommand::Edit { identity, note, text } => {
                         let receipt = edit_note(memory, &cwd, config.mode, identity, *note, text).await?;
@@ -2360,6 +2425,20 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 finish(printed, cleanup, "harness")?;
             }
             Some(Command::UndoDream | Command::File { .. }) => unreachable!("local control returned before provider construction"),
+            Some(Command::Control { command: ControlCommand::Host { review_tools, review_instructions } }) => {
+                use kuru_runtime::control::review::{ReviewAuthority, ToolReview};
+                let authority = ReviewAuthority {
+                    tools: match review_tools {
+                        None => ToolReview::Disabled,
+                        Some(ToolReviewLevel::Once) => ToolReview::Once,
+                        Some(ToolReviewLevel::Grants) => ToolReview::Grants,
+                    },
+                    instructions: review_instructions,
+                };
+                let result=Box::pin(crate::control::host(&mut harness,retained_data.clone(), root.clone(), authority)).await;
+                let cleanup=harness.shutdown(false).await;
+                finish(result,cleanup,"control host")?;
+            }
             Some(Command::Serve { bind, token_env }) => {
                 let harness = Arc::new(Mutex::new(harness));
                 let result = async {
@@ -2757,6 +2836,9 @@ fn command_claim_categories(
         None
         | Some(
             Command::Run { .. }
+            | Command::Control {
+                command: ControlCommand::Host { .. },
+            }
             | Command::Dream
             | Command::Serve { .. }
             | Command::Mcp {
@@ -2779,6 +2861,9 @@ fn command_claim_categories(
         ],
         Some(
             Command::Completions { .. }
+            | Command::Control {
+                command: ControlCommand::Attach { .. },
+            }
             | Command::Man
             | Command::Login { .. }
             | Command::Logout
@@ -2795,6 +2880,9 @@ fn command_claim_categories(
         command,
         None | Some(
             Command::Run { .. }
+                | Command::Control {
+                    command: ControlCommand::Host { .. }
+                }
                 | Command::Serve { .. }
                 | Command::Mcp {
                     command: McpCommand::Serve

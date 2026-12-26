@@ -443,6 +443,7 @@ impl ToolHost {
     /// Protect a retained private directory from all native file tools.
     pub fn with_directory_exclusion(mut self, exclusion: Arc<DirectoryExclusion>) -> Result<Self> {
         self.root_excluded = exclusion.excludes_directory(&self.files.root_guard)?;
+        self.mcp.install_exclusion(exclusion.clone())?;
         self.files.exclusion = Some(exclusion);
         Ok(self)
     }
@@ -1635,10 +1636,11 @@ impl ToolHost {
                 }
                 execution.map_err(ToolFailure::built_in)
             }
-            _ => match match (hold, effect) {
-                (None, None) => self.mcp.execute(name, args).await,
-                (hold, effect) => self.mcp.execute_held(name, args, hold, effect).await,
-            } {
+            _ => match self
+                .mcp
+                .execute_held(name, args, hold, effect, progress)
+                .await
+            {
                 Ok(McpExecution::Success(result)) => Ok(ToolExecution::Json(result)),
                 Ok(McpExecution::ApplicationError(content)) => {
                     Ok(ToolExecution::ApplicationError {
@@ -4952,15 +4954,15 @@ mod tests {
                     "method":"initialize",
                     "params":{
                         "protocolVersion":"2025-11-25",
-                        "capabilities":{},
+                        "capabilities":{"roots":{}},
                         "clientInfo":{"name":"kuru","version":env!("CARGO_PKG_VERSION")},
                     },
                 }),
                 json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}}),
                 json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
-                json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"remote","arguments":{}}}),
-                json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"remote","arguments":{}}}),
-                json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"remote","arguments":{}}}),
+                json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"_meta":{"progressToken":3},"name":"remote","arguments":{}}}),
+                json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"_meta":{"progressToken":4},"name":"remote","arguments":{}}}),
+                json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"_meta":{"progressToken":5},"name":"remote","arguments":{}}}),
             ]],
             "the protocol-error cleanup may terminate the peer before its planned EOF, but it must not skip or replay a request"
         );
@@ -5024,7 +5026,7 @@ mod tests {
         assert_eq!(
             peer.conversations(),
             vec![vec![
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"kuru","version":env!("CARGO_PKG_VERSION")}}}),
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"roots":{}},"clientInfo":{"name":"kuru","version":env!("CARGO_PKG_VERSION")}}}),
                 json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}}),
                 json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
             ]]
@@ -5101,7 +5103,7 @@ mod tests {
         host.shutdown().await.unwrap();
         assert_eq!(
             peer.conversations()[0][3],
-            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"remote","arguments":{"write":"approved"}}})
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"_meta":{"progressToken":3},"name":"remote","arguments":{"write":"approved"}}})
         );
     }
 

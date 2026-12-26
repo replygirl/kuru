@@ -6,7 +6,7 @@ use std::{
 };
 
 use kuru_connectors::{
-    ParallelReadCancellation, ShellProgress, ToolInvocationContext, project_json, project_text,
+    ParallelReadCancellation, ToolInvocationContext, ToolProgress, project_json, project_text,
     truncate_tool_output,
 };
 use kuru_core::ToolCall;
@@ -57,7 +57,7 @@ pub struct ToolCard {
     pub preview_truncated: bool,
     pub preview_omitted: u64,
     #[serde(skip)]
-    pub progress: Option<ShellProgress>,
+    pub progress: Option<ToolProgress>,
 }
 
 impl std::fmt::Debug for ToolCard {
@@ -79,7 +79,7 @@ pub enum ToolCardUpdate {
 #[derive(Clone)]
 pub(crate) struct ToolCardBinding {
     pub id: String,
-    pub progress: Option<ShellProgress>,
+    pub progress: Option<ToolProgress>,
 }
 
 /// Foreground control is separate from the read-only presentation feed. A
@@ -169,7 +169,9 @@ fn turn_key(session: &str, turn: &str, view: &str) -> String {
 }
 
 fn freeze_preview(card: &mut ToolCard) {
-    if let Some(progress) = card.progress.take() {
+    if let Some(progress) = card.progress.take()
+        && card.name == "shell"
+    {
         let preview = progress.snapshot();
         card.preview_omitted = preview.omitted;
         card.preview_truncated = preview.stdout.as_ref().is_some_and(|value| value.truncated)
@@ -241,7 +243,8 @@ impl CardWindow {
             hash.update((field.len() as u64).to_be_bytes());
             hash.update(field.as_bytes());
         }
-        let progress = (!private && call.name == "shell").then(ShellProgress::new);
+        let progress = (!private && (call.name == "shell" || call.name.starts_with("mcp_")))
+            .then(ToolProgress::new);
         let projected = (!private)
             .then(|| project_json(call.arguments.clone()).ok())
             .flatten();

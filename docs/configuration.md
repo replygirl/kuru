@@ -772,6 +772,13 @@ headers. A session-bound HTTP 404 triggers one new session and a fresh tool
 listing. An expired tool call still fails and is never replayed. See the
 [MCP protocol](protocols.md#mcp) for limits and cancellation.
 
+Tool progress needs no extra configuration. The terminal shows increasing
+numeric reports on the pending call. Kuru refuses requests for model sampling.
+
+A trusted MCP server can request the reviewed workspace's file URI during an
+operation. Kuru returns no root when opened inside its own private data
+directory. The root identifies a workspace and does not confine a server.
+
 Enabled OAuth aliases require HTTPS and one configured `client_id`, one
 `client_metadata_url`, or advertised dynamic registration. Configured scopes are
 a ceiling over challenge/metadata authority. OAuth rejects static

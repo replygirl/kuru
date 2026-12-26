@@ -1,5 +1,6 @@
 use super::*;
 use crate::{ParentApprovals, ParentDecision, ParentState};
+use anyhow::Context;
 use kuru_connectors::ContextDestination;
 use kuru_memory::{
     OpenOptions,
@@ -139,6 +140,42 @@ async fn child_requests_refresh_parent_rows_and_trim_the_farthest_before_local_c
                 "PARENT_ANSWER",
             )
             .await?;
+            let mut source = parent
+                .memory
+                .provenance()
+                .context("missing parent writer")?
+                .clone();
+            source.turn_id = Some("prior".into());
+            parent
+                .memory
+                .with_provenance(source)
+                .append_session_message(
+                    &near_actor.history,
+                    &parent.session.id,
+                    &kuru_core::Message::text("user", "PARENT_PRIVATE_SOURCE"),
+                )
+                .await?;
+            let candidate = parent.memory.begin_candidate("dream").await?;
+            let selected = candidate.view();
+            let holder = parent
+                .actor_memory(&selected, actor, ActorPhase::Dream)
+                .await?
+                .authored(&kuru_memory::Writer::Part {
+                    id: actor.clone(),
+                    instruction_sha256: "b".repeat(64),
+                })?;
+            assert!(
+                holder
+                    .record_reflection("near-dream", "NEAR_EPISODE")
+                    .await?
+                    .is_some()
+            );
+            candidate.promote().await?;
+            assert!(
+                memory.notes(&near_actor.notes, 1).await?[0]
+                    .derived
+                    .is_some()
+            );
             parent.shutdown(false).await?;
             memory.close().await?;
 
@@ -230,7 +267,13 @@ async fn child_requests_refresh_parent_rows_and_trim_the_farthest_before_local_c
                 let body = serde_json::to_string(&request)?;
                 assert!(!request.actor.ends_with("#compact"));
                 if request.actor == local_actor.history {
-                    for present in ["parent-origin", "NEAR_NOTE", "NEAR_SUMMARY", "LOCAL_NOTE"] {
+                    for present in [
+                        "parent-origin",
+                        "NEAR_NOTE",
+                        "NEAR_EPISODE",
+                        "NEAR_SUMMARY",
+                        "LOCAL_NOTE",
+                    ] {
                         assert!(
                             body.contains(present),
                             "missing {present} in targeted request"
@@ -238,6 +281,7 @@ async fn child_requests_refresh_parent_rows_and_trim_the_farthest_before_local_c
                     }
                 }
                 for private in [
+                    "PARENT_PRIVATE_SOURCE",
                     "FAR_RAW",
                     "FAR_PRIVATE",
                     "FAR_SUMMARY",
@@ -280,6 +324,9 @@ async fn child_requests_refresh_parent_rows_and_trim_the_farthest_before_local_c
             );
             assert!(dream.iter().all(|r| r.actor == local_actor.history
                 || !r.instructions.contains("SECOND_PARENT_NOTE")));
+            assert!(dream.iter().all(
+                |r| r.actor == local_actor.history || !r.instructions.contains("NEAR_EPISODE")
+            ));
             // The demo produces a summary without changing membership. Make an
             // explicit membership change so there is an undo to exercise.
             let change = active
@@ -328,12 +375,19 @@ async fn child_requests_refresh_parent_rows_and_trim_the_farthest_before_local_c
                 );
                 let accepted = requests.last().unwrap();
                 assert!(accepted.context.ensure_fits().is_ok());
-                assert!(!accepted.request.instructions.contains("NEAR_NOTE"));
+                for omitted in [
+                    "NEAR_NOTE",
+                    "NEAR_EPISODE",
+                    "SECOND_PARENT_NOTE",
+                    "DISTANT-LARGE-NOTE",
+                ] {
+                    assert!(!accepted.request.instructions.contains(omitted));
+                }
             }
             let result = retry.subscribe_context().borrow().latest.clone().unwrap();
             assert_eq!(
                 (result.omitted_note_rows, result.omitted_summary_rows),
-                (3, 2)
+                (4, 2)
             );
             retry.shutdown(false).await?;
             local.close().await?;

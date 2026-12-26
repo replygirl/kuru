@@ -19,7 +19,10 @@ use tokio::{
 use crate::{
     MAX_BYTES,
     http::{rpc_result, write_frame},
-    mcp::Admission,
+    mcp::{
+        Admission,
+        notifications::{Notifications, Request, client_reply},
+    },
     native_cleanup::{self, IdleWindow, Owner, POLL},
     redaction::Scanner,
 };
@@ -79,8 +82,7 @@ enum Command {
     #[cfg(test)]
     Read(oneshot::Sender<HeldReply<Value>>),
     Request(
-        String,
-        Value,
+        Request,
         Duration,
         oneshot::Sender<HeldReply<Value>>,
         Option<crate::InvocationHold>,
@@ -227,25 +229,26 @@ impl Rpc {
         rx.await.context("JSON-RPC read was cancelled")?.finish()
     }
 
+    #[cfg(test)]
     pub async fn request(
         &mut self,
-        method: &str,
+        method: &'static str,
         params: Value,
         duration: Duration,
     ) -> Result<Value> {
-        self.request_held(method, params, duration, None).await
+        self.request_held(Request::new(method, params), duration, None)
+            .await
     }
 
     pub(crate) async fn request_held(
         &mut self,
-        method: &str,
-        params: Value,
+        request: Request,
         duration: Duration,
         hold: Option<crate::InvocationHold>,
     ) -> Result<Value> {
         let (tx, rx) = oneshot::channel();
         self.commands
-            .send(Command::Request(method.into(), params, duration, tx, hold))
+            .send(Command::Request(request, duration, tx, hold))
             .map_err(|_| anyhow::anyhow!("JSON-RPC session is closed"))?;
         rx.await.context("JSON-RPC request was cancelled")?.finish()
     }
@@ -290,7 +293,8 @@ struct Session {
     completion: Arc<Completion>,
     _root_guard: Arc<Directory>,
     next_id: u64,
-    events: VecDeque<Value>,
+    listening: bool,
+    partial: Vec<u8>,
 }
 
 /// Release every accepted command before the worker exits.
@@ -362,7 +366,7 @@ async fn worker(
     }
     // Native startup is complete. Idle reusable transport ownership does not
     // retain a prior session's drain barrier; each outstanding call owns its own.
-    while let Some(command) = commands.recv().await {
+    while let Some(command) = session.next_command(commands).await {
         let next = match command {
             Command::Send(value, mut reply, hold) => {
                 let result = session.dispatch(value, &mut reply).await;
@@ -373,8 +377,8 @@ async fn worker(
                 let result = session.receive(&mut reply).await;
                 settle(session, reply, result, None).await
             }
-            Command::Request(method, params, duration, mut reply, hold) => {
-                let result = session.request(&method, params, duration, &mut reply).await;
+            Command::Request(request, duration, mut reply, hold) => {
+                let result = session.request(request, duration, &mut reply).await;
                 settle(session, reply, result, hold).await
             }
             Command::Close(hold, reply) => {
@@ -616,8 +620,34 @@ impl Session {
             completion,
             _root_guard: root_guard,
             next_id: 0,
-            events: VecDeque::new(),
+            listening: false,
+            partial: Vec::new(),
         })
+    }
+
+    async fn next_command(
+        &mut self,
+        commands: &mut mpsc::UnboundedReceiver<Command>,
+    ) -> Option<Command> {
+        if !self.listening {
+            return commands.recv().await;
+        }
+        // Between calls a healthy peer may remain silent indefinitely. Selecting
+        // a command retains any partial notification in this same reader.
+        loop {
+            let message = tokio::select! {
+                biased;
+                command = commands.recv() => return command,
+                message = self.read_wire(None) => message.ok()?,
+            };
+            if let Some(reply) = client_reply(&message, None).await {
+                self.send_wire(reply, crate::IO_TIMEOUT).await.ok()?;
+            } else if message.get("id").is_some() {
+                return None;
+            } else {
+                Notifications::default().receive(&message).ok()?;
+            }
+        }
     }
 
     async fn dispatch(
@@ -625,6 +655,9 @@ impl Session {
         message: Value,
         reply: &mut oneshot::Sender<HeldReply<()>>,
     ) -> Operation<()> {
+        if message["method"] == "notifications/initialized" {
+            self.listening = true;
+        }
         let operation = self.send_wire(message, crate::IO_TIMEOUT);
         tokio::pin!(operation);
         tokio::select! {
@@ -639,10 +672,7 @@ impl Session {
 
     #[cfg(test)]
     async fn receive(&mut self, reply: &mut oneshot::Sender<HeldReply<Value>>) -> Operation<Value> {
-        if let Some(event) = self.events.pop_front() {
-            return Operation::Complete(Ok(event));
-        }
-        let operation = self.read_wire(crate::IO_TIMEOUT);
+        let operation = self.read_wire(Some(crate::IO_TIMEOUT));
         tokio::pin!(operation);
         tokio::select! {
             biased;
@@ -656,13 +686,12 @@ impl Session {
 
     async fn request(
         &mut self,
-        method: &str,
-        params: Value,
+        request: Request,
         duration: Duration,
         reply: &mut oneshot::Sender<HeldReply<Value>>,
     ) -> Operation<Value> {
         self.next_id = self.next_id.saturating_add(1);
-        let operation = self.request_wire(json!(self.next_id), method, params, duration);
+        let operation = self.request_wire(json!(self.next_id), request, duration);
         tokio::pin!(operation);
         tokio::select! {
             biased;
@@ -677,35 +706,26 @@ impl Session {
         }
     }
 
-    async fn request_wire(
-        &mut self,
-        id: Value,
-        method: &str,
-        params: Value,
-        idle: Duration,
-    ) -> Result<Value> {
-        self.send_wire(
-            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
-            idle,
-        )
-        .await?;
+    async fn request_wire(&mut self, id: Value, request: Request, idle: Duration) -> Result<Value> {
+        let (frame, mut notifications) = request.frame(&id);
+        self.send_wire(frame, idle).await?;
         let mut side_messages = 0;
         loop {
-            let message = self.read_wire(idle).await?;
+            let message = self.read_wire(Some(idle)).await?;
             if message.get("id") == Some(&id) && message.get("method").is_none() {
                 return rpc_result(message, &id);
             }
-            ensure!(side_messages < MAX_SIDE_MESSAGES, "too many side messages");
-            side_messages += 1;
-            if self.reject_request(&message, idle).await? {
+            if notifications.receive(&message)? {
+                side_messages = 0;
                 continue;
             }
-            ensure!(message.get("id").is_none(), "unexpected response ID");
-            ensure!(
-                self.events.len() < MAX_SIDE_MESSAGES,
-                "notification queue limit"
-            );
-            self.events.push_back(message);
+            ensure!(side_messages < MAX_SIDE_MESSAGES, "too many side messages");
+            side_messages += 1;
+            if let Some(reply) = client_reply(&message, Some(&notifications)).await {
+                self.send_wire(reply, idle).await?;
+            } else {
+                ensure!(message.get("id").is_none(), "unexpected response ID");
+            }
         }
     }
 
@@ -717,22 +737,9 @@ impl Session {
         write_frame(input, &bytes, idle).await
     }
 
-    async fn read_wire(&mut self, idle: Duration) -> Result<Value> {
+    async fn read_wire(&mut self, idle: Option<Duration>) -> Result<Value> {
         let output = self.output.as_mut().context("connection closed")?;
-        read_frame(output, idle).await
-    }
-
-    async fn reject_request(&mut self, message: &Value, idle: Duration) -> Result<bool> {
-        if message.get("method").is_some() && message.get("id").is_some() {
-            let response = if message["method"] == "ping" {
-                json!({"jsonrpc":"2.0","id":message["id"],"result":{}})
-            } else {
-                json!({"jsonrpc":"2.0","id":message["id"],"error":{"code":-32601,"message":"Kuru does not authorize server-initiated tools or approvals"}})
-            };
-            self.send_wire(response, idle).await?;
-            return Ok(true);
-        }
-        Ok(false)
+        read_frame(output, &mut self.partial, idle).await
     }
 
     async fn finish(&mut self, graceful: bool) {
@@ -814,10 +821,16 @@ async fn finish_stderr(
     }
 }
 
-async fn read_frame(output: &mut (impl AsyncBufRead + Unpin), idle: Duration) -> Result<Value> {
-    let mut bytes = Vec::new();
+async fn read_frame(
+    output: &mut (impl AsyncBufRead + Unpin),
+    bytes: &mut Vec<u8>,
+    idle: Option<Duration>,
+) -> Result<Value> {
     loop {
-        let available = tokio::time::timeout(idle, output.fill_buf()).await??;
+        let available = match idle {
+            Some(idle) => tokio::time::timeout(idle, output.fill_buf()).await??,
+            None => output.fill_buf().await?,
+        };
         if available.is_empty() {
             ensure!(!bytes.is_empty(), "closed output");
             break;
@@ -831,7 +844,7 @@ async fn read_frame(output: &mut (impl AsyncBufRead + Unpin), idle: Duration) ->
             break;
         }
     }
-    Ok(serde_json::from_slice(&bytes)?)
+    Ok(serde_json::from_slice(&std::mem::take(bytes))?)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1075,7 +1088,7 @@ mod tests {
                         "send returned before hold release"
                     );
                     let response = rpc
-                        .request_held("test", json!({}), IO_TIMEOUT, held(2))
+                        .request_held(Request::new("test", json!({})), IO_TIMEOUT, held(2))
                         .await?;
                     ensure!(
                         response == json!({"answer":42}),
@@ -1131,7 +1144,7 @@ mod tests {
             crate::test_support::completion_on_wake(
                 async move {
                     let result = rpc
-                        .request_held("test", json!({}), IO_TIMEOUT, Some(hold))
+                        .request_held(Request::new("test", json!({})), IO_TIMEOUT, Some(hold))
                         .await;
                     ensure!(result.is_err(), "invalid response returned success");
                     ensure!(
@@ -1302,7 +1315,6 @@ mod tests {
             rpc.request("test", json!({}), IO_TIMEOUT).await.unwrap()["answer"],
             42
         );
-        assert_eq!(rpc.read().await.unwrap()["method"], "notice");
         rpc.close().await.unwrap();
         rpc.close().await.unwrap();
         let diagnostic = rpc.stderr_diagnostic().unwrap();
@@ -1320,6 +1332,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn idle_and_running_stdio_consume_notifications_without_a_backlog() {
+        let sample = |token: usize, number: usize| {
+            Step::Write(json!({
+                "jsonrpc":"2.0", "method":"notifications/progress",
+                "params":{"progressToken":token, "progress":number, "message":"PRIVATE_STATUS"}
+            }))
+        };
+        let steps = [Step::Read]
+            .into_iter()
+            .chain(
+                (0..=MAX_SIDE_MESSAGES)
+                    .map(|_| Step::Write(json!({"method":"notifications/message"}))),
+            )
+            .chain([
+                Step::Write(json!({"id":"ping","method":"ping"})),
+                Step::Read,
+                Step::Write(json!({"id":"unsafe","method":"sampling/createMessage"})),
+                Step::Read,
+                Step::Read,
+            ])
+            .chain((0..=MAX_SIDE_MESSAGES).map(|n| sample(1, n)))
+            .chain([
+                sample(1, 2),
+                sample(1, MAX_SIDE_MESSAGES),
+                sample(2, 9999),
+                Step::Write(json!({"id":1,"result":{"content":[]}})),
+                Step::Read,
+                sample(1, 4000),
+                Step::Write(json!({"id":2,"result":{"content":[]}})),
+                Step::Eof,
+            ]);
+        let script = StdioFixture::new(steps);
+        let mut rpc = Rpc::spawn(
+            script.command(),
+            &[],
+            &BTreeMap::new(),
+            Path::new("."),
+            root_guard(),
+            Arc::new(Admission::new()),
+        )
+        .unwrap();
+        rpc.ready().await.unwrap();
+        rpc.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+            .await
+            .unwrap();
+        // Both replies must arrive while no client call is pending.
+        script.wait_for_requests(3).await;
+        let preview = crate::ToolProgress::new();
+        let next = crate::ToolProgress::new();
+        for handle in [&preview, &next] {
+            let request = Request::tool("inspect", json!({}), Some(handle));
+            assert_eq!(
+                rpc.request_held(request, IO_TIMEOUT, None).await.unwrap(),
+                json!({"content":[]})
+            );
+        }
+        rpc.close().await.unwrap();
+        script.assert_completed(1);
+        let requests = script.conversations().remove(0);
+        assert_eq!(requests[1]["result"], json!({}));
+        assert_eq!(requests[2]["error"]["code"], -32601);
+        assert_eq!(requests[3]["params"]["_meta"]["progressToken"], 1);
+        assert_eq!(requests[4]["params"]["_meta"]["progressToken"], 2);
+        let last = preview.snapshot();
+        assert_eq!(last.sequence, MAX_SIDE_MESSAGES as u64 + 1);
+        assert_eq!(last.mcp.unwrap().progress, MAX_SIDE_MESSAGES as f64);
+        assert!(next.snapshot().mcp.is_none());
+    }
+
+    #[tokio::test]
     async fn fragmented_frames_progress_and_idle_read_and_write_expire() {
         use tokio::{io::AsyncWriteExt, time::advance};
         tokio::time::pause();
@@ -1327,19 +1409,36 @@ mod tests {
         let gap = Duration::from_secs(3);
         let (mut peer, stream) = tokio::io::duplex(32);
         let mut output = BufReader::new(stream);
+        let mut pending = Vec::new();
         {
-            let read = read_frame(&mut output, idle);
+            // A dispatch can win the idle select after bytes were consumed.
+            peer.write_all(b"{\"i").await.unwrap();
+            let read = read_frame(&mut output, &mut pending, None);
+            tokio::pin!(read);
+            assert!(futures::poll!(&mut read).is_pending());
+            advance(idle * 2).await;
+            assert!(futures::poll!(&mut read).is_pending());
+        }
+        {
+            let read = read_frame(&mut output, &mut pending, Some(idle));
             tokio::pin!(read);
             assert!(futures::poll!(&mut read).is_pending());
             advance(gap).await;
-            peer.write_all(b"{\"id\":").await.unwrap();
+            peer.write_all(b"d\":").await.unwrap();
             assert!(futures::poll!(&mut read).is_pending());
             advance(gap).await;
             peer.write_all(b"1}\n2\n").await.unwrap();
             assert_eq!(read.await.unwrap()["id"], 1);
         }
-        assert_eq!(read_frame(&mut output, idle).await.unwrap(), 2);
-        let error = read_frame(&mut output, idle).await.unwrap_err();
+        assert_eq!(
+            read_frame(&mut output, &mut Vec::new(), Some(idle))
+                .await
+                .unwrap(),
+            2
+        );
+        let error = read_frame(&mut output, &mut Vec::new(), Some(idle))
+            .await
+            .unwrap_err();
         assert!(error.is::<tokio::time::error::Elapsed>());
 
         let (mut peer, mut input) = tokio::io::duplex(1);
@@ -1483,7 +1582,7 @@ mod tests {
                     let _ = call
                         .lock()
                         .await
-                        .request_held("mutate", json!({}), IO_TIMEOUT, Some(hold))
+                        .request_held(Request::new("mutate", json!({})), IO_TIMEOUT, Some(hold))
                         .await;
                 });
                 assert!(ready_tx.send(completion).is_ok());

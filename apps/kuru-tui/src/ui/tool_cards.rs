@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use futures::{StreamExt, stream::FuturesUnordered};
-use kuru_connectors::{CheckpointDiff, DiffCursor, DiffPage, ShellPreviewSnapshot};
+use kuru_connectors::{CheckpointDiff, DiffCursor, DiffPage, McpProgress, ToolPreviewSnapshot};
 use kuru_runtime::{ToolCard, ToolCardState};
 
 use super::View;
@@ -40,6 +40,7 @@ pub(super) struct CardView {
     pub expanded: bool,
     pub stdout: String,
     pub stderr: String,
+    pub mcp: Option<McpProgress>,
     pub sequence: u64,
     pub layout_epoch: u64,
     pub gap: bool,
@@ -95,6 +96,7 @@ impl View {
                     next.layout_epoch = next.layout_epoch.wrapping_add(1);
                     next.anchor = anchor;
                     if next.card.state != ToolCardState::Pending {
+                        next.mcp = None;
                         next.stdout = next.card.stdout.as_deref().map(safe).unwrap_or_default();
                         next.stderr = next.card.stderr.as_deref().map(safe).unwrap_or_default();
                         next.gap |= next.card.preview_truncated || next.card.preview_omitted > 0;
@@ -103,6 +105,7 @@ impl View {
                 } else {
                     changed = true;
                     CardView {
+                        mcp: None,
                         stdout: card.stdout.as_deref().map(safe).unwrap_or_default(),
                         stderr: card.stderr.as_deref().map(safe).unwrap_or_default(),
                         gap: card.preview_truncated || card.preview_omitted > 0,
@@ -209,7 +212,7 @@ impl View {
         self.show_scene = false;
     }
 
-    pub(super) fn tool_preview(&mut self, id: &str, preview: ShellPreviewSnapshot) -> bool {
+    pub(super) fn tool_preview(&mut self, id: &str, preview: ToolPreviewSnapshot) -> bool {
         let Some(card) = self
             .tool_cards
             .iter_mut()
@@ -221,6 +224,7 @@ impl View {
             return false;
         }
         card.sequence = preview.sequence;
+        card.mcp = preview.mcp;
         card.layout_epoch = card.layout_epoch.wrapping_add(1);
         card.stdout = preview
             .stdout
@@ -284,7 +288,7 @@ impl View {
     }
 }
 
-pub(super) async fn next_preview(cards: &[CardView]) -> (String, ShellPreviewSnapshot) {
+pub(super) async fn next_preview(cards: &[CardView]) -> (String, ToolPreviewSnapshot) {
     let mut pending = FuturesUnordered::new();
     for card in cards
         .iter()

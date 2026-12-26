@@ -46,7 +46,8 @@ use crate::{
     store,
 };
 pub use actor::{
-    ActiveTransfer, ActorMemory, ItemNote, ItemNotes, addition_rewrite_key, pre_turn_rewrite_key,
+    ActiveTransfer, ActorMemory, ItemNote, ItemNotes, RecordedReflection, addition_rewrite_key,
+    pre_turn_rewrite_key,
 };
 pub use driver::{DriverPresence, SessionDriver};
 

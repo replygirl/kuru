@@ -2,6 +2,7 @@
 mod actor;
 mod bus;
 mod context_compaction;
+pub mod control;
 mod development;
 mod dream;
 mod engine;
@@ -36,7 +37,7 @@ pub use engine::{
     TurnInputMismatch, TurnOutput, UnitChange, UserShellEvidence, WordingComparison,
     WorkspaceStatus, apply_revert, compare_revisions, compare_wording, edit_note, forget_note,
     forget_report, inspect_revision, preview_revert, project_scope, public_pool, read_note_edits,
-    read_notes, read_timeline, record_origin, turn_was_cancelled,
+    read_notes, read_notes_page, read_timeline, record_origin, turn_was_cancelled,
 };
 pub use event::{
     ActorAction, ActorLoss, ActorNotice, CompactionNotice, Consent, ConversationNotice, Event,

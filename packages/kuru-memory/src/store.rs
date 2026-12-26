@@ -24,6 +24,7 @@ use uuid::Uuid;
 pub(crate) mod backup_validation;
 mod candidate_reconciliation;
 pub(crate) mod composer;
+pub(crate) mod episodes;
 pub(crate) mod history;
 pub(crate) mod items;
 pub(crate) mod layout;
@@ -548,6 +549,8 @@ pub struct StoredNote {
     pub content: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<kuru_core::items::Origin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derived: Option<Box<episodes::Derived>>,
 }
 
 /// A bounded suffix of one retained namespace together with its exact durable
@@ -3814,7 +3817,9 @@ impl MemoryStore {
         identifier("namespace", namespace, 1024)?;
         let version = self.schema_version().await?;
         let limit = i64::try_from(limit).context("notes limit exceeds integer range")?;
-        let query = if version >= migrations::ITEM_VERSION {
+        let query = if version >= migrations::EPISODE_VERSION {
+            "SELECT sequence, session_id, role, content_format, content, item_origin, derived FROM (SELECT sequence, session_id, role, content_format, content, item_origin, derived FROM messages WHERE namespace = ? ORDER BY sequence DESC LIMIT ?) AS recent ORDER BY sequence"
+        } else if version >= migrations::ITEM_VERSION {
             "SELECT sequence, role, content_format, content, item_origin FROM (SELECT sequence, role, content_format, content, item_origin FROM messages WHERE namespace = ? ORDER BY sequence DESC LIMIT ?) AS recent ORDER BY sequence"
         } else if version >= 3 {
             "SELECT sequence, role, content_format, content FROM (SELECT sequence, role, content_format, content FROM messages WHERE namespace = ? ORDER BY sequence DESC LIMIT ?) AS recent ORDER BY sequence"
@@ -4080,6 +4085,11 @@ impl MemoryStore {
         if receipted {
             return Ok(());
         }
+        // A completed reflection has already advanced its cursor. Validate
+        // only a fresh request, under the same guard as its publication.
+        if let Mutation::Reflect(write) = &mutation {
+            self.check_reflection(write).await?;
+        }
         let store = self.clone();
         let label = label.to_owned();
         crate::service::rpc::progress::spawn_write(async move {
@@ -4110,7 +4120,7 @@ impl MemoryStore {
                     &label,
                     mutation,
                     logical.as_ref(),
-                    store.writes.as_deref(),
+                    Some(&store),
                     #[cfg(test)]
                     pause.as_deref(),
                 ),
@@ -5172,6 +5182,7 @@ enum Mutation {
     RevertNotes(history::Prepared),
     ForgetReport(reports::Removal),
     WriteItem(Box<items::Write>),
+    Reflect(Box<episodes::Write>),
     ForgetNote {
         namespace: String,
         sequence: i64,
@@ -5299,9 +5310,10 @@ async fn apply(
     label: &str,
     mutation: Mutation,
     logical: Option<&LogicalReceipt>,
-    writes: Option<&WriteProvenance>,
+    owner: Option<&MemoryStore>,
     #[cfg(test)] pause: Option<&ApplyPause>,
 ) -> Result<()> {
+    let writes = owner.and_then(|store| store.writes.as_deref());
     let message = provenance::message(label, operation, writes, Some(&mutation))?;
     let mut transaction = connection.begin().await?;
     crate::pool::advanced();
@@ -5309,6 +5321,7 @@ async fn apply(
         .fetch_one(Observed(&mut transaction))
         .await?;
     match mutation {
+        Mutation::Reflect(write) => write.apply(&mut transaction).await?,
         Mutation::WriteItem(write) => Box::pin(write.apply(&mut transaction)).await?,
         Mutation::Append {
             namespace,
@@ -5319,14 +5332,16 @@ async fn apply(
         } => {
             if let Some(session_id) = session_id {
                 let format = format.context("session message format is missing")?;
-                sqlx::query("INSERT INTO messages (namespace, session_id, role, content_format, content) VALUES (?, ?, ?, ?, ?)")
-                    .bind(namespace.as_bytes())
-                    .bind(session_id.as_bytes())
-                    .bind(role.as_bytes())
-                    .bind(format)
-                    .bind(content)
-                    .execute(Observed(&mut transaction))
-                    .await?;
+                episodes::append(
+                    &mut transaction,
+                    owner,
+                    &namespace,
+                    &session_id,
+                    &role,
+                    format,
+                    &content,
+                )
+                .await?;
             } else if let Some(format) = format {
                 sqlx::query("INSERT INTO messages (namespace, role, content_format, content) VALUES (?, ?, ?, ?)")
                     .bind(namespace.as_bytes())
@@ -5415,14 +5430,16 @@ async fn apply(
             }
             for (role, content) in messages {
                 if let Some(session_id) = &session_id {
-                    sqlx::query("INSERT INTO messages (namespace, session_id, role, content_format, content) VALUES (?, ?, ?, ?, ?)")
-                        .bind(namespace.as_bytes())
-                        .bind(session_id.as_bytes())
-                        .bind(role.as_bytes())
-                        .bind(TYPED_FORMAT)
-                        .bind(content)
-                        .execute(Observed(&mut transaction))
-                        .await?;
+                    episodes::append(
+                        &mut transaction,
+                        owner,
+                        &namespace,
+                        session_id,
+                        &role,
+                        TYPED_FORMAT,
+                        &content,
+                    )
+                    .await?;
                 } else {
                     sqlx::query("INSERT INTO messages (namespace, role, content_format, content) VALUES (?, ?, ?, ?)")
                         .bind(namespace.as_bytes())
@@ -12503,6 +12520,10 @@ mod tests {
 
             let error = MemoryStore::open(options.clone()).await.unwrap_err();
             let rendered = format!("{error:#}");
+            let newer = format!(
+                "project memory schema version {}",
+                migrations::CURRENT_VERSION + 1
+            );
             let expected = match (target, future_schema) {
                 (None, false) => "uncommitted changes",
                 (Some(2), false) => "attempt newer than its schema",
@@ -12512,7 +12533,7 @@ mod tests {
                 (Some(6), false) => "attempt newer than its schema",
                 (Some(7), false) => "attempt newer than its schema",
                 (Some(8), false) => "attempt newer than its schema",
-                (None, true) => "project memory schema version 13",
+                (None, true) => newer.as_str(),
                 _ => unreachable!(),
             };
             assert!(rendered.contains(expected), "{case}: {rendered}");
@@ -13221,6 +13242,7 @@ mod tests {
                 role: "dream".into(),
                 content: "signed legacy note".into(),
                 origin: None,
+                derived: None,
             }]
         );
         store.forget_note(namespace, -7).await.unwrap();

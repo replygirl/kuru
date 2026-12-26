@@ -863,6 +863,30 @@ were replaced, it refuses and retains the receipt for manual directory recovery.
 A later target with a different checked identity or
 bytes causes undo to conflict instead of overwriting it.
 
+## Attach to a running session
+
+For an editor or script, start `kuru control host` and exchange newline-delimited
+JSON-RPC on its standard streams. The first response to `control.hello` names
+the session. From the same project, `kuru control attach SESSION_ID` gives
+a second client the same public activity. The original client can grant
+that connection permission to queue prompts, add input to a running turn
+and cancel a specific turn. Keep a copy of each draft until the driver
+accepts it.
+
+While idle, use `session.list` on the original connection to find a saved
+session. Have other clients detach before creating, resuming, forking or
+closing a session. On a switch use the new snapshot and session ID in the
+reply. See [managing saved sessions](protocols.md#managing-saved-sessions)
+for the request fields and examples.
+
+To review individual tool calls in a trusted client, start
+`kuru control host --review-tools once` and advertise the complete question
+size your client can display in its hello. Use `--review-tools grants`
+only if you also want to allow session and persistent grants. Add
+`--review-instructions` for separate project instruction trust reviews.
+Read the [control protocol](protocols.md#session-control) for framing, reconnects and
+the limits on what each client can do.
+
 ## Authentication and service commands
 
 To connect an MCP client, launch

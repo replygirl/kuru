@@ -157,7 +157,7 @@ pub async fn serve(
 async fn run(
     pool: &dyn Pool,
     permissions: &PermissionService,
-    mut input: mpsc::Receiver<Result<Vec<u8>>>,
+    mut input: mpsc::Receiver<std::io::Result<Vec<u8>>>,
     output: stdio::Output,
     shutdown: impl Future<Output = Result<()>>,
 ) -> Result<()> {
@@ -179,7 +179,7 @@ async fn run(
             frame = input.recv() => {
                 let bytes = match frame {
                     Some(Ok(bytes))=>bytes,
-                    Some(Err(error))=>break Err(error),
+                    Some(Err(error))=>break Err(error.into()),
                     None =>break Ok(()),
                 };
                 let active_id=active.as_ref().map(|call|&call.id);

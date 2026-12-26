@@ -379,7 +379,7 @@ async fn read_only_open_of_v7_store_requires_writable_upgrade() -> Result<()> {
         Err(error) => format!("{error:#}"),
     };
     ensure!(
-        error.contains("memory schema version 7 requires writable upgrade to 12"),
+        error.contains("memory schema version 7 requires writable upgrade to 13"),
         "unexpected read-only refusal: {error}"
     );
     let server = super::super::tests::released_server(&options).await?;
@@ -1002,8 +1002,8 @@ async fn reused_completed_v8_attempt_with_disagreeing_backfill_fails_closed() ->
     after_cleanup(checked, server.close().await)
 }
 
-/// The test-only v13 step records its own publication like every step after
-/// the introducing one: its commit holds main's v2..v12 records and its own.
+/// The test-only v14 step records its own publication like every step after
+/// the introducing one: its commit holds main's v2..v13 records and its own.
 #[tokio::test]
 async fn later_step_records_itself_over_the_base_records() -> Result<()> {
     let store = MemoryStore::temporary_cold().await?;
@@ -1018,23 +1018,23 @@ async fn later_step_records_itself_over_the_base_records() -> Result<()> {
         )
         .await?;
         validate_active_with(TEST_REGISTRY, main).await?;
-        let (v13, v13_head) = sole_branch(main, 13).await?;
+        let (v14, v14_head) = sole_branch(main, 14).await?;
         let records = records_in(main).await?;
         ensure!(
             records[..records.len() - 1] == base_records[..],
-            "the v13 step changed earlier records"
+            "the v14 step changed earlier records"
         );
-        let own = records.last().context("no v13 record")?;
+        let own = records.last().context("no v14 record")?;
         ensure!(
-            own.version == 13
-                && own.branch == v13
-                && own.base == sole_parent(main, &v13_head).await?,
-            "the v13 record differs: {own:?}"
+            own.version == 14
+                && own.branch == v14
+                && own.base == sole_parent(main, &v14_head).await?,
+            "the v14 record differs: {own:?}"
         );
         let classified =
-            classify_historical_attempts_in(TEST_REGISTRY, main, 13, RESERVED_PREFIX).await?;
+            classify_historical_attempts_in(TEST_REGISTRY, main, 14, RESERVED_PREFIX).await?;
         ensure!(
-            classified.full == 0 && classified.by_record == 12,
+            classified.full == 0 && classified.by_record == usize::try_from(CURRENT_VERSION)?,
             "classified {classified:?}"
         );
         Ok(())

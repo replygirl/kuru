@@ -493,6 +493,15 @@ async fn reviewed_dreams(
     let published = inspection.revision().await?;
     assert_ne!(published, original);
     assert_eq!(after.total_rows, 2);
+    let location = kuru_core::DurableLocation::Notes {
+        layout: &kuru_core::MemoryLayout::Reference {},
+        owner: owner.grant().request().actor,
+    };
+    let record = inspection.latest(owner.grant().mode(), location, 1).await?;
+    assert!(
+        matches!(record.rows[0].derived.as_deref(), Some(kuru_memory::DerivedRecord::Episode {session, history, ..})
+        if session == &active.session.id && history.history_scope == active.scope)
+    );
     assert!(
         after
             .messages

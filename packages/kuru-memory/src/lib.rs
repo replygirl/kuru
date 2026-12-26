@@ -27,7 +27,7 @@ pub use facade::{
     CandidateTransitionRecovery, CandidateTransitionResolution, CandidateUnitRecovery, DreamLease,
     DriverPresence, ExportCursor, ExportPage, ItemNote, ItemNotes, LegacyImportOutcome,
     LegacyInventoryScope, LegacyProjectInventory, LegacyScopeStatus, MemoryStore, MemoryView,
-    PersonalCandidate, PersonalDream, PersonalStore, SelectedAbandonResolution,
+    PersonalCandidate, PersonalDream, PersonalStore, RecordedReflection, SelectedAbandonResolution,
     SelectedAbandonUncertain, SessionDriver, StateReadCut, UsageLedger, addition_rewrite_key,
     pre_turn_rewrite_key,
 };
@@ -36,6 +36,9 @@ pub use migration::{LegacyImportRefusal, LegacyImportRejected, LegacyInventoryRe
 pub use personal::{PersonalIdentity, PersonalRefusal};
 pub use progress::{MemoryOpenProgress, MemoryOpenStage};
 pub use store::composer::{ComposerHistory, ComposerPrompt, MAX_COMPOSER_INPUT_BYTES};
+pub use store::episodes::{
+    Derived as DerivedRecord, Endpoint as EpisodeEndpoint, Span as EpisodeSpan,
+};
 pub use store::history::{
     HistoryOwner, HistoryRefusal, NoteExcerpt, OriginWrite, Producer, RecordAction, RecordChange,
     RecordKey, RecordOrigin, RevertAction, RevertChoices, RevertDecision, RevertOutcome,

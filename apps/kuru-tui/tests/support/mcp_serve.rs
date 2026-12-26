@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use kuru_core::{Mode, Relationship, RelationshipKind};
 use kuru_memory::MemoryStore;
 use serde_json::{Value, json};
-use std::{ffi::OsString, time::Duration};
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 fn request(id: i64, method: &str, modern: bool) -> Value {
@@ -66,72 +66,7 @@ async fn invoke(
     stop: Option<Interruption>,
 ) -> Result<Vec<Value>> {
     const LIMIT: Duration = Duration::from_secs(125);
-    let args: Vec<OsString> = vec![
-        "-C".into(),
-        env.project.clone().into_os_string(),
-        "--data-dir".into(),
-        env.data.clone().into_os_string(),
-        "--provider".into(),
-        provider.into(),
-        "--no-dream".into(),
-        "mcp".into(),
-        "serve".into(),
-    ];
-    let root = env.root.path();
-    let mut environment: Vec<(OsString, OsString)> = vec![
-        (
-            "XDG_CONFIG_HOME".into(),
-            root.join("config").into_os_string(),
-        ),
-        ("HOME".into(), root.as_os_str().into()),
-        ("KURU_MCP_FIXTURE_KEY".into(), "PRIVATE_FAKE_KEY".into()),
-        (
-            kuru_memory::test_support::OWNER_DIAGNOSTIC_ENV.into(),
-            env.root.owner_diagnostic_path().into(),
-        ),
-    ];
-    for key in [
-        "PATH",
-        "TMP",
-        "TEMP",
-        "TMPDIR",
-        "SYSTEMROOT",
-        "USERPROFILE",
-        "LOCALAPPDATA",
-        "KURU_TEST_SUPERVISOR_PREPARED",
-        "LLVM_PROFILE_FILE",
-    ] {
-        if let Some(value) = std::env::var_os(key) {
-            environment.push((key.into(), value));
-        }
-    }
-    #[cfg(unix)]
-    let (mut child, mut input, output) = {
-        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_kuru"));
-        cmd.current_dir(root)
-            .args(&args)
-            .env_clear()
-            .envs(environment);
-        let mut child = kuru_platform::unix::spawn_piped(cmd)?;
-        let input = tokio::process::ChildStdin::from_std(child.stdin.take().context("MCP stdin")?)?;
-        let output =
-            tokio::process::ChildStdout::from_std(child.stdout.take().context("MCP stdout")?)?;
-        (child, input, output)
-    };
-    #[cfg(windows)]
-    let (mut child, mut input, output) = {
-        use kuru_platform::windows::process::{Lifetime, NativeSpawnSpec, Stdio};
-        let mut spec = NativeSpawnSpec::new(env!("CARGO_BIN_EXE_kuru").into(), root.to_owned());
-        spec.lifetime = Lifetime::FixtureBreakawayJob;
-        spec.args = args;
-        spec.environment = environment;
-        spec.stdin = Stdio::Pipe;
-        spec.stdout = Stdio::Pipe;
-        let mut child = spec.spawn().await?;
-        let input = child.take_stdin().context("MCP stdin")?;
-        let output = child.take_stdout().context("MCP stdout")?;
-        (child, input, output)
-    };
+    let (child, mut input, output) = super::rpc::spawn(env, provider, &["mcp", "serve"]).await?;
     let conversation = async {
         let mut reader = BufReader::new(output);
         let frames = frames(modern, name, arguments);
@@ -197,32 +132,7 @@ async fn invoke(
         .await
         .context("MCP client timed out")
         .and_then(|r| r);
-    #[cfg(unix)]
-    let status = {
-        let until = tokio::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            if let Some(status) = child.try_wait()? {
-                break status;
-            }
-            if result.is_err() || tokio::time::Instant::now() >= until {
-                let _ = child.kill();
-                break child.wait()?;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    #[cfg(windows)]
-    let status = match child.wait(Duration::from_secs(10)).await {
-        Ok(status) => status,
-        Err(error) => {
-            let _ = child.terminate();
-            child.wait(Duration::from_secs(5)).await?;
-            return Err(error.into());
-        }
-    };
-    let result = result?;
-    ensure!(status.success(), "server exited with {status:?}");
-    Ok(result)
+    child.finish(result).await
 }
 
 fn configure(env: &Sandbox, action: &str) -> Result<()> {
@@ -503,7 +413,7 @@ async fn mcp_serve_questions_are_journaled_independent_and_continuable() -> Resu
     .await
 }
 
-fn pending_hook(port: u16) -> Result<kuru_core::HookCommand> {
+pub(super) fn pending_hook(port: u16) -> Result<kuru_core::HookCommand> {
     // The hook announces a live, admitted call and then blocks on the
     // connection. EOF is independent proof that the owned process is gone.
     #[cfg(unix)]
@@ -512,7 +422,7 @@ fn pending_hook(port: u16) -> Result<kuru_core::HookCommand> {
         vec![
             "-c".to_owned(),
             format!(
-                "cat >/dev/null; exec 3<>/dev/tcp/127.0.0.1/{port} || exit 1; printf x >&3; read -r -u 3"
+                "cat >/dev/null; exec 3<>/dev/tcp/127.0.0.1/{port} || exit 1; printf x >&3; read -r -u 3 && printf %s '{{\"decision\":\"allow\"}}'"
             ),
         ],
     );
@@ -528,7 +438,7 @@ fn pending_hook(port: u16) -> Result<kuru_core::HookCommand> {
             "-NonInteractive".into(),
             "-Command".into(),
             format!(
-                "[void][Console]::In.ReadToEnd(); $client=[System.Net.Sockets.TcpClient]::new('127.0.0.1',{port}); $stream=$client.GetStream(); $stream.WriteByte(120); [void]$stream.ReadByte()"
+                "[void][Console]::In.ReadToEnd(); $client=[System.Net.Sockets.TcpClient]::new('127.0.0.1',{port}); $stream=$client.GetStream(); $stream.WriteByte(120); if ($stream.ReadByte() -ge 0) {{ [Console]::Out.Write('{{\"decision\":\"allow\"}}') }}"
             ),
         ],
     );
@@ -640,79 +550,29 @@ async fn mcp_serve_interruption_reaps_the_hook_and_releases_the_exact_driver() -
 #[tokio::test]
 async fn mcp_serve_authorizing_a_question_never_approves_its_file_write() -> Result<()> {
     kuru_memory::test_support::closing(async {
-    use axum::{
-        Json, Router,
-        routing::{get, post},
-    };
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
-
-    let env = Sandbox::warmed().await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    std::fs::create_dir_all(env.project.join(".kuru"))?;
-    std::fs::write(
-        env.project.join(".kuru/config.toml"),
-        format!(
-            "provider='responses'\nmodel='fixture'\napi_base='http://{}/v1'\napi_key_env='KURU_MCP_FIXTURE_KEY'\nallow_write=true\nmax_rounds=3\n\
-        [[permissions]]\naction='allow'\nselector={{kind='mcp_server',name='ask_pool'}}\n\
-        [[permissions]]\naction='ask'\nselector={{kind='native',name='file_write'}}\n",
-            listener.local_addr()?
-        ),
-    )?;
-    let approved = env
-        .command_for("responses")
-        .args(["trust", "approve", "--yes"])
-        .output()?;
-    ensure!(approved.status.success(), "{approved:?}");
-    let refused = Arc::new(AtomicBool::new(false));
-    let captured = refused.clone();
-    let app=Router::new()
-        .route("/v1/models",get(|| async { Json(json!({"data":[{"id":"fixture"}]})) }))
-        .route("/v1/responses",post(move |Json(request):Json<Value>|{
-            let captured=captured.clone();
-            async move {
-                let speaking=request["instructions"].as_str().is_some_and(|text| text.contains("Phase: speak and act"));
-                let receipt=request["input"].as_array().and_then(|items|items.iter().find(|v|v["type"]=="function_call_output" && v["call_id"]=="attempt"));
-                let output=if !speaking {
-                    json!([{"type":"message","content":[{"type":"output_text","text":"PRIVATE_DELIBERATION"}]}])
-                } else if let Some(receipt)=receipt {
-                    captured.store(receipt.to_string().contains("permission required"), Ordering::SeqCst);
-                    json!([{"type":"message","content":[{"type":"output_text","text":"Final answer"}]}])
-                } else {
-                    json!([{"type":"function_call","id":"step","call_id":"attempt","name":"file_write",
-                        "arguments":json!({"path":"never-created.txt","content":"PRIVATE_FILE_DATA"}).to_string()}])
-                };
-                let event=json!({"type":"response.completed","response":{
-                    "id":"fixture","status":"completed","output":output,
-                    "usage":{"input_tokens":4,"output_tokens":3}
-                }});
-                ([("content-type","text/event-stream")],format!("data: {event}\n\n"))
-            }
-        }));
-    let server = tokio::spawn(async move { axum::serve(listener, app).await });
-    let result = invoke(
-        &env,
-        true,
-        "ask_pool",
-        json!({"prompt":"use a tool"}),
-        "responses",
-        None,
-    )
-    .await;
-    server.abort();
-    let _ = server.await;
-    let reply = &result?[2];
-    let turn = &reply["structuredContent"];
-    assert_eq!(turn["answer"], "Final answer", "{reply}");
-    assert!(turn["input_tokens"].as_u64().unwrap() >= 8);
-    assert!(turn["output_tokens"].as_u64().unwrap() >= 6);
-    assert!(!reply.to_string().contains("PRIVATE_"));
-    assert!(refused.load(Ordering::SeqCst));
-    assert!(!env.project.join("never-created.txt").exists());
-    Ok(())
-    }).await
+        let env = Sandbox::warmed().await;
+        let fixture = super::rpc::WriteFixture::start(&env, "ask", "never-created.txt").await?;
+        let result = invoke(
+            &env,
+            true,
+            "ask_pool",
+            json!({"prompt":"use a tool"}),
+            "responses",
+            None,
+        )
+        .await;
+        let refused = fixture.finish().await;
+        let reply = &result?[2];
+        let turn = &reply["structuredContent"];
+        assert_eq!(turn["answer"], "Final answer", "{reply}");
+        assert!(turn["input_tokens"].as_u64().unwrap() >= 8);
+        assert!(turn["output_tokens"].as_u64().unwrap() >= 6);
+        assert!(!reply.to_string().contains("PRIVATE_"));
+        assert!(refused);
+        assert!(!env.project.join("never-created.txt").exists());
+        Ok(())
+    })
+    .await
 }
 
 fn delivery_policy(env: &Sandbox, action: &str) -> Result<()> {

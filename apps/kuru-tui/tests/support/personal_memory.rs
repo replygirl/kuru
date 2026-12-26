@@ -134,6 +134,14 @@ async fn exercise(env: &mut Sandbox) -> Result<()> {
             Mode::Ifs,
             DurableLocation::Store("personal"),
             "first",
+            "preceding shared record",
+        )
+        .await?;
+    store
+        .append(
+            Mode::Ifs,
+            DurableLocation::Store("personal"),
+            "first",
             "shared reference",
         )
         .await?;
@@ -151,11 +159,27 @@ async fn exercise(env: &mut Sandbox) -> Result<()> {
     let sequence = page["rows"][0]["id"]["sequence"]
         .as_i64()
         .context("missing personal sequence")?;
-    ensure!(
-        personal(env, &["notes", "store/personal"])?
-            .to_string()
-            .contains("shared reference")
-    );
+    let newest = personal(env, &["notes", "store/personal", "--limit", "1"])?;
+    ensure!(newest.to_string().contains("shared reference"));
+    ensure!(!newest.to_string().contains("preceding shared record"));
+    let cursor = newest["next"].as_str().context("missing personal cursor")?;
+    let denied = env
+        .command_for("responses")
+        .env_remove("OPENAI_API_KEY")
+        .args([
+            "memory",
+            "--personal",
+            "notes",
+            "keeper",
+            "--cursor",
+            cursor,
+        ])
+        .output()?;
+    ensure!(!denied.status.success() && denied.stdout.is_empty());
+    let previous = personal(env, &["notes", "store/personal", "--cursor", cursor])?;
+    ensure!(previous.to_string().contains("preceding shared record"));
+    ensure!(previous["next"].is_null());
+    ensure!(previous["snapshot"]["revision"] == newest["snapshot"]["revision"]);
     let export = personal(env, &["export"])?;
     ensure!(export["manifest"]["provenance"]["project_scope"] == identity.scope());
     ensure!(

@@ -166,6 +166,176 @@ fn rpc(url: &str) -> HttpRpc {
 }
 
 #[tokio::test]
+async fn progress_on_sse_is_current_monotone_and_absent_from_settled_content() {
+    let result = json!({"content":[{"type":"text","text":"settled"}]});
+    let mut body = "data: {\"method\":\"notifications/message\"}\n\n".repeat(1026);
+    for (token, progress) in [(2, 500), (3, 1), (3, 1), (3, 0), (3, 7), (4, 700)] {
+        let value = json!({"method":"notifications/progress","params":{
+            "progressToken":token, "progress":progress,"total":12,"message":"PRIVATE_STATUS"
+        }});
+        body.push_str(&format!("data: {value}\n\n"));
+    }
+    body.push_str("data: {\"id\":77,\"method\":\"sampling/createMessage\"}\n\n");
+    body.push_str(&format!("data: {}\n\n", json!({"id":3,"result":result})));
+    let peer = HttpFixture::new(vec![
+        initialized(),
+        ack(),
+        listing(&["inspect"]),
+        stream(body),
+        ack(),
+        Reply::rpc(result.clone()),
+        ack(),
+    ])
+    .await;
+    let hosts = McpHosts::new(Path::new("."), &http_config(&peer.url)).unwrap();
+    let name = &hosts.specs().await.unwrap()[0].name;
+    let preview = crate::ToolProgress::new();
+    for progress in [Some(&preview), None] {
+        let McpExecution::Success(settled) = hosts
+            .execute_held(name, json!({}), None, None, progress)
+            .await
+            .unwrap()
+        else {
+            panic!("unexpected application error")
+        };
+        assert_eq!(settled, result);
+    }
+    hosts.shutdown().await.unwrap();
+    let last = preview.snapshot();
+    assert_eq!(last.sequence, 2);
+    assert_eq!(
+        last.mcp,
+        Some(crate::McpProgress {
+            progress: 7.0,
+            total: Some(12.0)
+        })
+    );
+    let requests = peer.requests.lock().await;
+    assert!(
+        requests[0].body["params"]["capabilities"]
+            .get("sampling")
+            .is_none()
+    );
+    assert_eq!(requests[3].body["params"]["_meta"]["progressToken"], 3);
+    assert_eq!(requests[4].body["id"], 77);
+    assert_eq!(requests[4].body["error"]["code"], -32601);
+    assert_eq!(requests[5].body["params"]["_meta"]["progressToken"], 4);
+}
+
+#[tokio::test]
+async fn repeated_progress_alone_ends_a_resumed_tool_without_reposting() {
+    use crate::test_support::advance_gap;
+
+    #[derive(Clone, Copy)]
+    enum Traffic {
+        Advancing,
+        Duplicate,
+        Requests,
+        Logs,
+        LongStep,
+    }
+    for traffic in [
+        Traffic::Advancing,
+        Traffic::Duplicate,
+        Traffic::Requests,
+        Traffic::Logs,
+        Traffic::LongStep,
+    ] {
+        let sample = move |cursor: u8| {
+            let event = match (traffic, cursor) {
+                (Traffic::Requests, 2) => {
+                    json!({"id":82,"method":"sampling/createMessage"})
+                }
+                (Traffic::Requests, _) => json!({"id":81,"method":"ping"}),
+                (Traffic::Logs, _) | (Traffic::LongStep, 2..) => {
+                    json!({"method":"notifications/message","params":{"data":"still working"}})
+                }
+                _ => {
+                    let step = if matches!(traffic, Traffic::Duplicate) {
+                        1
+                    } else {
+                        cursor
+                    };
+                    json!({"method":"notifications/progress","params":{"progressToken":1,"progress":step}})
+                }
+            };
+            (
+                [("content-type", "text/event-stream")],
+                format!("id: {cursor}\ndata: {event}\n\n"),
+            )
+        };
+        let posted = Arc::new(AtomicBool::new(false));
+        let observed = posted.clone();
+        let app = Router::new().route(
+            "/mcp",
+            post(move |axum::Json(body): axum::Json<Value>| {
+                let observed = observed.clone();
+                async move {
+                    if body["id"] == 81 {
+                        assert_eq!(body["result"], json!({}));
+                        return StatusCode::ACCEPTED.into_response();
+                    }
+                    if body["id"] == 82 {
+                        assert_eq!(body["error"]["code"], -32601);
+                        return StatusCode::ACCEPTED.into_response();
+                    }
+                    assert_eq!(body["method"], "tools/call");
+                    assert!(!observed.swap(true, Ordering::Relaxed));
+                    sample(1).into_response()
+                }
+            })
+            .get(move |headers: HeaderMap| async move {
+                let cursor = headers["last-event-id"]
+                    .to_str()
+                    .unwrap()
+                    .parse::<u8>()
+                    .unwrap();
+                advance_gap(IO_TIMEOUT * 3 / 4).await;
+                if cursor == 3 {
+                    (
+                        [("content-type", "text/event-stream")],
+                        "data: {\"id\":1,\"result\":{}}\n\n".to_owned(),
+                    )
+                } else {
+                    sample(cursor + 1)
+                }
+            }),
+        );
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let preview = crate::ToolProgress::new();
+        let mut rpc = rpc(&base);
+        let result = tokio::time::timeout(
+            IO_TIMEOUT * 4,
+            rpc.exchange(Request::tool("write", json!({}), Some(&preview))),
+        )
+        .await
+        .unwrap();
+        task.abort();
+        assert!(posted.load(Ordering::Relaxed));
+        let advances = match traffic {
+            Traffic::Advancing => 3,
+            Traffic::Duplicate | Traffic::LongStep => 1,
+            Traffic::Requests | Traffic::Logs => 0,
+        };
+        assert_eq!(preview.snapshot().sequence, advances);
+        if matches!(traffic, Traffic::Duplicate) {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("stopped making progress")
+            );
+        } else {
+            // Progress is optional, so a server that logs or asks the client
+            // something for longer than one read interval is still at work.
+            assert_eq!(result.unwrap(), json!({}));
+        }
+    }
+}
+
+#[tokio::test]
 async fn progressing_resume_outlives_a_single_read_interval_without_reposting() {
     use crate::test_support::advance_gap;
 
@@ -198,7 +368,7 @@ async fn progressing_resume_outlives_a_single_read_interval_without_reposting() 
     let start = tokio::time::Instant::now();
     let result = tokio::time::timeout(
         IO_TIMEOUT * 3,
-        transport.request_held("tools/call", json!({"name":"write"}), None),
+        transport.request_held(Request::new("tools/call", json!({"name":"write"})), None),
     )
     .await
     .unwrap()

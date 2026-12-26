@@ -290,6 +290,13 @@ impl MemoryStore {
                 );
                 Ok(())
             }
+            Mutation::Reflect(write) => {
+                if self.shared.project_scope.starts_with("personal/") {
+                    let (namespace, _) = write.note.as_ref().context("missing personal summary")?;
+                    return crate::personal::check_namespace(&self.shared.project_scope, namespace);
+                }
+                self.check_session_claim(&write.reflection.session)
+            }
             Mutation::WriteItem(write) => {
                 ensure!(
                     proof.is_some_and(|proof| proof.session_id == write.session),

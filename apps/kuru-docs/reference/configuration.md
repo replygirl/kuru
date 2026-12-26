@@ -411,6 +411,10 @@ the same URL and headers for task recovery and cancellation. See
 
 MCP servers have exactly one transport: `command` or `url`. Stdio entries may have `args` and `env`; HTTP entries may not. HTTP `header_env` maps validated header names to environment-variable names, never literal values, and excludes protocol-owned headers. Resolved values are limited to 16 KiB each and 64 KiB across one server. Servers default enabled. A disabled alias performs no header resolution, spawn, connection, cache read, or route construction. `allow_tools` and `deny_tools` use bounded `*`/`?` patterns against original server names; deny wins and a nonempty allow list is selective. At most 64 MCP servers and 64 external agent endpoints are accepted. Endpoint URLs reject embedded credentials and fragments.
 
+Kuru requests [tool progress](./mcp#tool-progress) automatically on both
+transports. A trusted server can request the [workspace root](./mcp#workspace-root)
+during a call. Sampling requests are always refused.
+
 An enabled OAuth table requires an HTTPS HTTP transport. Choose one configured
 `client_id`, one HTTPS `client_metadata_url` with a non-root document path, or an authorization server that
 advertises dynamic registration. See [metadata clients](./mcp#client-metadata) for document and issuer requirements.

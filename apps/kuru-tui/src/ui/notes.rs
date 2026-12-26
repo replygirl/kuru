@@ -223,12 +223,14 @@ mod tests {
                     role: "dream".into(),
                     content: "Original summary".into(),
                     origin: None,
+                    derived: None,
                 },
                 StoredNote {
                     sequence: 5,
                     role: "note".into(),
                     content: "Text 猫".into(),
                     origin: None,
+                    derived: None,
                 },
             ],
         })));
@@ -275,6 +277,45 @@ mod tests {
         assert!(end > 5);
         key(&mut view, KeyCode::PageUp);
         assert_eq!(draw(&mut view, &mut terminal), end - 5);
+    }
+
+    #[test]
+    fn episode_marker_is_private_and_distinct_from_an_old_dream_note() {
+        let mut view = open();
+        let notes = view.notes.as_mut().unwrap();
+        notes.index = 0;
+        assert!(screen(&view, 80, 24).contains("Note #-1 · dream"));
+        let row = &mut view.notes.as_mut().unwrap().data.notes[0];
+        row.derived = Some(Box::new(kuru_memory::DerivedRecord::Episode {
+            history: kuru_memory::MessageNamespace {
+                history_scope: "project/fixture".into(),
+                stream: kuru_memory::MessageStream::History {
+                    mode: Mode::Ifs,
+                    owner: "witness".into(),
+                },
+            },
+            session: "private-session".into(),
+            dream: "dream-1".into(),
+            recorded_at_unix_ms: 1,
+            span: kuru_memory::EpisodeSpan {
+                first: kuru_memory::EpisodeEndpoint {
+                    sequence: 5,
+                    turn: "private-first".into(),
+                },
+                last: kuru_memory::EpisodeEndpoint {
+                    sequence: 9,
+                    turn: "private-last".into(),
+                },
+            },
+        }));
+        for (w, h) in [(80, 24), (120, 36)] {
+            let frame = screen(&view, w, h);
+            assert!(frame.contains("Note #-1 · episode · rows 5–9"));
+            assert!(!frame.contains("private-"));
+        }
+        key(&mut view, KeyCode::Esc);
+        let frame = screen(&view, 80, 24);
+        assert!(!frame.contains("episode") && !frame.contains("Original summary"));
     }
 
     #[test]

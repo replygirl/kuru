@@ -20,14 +20,19 @@ impl Harness {
         summary: &str,
     ) -> Result<bool> {
         if !actor.grant().personal_notes() {
-            actor.note("dream", summary).await?;
-            return Ok(true);
+            return Ok(actor
+                .record_reflection(&self.operation_id, summary)
+                .await?
+                .is_some());
         }
         // A disabled or withheld actor has no alternate project destination.
         let Some(active) = self.personal_for(actor.grant(), topology) else {
             return Ok(false);
         };
         active.check_recipient(self.provider.as_ref()).await?;
+        let Some(reflection) = actor.record_reflection(&self.operation_id, summary).await? else {
+            return Ok(false);
+        };
         if self.companion.is_none() {
             let branch = active.access.begin_dream(candidate).await?;
             self.companion = Some(Box::new(Companion::Writing(branch)));
@@ -36,7 +41,7 @@ impl Harness {
             anyhow::bail!("personal dream already sealed")
         };
         actor
-            .consolidate_personal(&active.access, branch, summary)
+            .consolidate_personal(&active.access, branch, reflection)
             .await?;
         Ok(true)
     }

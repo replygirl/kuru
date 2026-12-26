@@ -3,6 +3,7 @@
 mod authentication;
 pub mod cli;
 mod commands;
+mod control;
 mod diagnostics;
 mod doctor;
 pub mod exit_dream;
