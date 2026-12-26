@@ -131,12 +131,11 @@ impl Replay<'_> {
             });
             batch.build().execute(Observed(connection)).await?;
         }
-        let head: String = sqlx::query_scalar(
-            "CALL DOLT_COMMIT('-Am','Protect Kuru revision references','--author',?)",
-        )
-        .bind(AUTHOR)
-        .fetch_one(Observed(connection))
-        .await?;
+        let head: String = sqlx::query_scalar("CALL DOLT_COMMIT('-Am',?,'--author',?)")
+            .bind(provenance::PROTECT_REFERENCES)
+            .bind(AUTHOR)
+            .fetch_one(Observed(connection))
+            .await?;
         let mut rows = sqlx::query_as::<_, (String, String)>(
             "SELECT original,physical FROM kuru_sealed_revisions ORDER BY original",
         )
