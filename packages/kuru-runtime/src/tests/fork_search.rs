@@ -22,6 +22,57 @@ fn lanterns(page: &SearchPage) -> Vec<(&str, Option<&str>)> {
         .collect()
 }
 
+/// The second question keeps the source pending after its first answer is
+/// recorded. Dismissing that question then adds just the question's own row.
+async fn later_questions(
+    root: &TempDir,
+    memory: &MemoryStore,
+    first: &str,
+    fork: &Harness,
+    query: SearchQuery,
+) -> Result<SearchPage> {
+    use kuru_connectors::{ToolReviews, questions::Answer};
+
+    let round = AtomicUsize::new(0);
+    let provider = Fake::new(move |r| {
+        if !drafting(r) && round.fetch_add(1, Ordering::SeqCst) < 2 {
+            answer("").with_calls(vec![call("ask_user", json!({"question":"Which lantern?"}))])
+        } else {
+            answer("done")
+        }
+    });
+    let mut source = open(root, memory, profile(&[])?, provider, Some(first)).await?;
+    let inbox = crate::TurnInbox::new(first, "later-questions");
+    let cancel = CancellationToken::new();
+    let (questions, mut receive) = tokio::sync::mpsc::channel(1);
+    let run = source.run_interactive_with_reviews(
+        "lantern unseen",
+        None,
+        &inbox,
+        &cancel,
+        ToolReviews {
+            questions: Some(&questions),
+            ..Default::default()
+        },
+    );
+    let (turn, pending) = tokio::time::timeout(turn_admission_deadline(), async {
+        tokio::join!(run, async {
+            let first = receive.recv().await.unwrap();
+            let answer = Answer::Accept(vec!["lantern answer".into()]);
+            assert!(first.reply.send(answer).is_ok());
+            let next = receive.recv().await.unwrap();
+            let page = search(fork, query).await;
+            assert!(next.reply.send(Answer::Decline).is_ok());
+            page
+        })
+    })
+    .await
+    .context("source questions did not settle")?;
+    turn?;
+    source.shutdown(false).await?;
+    pending
+}
+
 #[tokio::test]
 async fn a_part_searches_the_conversation_its_fork_inherited() -> Result<()> {
     kuru_memory::test_support::closing(Box::pin(inherited_words())).await
@@ -37,6 +88,13 @@ async fn inherited_words() -> Result<()> {
     )
     .await?;
     let memory = MemoryStore::open(options).await?;
+    // Close before releasing the fixture directory even if a lookup fails.
+    let result = Box::pin(check_forks(root, memory.clone())).await;
+    memory.close().await?;
+    result
+}
+
+async fn check_forks(root: TempDir, memory: MemoryStore) -> Result<()> {
     let provider = Fake::new(|_| answer("done"));
     let mut h = open(&root, &memory, profile(&[])?, provider, None).await?;
     let first = h.session.id.clone();
@@ -57,13 +115,15 @@ async fn inherited_words() -> Result<()> {
     // The source keeps growing. Its later words belong to no fork, and one of
     // them repeats an inherited line exactly.
     h.run("lantern two").await?;
-    h.run("lantern unseen").await?;
     let second = h.fork_session(&first, &boundary, "second").await?;
     let oldest = |text: &str| SearchQuery {
         order: SearchOrder::Oldest,
         ..SearchQuery::new(text.into())
     };
-    let fresh = search(&h, oldest("lantern")).await?;
+    let query = oldest("lantern");
+    let pending = Box::pin(later_questions(&root, &memory, &first, &h, query.clone())).await;
+    let fresh = search(&h, query).await.context("settled source")?;
+    assert_eq!(pending.context("pending source")?.hits, fresh.hits);
     assert_eq!(
         lanterns(&fresh),
         [
@@ -117,5 +177,5 @@ async fn inherited_words() -> Result<()> {
         assert_eq!(opened.hits, std::slice::from_ref(hit));
     }
     h.shutdown(false).await?;
-    memory.close().await
+    Ok(())
 }

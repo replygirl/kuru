@@ -71,9 +71,13 @@ struct Stream {
 }
 
 fn raw_rows(turn: &PublicTurnRecord) -> usize {
-    usize::from(turn.user_entry.is_some())
-        + turn.added_inputs.as_ref().map_or(0, |i| i.entries.len())
-        + turn.terminal_entries.len()
+    // Each addition writes one row. An answered question also writes the user's reply.
+    let additions = turn.additions();
+    let replies = additions
+        .iter()
+        .filter(|input| input.question.is_some() && !input.text.is_empty())
+        .count();
+    usize::from(turn.user_entry.is_some()) + additions.len() + replies + turn.terminal_entries.len()
 }
 
 impl Scan<'_> {
