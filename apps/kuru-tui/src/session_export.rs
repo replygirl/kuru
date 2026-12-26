@@ -244,8 +244,8 @@ mod tests {
 
     use kuru_core::{Message, Mode};
     use kuru_memory::{
-        PUBLIC_TURN_RECORD_FORMAT, PublicTurnKind, PublicTurnSettlement,
-        SESSION_CATALOG_RECORD_FORMAT, SessionLifecycleState, public_turn_node_id,
+        PublicTurnFormat, PublicTurnKind, PublicTurnSettlement, SESSION_CATALOG_RECORD_FORMAT,
+        SessionLifecycleState, public_turn_node_id,
     };
 
     use super::*;
@@ -376,7 +376,8 @@ mod tests {
                     "assistant",
                     format!("answer-{index:04}:{payload}"),
                 )],
-                record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
+                admitted_at_unix_ms: None,
+                record_format: PublicTurnFormat::Original,
             })
             .collect();
         Ok((catalog, turns))

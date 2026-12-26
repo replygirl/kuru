@@ -936,7 +936,8 @@ mod tests {
                     channel_source: None,
                     added_inputs: None,
                     terminal_entries: vec![Message::text("assistant", format!("answer-{turn}"))],
-                    record_format: kuru_memory::PUBLIC_TURN_RECORD_FORMAT.into(),
+                    admitted_at_unix_ms: None,
+                    record_format: kuru_memory::PublicTurnFormat::Original,
                 },
             }],
         }
@@ -1339,7 +1340,7 @@ mod tests {
                 addition("", true),
             ],
         }));
-        record.record_format = "public_turn.v2".into();
+        record.record_format = kuru_memory::PublicTurnFormat::Additions;
         transcript.install_newest(source, &named);
         assert_eq!(
             texts(&transcript),
@@ -1382,7 +1383,7 @@ mod tests {
                 question: None,
             }],
         }));
-        record.record_format = "public_turn.v2".into();
+        record.record_format = kuru_memory::PublicTurnFormat::Additions;
         transcript.install_newest(source, &same);
         assert_eq!(
             texts(&transcript),

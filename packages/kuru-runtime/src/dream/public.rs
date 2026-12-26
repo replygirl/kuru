@@ -400,7 +400,8 @@ mod tests {
             channel_source: None,
             added_inputs: None,
             terminal_entries: vec![Message::text("assistant", "One suggestion")],
-            record_format: "public_turn.v1".into(),
+            admitted_at_unix_ms: None,
+            record_format: kuru_memory::PublicTurnFormat::Original,
         };
         assert!(original(&row, "s"));
         assert!(!original(&row, "fork"));

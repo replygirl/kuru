@@ -586,6 +586,11 @@ alone. Forks and both export formats retain the label's two fields in
 this field. Check the conversation ID before sharing an export. It can
 identify the sender in a private chat.
 
+New requests and shell entries include `admitted_at_unix_ms`, the local
+memory service's admission time in UTC milliseconds since the Unix epoch.
+Retries and forks keep the original request time. Older entries without a
+recorded time stay undated.
+
 ```sh
 kuru --provider demo run hello
 kuru sessions

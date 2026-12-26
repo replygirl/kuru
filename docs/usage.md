@@ -789,6 +789,14 @@ dispatch, supply the same prompt, `--turn-id` and `--output-schema` to
 `kuru run` in the same session.
 See the [headless options and exit statuses](../apps/kuru-docs/reference/commands.md#headless-input-and-output).
 
+For each new public request, Kuru records when the local memory service
+accepted it. In a session export, `admitted_at_unix_ms` gives that time in
+milliseconds since the Unix epoch (UTC). Added input, retries and forks keep
+the original request time. An answer continued in a later transcript entry
+links back to the request. A recorded shell command has its own time.
+Older requests without a recorded time stay undated. Kuru keeps the original
+conversation order even if the computer's clock changes.
+
 Each public turn has a durable boundary ID. `kuru sessions` reports the latest
 settled `head_node_id`. Open `/resume` or `/sessions`, filter by ID or label,
 then press Ctrl+F on a session to see public words and the speaker at each
