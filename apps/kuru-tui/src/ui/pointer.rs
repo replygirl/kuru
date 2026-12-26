@@ -13,6 +13,8 @@ pub(super) struct Targets {
     pub(super) overlay: Rect,
     pub(super) scroll: usize,
     pub(super) account_review: bool,
+    /// A completed frame showed that the mic is active and where audio goes.
+    pub(super) voice_status: bool,
     /// Approval keys are live only for a completed frame of that question.
     pub(super) decision: Option<super::KeyContext>,
     pub(super) confirmation: Option<super::KeyAction>,
@@ -35,6 +37,7 @@ impl Targets {
         self.overlay = Rect::default();
         self.scroll = 0;
         self.account_review = false;
+        self.voice_status = false;
         self.decision = None;
         self.confirmation = None;
         self.question = None;

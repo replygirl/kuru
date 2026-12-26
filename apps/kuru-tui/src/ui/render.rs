@@ -271,13 +271,26 @@ pub fn draw(frame: &mut Frame<'_>, view: &View) {
 pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mut Targets) {
     targets.clear();
     let theme = &view.theme;
-    let area = frame.area();
+    let mut area = frame.area();
     frame.render_widget(
         Block::default().style(bg(theme, style(theme, TEXT), INK)),
         area,
     );
     if area.width == 0 || area.height == 0 {
         return;
+    }
+    if view.voice.visible() {
+        targets.voice_status = view.voice.shows_activity(usize::from(area.width));
+        let row = Rect { height: 1, ..area };
+        frame.render_widget(
+            Paragraph::new(view.voice.label(&view.keys)).style(bold(theme, AMBER)),
+            row,
+        );
+        area.y += 1;
+        area.height -= 1;
+        if area.height == 0 {
+            return;
+        }
     }
     if let Some(prompt) = &view.question {
         if let Some((page, complete)) = question::draw(frame, theme, &view.keys, prompt, area) {
@@ -437,7 +450,11 @@ fn draw_account(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &mut Ta
     );
 }
 
-pub(super) fn clamp_scroll(view: &mut View, size: Rect) {
+pub(super) fn clamp_scroll(view: &mut View, mut size: Rect) {
+    if view.voice.visible() && size.height > 0 {
+        size.y += 1;
+        size.height -= 1;
+    }
     let size = body_area(view, size);
     if view.transcript.is_empty() || size.width < 14 || size.height < 7 {
         view.scroll = 0;

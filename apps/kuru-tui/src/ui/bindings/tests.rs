@@ -453,7 +453,7 @@ fn explicit_editor_creates_once_and_never_changes_the_current_snapshot() -> anyh
 fn named_help_and_command_completion_follow_the_current_personal_source() -> anyhow::Result<()> {
     let mut view = fixture();
     let text = EXAMPLE.replace("[navigation]", "[navigation]\ntheme=['Alt+G']");
-    let text = text.replace("[composer]", "[composer]\nparts=['Alt+V']\nnotes=['Alt+U']");
+    let text = text.replace("[composer]", "[composer]\nparts=['Alt+X']\nnotes=['Alt+U']");
     view.keys.configure(&text)?;
     let help = view.command_registry.help_text(&view.keys);
     for label in [
@@ -461,7 +461,7 @@ fn named_help_and_command_completion_follow_the_current_personal_source() -> any
         "Ctrl+L models",
         "7/Alt+7 Once",
         "0/Alt+0 Deny",
-        "Alt+V",
+        "Alt+X",
         "Alt+U",
         "/keybindings",
     ] {
@@ -480,7 +480,7 @@ fn named_help_and_command_completion_follow_the_current_personal_source() -> any
     }
     assert!(help.contains("(Alt+G)") && !help.contains("(F1)"));
     let choices = view.command_registry.suggestions("/parts", &view.keys);
-    assert!(choices[0].summary.contains("Alt+V"));
+    assert!(choices[0].summary.contains("Alt+X"));
     let screen = paint(&mut view, 128, 40);
     assert!(
         screen.contains("Ctrl+T send") && !screen.contains("↵ send"),
