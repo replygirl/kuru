@@ -207,6 +207,34 @@ async fn mcp_serve_respects_workspace_and_permission_preflight_before_memory() -
 }
 
 #[tokio::test]
+async fn mcp_serve_refuses_to_guess_the_roster_before_legacy_import() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let env = Sandbox::warmed().await;
+        configure(&env, "allow")?;
+        env.success(&["trust", "approve", "--yes"]);
+        let scope = kuru_runtime::project_scope(&env.project)?;
+        let legacy = env.data.join("memory.sqlite3");
+        std::fs::write(&legacy, "PRIVATE_LEGACY")?;
+        let reply = exchange(&env, true).await?;
+        assert_eq!(reply[2]["isError"], true, "{reply:?}");
+        assert_eq!(
+            reply[2]["structuredContent"],
+            json!({"error":"pool_state unavailable"})
+        );
+        let diagnostic = std::fs::read_to_string(env.root.path().join("rpc.stderr"))?;
+        ensure!(
+            diagnostic.contains("pool_state") && diagnostic.contains("legacy memory"),
+            "{diagnostic}"
+        );
+        ensure!(!diagnostic.contains("PRIVATE_") && !reply[2].to_string().contains("legacy"));
+        ensure!(std::fs::read_to_string(legacy)? == "PRIVATE_LEGACY");
+        ensure!(!MemoryStore::exists(&env.data, &scope)?);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn mcp_serve_lists_only_public_membership_without_a_session_or_provider() -> Result<()> {
     kuru_memory::test_support::closing(async {
         let env = Sandbox::warmed().await;
@@ -332,6 +360,81 @@ async fn mcp_serve_questions_require_separate_grants_before_opening_memory() -> 
             assert!(!replies[2].to_string().contains("PRIVATE_PROMPT"));
             ensure!(!MemoryStore::exists(&env.data, &scope)?);
         }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn mcp_serve_keeps_a_settled_answer_when_downstream_delete_fails() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::post};
+        let env = Sandbox::warmed().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let (deleted, observed) = tokio::sync::watch::channel(false);
+        let app = Router::new().route(
+            "/mcp",
+            post(|Json(request): Json<Value>| async move {
+                let result = match request["method"].as_str() {
+                    Some("server/discover") => return StatusCode::BAD_REQUEST.into_response(),
+                    Some("initialize") => json!({
+                        "protocolVersion":request["params"]["protocolVersion"],
+                        "capabilities":{"tools":{}},
+                        "serverInfo":{"name":"fixture","version":"1"}
+                    }),
+                    Some("notifications/initialized") => {
+                        return StatusCode::ACCEPTED.into_response();
+                    }
+                    Some("tools/list") => {
+                        json!({"tools":[{"name":"read","inputSchema":{"type":"object"}}]})
+                    }
+                    _ => return StatusCode::NOT_FOUND.into_response(),
+                };
+                let response = Json(json!({"jsonrpc":"2.0","id":request["id"],"result":result}));
+                if request["method"] == "initialize" {
+                    ([("mcp-session-id", "PRIVATE_FIXTURE")], response).into_response()
+                } else {
+                    response.into_response()
+                }
+            })
+            .delete(move |headers: axum::http::HeaderMap| async move {
+                if headers
+                    .get("mcp-session-id")
+                    .is_some_and(|id| id == "PRIVATE_FIXTURE")
+                {
+                    deleted.send_replace(true);
+                }
+                StatusCode::FORBIDDEN
+            }),
+        );
+        let mut server = tokio::task::JoinSet::new();
+        server.spawn(async move { axum::serve(listener, app).await });
+        allow_questions(
+            &env,
+            "allow",
+            &format!("[mcp.fixture]\nurl='http://{address}/mcp'\n"),
+        )?;
+        let reply = question(&env, true, json!({"prompt":"settled reply"})).await?;
+        ensure!(*observed.borrow(), "downstream MCP cleanup did not run");
+        assert_eq!(reply["isError"], false, "{reply}");
+        let turn = &reply["structuredContent"];
+        let id = turn["session"].as_str().context("settled session")?;
+        ensure!(
+            turn["turn"].is_string()
+                && turn["answer"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("settled reply"))
+        );
+        let diagnostic = std::fs::read_to_string(env.root.path().join("rpc.stderr"))?;
+        ensure!(
+            diagnostic.contains("cleanup") && !diagnostic.contains("PRIVATE_"),
+            "{diagnostic}"
+        );
+        ensure!(!reply.to_string().contains("PRIVATE_"));
+        server.shutdown().await;
+        let transcript = env.success(&["sessions", "export", id, "--format", "markdown"]);
+        ensure!(transcript.contains("settled reply"));
         Ok(())
     })
     .await
