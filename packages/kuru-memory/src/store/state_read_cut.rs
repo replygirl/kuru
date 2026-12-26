@@ -209,13 +209,13 @@ impl StateReadCut {
                 let (value,source_bytes)=decode(&reader.pool.values,&key,row,suffix)?;
                 let encoded = crate::service::rpc::encoded_bytes(&(&key, &value))?.max(source_bytes);
                 if !page.values.is_empty() && bytes.saturating_add(encoded) > MAX_STATE_BATCH_BYTES {
-                    page.next = Some(self.cursor(binding, &page.values));
+                    page.next = Some(self.cursor(binding, &page.values)?);
                     break;
                 }
                 bytes = bytes.saturating_add(encoded);
                 page.values.push((key, value));
                 if bytes >= MAX_STATE_BATCH_BYTES || page.values.len() == MAX_STATE_BATCH_KEYS {
-                    page.next = Some(self.cursor(binding, &page.values));
+                    page.next = Some(self.cursor(binding, &page.values)?);
                     break;
                 }
             }
@@ -226,12 +226,17 @@ impl StateReadCut {
         .context("state cut page budget elapsed")?
     }
 
-    fn cursor(&self, prefix: &str, values: &[(String, VersionedValue)]) -> StateReadCursor {
-        StateReadCursor {
+    fn cursor(&self, prefix: &str, values: &[(String, VersionedValue)]) -> Result<StateReadCursor> {
+        Ok(StateReadCursor {
             snapshot: self.0.id,
             prefix: prefix.to_owned(),
-            after: values.last().expect("nonempty page").0.as_bytes().to_vec(),
-        }
+            after: values
+                .last()
+                .context("state page cannot advance")?
+                .0
+                .as_bytes()
+                .to_vec(),
+        })
     }
 
     /// Close every clone of this cut after any in-flight read ends. Revision

@@ -13,6 +13,7 @@ use std::{
 pub(super) struct Link {
     pub checkout: Directory,
     pub record: Directory,
+    pub record_name: std::ffi::OsString,
     pub project: PathBuf,
     pub projection: Directory,
     pub bare: bool,
@@ -58,6 +59,11 @@ pub(super) fn discover(workspace: &Directory) -> Result<Option<Link>> {
         common.revalidate()?;
         return Ok(Some(Link {
             checkout,
+            record_name: record
+                .path()
+                .file_name()
+                .context("worktree record lacks a name")?
+                .to_owned(),
             record,
             project,
             projection,
