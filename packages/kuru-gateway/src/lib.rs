@@ -5,6 +5,7 @@
 
 mod access;
 mod address;
+pub mod checkins;
 mod connected;
 mod credentials;
 mod discord;
