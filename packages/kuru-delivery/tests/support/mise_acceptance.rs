@@ -344,11 +344,10 @@ impl MiseMemoryCleanup {
             .root
             .take()
             .context("native mise fixture root is absent")?;
-        let path = root.path().to_owned();
-        root.close()
-            .context("remove retired native mise fixture root")?;
-        ensure!(!path.exists(), "retired native mise fixture root remains");
-        Ok(())
+        // Match the bounded sharing-violation allowance for Windows memory
+        // stage cleanup. This starts only after verified purge and charges
+        // nothing to an installation that releases its handles immediately.
+        remove_retired_root(root, Duration::from_secs(2), std::thread::sleep)
     }
 
     async fn retain_after_error(&mut self) -> (PathBuf, Option<anyhow::Error>) {
@@ -396,6 +395,41 @@ impl MiseMemoryCleanup {
     fn retain_if_owned(&mut self) -> Option<PathBuf> {
         self.root.take().map(tempfile::TempDir::keep)
     }
+}
+
+/// A Windows image handle can briefly outlive the installed command. Never
+/// retry the purge or transfer deletion to a replacement fixture directory.
+pub(super) fn remove_retired_root(
+    root: tempfile::TempDir,
+    budget: Duration,
+    mut pause: impl FnMut(Duration),
+) -> Result<()> {
+    let path = root.keep();
+    let held = Directory::open(&path, Privacy::Inherited, NameRetention::Movable)?;
+    let deadline = Instant::now() + budget;
+    loop {
+        match fs::remove_dir_all(&path) {
+            Ok(()) => break,
+            Err(error) if error.raw_os_error() == Some(32) && Instant::now() < deadline => {
+                pause(
+                    deadline
+                        .saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(20)),
+                );
+                held.revalidate()?;
+            }
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("remove retired native mise fixture root {path:?}"));
+            }
+        }
+    }
+    drop(held);
+    ensure!(
+        !path.try_exists()?,
+        "retired native mise fixture root remains at {path:?}"
+    );
+    Ok(())
 }
 
 impl Drop for MiseMemoryCleanup {
