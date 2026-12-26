@@ -634,7 +634,9 @@ discards unresolved evidence without undoing the effect.
 
 `kuru serve --bind 127.0.0.1:7437 --token-env KURU_A2A_TOKEN` shows the
 default loopback address and the **name** of the variable holding the bearer
-token. For a native update, pass `--version VERSION --release-base LOCATION`
+token. Behind an authenticated HTTPS gateway, use `--advertise-url URL`
+to set the public address on the [agent cards](./a2a#start-local-ingress).
+For a native update, pass `--version VERSION --release-base LOCATION`
 with a release URL or local directory. To build from a trusted source checkout,
 use `--source PATH` on its own. See [installation](/guide/installation).
 

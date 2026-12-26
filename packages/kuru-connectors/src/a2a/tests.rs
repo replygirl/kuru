@@ -32,6 +32,46 @@ async fn bearer(url: &str) -> Result<PreparedA2a> {
 }
 
 #[tokio::test]
+async fn advertised_gateway_urls_keep_discovery_on_the_reviewed_origin() -> Result<()> {
+    for invalid in [
+        "relative",
+        "file:///local",
+        "https://user:secret@example.test/",
+        "https://example.test/?token=secret",
+        "https://example.test/#secret",
+    ] {
+        let diagnostic = validate_a2a_base(invalid).unwrap_err();
+        assert!(!format!("{diagnostic:#}").contains("secret"));
+    }
+    validate_a2a_base("https://gateway.example.test/team/")?;
+    let peer = HttpFixture::with_url(|url| {
+        vec![
+            Reply::json(private(&format!("{url}/team/kuru/agents/ego"))),
+            Reply::rpc(json!({"message":{"parts":[{"text":"gateway reply"}]}})),
+        ]
+    })
+    .await;
+    let endpoint = format!("{}/team/kuru/agents/ego", peer.url);
+    let response = bearer(&endpoint)
+        .await?
+        .send(&AtomicBool::new(false))
+        .await?;
+    assert_eq!(response, "gateway reply");
+    let requests = peer.requests.lock().await;
+    assert_eq!(
+        requests[0].uri,
+        "/team/kuru/agents/ego/.well-known/agent-card.json"
+    );
+    assert!(!requests[0].headers.contains_key("authorization"));
+    assert_eq!(requests[1].uri, "/team/kuru/agents/ego");
+    assert_eq!(
+        requests[1].headers["authorization"],
+        format!("Bearer {TOKEN}")
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn sends_v1_jsonrpc_and_reads_message_or_task() {
     let peer = HttpFixture::with_url(|url| vec![
         Reply::json(public(url)),

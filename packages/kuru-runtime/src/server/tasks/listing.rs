@@ -105,7 +105,7 @@ impl Tasks {
         let before = self.active(target);
         Ok(self
             .store
-            .memory
+            .memory()
             .with_state_read_cut(async |cut| {
                 let running = self.active(target);
                 let live = |task: &Task| before.iter().chain(&running).any(|job| job.id == task.id);

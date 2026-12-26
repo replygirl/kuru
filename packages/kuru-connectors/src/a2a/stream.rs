@@ -5,8 +5,8 @@ use super::{
     *,
 };
 
-// Match the Responses transport allowance. Individual data events and
-// the aggregate retained artifact body each stay within one result budget.
+// Charge framing and non-preview data per connection. Individual events
+// and retained artifacts each stay within one result budget.
 const MAX_WIRE: usize = MAX_BYTES * 32;
 
 #[derive(Default)]
@@ -18,15 +18,20 @@ struct Frames {
 
 impl Frames {
     fn push(&mut self, bytes: &[u8], mut accept: impl FnMut(Value) -> Result<()>) -> Result<()> {
-        self.wire += bytes.len();
-        ensure!(self.wire <= MAX_WIRE, "A2A stream exceeds wire limit");
+        self.wire = self.wire.saturating_add(bytes.len());
         self.lines.push(bytes, |line| {
             if line.is_empty() {
                 if !self.data.is_empty() {
-                    let value = serde_json::from_str(&self.data)
+                    let value: Value = serde_json::from_str(&self.data)
                         .map_err(|_| anyhow::anyhow!("invalid A2A event"))?;
-                    self.data.clear();
+                    let preview = working(&value["result"]["statusUpdate"]);
                     accept(value)?;
+                    // A checked working update replaces the previous preview.
+                    // No preview bytes are retained. Still charge SSE framing.
+                    if preview {
+                        self.wire -= self.data.len();
+                    }
+                    self.data.clear();
                 }
             } else if let Some(value) = line.strip_prefix("data:") {
                 let value = value.strip_prefix(' ').unwrap_or(value);
@@ -39,6 +44,14 @@ impl Frames {
             }
             Ok(())
         })
+    }
+
+    fn within_limit(&self, bound: bool) -> Result<bool> {
+        ensure!(
+            self.wire <= MAX_WIRE || bound,
+            "A2A stream exceeds wire limit"
+        );
+        Ok(self.wire <= MAX_WIRE)
     }
 }
 
@@ -187,6 +200,10 @@ pub(super) async fn read(
             }
             Ok(())
         })?;
+        if !frames.within_limit(exchange.is_bound())? {
+            // As with a disconnect, recover only via the exact bound task.
+            return Ok(None);
+        }
         if stream.answer.is_some() {
             return Ok(stream.answer);
         }
@@ -220,7 +237,9 @@ mod tests {
             format!("data: {}\n", "x".repeat(MAX_BYTES + 1)).as_bytes()
         ));
         frames.wire = MAX_WIRE;
-        assert!(frames.push(b" ", |_| Ok(())).is_err());
+        frames.push(b" ", |_| Ok(()))?;
+        assert!(frames.within_limit(false).is_err());
+        assert!(!frames.within_limit(true)?);
         Ok(())
     }
 }

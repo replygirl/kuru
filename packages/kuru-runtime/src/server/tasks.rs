@@ -11,7 +11,7 @@ mod stream;
 use stream::{Preview, Progress};
 
 pub(super) struct Tasks {
-    store: TaskStore,
+    pub(super) store: TaskStore,
     current: watch::Sender<Option<Job>>,
 }
 
@@ -121,7 +121,7 @@ impl Tasks {
 
     async fn read(&self, id: &str, target: Option<&str>) -> Result<Task, Failure> {
         self.store
-            .memory
+            .memory()
             .with_state_read_cut(async |cut| self.store.read(cut, id, target).await)
             .await?
             .ok_or(Failure::Missing)
