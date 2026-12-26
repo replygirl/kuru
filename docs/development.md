@@ -529,6 +529,12 @@ path overrides, duplicate records and extra streams fail the whole read.
 Check the expected names and content in the consuming package before using
 the returned bytes. The reader never extracts files.
 
+`kuru-gateway` owns messaging account policy. Run
+`mise run //packages/kuru-gateway:test` to exercise the adapter-facing
+contract without any credentials. Its [authorization rules](protocols.md#messaging-account-policy)
+apply before the runtime opens a workspace or reads a session.
+The package participates in native coverage alongside the other crates.
+
 Owned Unix children (`kuru_platform::unix::OwnedProcessGroup`) declare their
 standard streams as a `StdioPlan`; the platform creates each pipe close-on-exec
 and starts the child under one platform spawn lock, so a concurrent owned child
@@ -3207,6 +3213,16 @@ spaces. The caller owns visible capture, cancellation and submission.
 Loopback tests use synthetic samples and cover session replacement,
 credential rotation, refused redirects, slow progress and cancellation
 without a real account.
+
+Gateway credentials use a separate native service and record marker. The
+native desktop test uses a fresh account with synthetic values under the
+isolated gateway and subscription fixture services, which only the fixture
+constructors select. Set
+`KURU_TEST_NATIVE_SUBSCRIPTION=1` for that platform test locally. CI runs
+it on each supported host with the existing isolated desktop setup.
+A missing or locked facility refuses gateway storage without unlocking
+the desktop or saving a plaintext substitute. Keep native store calls on
+blocking workers and serialize changes through a private lock.
 
 OpenAI authentication and requests belong to the Rust connector package.
 Running or building these providers does not require Codex CLI, app-server,

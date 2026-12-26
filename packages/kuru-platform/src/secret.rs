@@ -19,10 +19,13 @@ enum Service {
     Mcp,
     Memory,
     Subscription,
+    Gateway,
     #[cfg(feature = "test-support")]
     FixtureMemory,
     #[cfg(feature = "test-support")]
     FixtureSubscription,
+    #[cfg(feature = "test-support")]
+    FixtureGateway,
 }
 
 // Shipped builds can enable `test-support`, so it must never change what a
@@ -37,8 +40,17 @@ impl Service {
         }
     }
 
+    const fn is_gateway(self) -> bool {
+        match self {
+            Self::Gateway => true,
+            #[cfg(feature = "test-support")]
+            Self::FixtureGateway => true,
+            _ => false,
+        }
+    }
+
     const fn noninteractive(self) -> bool {
-        self.is_subscription()
+        self.is_subscription() || self.is_gateway()
     }
 
     const fn name(self) -> &'static str {
@@ -46,10 +58,13 @@ impl Service {
             Self::Mcp => "io.kuru.mcp.oauth",
             Self::Memory => "io.kuru.memory",
             Self::Subscription => "io.kuru.chatgpt",
+            Self::Gateway => "io.kuru.gateway",
             #[cfg(feature = "test-support")]
             Self::FixtureMemory => "io.kuru.fixture.memory",
             #[cfg(feature = "test-support")]
             Self::FixtureSubscription => "io.kuru.fixture.chatgpt",
+            #[cfg(feature = "test-support")]
+            Self::FixtureGateway => "io.kuru.fixture.gateway",
         }
     }
 
@@ -58,10 +73,13 @@ impl Service {
             Self::Mcp => b"KURU-MCP-SECRET\0",
             Self::Memory => b"KURU-MEM-SECRET\0",
             Self::Subscription => b"KURU-GPT-SECRET\0",
+            Self::Gateway => b"KURU-CHAN-KEY-v1",
             #[cfg(feature = "test-support")]
             Self::FixtureMemory => b"KURU-MEM-TEST-v1",
             #[cfg(feature = "test-support")]
             Self::FixtureSubscription => b"KURU-GPT-TEST-v1",
+            #[cfg(feature = "test-support")]
+            Self::FixtureGateway => b"KURU-CHAN-FIX-v1",
         }
     }
 }
@@ -259,6 +277,21 @@ impl NativeSecretStore {
     /// A caller with a previous native binding must reject either outcome.
     pub fn subscription() -> Result<Option<Self>, NativeSecretError> {
         Self::open_desktop(Service::Subscription)
+    }
+
+    /// Persistent messaging credentials require the dedicated native
+    /// facility. Absence can never opt a caller into plaintext storage.
+    pub fn gateway() -> Result<Self, NativeSecretError> {
+        Self::open_desktop(Service::Gateway)?
+            .ok_or_else(|| NativeSecretError::new(NativeSecretErrorKind::Unavailable))
+    }
+
+    /// A separate native service for synthetic messaging credentials.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn gateway_fixture() -> Result<Self, NativeSecretError> {
+        Self::open_desktop(Service::FixtureGateway)?
+            .ok_or_else(|| NativeSecretError::new(NativeSecretErrorKind::Unavailable))
     }
 
     /// A separate native service for synthetic subscription sign-ins.
@@ -464,7 +497,7 @@ impl PlatformBackend {
                 operation().map_err(|error| {
                     #[cfg(windows)]
                     if self.service.noninteractive() {
-                        return windows_subscription_error(error);
+                        return windows_noninteractive_error(error);
                     }
                     map_keyring_error(error)
                 })
@@ -517,7 +550,7 @@ impl Backend for PlatformBackend {
 }
 
 #[cfg(windows)]
-fn windows_subscription_error(error: keyring::Error) -> NativeSecretError {
+fn windows_noninteractive_error(error: keyring::Error) -> NativeSecretError {
     // windows-native-keyring-store 1.1.0 maps NO_SUCH_LOGON_SESSION alone
     // to NoStorageAccess. Its other Win32 codes have a private wrapper.
     match &error {
@@ -716,6 +749,78 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn gateway_credentials_are_disjoint_even_for_an_identical_account() {
+        let production = Service::Gateway;
+        assert_eq!(production.name(), "io.kuru.gateway");
+        assert_eq!(production.magic(), b"KURU-CHAN-KEY-v1");
+        let service = Service::FixtureGateway;
+        assert_eq!(service.name(), "io.kuru.fixture.gateway");
+        assert!(service.noninteractive() && production.noninteractive());
+        assert!(Service::Subscription.noninteractive());
+        assert!(!Service::Memory.noninteractive() && !Service::Mcp.noninteractive());
+        let secret = record(41, b"synthetic gateway");
+        let encoded = service.encode(&secret).unwrap();
+        assert_eq!(service.decode(&encoded).unwrap(), secret);
+        for other in [
+            production,
+            Service::Subscription,
+            Service::Mcp,
+            Service::Memory,
+        ] {
+            assert_ne!(service.name(), other.name());
+            assert!(other.decode(&encoded).is_err());
+            assert!(service.decode(&other.encode(&secret).unwrap()).is_err());
+        }
+        if !native_desktop_tests() {
+            return;
+        }
+        // Opening the production service reads no item.
+        let real = NativeSecretStore::gateway().unwrap();
+        assert_eq!(real.store.backend.service().name(), production.name());
+        assert!(!real.is_subscription());
+        let gateway = NativeSecretStore::gateway_fixture().unwrap();
+        assert_eq!(gateway.store.backend.service().name(), service.name());
+        let subscription = NativeSecretStore::subscription_fixture().unwrap().unwrap();
+        let account = unique_account(42);
+        let other = record(42, b"synthetic subscription");
+        let replacement = record(43, b"synthetic replacement");
+        let missing = NativeSecretErrorKind::NotFound;
+        let stale = NativeSecretErrorKind::Stale;
+        for store in [&gateway, &subscription] {
+            assert_eq!(store.get(&account).unwrap_err().kind(), missing);
+        }
+        // Finish cleanup before asserting the observed effects.
+        subscription.create(&account, &other).unwrap();
+        let installed = gateway.create(&account, &secret);
+        let old = gateway.replace(&account, other.generation(), &replacement);
+        let replaced = gateway.replace(&account, secret.generation(), &replacement);
+        let refused = gateway.delete(&account, secret.generation());
+        let received = NativeSecretStore::gateway_fixture().and_then(|store| store.get(&account));
+        let removed = gateway.delete(&account, replacement.generation());
+        let remaining = subscription.get(&account);
+        let cleaned = subscription.delete(&account, other.generation());
+        installed.unwrap();
+        assert_eq!(old.unwrap_err().kind(), stale);
+        replaced.unwrap();
+        assert_eq!(refused.unwrap_err().kind(), stale);
+        assert_eq!(received.unwrap(), replacement);
+        removed.unwrap();
+        assert_eq!(remaining.unwrap(), other);
+        cleaned.unwrap();
+        for store in [&gateway, &subscription] {
+            assert_eq!(store.get(&account).unwrap_err().kind(), missing);
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    fn native_desktop_tests() -> bool {
+        std::env::var_os("GITHUB_ACTIONS").as_deref() == Some(std::ffi::OsStr::new("true"))
+            || std::env::var_os("KURU_TEST_NATIVE_SUBSCRIPTION").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+    }
+
     // This build has `test-support` enabled, as shipped builds do.
     #[cfg(feature = "test-support")]
     #[test]
@@ -743,10 +848,7 @@ mod tests {
             assert_eq!(service.is_subscription(), subscription);
             assert_eq!(service.noninteractive(), subscription);
         }
-        if std::env::var_os("GITHUB_ACTIONS").as_deref() != Some(std::ffi::OsStr::new("true"))
-            && std::env::var_os("KURU_TEST_NATIVE_SUBSCRIPTION").as_deref()
-                != Some(std::ffi::OsStr::new("1"))
-        {
+        if !native_desktop_tests() {
             return;
         }
         // Opening the production service reads no item.
@@ -786,14 +888,14 @@ mod tests {
         let denied = keyring::Error::PlatformFailure("Windows error code 5".into());
         let other = keyring::Error::PlatformFailure("private data".into());
         assert_eq!(
-            windows_subscription_error(no_session).kind(),
+            windows_noninteractive_error(no_session).kind(),
             NativeSecretErrorKind::Locked
         );
         assert_eq!(
-            windows_subscription_error(denied).kind(),
+            windows_noninteractive_error(denied).kind(),
             NativeSecretErrorKind::Denied
         );
-        let error = windows_subscription_error(other);
+        let error = windows_noninteractive_error(other);
         assert_eq!(error.kind(), NativeSecretErrorKind::Unavailable);
         assert!(!format!("{error:?} {error}").contains("private data"));
     }

@@ -42,7 +42,7 @@ pub(super) fn access<T>(
     run: impl FnOnce() -> keyring::Result<T>,
 ) -> Result<T, Error> {
     if service.noninteractive() {
-        return noninteractive(|| run().map_err(subscription_error));
+        return noninteractive(|| run().map_err(noninteractive_error));
     }
     let _shared = INTERACTION
         .read()
@@ -50,7 +50,7 @@ pub(super) fn access<T>(
     run().map_err(map_keyring_error)
 }
 
-fn subscription_error(error: keyring::Error) -> Error {
+fn noninteractive_error(error: keyring::Error) -> Error {
     if let keyring::Error::NoStorageAccess(cause) | keyring::Error::PlatformFailure(cause) = &error
         && let Some(status) = cause.downcast_ref::<SecurityError>()
     {
@@ -85,8 +85,11 @@ mod tests {
         let prior = current();
         for service in [
             Service::Subscription,
+            Service::Gateway,
             #[cfg(feature = "test-support")]
             Service::FixtureSubscription,
+            #[cfg(feature = "test-support")]
+            Service::FixtureGateway,
         ] {
             let failure = access(service, || {
                 assert!(!SecKeychain::user_interaction_allowed().unwrap());
@@ -105,7 +108,7 @@ mod tests {
             (-25291, Kind::Unavailable),
         ] {
             let error = keyring::Error::PlatformFailure(Box::new(SecurityError::from_code(code)));
-            let mapped = subscription_error(error);
+            let mapped = noninteractive_error(error);
             assert_eq!(mapped.kind(), kind);
             assert!(!mapped.to_string().contains(&code.to_string()));
         }

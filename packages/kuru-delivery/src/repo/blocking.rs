@@ -12,10 +12,11 @@ use syn::{
     visit::{self, Visit},
 };
 
-const SOURCES: [&str; 5] = [
+const SOURCES: [&str; 6] = [
     "apps/kuru-tui/src/",
     "packages/kuru-runtime/src/",
     "packages/kuru-connectors/src/",
+    "packages/kuru-gateway/src/",
     "packages/kuru-memory/src/",
     "packages/kuru-platform/src/",
 ];
