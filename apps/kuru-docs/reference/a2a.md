@@ -28,13 +28,16 @@ the exchange. Kuru never sends credentials to an endpoint chosen by a card.
 
 Kuru uses `SendStreamingMessage` when the peer advertises streaming and
 `SendMessage` otherwise. Only settled text reaches the sending part.
-Unsupported parts get an omission notice. Each stream can carry 64 MiB.
+Unsupported parts get an omission notice. Each connection allows 64 MiB for
+framing and event data. Kuru checks the task and context of each working
+update and discards its payload without charging it to that allowance.
 JSON events, retained artifacts and final output each have a 2 MiB limit.
 The connector detects a stalled connection after 10 seconds or a read
 gap of 60 seconds. A progressing stream has no total time limit.
 
-If the stream drops, Kuru can resubscribe once and read the task once
-without repeating the send. If the address was lost, Kuru checks a single
+If the stream drops or reaches the transport limit after identifying the
+task, Kuru can resubscribe once and read the task once without repeating
+the send. If the address was lost, Kuru checks a single
 page of up to 100 tasks in the original context. The page must be complete
 and exactly one task must match the message. Cancelling a turn can also
 stop an identified active task. Check with the remote agent before trying
@@ -68,7 +71,22 @@ The default listener is `127.0.0.1:7437`. `--bind` selects another loopback addr
 kuru --provider demo serve --bind 127.0.0.1:7438 --token-env MY_A2A_TOKEN
 ```
 
-The service requires a loopback bind and authenticated requests. Use an authenticated gateway if you need remote exposure.
+For remote access, put an authenticated HTTPS gateway in front of the
+loopback listener. Publish its exact base URL on both agent cards.
+
+```sh
+kuru serve --advertise-url https://agents.example.org/kuru/
+```
+
+This leaves the listener on loopback. Omit credentials, queries and fragments.
+Forward `/.well-known/agent-card.json` at the public origin to the root card
+and route `/kuru/` and its part paths to the listener. Allow anonymous card
+reads, including `/kuru/agents/ID/.well-known/agent-card.json`. Keep RPCs
+authenticated. Configure the sender with the exact advertised URL.
+
+For a local peer, use a literal loopback IP for authenticated HTTP. Replace
+a local credential-injecting gateway with the `external_agent_headers`
+reference shown above.
 
 ## Message behavior
 
@@ -129,7 +147,9 @@ Tasks survive restart. An interrupted or unresolved turn reports failure
 or cancellation. Read its status before retrying because external work may
 already have started. An unavailable task returns `-32001`. If cancellation
 returns `-32002`, read the task to check whether completion won the race.
-To send a follow-up, reuse the context with a new message ID.
+To continue after a restart, reuse the context with a new message ID.
+The listener checks the session and settles any proven interrupted turn
+before admitting the new message.
 
 ## Watch a reply
 
@@ -155,8 +175,9 @@ process-group break. Kuru installs the handlers before announcing readiness.
 
 The first signal closes the listener and refuses queued or unfinished
 requests. Accepted turns and detached tasks can finish. Send a
-second signal to cancel that work. Both paths wait for cleanup and
-session release, with no elapsed shutdown deadline.
+second signal to cancel that work and close blocked response streams.
+If a reply cuts off, check `GetTask` after restart. Both paths wait for
+cleanup and session release, with no elapsed shutdown deadline.
 
 ## Current scope
 

@@ -2021,9 +2021,11 @@ Outbound HTTP detects stalled setup after ten seconds and a stalled read
 after 60 seconds. Each new response frame renews the read window.
 
 After permission for the alias and message, Kuru fetches the public
-[A2A 1.0](https://a2a-protocol.org/v1.0.0/specification/) card anonymously at
-`/.well-known/agent-card.json`. A Kuru part advertises its own card at
-`/agents/ID/.well-known/agent-card.json`. It must offer JSON-RPC 1.0 at
+[A2A 1.0](https://a2a-protocol.org/v1.0.0/specification/) card anonymously.
+For endpoints ending in `/agents/ID`, it appends `/.well-known/agent-card.json`
+to the full part path, including any gateway prefix. For other endpoints
+it reads `/.well-known/agent-card.json` at the configured origin.
+The card must offer JSON-RPC 1.0 at
 the configured URL, text/plain input and output, and no required extensions.
 Kuru never follows redirects or takes a different endpoint from a card.
 It checks public access or an exact alternative of HTTP bearer and header API
@@ -2051,12 +2053,15 @@ any contribution or peer work result the part sends onward.
 Kuru chooses `SendStreamingMessage` when the verified card offers streaming.
 Other peers receive `SendMessage`. Only settled message, status and artifact
 text reaches the acting part. The connector handles text fragments and
-marks unsupported parts as omitted. It discards provisional text. Each
-SSE connection has a 64 MiB transport limit. Individual JSON events,
-retained artifact content and the assembled text result each have a 2 MiB
-limit. The read timeout measures silence, with no total turn deadline.
+marks unsupported parts as omitted. Each SSE connection allows 64 MiB for
+framing and event data. Kuru checks the task and context of each working
+update and discards its payload without charging it to that allowance.
+Individual JSON events, retained artifact content and the assembled text
+result each have a 2 MiB limit. The read timeout measures silence, with no
+total turn deadline.
 
 After a broken stream, Kuru can use `SubscribeToTask` once and `GetTask` once.
+This includes reaching the transport limit after a task is bound.
 When the first acknowledgement was lost it can first use `ListTasks`
 for this opaque context only. Recovery requires one complete page of at
 most 100 tasks and exactly one match for the original message ID, role
@@ -2133,7 +2138,9 @@ A running turn reports `TASK_STATE_WORKING`. Only a committed answer yields
 waits for settlement and reports `TASK_STATE_CANCELED`. Failed or unresolved
 work reports `TASK_STATE_FAILED`. Read the status message for possible
 unconfirmed external effects. Task reads survive restart and never redispatch
-the turn.
+the turn. A fresh message in the same context can continue after an interrupted
+turn once the listener verifies its session and records the interruption.
+Check any external effects before submitting related work.
 
 ### Watching a turn
 
@@ -2163,7 +2170,9 @@ On Windows use Ctrl+C or a process-group break. Kuru installs these handlers
 before reporting that it is listening. The first signal closes the listener,
 refuses incomplete or queued requests and lets accepted turns finish,
 including tasks whose original HTTP response has already returned.
-Send a second signal during that wait to cancel the remaining work.
+Send a second signal during that wait to cancel the remaining work and
+close blocked response writes. Clients that missed the terminal status
+can check `GetTask` after restart.
 Both paths wait for settlement, cleanup and session release. There is no
 elapsed shutdown deadline. An answer already committed remains authoritative.
 Cancellation cannot undo an external action that may already have begun.
@@ -2183,8 +2192,17 @@ kuru --provider demo serve
 
 The default listener is `127.0.0.1:7437`. V1 requires a loopback bind and a bearer
 token of at least 16 characters; `--token-env` selects the environment variable.
-An authenticated gateway is needed for remote exposure. Configure each
-outbound endpoint explicitly under `external_agents`. To reach another Kuru
-on this machine, use `http://127.0.0.1:7437/` or its exact part endpoint
-and reference a complete Authorization field in `external_agent_headers`.
+For remote exposure, put an authenticated HTTPS gateway in front and pass
+`kuru serve --advertise-url https://agents.example.org/kuru/`. This sets
+the public URL on the root and part cards. It leaves the bind address and
+bearer requirement unchanged. Omit credentials, queries and fragments.
+Forward the public origin's `/.well-known/agent-card.json` to the root
+card. Route the advertised base and its `agents/ID` paths to the listener,
+including the part cards. Allow anonymous card reads and authenticate RPCs.
+
+Configure each outbound endpoint explicitly under `external_agents` using
+the exact advertised URL. For another Kuru on this machine, use
+`http://127.0.0.1:7437/` or its exact part endpoint. Use a literal loopback
+IP for authenticated HTTP. Replace a local credential-injecting proxy with
+an `external_agent_headers` reference to the complete Authorization field.
 The listener's `KURU_A2A_TOKEN` contains only the token.
