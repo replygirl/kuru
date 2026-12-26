@@ -97,7 +97,10 @@ async fn native_key_records_type_alt_codes_without_repeating_ordinary_releases()
         press(0x41, 'A', SHIFT_HELD),
         release(SHIFT, '\0', 0),
         release(0x41, 'a', 0),
-        tap("b"),
+        // Two presses from a held key and one release.
+        press(0x42, 'b', 0),
+        press(0x42, 'b', 0),
+        release(0x42, 'b', 0),
         // A German acute dead key: only its release carries a character.
         release(0xDD, '´', 0),
         press(0x45, 'é', 0),
@@ -127,7 +130,7 @@ async fn native_key_records_type_alt_codes_without_repeating_ordinary_releases()
     ]
     .concat();
 
-    types_exactly(&keys, "Abé’ one not two done").await
+    types_exactly(&keys, "Abbé’ one not two done").await
 }
 
 /// Windows Terminal sends each half of an emoji as a press and a release.
