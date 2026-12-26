@@ -35,7 +35,7 @@ pub use engine::{
     NoteEditHistory, NotesView, OfflineMode, OlderActivity, PartModel, PartReview, PoolReview,
     RelationshipActivity, RelationshipContent, RelationshipPage, RelationshipProposer,
     RelationshipReview, RelationshipRow, RelationshipStream, ResponseOutcome, RevertReceipt,
-    RevisionDetail, Session, SessionSummary, SessionWorkspace, Showing, Submission,
+    RevisionDetail, Session, SessionSummary, SessionWorkspace, ShareableNotes, Showing, Submission,
     SupersededDefinition, Topology, TurnInbox, TurnInputMismatch, TurnOutput, UnitChange,
     UserShellEvidence, WordingComparison, WorkspaceStatus, apply_revert, compare_revisions,
     compare_wording, edit_note, forget_note, forget_report, inspect_revision, preview_revert,

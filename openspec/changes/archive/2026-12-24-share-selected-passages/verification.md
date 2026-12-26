@@ -1,0 +1,21 @@
+# Verification
+
+## 1. Share a reviewed selection [critical]
+
+- [x] 1.1 @e2e (agent) Preview and confirm a real managed project with public text, calendar bounds, one omitted passage, a part note and a relationship note -> The real macOS CLI selected the January 2 UTC passages, omitted another by ID, and confirmed the full chosen part and relationship notes. Their retained names or relationship types and document-local numbers matched the preview. Entries at 00:00:00.123 and 23:59:59.999 stayed. The next midnight and an undated entry did not.
+- [x] 1.2 @integration (agent) Read historical input, later additions, linked continuations and literal hostile text -> The final six focused unit checks passed. Two interrupted turns with out-of-order continuations retained their original UTC days and independent omission IDs. Repeated actor names had distinct numbers. Corrections and a dismissed question stayed in order. Historical text stayed undated. Markup and unsafe display controls stayed inert. An earlier run caught a stale omission in the quote fixture and a help example parser that split quoted prompts. Corrected both and reran the real CLI cases.
+
+## 2. Keep private material out [critical]
+
+- [x] 2.1 @e2e (agent) Seed markers in histories, state, reasoning, hidden notes, mode records and an unpromoted candidate -> All eight CLI cases passed on macOS. A real project with a candidate, reasoning, history, state and mode-specific markers produced a file containing only the selected public text and two notes. The file and preview omitted the markers and session label. Export worked with the API key removed, and the original structured session export was byte-identical before and after.
+- [x] 2.2 @integration (agent) Select an exact source at a committed revision with and without digest substitution and mode withholding -> The authored workshop mode kept its maker's note available to the owner while refusing a mixed selection with that note. The reader's selected note succeeded alone. A changed mode source blocked note selection pending trust while transcript-only preview still worked. Real Dolt tests preserved a visible ordinary note under a keep-originals policy, refused a covered note under substitution and checked both sides of its historical boundary, including sealed storage.
+
+## 3. Publish only the reviewed result [critical]
+
+- [x] 3.1 @e2e (agent) Intervene with a later commit, stale passage, wrong confirmation or existing output -> The CLI refused an absent passage, an unavailable note, an invalid day, a changed confirmation, a renamed session and an existing destination. It retained the existing bytes. A fixture shortened the scratch payload before copying and verified cleanup in both locations.
+- [x] 3.2 @integration (agent) Exercise the private service contract and earlier structured exports -> All 28 selected managed-memory checks passed on macOS, including the 2.38 protocol snapshot without regeneration, typed and paged reads, sealed public history, recovery, interruption, shell evidence and backup. Both session export formats retained more than 32 MiB in order. A separate writer advancing memory during capture did not change the selection, and the owner export still held typed origin metadata.
+
+## 4. Reading and guidance
+
+- [x] 4.1 @runtime (agent) Inspect an isolated local document at reading and print widths -> Generated a 3,298-byte HTML file from a fresh offline demo project and confirmed it through the CLI. An isolated Chrome target with the network disabled recorded only the local file request. The page matched the viewport width at 320, 390 and 1,024 CSS pixels. I inspected the screen and single-page PDF renderings for readable attribution, dates, text, omissions and revision. No personal browser profile was used.
+- [x] 4.2 @regression (agent) Check CLI help and public guidance -> The generated help, manual and every installed example parsed on macOS. Public formatting, lint, VitePress build, delivery links, anchors, repository invariant checks, Rust and TOML formatting and host all-target Clippy passed for the affected crates. The unoptimized Darwin linker warned about compact unwind table capacity but linked successfully. Native Linux and Windows runs and workspace coverage remain with CI. No real account was used.
