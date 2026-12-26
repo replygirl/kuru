@@ -12,6 +12,7 @@ default = []
 sdk-example = []
 test-support = [
   "kuru-platform/test-support",
+  "kuru-gateway/test-support",
   "kuru-core/test-support",
   "kuru-memory/test-support",
   "kuru-connectors/test-support",
@@ -59,6 +60,7 @@ futures.workspace = true
 kuru-archive.workspace = true
 kuru-core.workspace = true
 kuru-platform = { workspace = true, features = ["audio"] }
+kuru-gateway.workspace = true
 kuru-memory.workspace = true
 kuru-connectors.workspace = true
 kuru-runtime.workspace = true
