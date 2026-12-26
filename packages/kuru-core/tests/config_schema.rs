@@ -921,6 +921,10 @@ fn permission_schema_and_parser_agree_on_documented_and_invalid_rules() {
         "allow_write=false\n",
         "[[permissions]]\naction='ask'\nselector={kind='native',name='file_write'}\npath='src/**'\n",
         "[[permissions]]\naction='ask'\nselector={kind='native',name='image_read'}\npath='diagrams/**'\n",
+        "[[permissions]]\naction='ask'\nselector={kind='native',name='ask_user'}\n",
+        "[[permissions]]\naction='ask'\nselector={kind='native',name='shell_start'}\n",
+        "[[permissions]]\naction='deny'\nselector={kind='native',name='shell_poll'}\n",
+        "[[permissions]]\naction='allow'\nselector={kind='native',name='shell_kill'}\n",
         "[[permissions]]\naction='deny'\nselector={kind='native',name='shell'}\n",
         "[[permissions]]\naction='ask'\nselector={kind='mcp',alias='local_service',tool='write_document'}\n",
         "[[permissions]]\naction='deny'\nselector={kind='mcp_resource',alias='local_service',uri='manual://staff/*'}\n",
@@ -933,10 +937,14 @@ fn permission_schema_and_parser_agree_on_documented_and_invalid_rules() {
         "[external_agents]\nresearch_peer='https://example.test/a2a'\n"
     );
     assert!(validator.is_valid(&json_from_toml(documented)));
-    assert_eq!(parse_config(documented).unwrap().permissions.len(), 10);
+    assert_eq!(parse_config(documented).unwrap().permissions.len(), 14);
 
     for rule in [
         "action='permit'\nselector={kind='native',name='file_write'}",
+        "action='allow'\nselector={kind='native',name='ask_user'}\npath='src/**'",
+        "action='allow'\nselector={kind='native',name='shell_start'}\npath='src/**'",
+        "action='allow'\nselector={kind='native',name='shell_poll'}\npath='src/**'",
+        "action='allow'\nselector={kind='native',name='shell_kill'}\npath='src/**'",
         "action='allow'\nselector={kind='native',name='missing'}",
         "action='allow'\nselector={kind='native',name='read_image'}",
         "action='allow'\nselector={kind='native',name='file_write',description='anything'}",

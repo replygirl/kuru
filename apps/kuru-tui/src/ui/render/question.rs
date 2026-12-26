@@ -11,7 +11,12 @@ pub(super) fn draw(
     prompt: &Prompt,
     area: Rect,
 ) -> Option<(usize, bool)> {
-    let border = panel(theme, "Private question", AMBER);
+    let title = if matches!(prompt.question.input, Input::PublicAnswer) {
+        "Public question"
+    } else {
+        "Private question"
+    };
+    let border = panel(theme, title, AMBER);
     let inner = border.inner(area);
     frame.render_widget(border, area);
     if inner.height < 8 || inner.width < 44 {
@@ -41,6 +46,17 @@ pub(super) fn draw(
     let mut rows = lay(&question.requester, AMBER);
     rows.extend(lay(&question.message, TEXT));
     let (accept, hint) = match &question.input {
+        Input::PublicAnswer => {
+            rows.extend(lay(
+                "Question and response saved in the public transcript",
+                AMBER,
+            ));
+            rows.extend(lay("› Your answer", MINT));
+            let edit = kuru_connectors::project_text(&prompt.edits[0]).unwrap_or_default();
+            rows.extend(lay(&format!("  {edit} "), TEXT));
+            cursor = Some(rows.len() - 1);
+            ("F9 send", "Answer only · No passwords or keys")
+        }
         Input::Form(fields) => {
             for (index, field) in fields.iter().enumerate() {
                 let active = index == prompt.active;

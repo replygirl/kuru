@@ -585,7 +585,7 @@ deny also removes the tool from discovery. The client’s name has no authority.
 See [serving a pool](protocols.md#serve-a-pool-over-stdio) for an example.
 
 Selectors use exact native names (`file_read`, `image_read`, `file_list`, `grep`, `glob`, `lsp`,
-`file_write`, `file_delete`, `shell`, `web_fetch`), an MCP configuration alias and original server tool
+`file_write`, `file_delete`, `shell`, `shell_start`, `shell_poll`, `shell_kill`, `web_fetch`, `ask_user`), an MCP configuration alias and original server tool
 name, or an outbound A2A configuration alias. To write an MCP rule, copy
 `mcp.alias` and `mcp.original_name` from `kuru tools` into the selector's
 `alias` and `tool` fields. File patterns are anchored to the validated
@@ -593,6 +593,21 @@ project-relative path; they cannot authorize an outside or protected target.
 Shell commands and MCP arguments do not have pattern matching.
 `file_edit` is an exact-context mutation and uses the same `file_write` native
 permission selector for its target; no separate path grant is inferred.
+
+The [background shell tools](protocols.md#background-commands) take no
+path selectors. `shell_start` inherits the effective `shell` decision.
+Its own selector can tighten that decision. `shell_poll` and `shell_kill`
+allow the initiating part by default. A mode can separately set
+`work.background_results` or `work.background_takeover` to `active_peers`
+instead of `initiator_only` for peer reads or stops. Each operation
+still observes its own rules. A `shell` denial also blocks all three
+for every part, including reads of a running job. You and the runtime
+can still stop the owned tree.
+
+`ask_user` lets an acting part ask one [public question](interface.md#public-questions).
+It is allowed by default. Set `selector = { kind = "native", name = "ask_user" }`
+and `action = "deny"` to withhold it. An `ask` rule presents just the
+question. An answer grants no permissions. This selector takes no path.
 
 `image_read` checks every matching `file_read` and `image_read` rule.
 A deny wins over an ask and an ask wins over an allow. Set a path-specific

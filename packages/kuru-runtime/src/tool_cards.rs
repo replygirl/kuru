@@ -143,8 +143,10 @@ fn projected_target(name: &str, projected: &str) -> Option<String> {
     let args = serde_json::from_str::<serde_json::Value>(projected).ok()?;
     let keys: &[&str] = match name {
         "grep" | "glob" => &["pattern", "path"],
-        "shell" => &["command"],
+        "shell" | "shell_start" => &["command"],
+        "shell_poll" | "shell_kill" => &["handle"],
         "web_fetch" => &["url"],
+        "ask_user" => &["question"],
         _ => &["path", "uri", "url", "query", "name"],
     };
     keys.iter()
@@ -631,8 +633,12 @@ mod tests {
             ("file_list", json!({})),
             ("grep", json!({"path":".","pattern":"find this"})),
             ("shell", json!({"command":"a".repeat(2000)})),
+            ("shell_start", json!({"command":"a".repeat(2000)})),
+            ("shell_poll", json!({"handle":"job-1"})),
+            ("shell_kill", json!({"handle":"job-1"})),
             ("web_fetch", json!({"url":"https://example.test/path"})),
             ("mcp", json!({"uri":"kuru:fixture"})),
+            ("ask_user", json!({"question":"Which branch?"})),
         ] {
             let mut call = call(name);
             call.arguments = args;
@@ -649,11 +655,15 @@ mod tests {
         assert_eq!(snapshot[2].target.as_deref(), Some("."));
         assert_eq!(snapshot[3].target.as_deref(), Some("find this"));
         assert!(snapshot[4].target.as_deref().unwrap().len() <= 256);
+        assert!(snapshot[5].target.as_deref().unwrap().len() <= 256);
+        assert_eq!(snapshot[6].target.as_deref(), Some("job-1"));
+        assert_eq!(snapshot[7].target.as_deref(), Some("job-1"));
         assert_eq!(
-            snapshot[5].target.as_deref(),
+            snapshot[8].target.as_deref(),
             Some("https://example.test/path")
         );
-        assert_eq!(snapshot[6].target.as_deref(), Some("kuru:fixture"));
+        assert_eq!(snapshot[9].target.as_deref(), Some("kuru:fixture"));
+        assert_eq!(snapshot[10].target.as_deref(), Some("Which branch?"));
     }
 
     #[test]

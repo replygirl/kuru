@@ -77,7 +77,15 @@ impl ToolResultBudget {
                 text.clone(),
                 page || matches!(
                     call.name.as_str(),
-                    "shell" | "web_fetch" | "grep" | "glob" | "file_list"
+                    "shell"
+                        | "shell_start"
+                        | "shell_poll"
+                        | "shell_kill"
+                        | "web_fetch"
+                        | "ask_user"
+                        | "grep"
+                        | "glob"
+                        | "file_list"
                 ) || call.name.starts_with("mcp_"),
             ),
             Ok(text) => (project(text), false),
@@ -97,7 +105,9 @@ impl ToolResultBudget {
                 retained: None,
             };
         }
-        let id = id.filter(|_| source.len() <= RETAINED_TOOL_BYTES);
+        // A job poll uses an authorized, revocable cursor. A second,
+        // general-purpose result handle could bypass a later shell denial.
+        let id = id.filter(|_| call.name != "shell_poll" && source.len() <= RETAINED_TOOL_BYTES);
         let output = if structured && let Ok(value) = serde_json::from_str(&source) {
             // A nonconforming MCP server can return a top-level array or
             // string. Give it a place for metadata without splitting JSON.
@@ -338,6 +348,8 @@ impl JsonRoom {
                     "exit_code",
                     "isError",
                     "status",
+                    "handle",
+                    "skipped_bytes",
                     "type",
                     "untrusted",
                     "truncated",
@@ -480,6 +492,34 @@ mod tests {
     use super::*;
 
     const ID: Uuid = Uuid::nil();
+
+    #[test]
+    fn shell_poll_clips_with_status_and_never_creates_a_second_handle() {
+        let handle = uuid::Uuid::new_v4().to_string();
+        let source = json!({"status":"exited","handle":handle,"exit_code":9,"success":false,"skipped_bytes":8,"stdout":"a".repeat(4096),"stderr":"b".repeat(4096)}).to_string();
+        let projected =
+            ToolResultBudget(256).project(&call("shell_poll"), &Ok(source), true, Some(ID));
+        assert!(projected.retained.is_none());
+        let reply: Value = serde_json::from_str(&projected.output).unwrap();
+        assert_eq!(reply["status"], "exited");
+        assert_eq!(reply["handle"], handle);
+        assert_eq!(reply["exit_code"], 9);
+        assert_eq!(reply["skipped_bytes"], 8);
+        assert!(reply.get("result_id").is_none() && reply["omitted_bytes"].as_u64().unwrap() > 0);
+    }
+
+    #[test]
+    fn public_question_status_and_recovery_survive_a_tight_budget() {
+        let source = json!({"status":"answered","answer":"猫".repeat(1200)}).to_string();
+        let projection =
+            ToolResultBudget(256).project(&call("ask_user"), &Ok(source.clone()), true, Some(ID));
+        assert_bounded(&projection.output, 256);
+        let metadata: Value = serde_json::from_str(&projection.output).unwrap();
+        assert_eq!(metadata["status"], "answered");
+        assert_eq!(metadata["result_id"], ID.to_string());
+        assert!(metadata["omitted_bytes"].as_u64().unwrap() > 0);
+        assert_eq!(projection.retained, Some(source));
+    }
 
     fn call(name: &str) -> ToolCall {
         ToolCall {

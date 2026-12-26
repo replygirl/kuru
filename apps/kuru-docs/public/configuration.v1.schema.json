@@ -393,7 +393,11 @@
                 "file_write",
                 "file_delete",
                 "shell",
-                "web_fetch"
+                "shell_start",
+                "shell_poll",
+                "shell_kill",
+                "web_fetch",
+                "ask_user"
               ]
             }
           }

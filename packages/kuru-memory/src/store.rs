@@ -828,6 +828,8 @@ pub enum SessionTurnCheckpoint {
         expected_count: u32,
         before: TurnBoundary,
         rewritten: Vec<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        question: Option<Box<kuru_core::PublicQuestion>>,
     },
     /// A filtered user message with no pending work or model answer.
     ShellEvidence {
@@ -5223,9 +5225,8 @@ enum EncodedSessionTurnCheckpoint {
         turn_id: String,
         expected_node_id: String,
         expected_count: u32,
-        before: TurnBoundary,
         composer_namespace: String,
-        inputs: Vec<(String, bool)>,
+        inputs: Vec<TurnAddition>,
     },
     Admit {
         expected_generation: u64,
@@ -6444,7 +6445,6 @@ async fn apply_session_turn_checkpoint(
         EncodedSessionTurnCheckpoint::AddInputs {
             expected_node_id,
             expected_count,
-            before,
             composer_namespace,
             inputs,
             ..
@@ -6466,11 +6466,7 @@ async fn apply_session_turn_checkpoint(
                     })
                 })
                 .entries
-                .extend(inputs.iter().map(|(text, rewritten)| TurnAddition {
-                    text: text.clone(),
-                    before: *before,
-                    rewritten: *rewritten,
-                }));
+                .extend(inputs.iter().cloned());
             record.record_format = turn_inputs::FORMAT.into();
             validate_public_turn(&record)?;
             let updated = sqlx::query("UPDATE session_public_turns SET terminal_entries = ?, record_format = ? WHERE node_id = ? AND settlement = 'pending'")
@@ -6483,15 +6479,14 @@ async fn apply_session_turn_checkpoint(
                 updated.rows_affected() == 1,
                 SessionTurnRejected(SessionTurnRefusal::PendingTurnChanged)
             );
-            // The main checkpoint appends the raw transcript. Only accepted
-            // additions have a matching composer submission to remember.
-            for (text, _) in inputs {
+            // Question answers never came from the composer.
+            for input in inputs.iter().filter(|input| input.question.is_none()) {
                 sqlx::query("INSERT INTO messages (namespace, session_id, role, content_format, content) VALUES (?, ?, ?, ?, ?)")
                     .bind(composer_namespace.as_bytes())
                     .bind(session_id.as_bytes())
                     .bind(composer::ROLE.as_bytes())
                     .bind(TYPED_FORMAT)
-                    .bind(encode_typed_message(&Message::text(composer::ROLE, text))?)
+                    .bind(encode_typed_message(&Message::text(composer::ROLE, &input.text))?)
                     .execute(Observed(transaction))
                     .await?;
             }
@@ -7723,10 +7718,19 @@ pub(crate) fn validate_session_turn_checkpoint(
             expected_count,
             before,
             rewritten,
+            question,
             ..
         } => {
             validate_public_node_id("pending public turn", expected_node_id)?;
             before.validate()?;
+            if let Some(question) = question {
+                ensure!(
+                    rewritten.is_empty() && (*expected_count as usize) < MAX_TURN_ADDITIONS,
+                    "invalid public question position"
+                );
+                turn_inputs::checked_answer(question, messages)?;
+                return Ok(());
+            }
             ensure!(
                 !messages.is_empty()
                     && messages.len() == rewritten.len()
@@ -7840,26 +7844,37 @@ fn encode_session_turn_checkpoint(
             expected_count,
             before,
             rewritten,
+            question,
         } => Ok(EncodedSessionTurnCheckpoint::AddInputs {
             expected_generation: *expected_generation,
             turn_id: turn_id.clone(),
             expected_node_id: expected_node_id.clone(),
             expected_count: *expected_count,
-            before: *before,
             composer_namespace: composer::namespace(history_scope),
-            inputs: messages
-                .iter()
-                .zip(rewritten)
-                .map(|(message, rewritten)| {
-                    Ok((
-                        message
-                            .plain_text()
-                            .context("added input requires plain text")?
-                            .to_owned(),
-                        *rewritten,
-                    ))
-                })
-                .collect::<Result<_>>()?,
+            inputs: if let Some(question) = question {
+                vec![TurnAddition {
+                    before: *before,
+                    text: turn_inputs::checked_answer(question, messages)?.to_owned(),
+                    rewritten: false,
+                    question: Some(question.clone()),
+                }]
+            } else {
+                messages
+                    .iter()
+                    .zip(rewritten)
+                    .map(|(message, rewritten)| {
+                        Ok(TurnAddition {
+                            before: *before,
+                            text: message
+                                .plain_text()
+                                .context("added input requires plain text")?
+                                .to_owned(),
+                            rewritten: *rewritten,
+                            question: None,
+                        })
+                    })
+                    .collect::<Result<_>>()?
+            },
         }),
         SessionTurnCheckpoint::ShellEvidence {
             expected_generation,
@@ -9275,6 +9290,79 @@ mod tests {
     }
 
     #[test]
+    fn public_question_round_trips_with_exact_attribution_and_no_invented_user() -> Result<()> {
+        let q = kuru_core::PublicQuestion {
+            actor: "north".into(),
+            name: "North".into(),
+            prompt: "Which branch?".into(),
+        };
+        let mut record = pending_public_turn();
+        let mut checkpoint = SessionTurnCheckpoint::AddInputs {
+            turn_id: record.turn_id.clone(),
+            expected_node_id: record.node_id.clone(),
+            expected_generation: 0,
+            expected_count: 0,
+            before: TurnBoundary::Speaking(2),
+            rewritten: vec![],
+            question: Some(Box::new(q.clone())),
+        };
+        let check = |messages: &[Message], request: &SessionTurnCheckpoint| {
+            validate_session_turn_checkpoint("session-a", messages, request)
+        };
+        for answer in ["main", ""] {
+            let messages = q.messages(answer);
+            check(&messages, &checkpoint)?;
+            assert_eq!(messages.len(), if answer.is_empty() { 1 } else { 2 });
+            assert_eq!(messages[0].role, "assistant");
+            assert_eq!(
+                messages.get(1).map(|m| m.role.as_str()),
+                (!answer.is_empty()).then_some("user")
+            );
+            let EncodedSessionTurnCheckpoint::AddInputs { inputs, .. } =
+                encode_session_turn_checkpoint(&checkpoint, &messages, "scope")?
+            else {
+                unreachable!()
+            };
+            record.record_format = turn_inputs::FORMAT.into();
+            record.added_inputs = Some(Box::new(TurnAdditions {
+                after_terminal_entries: 0,
+                entries: inputs,
+            }));
+            validate_public_turn(&record)?;
+            assert_eq!(record.additions()[0].text, answer);
+            assert_eq!(record.additions()[0].question.as_deref(), Some(&q));
+            let encoded = turn_inputs::encode(&record)?;
+            assert_eq!(
+                turn_inputs::decode(turn_inputs::FORMAT, Some(&encoded))?.0,
+                record.added_inputs
+            );
+            record.added_inputs.as_mut().unwrap().entries[0].rewritten = true;
+            assert!(validate_public_turn(&record).is_err());
+        }
+        let mut forged = q.messages("main");
+        forged[0].role = "user".into();
+        assert!(check(&forged, &checkpoint).is_err());
+        let mut empty = q.messages("");
+        empty.push(Message::text("user", ""));
+        assert!(check(&empty, &checkpoint).is_err());
+        let mut renamed = q.clone();
+        renamed.name = "Someone else".into();
+        assert!(check(&renamed.messages("main"), &checkpoint).is_err());
+        for malformed in [
+            " ",
+            "ok\ncommand",
+            &"x".repeat(kuru_core::PublicQuestion::MAX_ANSWER + 1),
+        ] {
+            assert!(check(&q.messages(malformed), &checkpoint).is_err());
+        }
+        if let SessionTurnCheckpoint::AddInputs { rewritten, .. } = &mut checkpoint {
+            rewritten.push(true);
+        }
+        assert!(check(&q.messages("main"), &checkpoint).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn added_inputs_refuse_downgrade_and_invalid_positions() -> Result<()> {
         let mut record = pending_public_turn();
         let ordinary = serde_json::to_value(&record)?;
@@ -9286,12 +9374,14 @@ mod tests {
                 text: "correction".into(),
                 before: TurnBoundary::Deliberation(2),
                 rewritten: false,
+                question: None,
             }],
         }));
         assert!(validate_public_turn(&record).is_err());
         record.record_format = turn_inputs::FORMAT.into();
         validate_public_turn(&record)?;
         let body = turn_inputs::encode(&record)?;
+        assert!(!body.contains("question"));
         // The original payload decoder cannot read, modify and save this as
         // a plain list, even if the v2 tag is incorrectly replaced.
         assert!(serde_json::from_str::<Vec<Message>>(&body).is_err());
@@ -9325,6 +9415,7 @@ mod tests {
             expected_count: 0,
             before: TurnBoundary::Speaking(1),
             rewritten: vec![false],
+            question: None,
         };
         for invalid in [
             vec![],
@@ -11003,6 +11094,7 @@ mod tests {
             expected_count: 0,
             before: TurnBoundary::Speaking(1),
             rewritten: vec![false],
+            question: None,
         };
         let messages = [Message::text("user", "correction")];
         let append = || {
@@ -11083,6 +11175,7 @@ mod tests {
                         before: TurnBoundary::Speaking(1),
                         text: "correction".into(),
                         rewritten: false,
+                        question: None,
                     }]
                     && record.terminal_entries == [
                         Message::text("kuru-interruption", "interrupted"),

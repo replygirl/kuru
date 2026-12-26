@@ -37,6 +37,8 @@ pub(super) enum ItemId {
 pub(super) enum MessageSlot {
     User,
     Added(usize),
+    Question(usize),
+    Answer(usize),
     Terminal(usize),
 }
 
@@ -106,6 +108,8 @@ impl Navigation {
 pub(super) enum Origin {
     Person,
     Added,
+    Question,
+    Answer,
     Shell,
     Reply,
     Notice,
@@ -720,7 +724,37 @@ impl Transcript {
                 .added_inputs
                 .take_if(|group| usize::from(group.after_terminal_entries) == slot)
             {
+                // Live composer tickets count only submitted drafts. A
+                // question must not steal the next correction's identity.
+                let mut drafts = 0;
                 for (index, input) in group.entries.into_iter().enumerate() {
+                    if let Some(question) = input.question {
+                        for message in question.messages(&input.text) {
+                            let (origin, slot, label) = if message.role == "user" {
+                                (Origin::Answer, MessageSlot::Answer(index), "user")
+                            } else {
+                                (Origin::Question, MessageSlot::Question(index), "question")
+                            };
+                            self.append(
+                                (label.into(), message.text_projection()),
+                                Item {
+                                    origin,
+                                    plain: true,
+                                    projection: uuid::Uuid::new_v4(),
+                                    id: ItemId::Turn {
+                                        node: record.node_id.clone(),
+                                        slot,
+                                    },
+                                    turn_key: None,
+                                    speaker: None,
+                                    local: false,
+                                    anchor: None,
+                                    sequence: 0,
+                                },
+                            );
+                        }
+                        continue;
+                    }
                     self.append(
                         ("user".into(), input.text),
                         Item {
@@ -729,7 +763,7 @@ impl Transcript {
                             projection: uuid::Uuid::new_v4(),
                             id: ItemId::Turn {
                                 node: record.node_id.clone(),
-                                slot: MessageSlot::Added(index),
+                                slot: MessageSlot::Added(drafts),
                             },
                             turn_key: None,
                             speaker: None,
@@ -738,6 +772,7 @@ impl Transcript {
                             sequence: 0,
                         },
                     );
+                    drafts += 1;
                 }
             }
             let Some(message) = terminal.next() else {
@@ -1250,6 +1285,55 @@ mod tests {
     }
 
     #[test]
+    fn public_questions_preserve_distinct_draft_slots_and_historical_names() {
+        let mut transcript = Transcript::default();
+        transcript.push_addition("session", "1", 0, "correction".into());
+        let id = transcript.items[0].id.clone();
+        let mut source = page(1, None, true);
+        let PublicTranscriptEntry::Turn { record } = &mut source.records[0] else {
+            unreachable!()
+        };
+        let addition = |text: &str, ask: bool| kuru_memory::TurnAddition {
+            before: kuru_memory::TurnBoundary::Speaking(2),
+            text: text.into(),
+            rewritten: false,
+            question: ask.then(|| {
+                Box::new(kuru_core::PublicQuestion {
+                    actor: "speaker".into(),
+                    name: "Original".into(),
+                    prompt: "Which?".into(),
+                })
+            }),
+        };
+        record.added_inputs = Some(Box::new(kuru_memory::TurnAdditions {
+            after_terminal_entries: 0,
+            entries: vec![
+                addition("yes", true),
+                addition("correction", false),
+                addition("", true),
+            ],
+        }));
+        record.record_format = "public_turn.v2".into();
+        transcript.install_newest(source, &named);
+        assert_eq!(
+            texts(&transcript),
+            [
+                "question-1",
+                "Original asks\nWhich?",
+                "yes",
+                "correction",
+                "Original asks\nWhich?\n[Dismissed]",
+                "answer-1"
+            ]
+        );
+        assert_eq!(transcript.items[1].origin, Origin::Question);
+        assert_eq!(transcript.items[2].origin, Origin::Answer);
+        assert_eq!(transcript.items[3].id, id);
+        assert_eq!(transcript.public_text(&id).unwrap().1, "correction");
+        assert_ne!(transcript.items[1].id, transcript.items[4].id);
+    }
+
+    #[test]
     fn added_input_keeps_its_identity_and_original_bytes_across_reload() {
         let original = "  **original**\n猫  ";
         let mut transcript = Transcript::default();
@@ -1269,6 +1353,7 @@ mod tests {
                 before: kuru_memory::TurnBoundary::Speaking(2),
                 text: original.into(),
                 rewritten: true,
+                question: None,
             }],
         }));
         record.record_format = "public_turn.v2".into();

@@ -317,7 +317,7 @@ mutation. Built-in UTF-8 file reads and shell streams retain a marked 2 MiB
 head-and-tail excerpt after credential projection; shell stdout and stderr keep
 independent budgets. MCP protocol records remain hard-bounded at 2 MiB.
 
-By default the shell stops after 30 seconds without progress from acceptance.
+By default the foreground shell stops after 30 seconds without progress from acceptance.
 Each stream can renew that interval with its first 2 MiB of bytes and once
 at EOF. Root exit and shrinking Windows Job membership also count. Further
 output still drains into the bounded excerpt. Set `timeout_ms` (1–120,000)
@@ -1180,6 +1180,49 @@ admitted turn shows the attributed text. Server roles, shell prefixes and
 commands inside the response confer no authority. References in Markdown
 code, escaped markers, command expansions and relay submissions stay
 literal. Kuru reads up to eight distinct resources per message.
+
+### Background commands
+
+`shell_start` takes a single string `command`. It uses foreground shell
+authority and native ownership. The launched command can stay silent
+across turns. A successful response includes a session-local `handle`
+and `status`. Pass only `{"handle":"…"}` to `shell_poll` or `shell_kill`.
+The handle grants no access by itself. Each operation uses normal
+tool hooks, permissions, budgets and receipts.
+
+States are `starting`, `running`, `exited` (with `exit_code` and `success`),
+`stopped`, `failed` and `cleanup_unconfirmed`. The last retains the slot
+and native owner while cleanup remains unresolved. Polls include new
+`stdout`, `stderr` and a combined `skipped_bytes` count. A slow reader can
+miss output outside the two redacted 2 KiB windows. Ordinary receipt
+limits may further clip these previews. The person and each permitted
+part have independent read positions.
+
+On Unix a job can keep receiving output after its shell exits while a
+process in its group is still running. When no live member remains,
+Kuru finishes draining the pipes after five idle seconds and reports the
+shell's exit status. A detached process can outlive the job. Its later
+output may be lost.
+
+The live host tracks eight commands and can evict a confirmed terminal
+entry to admit another. Session change, loss of ownership and shutdown
+stop the owned trees. No saved handle can recover process control after
+reopening. Replaying a completed start reuses its receipt.
+
+### Public questions from parts
+
+The native `ask_user` tool accepts a single nonempty `question` of at most
+2,048 UTF-8 bytes. A tool hook may revise it before it is displayed. The
+terminal accepts one nonempty answer up to 4,096 bytes. Both fields reject
+control characters and detected secrets. The tool returns
+`{"status":"answered","answer":"…"}`, `{"status":"dismissed"}` or
+`{"status":"unavailable"}`. A missing respondent or insufficient room for
+an exchange on the active turn makes the question unavailable.
+
+The public turn records the displayed question under the asking part's
+name. Only an actual answer creates a user message. Dismissal stays on the
+question. Neither an unavailable question nor an interruption while
+waiting invents a response. This interaction grants no permission.
 
 ### MCP questions
 

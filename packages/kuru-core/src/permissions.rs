@@ -39,12 +39,31 @@ pub enum NativeTool {
     FileWrite,
     FileDelete,
     Shell,
+    ShellStart,
+    ShellPoll,
+    ShellKill,
     WebFetch,
+    AskUser,
 }
 
 impl NativeTool {
     pub const fn is_file(self) -> bool {
-        !matches!(self, Self::Shell | Self::WebFetch)
+        match self {
+            Self::Shell
+            | Self::ShellStart
+            | Self::ShellPoll
+            | Self::ShellKill
+            | Self::WebFetch
+            | Self::AskUser => false,
+            Self::FileRead
+            | Self::ImageRead
+            | Self::Lsp
+            | Self::FileList
+            | Self::Grep
+            | Self::Glob
+            | Self::FileWrite
+            | Self::FileDelete => true,
+        }
     }
 }
 
@@ -373,6 +392,29 @@ pub fn decide(
         })
         .map(|rule| rule.action)
         .max_by_key(|action| action.priority());
+    if let PermissionSelector::Native {
+        name: job @ (NativeTool::ShellStart | NativeTool::ShellPoll | NativeTool::ShellKill),
+    } = selector
+    {
+        // Only the start grants process authority. Reading or stopping an
+        // existing handle still obeys shell denial and its own operation rule.
+        let shell = decide(
+            rules,
+            &PermissionSelector::native(NativeTool::Shell),
+            None,
+            allow_write,
+            allow_shell,
+        );
+        if shell == PermissionAction::Deny {
+            return shell;
+        }
+        let own = matched.unwrap_or(PermissionAction::Allow);
+        return if *job == NativeTool::ShellStart && shell.priority() > own.priority() {
+            shell
+        } else {
+            own
+        };
+    }
     matched.unwrap_or(match selector {
         PermissionSelector::Native {
             name: NativeTool::FileWrite | NativeTool::FileDelete,
@@ -384,7 +426,7 @@ pub fn decide(
             }
         }
         PermissionSelector::Native {
-            name: NativeTool::Shell,
+            name: NativeTool::Shell | NativeTool::ShellStart,
         } => {
             if allow_shell {
                 PermissionAction::Allow
@@ -396,6 +438,21 @@ pub fn decide(
             name: NativeTool::WebFetch,
         }
         | PermissionSelector::McpServer { .. } => PermissionAction::Ask,
-        _ => PermissionAction::Allow,
+        PermissionSelector::Native {
+            name:
+                NativeTool::AskUser
+                | NativeTool::ShellPoll
+                | NativeTool::ShellKill
+                | NativeTool::FileRead
+                | NativeTool::ImageRead
+                | NativeTool::Lsp
+                | NativeTool::FileList
+                | NativeTool::Grep
+                | NativeTool::Glob,
+        }
+        | PermissionSelector::Mcp { .. }
+        | PermissionSelector::McpResource { .. }
+        | PermissionSelector::McpPrompt { .. }
+        | PermissionSelector::A2a { .. } => PermissionAction::Allow,
     })
 }

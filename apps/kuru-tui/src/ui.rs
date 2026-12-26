@@ -63,6 +63,7 @@ mod external_editor;
 mod history;
 mod inspection;
 mod interaction;
+mod jobs;
 mod mcp_input;
 mod mentions;
 mod models;
@@ -2130,7 +2131,11 @@ fn grant_scope_label(scope: &GrantScope) -> String {
             NativeTool::FileWrite => "native file write".to_owned(),
             NativeTool::FileDelete => "native file delete".to_owned(),
             NativeTool::Shell => "native shell (whole tool)".to_owned(),
+            NativeTool::ShellStart => "native shell_start (whole tool)".to_owned(),
+            NativeTool::ShellPoll => "native shell_poll (whole tool)".to_owned(),
+            NativeTool::ShellKill => "native shell_kill (whole tool)".to_owned(),
             NativeTool::WebFetch => "native web fetch (whole tool)".to_owned(),
+            NativeTool::AskUser => "native question (whole tool)".to_owned(),
         },
         PermissionSelector::Mcp { alias, tool } => format!("MCP {alias}/{tool} (whole tool)"),
         PermissionSelector::McpResource { alias, uri } => format!("MCP resource {alias}/{uri}"),
@@ -3795,6 +3800,7 @@ where
     let mut context = harness.subscribe_context();
     let tool_feed = harness.tool_card_feed();
     let tool_read_control = harness.tool_read_control();
+    let mut jobs = jobs::Local::new(&harness);
     let metrics = harness.metrics();
     let diff_reader = harness.file_checkpoint_diff_reader();
     let mut scanner = mentions::Scanner::new(harness.mention_source());
@@ -4027,6 +4033,11 @@ where
                 page = async { public_read.as_mut().expect("guarded public read").await }, if public_read.is_some() => LoopWake::PublicRead(Box::new(page)),
                 diff = async { diff_job.as_mut().expect("guarded diff read").await }, if diff_job.is_some() => LoopWake::ToolDiff(diff),
                 history = async { history_read.as_mut().expect("guarded prompt read").await }, if history_read.is_some() => LoopWake::History(history),
+                stopped = jobs.stopped(), if jobs.stopping() => {
+                    jobs.publish(&mut view,stopped);
+                    dirty = true;
+                    continue;
+                }
                 names = scanner.next() => LoopWake::Mention(names),
                 wake = next_wake_with_progress(
                     &scheduler,
@@ -4251,6 +4262,7 @@ where
                         {
                             let active=harness.lock().await;
                             public_source = crate::public_transcript::Source::capture(&active);
+                            jobs.selected(&active);
                             surface.settled(&active,terminal_signals.local.as_ref()).await?;
                             view.queue.composer=Some(surface.composer.clone());
                         }
@@ -4513,6 +4525,7 @@ where
                         // before it could stop. Follow it as on completion.
                         let active=harness.lock().await;
                         public_source = crate::public_transcript::Source::capture(&active);
+                        jobs.selected(&active);
                         surface.settled(&active,terminal_signals.local.as_ref()).await?;
                     }
                     view.withdraw_queue();
@@ -4575,6 +4588,9 @@ where
                     }));
                 } else if let Some(request) = registered.filter(|request| request.id == CommandId::Theme) {
                     view.theme_command(request.args);
+                } else if let Some(request)=registered.filter(|request|request.id==CommandId::Jobs){
+                    jobs.command(&mut view,request.args);
+                    dirty=true;
                 } else if let Some(request)=registered.filter(|request|request.id==CommandId::Clients){
                     let line=surface.clients(request.args).unwrap_or_else(|error|error.to_string());
                     view.transcript.push(("kuru".into(),line));
@@ -5584,6 +5600,7 @@ async fn dispatch_command(
         | CommandId::Logout
         | CommandId::Clear
         | CommandId::Help
+        | CommandId::Jobs
         | CommandId::Permissions
         | CommandId::Quit
         | CommandId::Clients

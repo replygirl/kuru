@@ -246,9 +246,9 @@ async fn swapped_actor_worker_rejects_valid_grant_before_admission_or_usage() {
 struct FocusedRelationship(String);
 
 impl FacingPolicy for FocusedRelationship {
-    fn choose(&self, _: FacingInput<'_>) -> Result<FacingDecision> {
+    fn choose(&self, input: FacingInput<'_>) -> Result<FacingDecision> {
         Ok(FacingDecision {
-            speaker: self.0.clone(),
+            speaker: input.target.unwrap_or(&self.0).to_owned(),
             public_rule: "focused-relationship",
             reason: "focused relationship",
         })
@@ -465,4 +465,118 @@ async fn hidden_member_mail_reaches_a_peer_anonymously_but_no_route_reaches_the_
         memory.close().await.unwrap();
     })
     .await;
+}
+
+/// Asks one public question the first time that anyone speaks.
+#[derive(Default)]
+struct Asker {
+    asked: std::sync::atomic::AtomicBool,
+    requests: Mutex<Vec<CompletionRequest>>,
+}
+
+#[async_trait]
+impl Provider for Asker {
+    async fn models(&self) -> Result<Vec<kuru_core::ModelInfo>> {
+        Ok(vec![])
+    }
+
+    async fn stream(&self, request: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()> {
+        let ask = request.instructions.contains("Phase: speak")
+            && !self.asked.swap(true, std::sync::atomic::Ordering::SeqCst);
+        self.requests.lock().unwrap().push(request);
+        let calls = ask.then(|| kuru_core::ToolCall {
+            id: "question".into(),
+            name: "ask_user".into(),
+            arguments: json!({"question":"Which branch?"}),
+        });
+        sink.emit(ProviderEvent::Completed(
+            kuru_core::Completion::from_legacy("noted", calls.into_iter().collect(), 1, 1),
+        ))
+        .await
+    }
+}
+
+#[tokio::test]
+async fn a_relationship_asks_under_its_own_name_except_to_a_part_that_may_not_know_it() {
+    kuru_memory::test_support::closing(async {
+        let project = tempfile::tempdir().unwrap();
+        let memory = MemoryStore::temporary().await.unwrap();
+        let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
+        let ids = profile.roles.authored_order();
+        let members = vec![ids[1].clone(), ids[2].clone()];
+        let relation = Relationship::new(RelationshipKind::Alliance, members.clone()).unwrap();
+        profile.facing = Arc::new(FocusedRelationship(relation.id.clone()));
+        // The first part may not know one of the two members.
+        profile.visibility = Arc::new(VisibilityRules {
+            withhold: vec![rule(
+                "unknown-member",
+                Some(&ids[0]),
+                Source::Peer { id: ids[1].clone() },
+            )],
+        });
+        let provider = Arc::new(Asker::default());
+        let mut harness = Harness::new_with_test_profile(
+            config(),
+            project.path(),
+            memory.clone(),
+            provider.clone(),
+            None,
+            profile,
+        )
+        .await
+        .unwrap();
+        harness
+            .relate(RelationshipKind::Alliance, members)
+            .await
+            .unwrap();
+        harness.focus(Some(&relation.id)).await.unwrap();
+        let name_of = |id: &String| {
+            let part = harness.topology.parts.iter().find(|part| &part.id == id);
+            part.unwrap().name.clone()
+        };
+        let names = relation.members.iter().map(name_of).collect::<Vec<_>>();
+        let label = format!("{} · {}", RelationshipKind::Alliance, names.join(" + "));
+        let session = harness.session.id.clone();
+        let inbox = crate::TurnInbox::new(&session, "asking");
+        let (questions, mut receive) = tokio::sync::mpsc::channel(1);
+        let cancel = CancellationToken::new();
+        let reviews = kuru_connectors::ToolReviews {
+            questions: Some(&questions),
+            ..Default::default()
+        };
+        let (output, ()) = tokio::join!(
+            harness.run_interactive_with_reviews("first", None, &inbox, &cancel, reviews),
+            async {
+                let request = receive.recv().await.unwrap();
+                assert_eq!(request.question.requester, label);
+                let answer = kuru_connectors::questions::Answer::Accept(vec!["main".into()]);
+                assert!(request.reply.send(answer).is_ok());
+            }
+        );
+        assert_eq!(output.unwrap().output.speaker, relation.id);
+        let page = memory
+            .public_transcript_page(&session, None, 4)
+            .await
+            .unwrap();
+        let [kuru_memory::PublicTranscriptEntry::Turn { record }] = page.records.as_slice() else {
+            panic!("expected one turn");
+        };
+        let question = record.additions()[0].question.as_ref().unwrap();
+        assert_eq!((&question.actor, &question.name), (&relation.id, &label));
+        for (reader, named) in [(&ids[0], false), (&ids[2], true)] {
+            provider.requests.lock().unwrap().clear();
+            harness.run_for("and then?", Some(reader)).await.unwrap();
+            let requests = provider.requests.lock().unwrap();
+            let request = requests
+                .iter()
+                .find(|request| request.actor.ends_with(reader))
+                .unwrap();
+            assert!(request.instructions.contains("Which branch?"));
+            assert_eq!(request.instructions.contains(&label), named);
+            assert_eq!(request.instructions.contains("A part asks"), !named);
+        }
+        harness.shutdown(false).await.unwrap();
+        memory.close().await.unwrap();
+    })
+    .await
 }

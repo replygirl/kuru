@@ -2,6 +2,7 @@
 //! messages available at a model request and never waits for another one.
 
 use super::*;
+use kuru_core::PublicQuestion;
 use kuru_memory::{MAX_COMPOSER_INPUT_BYTES, MAX_TURN_ADDITIONS, TurnBoundary};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -47,6 +48,18 @@ impl TurnInbox {
             turn: turn.into(),
             state: Arc::default(),
         }
+    }
+
+    pub(super) fn start(&self, session: &str, turn: &str) -> Result<()> {
+        ensure!(
+            self.session == session,
+            "running input belongs to another session"
+        );
+        ensure!(self.turn == turn, "running input belongs to another turn");
+        let mut state = self.state.lock().unwrap();
+        ensure!(!state.started, "input inbox already used");
+        state.started = true;
+        Ok(())
     }
 
     pub fn offer(&self, text: &str) -> Option<InputTicket> {
@@ -122,6 +135,44 @@ impl TurnInbox {
     }
 }
 
+/// Keep enough space for a whole exchange while the person is deciding.
+/// Never hold the inbox lock or a memory transaction across the wait.
+pub(super) struct QuestionSlot<'a> {
+    inbox: &'a TurnInbox,
+    accepted: Option<usize>,
+}
+
+impl TurnInbox {
+    pub(super) fn reserve_question(&self) -> Option<QuestionSlot<'_>> {
+        let mut state = self.state.lock().unwrap();
+        if state.count >= MAX_TURN_ADDITIONS
+            || state.bytes.max(state.effective_bytes) + PublicQuestion::MAX_BYTES
+                > MAX_COMPOSER_INPUT_BYTES
+        {
+            return None;
+        }
+        state.count += 1;
+        state.bytes += PublicQuestion::MAX_BYTES;
+        state.effective_bytes += PublicQuestion::MAX_BYTES;
+        Some(QuestionSlot {
+            inbox: self,
+            accepted: None,
+        })
+    }
+}
+
+impl Drop for QuestionSlot<'_> {
+    fn drop(&mut self) {
+        let mut state = self.inbox.state.lock().unwrap();
+        if self.accepted.is_none() {
+            state.count -= 1;
+        }
+        let unused = PublicQuestion::MAX_BYTES - self.accepted.unwrap_or_default();
+        state.bytes -= unused;
+        state.effective_bytes -= unused;
+    }
+}
+
 impl InboxState {
     fn remove(&mut self, id: InputTicket) -> bool {
         let Some(text) = self.waiting.remove(&id) else {
@@ -138,6 +189,11 @@ struct CheckedInput {
     original: String,
     effective: String,
     hooks: Vec<usize>,
+}
+
+enum JoinedInputs<'a> {
+    Drafts(&'a [CheckedInput]),
+    Exchange(Box<PublicQuestion>, &'a str),
 }
 
 impl Harness {
@@ -159,8 +215,7 @@ impl Harness {
             kuru_connectors::ToolReviews {
                 permission: Some(&approval),
                 instructions: Some(&instruction_approval),
-                questions: None,
-                stop: None,
+                ..Default::default()
             },
         )
         .await
@@ -174,15 +229,7 @@ impl Harness {
         cancellation: &CancellationToken,
         tools: kuru_connectors::ToolReviews<'_>,
     ) -> Result<ControlledTurnOutput> {
-        ensure!(
-            inbox.session == self.session.id,
-            "running input belongs to another session"
-        );
-        {
-            let mut state = inbox.state.lock().unwrap();
-            ensure!(!state.started, "input inbox already used");
-            state.started = true;
-        }
+        inbox.start(&self.session.id, &inbox.turn)?;
         self.run_controlled_inner(
             prompt,
             None,
@@ -322,23 +369,14 @@ impl Harness {
         if checked.is_empty() {
             return Ok(Default::default());
         }
-        let pending = self
-            .memory
-            .public_transcript_page(&self.session.id, None, 0)
-            .await?
-            .pending
-            .context("missing active turn for added input")?;
-        ensure!(
-            pending.turn_id == inbox.turn && pending.origin_session_id == inbox.session,
-            "active turn changed before input could join"
-        );
+        let pending = self.pending_input_turn(inbox).await?;
         cancellation.check()?;
         inbox.claim(&mut checked);
         if checked.is_empty() {
             return Ok(Default::default());
         }
         let messages = self
-            .checkpoint_inputs(inbox, before, &pending, &checked)
+            .checkpoint_inputs(inbox, before, &pending, JoinedInputs::Drafts(&checked))
             .await
             .context(
                 "Added input not confirmed. Check the transcript before resending the draft",
@@ -356,17 +394,128 @@ impl Harness {
         Ok((recipients, messages))
     }
 
+    /// Whom the public transcript may name to this reader, or None if its
+    /// mode withholds nobody. A relationship's name also names its members.
+    pub(super) fn named_askers(&self, reader: &str) -> Option<BTreeSet<String>> {
+        let knowledge = self.profile.knowledge(reader, self.session.turns);
+        let topology = &self.topology;
+        if topology.parts.iter().all(|part| knowledge.names(&part.id)) {
+            return None;
+        }
+        let parts = topology.parts.iter().map(|part| &part.id);
+        let relations = topology
+            .relationships
+            .iter()
+            .filter(|relation| relation.members.iter().all(|id| knowledge.names(id)))
+            .map(|relation| &relation.id);
+        Some(
+            parts
+                .filter(|id| knowledge.names(id))
+                .chain(relations)
+                .cloned()
+                .collect(),
+        )
+    }
+
+    /// The public name of the part or relationship that asks a question. The
+    /// panel and the stored exchange show the same one.
+    pub(super) fn question_author(&self, actor: &str) -> String {
+        let usable = |name: &String| {
+            !name.trim().is_empty()
+                && name.len() <= PublicQuestion::MAX_LABEL
+                && !name.chars().any(char::is_control)
+        };
+        let part = |id: &str| {
+            self.topology
+                .parts
+                .iter()
+                .find(|part| part.active && part.id == id)
+                .and_then(|part| kuru_connectors::project_text(&part.name).ok())
+                .filter(usable)
+        };
+        if let Some(name) = part(actor) {
+            return name;
+        }
+        let Some(relation) = self.topology.relationships.iter().find(|r| r.id == actor) else {
+            return actor.to_owned();
+        };
+        let kind = relation.kind.to_string();
+        let members = relation.members.iter().map(|id| part(id));
+        members
+            .collect::<Option<Vec<_>>>()
+            .map(|names| format!("{kind} · {}", names.join(" + ")))
+            .filter(usable)
+            .unwrap_or(kind)
+    }
+
+    /// A relationship's name already says what it is.
+    pub(super) fn question_requester(&self, actor: &str) -> String {
+        let name = self.question_author(actor);
+        if self.topology.relationships.iter().any(|r| r.id == actor) {
+            name
+        } else {
+            format!("Part · {name}")
+        }
+    }
+
+    pub(super) async fn checkpoint_question(
+        &self,
+        mut slot: QuestionSlot<'_>,
+        before: TurnBoundary,
+        actor: &str,
+        exchange: kuru_connectors::questions::Exchange,
+    ) -> Result<()> {
+        let name = self.question_author(actor);
+        let question = Box::new(PublicQuestion {
+            actor: actor.to_owned(),
+            name,
+            prompt: exchange.question,
+        });
+        let answer = exchange.answer.as_deref().unwrap_or_default();
+        let bytes = question.checked_bytes(answer)?;
+        let pending = self.pending_input_turn(slot.inbox).await?;
+        self.checkpoint_inputs(
+            slot.inbox,
+            before,
+            &pending,
+            JoinedInputs::Exchange(question, answer),
+        )
+        .await
+        .context("Public question not confirmed. Check the transcript before answering again")?;
+        slot.accepted = Some(bytes);
+        Ok(())
+    }
+
+    async fn pending_input_turn(&self, inbox: &TurnInbox) -> Result<kuru_memory::PublicTurnRecord> {
+        let pending = self
+            .memory
+            .public_transcript_page(&self.session.id, None, 0)
+            .await?
+            .pending
+            .context("missing active turn for added input")?;
+        ensure!(
+            pending.turn_id == inbox.turn && pending.origin_session_id == inbox.session,
+            "active turn changed before input could join"
+        );
+        Ok(pending)
+    }
+
     async fn checkpoint_inputs(
         &self,
         inbox: &TurnInbox,
         before: TurnBoundary,
         pending: &kuru_memory::PublicTurnRecord,
-        checked: &[CheckedInput],
+        inputs: JoinedInputs<'_>,
     ) -> Result<Vec<Message>> {
         let start = pending.additions().len();
         let mut values = Vec::new();
         let mut messages = Vec::new();
-        let mut raw = Vec::new();
+        let (checked, mut raw, question) = match &inputs {
+            JoinedInputs::Drafts(drafts) => (*drafts, Vec::new(), None),
+            JoinedInputs::Exchange(question, answer) => {
+                (&[][..], question.messages(answer), Some(question.clone()))
+            }
+        };
         let mut rewritten = Vec::new();
         for (offset, input) in checked.iter().enumerate() {
             raw.push(user(&input.original));
@@ -407,6 +556,7 @@ impl Harness {
                     expected_count: u32::try_from(start)?,
                     before,
                     rewritten,
+                    question,
                 },
             )
             .await;
@@ -414,24 +564,27 @@ impl Harness {
             if self.memory.reconcile().await? != Some(true) {
                 return Err(error);
             }
-            let current = self
-                .memory
-                .public_transcript_page(&self.session.id, None, 0)
-                .await?
-                .pending
-                .context("added input outcome unavailable")?;
+            let current = self.pending_input_turn(inbox).await?;
             ensure!(
                 current.node_id == pending.node_id
                     && current.terminal_entries == pending.terminal_entries
-                    && current.additions().len() == start + checked.len()
-                    && &current.additions()[..start] == pending.additions()
-                    && current.additions()[start..]
-                        .iter()
-                        .zip(checked)
-                        .all(|(stored, input)| {
-                            stored.before == before
-                                && stored.text == input.original
-                                && stored.rewritten == (input.original != input.effective)
+                    && current
+                        .additions()
+                        .strip_prefix(pending.additions())
+                        .is_some_and(|appended| match &inputs {
+                            JoinedInputs::Drafts(drafts) =>
+                                appended.len() == drafts.len()
+                                    && appended.iter().zip(*drafts).all(|(stored, input)| {
+                                        stored.before == before
+                                            && stored.question.is_none()
+                                            && stored.text == input.original
+                                            && stored.rewritten
+                                                == (input.original != input.effective)
+                                    }),
+                            JoinedInputs::Exchange(question, answer) => matches!(appended, [stored]
+                            if stored.before == before && !stored.rewritten
+                                && stored.question.as_ref() == Some(question)
+                                && stored.text == *answer),
                         }),
                 "added input outcome changed"
             );
@@ -443,6 +596,105 @@ impl Harness {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn attended_retry_can_answer_a_question_on_the_original_non_uuid_turn() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            use kuru_connectors::questions::{Answer, Input};
+            use kuru_memory::PublicTranscriptEntry;
+            let project = tempfile::tempdir()?;
+            let memory = MemoryStore::temporary().await?;
+            let mut harness = Harness::new(
+                Config {
+                    provider: "demo".into(),
+                    model: "demo".into(),
+                    mode: Mode::Ifs,
+                    dream_every: 0,
+                    dream_on_exit: false,
+                    ..Config::default()
+                },
+                project.path(),
+                memory.clone(),
+                crate::mode_policy_tests::question_provider(),
+                None,
+            )
+            .await?;
+            let cancel = CancellationToken::new();
+            let TurnAdmission::Run { key, journal, .. } = harness
+                .admit_turn(
+                    "first",
+                    None,
+                    "pending-question",
+                    TurnOrigin::Local,
+                    &cancel,
+                )
+                .await?
+            else {
+                panic!("expected a fresh admission")
+            };
+            harness.record_interruption(&key, journal, None).await?;
+            let stored = harness.last_submission().await?;
+            let (_host, mut client) = crate::control::Host::new(&harness).await?;
+            let composer = client.open_composer()?;
+            let retry = composer.take_retry(stored)?;
+            let (questions, mut requests) = tokio::sync::mpsc::channel(1);
+            let (answer, asked) = tokio::join!(
+                retry.run_with_questions(&mut harness, None, Some(questions)),
+                async {
+                    let Some(request) =
+                        tokio::time::timeout(std::time::Duration::from_secs(30), requests.recv())
+                            .await
+                            .expect("the local question channel did not settle")
+                    else {
+                        return false;
+                    };
+                    assert!(matches!(request.question.input, Input::PublicAnswer));
+                    assert_eq!(request.question.message, "Original wording?");
+                    request
+                        .reply
+                        .send(Answer::Accept(vec!["take the train".into()]))
+                        .is_ok()
+                }
+            );
+            assert!(!answer?.reused);
+            assert!(asked, "attended retry lost its question slot");
+            let page = memory
+                .public_transcript_page(&harness.session.id, None, 10)
+                .await?;
+            let [PublicTranscriptEntry::Turn { record }] = page.records.as_slice() else {
+                panic!("expected one turn")
+            };
+            assert_eq!(record.turn_id, "pending-question");
+            let [addition] = record.additions() else {
+                panic!("expected exactly one answer")
+            };
+            assert!(addition.question.is_some());
+            assert_eq!(addition.text, "take the train");
+            assert!(harness.retry_last(&cancel).await?.reused);
+            harness.shutdown(false).await?;
+            memory.close().await
+        })
+        .await
+    }
+
+    #[test]
+    fn public_question_slot_reserves_one_exchange_and_releases_unused_bytes() {
+        let inbox = TurnInbox::new("session", "turn");
+        let room = MAX_COMPOSER_INPUT_BYTES - PublicQuestion::MAX_BYTES;
+        let mut slot = inbox.reserve_question().unwrap();
+        let draft = inbox.offer(&"x".repeat(room)).unwrap();
+        assert!(inbox.offer("x").is_none());
+        assert!(inbox.reserve_question().is_none());
+        slot.accepted = Some(10);
+        drop(slot);
+        assert!(inbox.withdraw(draft));
+        drop(inbox.reserve_question().unwrap());
+        let state = inbox.state.lock().unwrap();
+        assert_eq!(
+            (state.count, state.bytes, state.effective_bytes),
+            (1, 10, 10)
+        );
+    }
 
     #[test]
     fn added_input_withdrawal_and_limits_apply_through_the_last_hook() {
