@@ -730,7 +730,7 @@ deny also removes the tool from discovery. The client’s name has no authority.
 See [serving a pool](protocols.md#serve-a-pool-over-stdio) for an example.
 
 Selectors use exact native names (`file_read`, `image_read`, `file_list`, `grep`, `glob`, `lsp`,
-`file_write`, `file_delete`, `shell`, `shell_start`, `shell_poll`, `shell_kill`, `web_fetch`, `ask_user`), an MCP configuration alias and original server tool
+`file_write`, `file_delete`, `shell`, `shell_start`, `shell_poll`, `shell_kill`, `web_fetch`, `web_search`, `ask_user`), an MCP configuration alias and original server tool
 name, or an outbound A2A configuration alias. To write an MCP rule, copy
 `mcp.alias` and `mcp.original_name` from `kuru tools` into the selector's
 `alias` and `tool` fields. File patterns are anchored to the validated
@@ -748,6 +748,12 @@ instead of `initiator_only` for peer reads or stops. Each operation
 still observes its own rules. A `shell` denial also blocks all three
 for every part, including reads of a running job. You and the runtime
 can still stop the owned tree.
+
+[Hosted search](protocols.md#hosted-web-search) and `web_fetch` each
+default to ask. To disable search, set
+`selector = { kind = "native", name = "web_search" }` and `action = "deny"`.
+Search rules take no path. A session or always grant covers every query
+within its scope, as does a matching `allow` rule.
 
 `ask_user` lets an acting part ask one [public question](interface.md#public-questions).
 It is allowed by default. Set `selector = { kind = "native", name = "ask_user" }`

@@ -641,6 +641,11 @@ of decoded pixels. Smaller model and context limits still apply. Repeat
 the same images in order for exact retry. Check pixels for secrets before
 sending. They remain in conversation history and typed exports.
 
+Use the ChatGPT subscription route for [web search](./tools#web-search).
+In a turn, the default permission prompt shows the proposed query. A direct
+`kuru tool web_search` command cannot start a hosted search. A missing
+grant or denial exits with status 3, empty stdout and a JSON error on stderr.
+
 When a part uses `ask_user`, the **Public question** panel shows its
 question. Review each page and press F9 to send your answer. Esc or
 Ctrl+D dismisses it and Ctrl+C interrupts the turn. The part's name,

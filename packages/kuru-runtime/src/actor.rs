@@ -2,7 +2,7 @@ use std::{
     collections::BTreeSet,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -104,6 +104,7 @@ impl LastProgress {
 struct ProgressWindow<'a> {
     observer: &'a mut dyn ProviderSink,
     personal: Option<&'a crate::personal::Active>,
+    search_effect: Option<&'a AtomicBool>,
     last_progress: &'a LastProgress,
     attempts: &'a mut Vec<u64>,
     active: Option<Attempt>,
@@ -152,6 +153,9 @@ impl ProviderSink for ProgressWindow<'_> {
     }
 
     fn attempt_started(&mut self) {
+        if let Some(effect) = self.search_effect {
+            effect.store(true, Ordering::Release);
+        }
         self.active = Some(Attempt {
             since: Some(tokio::time::Instant::now()),
             elapsed: Duration::ZERO,
@@ -176,6 +180,11 @@ impl ProviderSink for ProgressWindow<'_> {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
         Box::pin(async move {
             self.pause();
+            if let Some(effect) = self.search_effect
+                && matches!(event, ProviderEvent::Completed(_))
+            {
+                effect.store(false, Ordering::Release);
+            }
             self.last_progress.set(None);
             let _observing = Observing(self.last_progress);
             let result = self.observer.emit(event).await;
@@ -187,19 +196,34 @@ impl ProviderSink for ProgressWindow<'_> {
     }
 }
 
+pub(crate) enum ProviderCall<'a> {
+    Ordinary(CompletionRequest),
+    Search {
+        request: kuru_connectors::WebSearch,
+        personal: Option<&'a crate::personal::Active>,
+        effect: &'a AtomicBool,
+    },
+}
+
+impl From<CompletionRequest> for ProviderCall<'_> {
+    fn from(value: CompletionRequest) -> Self {
+        Self::Ordinary(value)
+    }
+}
+
 /// Keep collecting while the provider makes progress. A silent provider
 /// fails after [`NO_PROGRESS_WINDOW`] even if it has no HTTP idle check.
 /// Time spent forwarding events to the observer is excluded.
-pub(crate) async fn bounded_completion(
+pub(crate) async fn bounded_completion<'a>(
     provider: &dyn Provider,
-    request: CompletionRequest,
+    request: impl Into<ProviderCall<'a>>,
     observer: &mut dyn ProviderSink,
     call: &str,
     attempts: &mut Vec<u64>,
 ) -> Result<Completion> {
     bounded_completion_for(
         provider,
-        request,
+        request.into(),
         observer,
         call,
         attempts,
@@ -210,16 +234,23 @@ pub(crate) async fn bounded_completion(
 
 async fn bounded_completion_for(
     provider: &dyn Provider,
-    request: CompletionRequest,
+    request: ProviderCall<'_>,
     observer: &mut dyn ProviderSink,
     call: &str,
     attempts: &mut Vec<u64>,
     context: &ParentBudget,
 ) -> Result<Completion> {
     let last_progress = LastProgress::now();
+    let (personal, search_effect) = match &request {
+        ProviderCall::Ordinary(_) => (context.personal.as_deref(), None),
+        ProviderCall::Search {
+            personal, effect, ..
+        } => (*personal, Some(*effect)),
+    };
     let mut window = ProgressWindow {
         observer,
-        personal: context.personal.as_deref(),
+        personal,
+        search_effect,
         last_progress: &last_progress,
         attempts,
         active: None,
@@ -229,7 +260,13 @@ async fn bounded_completion_for(
     }
     tokio::select! {
         biased;
-        result = collect_completion_for(provider, request, Some(&mut window), context.destination.as_ref()) => result,
+        result = async {
+            match request {
+                ProviderCall::Ordinary(request) =>
+                    collect_completion_for(provider, request, Some(&mut window), context.destination.as_ref()).await,
+                ProviderCall::Search {request,..} => provider.web_search(request, &mut window).await,
+            }
+        } => result,
         () = last_progress.silence() => Err(ProviderSilence(format!(
             "{call}: no provider progress for {} s",
             NO_PROGRESS_WINDOW.as_secs()
@@ -774,6 +811,24 @@ impl WorkerSource {
                         parents.destination = Some(personal.target.clone());
                         parents.personal = Some(personal);
                     }
+                    // Bind the ordinary proposal and its separate search to
+                    // the same login, even when no private layer is active.
+                    let search = if work.tools.iter().any(|tool| tool.name == "web_search") {
+                        let target = provider
+                            .web_search_destination(&work.invocation.model)
+                            .context("web search provider changed before tool offer")?;
+                        ensure!(
+                            parents
+                                .destination
+                                .as_ref()
+                                .is_none_or(|active| active == &target),
+                            "web search provider differs from the admitted recipient"
+                        );
+                        parents.destination = Some(target.clone());
+                        Some(target)
+                    } else {
+                        None
+                    };
                     let (mut optional_notes, omitted_note_rows) = if work.digest_only {
                         ensure!(
                             work.tools.is_empty() && work.invocation.phase == UsagePhase::Dream,
@@ -1066,7 +1121,7 @@ impl WorkerSource {
                                 .cancellation
                                 .wait(bounded_completion_for(
                                     provider.as_ref(),
-                                    request,
+                                    request.into(),
                                     &mut observer,
                                     MODEL_CALL,
                                     &mut attempts,
@@ -1256,7 +1311,24 @@ impl WorkerSource {
                                 &work.invocation,
                                 &message.blocks,
                                 budget,
-                                work.tools.iter().any(|tool| tool.name == "image_read"),
+                                crate::tool_batches::Offered {
+                                    image_read: work
+                                        .tools
+                                        .iter()
+                                        .any(|tool| tool.name == "image_read"),
+                                    search: search
+                                        .filter(|_| {
+                                            calls.iter().any(|call| call.name == "web_search")
+                                        })
+                                        .map(|destination| {
+                                            Box::new(crate::tool_batches::SearchOffer {
+                                                invocation: work.invocation.clone(),
+                                                destination,
+                                                budget: work.context_budget.clone(),
+                                                personal: parents.personal.clone(),
+                                            })
+                                        }),
+                                },
                             )?;
                             work.memory
                                 .authored(&work.writer)?
@@ -2102,12 +2174,38 @@ fn provider_visible(messages: &[Message]) -> Vec<Message> {
 }
 
 impl AccountingObserver {
-    // Compaction and observation have no effects or tool loop. Both still
-    // account for every provider attempt, including cancellation after a reply.
+    fn isolated(
+        invocation: InvocationStart,
+        ledger: UsageLedger,
+        metrics: OperationMetrics,
+    ) -> Self {
+        Self {
+            ledger,
+            metrics,
+            invocation_id: invocation.invocation_id.clone(),
+            invocation,
+            sequence: 0,
+            progress: None,
+            context: watch::channel(ContextSnapshot::default()).0,
+            context_epoch: Arc::default(),
+            context_generation: 0,
+            omitted_public_rows: 0,
+            omitted_summary_rows: 0,
+            omitted_private_rows: 0,
+            omitted_note_rows: 0,
+            runtime_sources: Vec::new(),
+            settled_reasoning_summaries: vec![],
+            reasoning_summaries_seen: false,
+            refusal_seen: false,
+        }
+    }
+
+    // No actor continuation or tool loop. Account for every attempt,
+    // including cancellation after a reply.
     async fn passive_completion(
         &mut self,
         provider: &dyn Provider,
-        request: CompletionRequest,
+        request: ProviderCall<'_>,
         cancellation: &CancellationToken,
         call: &str,
         model_failure: impl FnOnce(&InvocationStart, anyhow::Error) -> anyhow::Error,
@@ -2150,6 +2248,45 @@ impl AccountingObserver {
     }
 }
 
+/// Search is one separately admitted provider operation. Do not feed any
+/// returned text, metadata or reasoning to the actor's progress stream.
+pub(crate) async fn search(
+    provider: &dyn Provider,
+    request: kuru_connectors::WebSearch,
+    offer: crate::tool_batches::SearchOffer,
+    ledger: UsageLedger,
+    metrics: OperationMetrics,
+    cancellation: &CancellationToken,
+    effect: &AtomicBool,
+) -> Result<Completion> {
+    offer.invocation.validate()?;
+    AccountingObserver::isolated(offer.invocation, ledger, metrics)
+        .passive_completion(
+            provider,
+            ProviderCall::Search {
+                request,
+                personal: offer.personal.as_deref(),
+                effect,
+            },
+            cancellation,
+            "web search",
+            |_, error| {
+                if turn_was_cancelled(&error) || error.is::<AccountingFailure>() {
+                    return error;
+                }
+                use kuru_connectors::WebSearchFailure;
+                let failure = error
+                    .downcast::<WebSearchFailure>()
+                    .unwrap_or(WebSearchFailure::Request);
+                if !matches!(failure, WebSearchFailure::Request) {
+                    effect.store(false, Ordering::Release);
+                }
+                failure.into()
+            },
+        )
+        .await
+}
+
 /// Deliberately accepts no Work, actor memory, user context, or tool host.
 pub(crate) async fn observe(
     provider: &dyn Provider,
@@ -2164,29 +2301,15 @@ pub(crate) async fn observe(
         .wait(measure_provider_context(provider, &request))
         .await?
         .ensure_fits()?;
-    let mut observer = AccountingObserver {
-        ledger,
-        metrics,
-        invocation_id: invocation.invocation_id.clone(),
-        invocation,
-        sequence: 0,
-        progress: None,
-        context: watch::channel(ContextSnapshot::default()).0,
-        context_epoch: Arc::default(),
-        context_generation: 0,
-        omitted_public_rows: 0,
-        omitted_summary_rows: 0,
-        omitted_private_rows: 0,
-        omitted_note_rows: 0,
-        runtime_sources: Vec::new(),
-        settled_reasoning_summaries: vec![],
-        reasoning_summaries_seen: false,
-        refusal_seen: false,
-    };
+    let mut observer = AccountingObserver::isolated(invocation, ledger, metrics);
     let completion = observer
-        .passive_completion(provider, request, cancellation, MODEL_CALL, |_, error| {
-            error
-        })
+        .passive_completion(
+            provider,
+            request.into(),
+            cancellation,
+            MODEL_CALL,
+            |_, error| error,
+        )
         .await?;
     let observation = completion.text_projection();
     ensure!(
@@ -2296,7 +2419,7 @@ async fn run_context_compaction(
     let completion = observer
         .passive_completion(
             provider,
-            request,
+            request.into(),
             &work.cancellation,
             COMPACTION_CALL,
             |invocation, error| work.model_failure(invocation, error),

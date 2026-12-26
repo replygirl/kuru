@@ -504,7 +504,7 @@ To select a tool from another MCP server, use `kind = "mcp"`. Copy
 `mcp.alias` and `mcp.original_name` from `kuru tools` into the rule's
 `alias` and `tool` fields.
 
-Selectors name a native tool exactly (`file_read`, `image_read`, `file_list`, `grep`, `glob`, `lsp`, `file_write`, `file_delete`, `shell`, `shell_start`, `shell_poll`, `shell_kill`, `web_fetch`, `ask_user`), an MCP tool by its configuration alias and original server tool name, or an outbound A2A endpoint by its configuration alias — the same evaluator governs runtime `a2a_send`. `file_edit` has no separate selector; it is evaluated and pattern-matched under the `file_write` selector. Anchored, project-relative path patterns apply only to the native file tools; shell commands and MCP arguments have no pattern matching. Up to 128 rules are accepted; a pattern holds at most 512 Unicode characters, `*`/`?` match within one path segment, and a whole-segment `**` spans zero or more segments. Absolute paths, drive prefixes, backslashes, traversal, control characters, and `[`/`{` pattern syntax are rejected.
+Selectors name a native tool exactly (`file_read`, `image_read`, `file_list`, `grep`, `glob`, `lsp`, `file_write`, `file_delete`, `shell`, `shell_start`, `shell_poll`, `shell_kill`, `web_fetch`, `web_search`, `ask_user`), an MCP tool by its configuration alias and original server tool name, or an outbound A2A endpoint by its configuration alias — the same evaluator governs runtime `a2a_send`. `file_edit` has no separate selector; it is evaluated and pattern-matched under the `file_write` selector. Anchored, project-relative path patterns apply only to the native file tools; shell commands and MCP arguments have no pattern matching. Up to 128 rules are accepted; a pattern holds at most 512 Unicode characters, `*`/`?` match within one path segment, and a whole-segment `**` spans zero or more segments. Absolute paths, drive prefixes, backslashes, traversal, control characters, and `[`/`{` pattern syntax are rejected.
 
 For [background commands](./tools#background-commands), `shell_start`
 inherits the effective `shell` decision. A separate rule can tighten it.
@@ -515,11 +515,15 @@ instead of `initiator_only`. Rules on `shell_poll` and `shell_kill` still
 apply. Denying `shell` blocks all three tools, even on a running job.
 You can still use `/jobs stop ID` in the owning terminal.
 
+Review each [hosted search](./tools#web-search) with `ask`. A session,
+always or configured `allow` for `web_search` covers **any query**.
+This selector takes no path and grants no `web_fetch` access.
+
 `ask_user` is allowed by default. A `deny` rule withholds it. An `ask` rule presents just the question because the answer itself grants no permissions. Use this selector without a path.
 
 `image_read` also checks matching `file_read` rules. Deny wins over ask and ask wins over allow. Restrict paths that contain private images because Kuru cannot redact pixels. A file approval leaves the separate trust check for nested instructions in place.
 
-**Any matching `deny` wins, then `ask`, then `allow` — independent of rule order.** Only when no rule matches a call at all do the legacy `allow_write`/`allow_shell` booleans apply, and only to the tools they name: `file_write`/`file_delete` fall back to `allow_write`, `shell` falls back to `allow_shell`, and `web_fetch` falls back to ask. Unmatched reads, listing, and configured MCP/A2A calls stay allowed regardless of those booleans.
+**Any matching `deny` wins, then `ask`, then `allow` — independent of rule order.** Only when no rule matches a call at all do the legacy `allow_write`/`allow_shell` booleans apply, and only to the tools they name: `file_write`/`file_delete` fall back to `allow_write`, `shell` falls back to `allow_shell`, and both `web_search` and `web_fetch` default to ask. Unmatched reads, listing, and configured MCP/A2A calls stay allowed regardless of those booleans.
 
 > **Upgrade note.** Before Phase 1's permission engine, `allow_write = false` and `allow_shell = false` — including the unset default — were a hard ceiling: the write or shell call simply failed. They are now the fallback spelling of `ask`: the same interactive prompt an explicit `ask` rule produces, or a structured permission-required refusal for a direct CLI command or other headless caller with no prompt to answer. `allow_write = true` / `allow_shell = true` are unchanged, and an explicit `allow` rule still beats the legacy fallback. **To keep the old hard block, add an explicit `deny` rule** for that tool — unlike the legacy booleans, `deny` is never overridable by a prompt or a saved grant.
 

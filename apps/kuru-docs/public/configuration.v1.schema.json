@@ -457,6 +457,7 @@
                 "shell_poll",
                 "shell_kill",
                 "web_fetch",
+                "web_search",
                 "ask_user"
               ]
             }

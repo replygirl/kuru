@@ -368,7 +368,7 @@ pub(crate) enum OfferedTools<'a> {
     /// The runtime dispatches every admitted call itself, so the final call
     /// must name exactly one of these tools (restricted flow, dream).
     Exact(&'a [ToolSpec]),
-    /// Cognitive calls and model-dependent images must be offered. Other
+    /// Cognitive and provider-specific capabilities must be offered. Other
     /// workspace calls receive typed permission refusals from the ToolHost.
     Workspace(&'a [ToolSpec]),
 }
@@ -378,7 +378,7 @@ impl OfferedTools<'_> {
         match self {
             Self::Exact(tools) => tools.iter().any(|tool| tool.name == name),
             Self::Workspace(tools) => {
-                (name != "image_read" && !is_cognitive(name))
+                (!matches!(name, "image_read" | "web_search") && !is_cognitive(name))
                     || tools.iter().any(|tool| tool.name == name)
             }
         }
@@ -5919,6 +5919,18 @@ impl Harness {
                     .is_some_and(|fact| !fact.value))
         {
             tools.retain(|tool| tool.name != "image_read");
+        }
+        if tools.iter().any(|tool| tool.name == "web_search")
+            && (self
+                .provider
+                .web_search_destination(&selection.choice.model)
+                .is_none()
+                || metadata
+                    .capabilities
+                    .get("web_search")
+                    .is_some_and(|fact| !fact.value))
+        {
+            tools.retain(|tool| tool.name != "web_search");
         }
         #[cfg(test)]
         self.step_timings
