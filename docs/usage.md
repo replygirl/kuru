@@ -988,6 +988,7 @@ correct and forget preferences and standing requests independently of a mode.
 `memory edit` changes one note and retains the original wording. Summaries,
 other dream notes and conversations stay unchanged and can still reflect it.
 `memory edits` lists the earlier wording, editor and revision for each change.
+It includes a confirmed revert that replaces a live note's wording.
 `memory forget` removes the selected sequence even if the wording has changed.
 It retains prior revisions.
 For private replacements, use the [terminal editor](memory.md#correct-or-forget-a-note)

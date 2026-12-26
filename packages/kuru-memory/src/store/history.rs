@@ -189,6 +189,9 @@ pub enum RecordKey {
     Development {
         track: String,
     },
+    LearnedValue {
+        parameter: String,
+    },
     SharedStore {
         name: String,
         sequence: i64,
