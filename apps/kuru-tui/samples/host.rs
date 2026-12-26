@@ -5,18 +5,19 @@ use kuru::sdk::{self, Answer, Builder, Event, Session};
 use std::io::{self, Write};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-fn main() -> Result<()> {
+fn main() -> Result<std::process::ExitCode> {
+    if let Some(code) = sdk::dispatch_child()? {
+        return Ok(code);
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_stack_size(8 * 1024 * 1024)
         .build()?;
-    runtime.block_on(runtime.spawn(Box::pin(run())))?
+    runtime.block_on(runtime.spawn(Box::pin(run())))??;
+    Ok(std::process::ExitCode::SUCCESS)
 }
 
 async fn run() -> Result<()> {
-    if sdk::dispatch_memory().await? {
-        return Ok(());
-    }
     let (builder, text) = arguments()?;
     let launch = builder.prepare().await?;
     let mut input = BufReader::new(tokio::io::stdin()).lines();

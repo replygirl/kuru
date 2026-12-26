@@ -6,15 +6,28 @@ mod attached;
 #[cfg(unix)]
 fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
     #[cfg(all(
-        feature = "linux-proof",
+        feature = "linux-shell",
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
-    if matches!(
-        std::env::args().nth(1).as_deref(),
-        Some("enter" | "exercise" | "probe" | "thread")
-    ) {
-        return linux_fixture();
+    {
+        if let Some(status) = kuru_platform::unix::confinement::dispatch_process_fixture() {
+            return Ok(status);
+        }
+        if matches!(
+            std::env::args().nth(1).as_deref(),
+            Some(
+                "exercise"
+                    | "replaced"
+                    | "private-replaced"
+                    | "base-replaced"
+                    | "probe"
+                    | "thread"
+                    | "orphan"
+            )
+        ) {
+            return linux_fixture();
+        }
     }
     #[cfg(target_os = "macos")]
     if std::env::args().nth(1).as_deref() == Some("boundaries") {
@@ -28,21 +41,78 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
 fn main() {}
 
 #[cfg(all(
-    feature = "linux-proof",
+    feature = "linux-shell",
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 fn linux_fixture() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
-    use kuru_platform::unix::linux_proof;
+    use kuru_platform::{
+        fs::{Directory, DirectoryExclusion, NameRetention, Privacy},
+        unix::confinement::Profile,
+    };
+    use std::os::unix::process::CommandExt;
     let mut args = std::env::args().skip(1);
     let code = match args.next().as_deref() {
-        Some("enter") => linux_proof::enter(&args.next().ok_or("missing source")?)?,
-        Some("exercise") => {
+        Some(role @ ("exercise" | "replaced" | "private-replaced" | "base-replaced")) => {
             let source = args.next().ok_or("missing source")?;
-            let writes = args.next().ok_or("missing write selection")?.parse()?;
+            let writes: bool = args.next().ok_or("missing write selection")?.parse()?;
             let network = args.next().ok_or("missing network selection")?.parse()?;
-            linux_proof::run(&source, writes, network)
-                .map_err(|err| format!("launch refused: {err}"))?
+            let cwd = std::env::current_dir()?;
+            let base = cwd.parent().ok_or("missing base")?;
+            let open = |path: &std::path::Path| {
+                Directory::open(path, Privacy::Inherited, NameRetention::Pinned)
+                    .map_err(|err| format!("launch refused: {err}"))
+            };
+            let workspace = open(&cwd)?;
+            let extra = open(&base.join("cache"))?;
+            let scratch = open(&base.join("scratch"))?;
+            let tree = cwd.join("reserved/state");
+            let state = DirectoryExclusion::covering(&tree.join("kuru.ids/u-robin"), &tree)?;
+            let config = DirectoryExclusion::new(&cwd.join("config/prompts"))?;
+            let additional = [&extra];
+            let mut command = Profile {
+                workspace: &workspace,
+                scratch: writes.then_some(&scratch),
+                additional: if writes { &additional } else { &[] },
+                hidden: &state,
+                protected: Some(&config),
+                hidden_names: &[".git", ".kuru", ".ssh", ".env"],
+                hidden_prefixes: &[".env."],
+                protected_names: &["agents.md"],
+                network,
+            }
+            .command(&source)?;
+            if role == "replaced" {
+                std::fs::rename(&cwd, base.join("moved"))?;
+                std::fs::create_dir(&cwd)?;
+            } else if role == "private-replaced" {
+                std::fs::rename(state.path(), cwd.join("renamed"))?;
+                std::fs::create_dir(state.path())?;
+            } else if role == "base-replaced" {
+                let old = cwd.join("renamed");
+                std::fs::rename(&tree, &old)?;
+                std::fs::create_dir(&tree)?;
+                std::fs::rename(old.join("kuru.ids"), tree.join("kuru.ids"))?;
+            }
+            return Err(command.exec().into());
+        }
+        Some("orphan") => {
+            use nix::unistd::{getpgrp, getppid};
+            let start = std::time::Instant::now();
+            while getppid() != getpgrp() {
+                if start.elapsed() > std::time::Duration::from_secs(3) {
+                    return Err("leader did not adopt the orphan".into());
+                }
+                std::thread::yield_now();
+            }
+            let ordinary = std::fs::read_to_string("visible")?;
+            if !std::fs::read("reserved/state/original")
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+            {
+                return Err("unexpected private read result".into());
+            }
+            println!("{ordinary} guarded");
+            17
         }
         Some("thread") => {
             match std::thread::Builder::new().spawn(|| {}) {
