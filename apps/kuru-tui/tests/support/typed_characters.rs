@@ -178,6 +178,29 @@ async fn native_held_keys_type_every_reported_press_and_no_more() -> Result<()> 
     types_exactly(&keys, "> xxxyykeep done").await
 }
 
+/// An ordinary program in an elevated console may read input but not write it.
+/// CI runs elevated, so the fixture starts Kuru one integrity level lower. In
+/// an ordinary shell that level cannot write Kuru's data, and this test fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_typing_works_where_the_console_refuses_input_writes() -> Result<()> {
+    let _serial = SERIAL.lock().await;
+    let sandbox = Sandbox::warmed().await?;
+    let outcome = async {
+        let mode = "app-with-lower-integrity";
+        let mut terminal = sandbox.start("lower-integrity", mode, &[], true, "demo", &[])?;
+        terminal.frame_text(&["↵ send"], sandbox.startup)?;
+        let screen = draft(&mut terminal, "typed without write access done")?;
+        ensure!(
+            screen.contains("typed without write access done"),
+            "typed text is missing in:\n{screen}"
+        );
+        terminal.send(b"\x03")?;
+        super::finish(&mut terminal)
+    }
+    .await;
+    sandbox.release(outcome)
+}
+
 /// crossterm has no paste event on Windows. A terminal that marks a paste
 /// still gets its text typed, without the marks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
