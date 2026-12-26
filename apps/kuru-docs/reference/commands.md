@@ -806,8 +806,7 @@ command to work with another one.
 The bot treats conversation text literally. With a signed-in ChatGPT
 subscription and a model that accepts images, send one supported still
 image up to 20 MiB. Without a caption, Kuru asks for a description. The
-API-key and demo routes ask for text. Voice input is unavailable
-in this receiver. Authorize the project's exact
+API-key and demo routes ask for text. Authorize the project's exact
 workspace in Kuru before using any configured capabilities. An unavailable
 workspace, changed session or occupied driver keeps that message from
 starting a different conversation.
@@ -819,6 +818,26 @@ stay local. While a decision is pending, other senders may need to resend
 later. Replies include the public answer and any permission outcome.
 The platform operator can see messages, attachments and replies, including
 the question preview when you enable remote approvals.
+
+### Voice messages
+
+Start `kuru gateway run --voice input` to accept English voice messages.
+Once paired, send a short recording up to 8 MiB. Kuru transcribes it
+locally and submits the words immediately. Check the transcript in the
+session. For sensitive requests, type the message so you can review it
+before sending. Type all approval decisions. A recording and its caption
+cannot answer a tool question.
+
+Use `--voice both` to also receive a spoken copy of each new, complete
+public answer, including answers to typed messages. The text arrives
+first. Listen for the speaker number at the start of the recording. An
+answer can still arrive as text alone if it is too long or audio fails.
+
+Both settings use bundled speech models. The platform receives the
+recordings and can keep copies. Kuru discards audio after processing.
+The transcript follows the usual model, hook, history and export rules.
+Send `kuru status` to review the current setting. Stop the receiver and
+restart without `--voice` for text replies and no voice input.
 
 ## Headless input and output
 

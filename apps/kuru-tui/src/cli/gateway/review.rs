@@ -123,7 +123,7 @@ impl Runner<'_> {
         };
         let message = match command {
             Command::Status if informed => return Ok(true),
-            Command::Status => sender.address.notice(),
+            Command::Status => self.service.notice(&sender.address),
             Command::Answer(request, action) => {
                 let accepted = if let Some(live) = live
                     && request == live.request
