@@ -118,6 +118,7 @@ async fn language_offer_is_lazy_and_each_file_is_checked_before_exposure() {
             response(
                 3,
                 json!({"contents":[{"kind":"plaintext","value":"fn available()"},
+            {"kind":"markdown","value":format!("See <{}> and [source](<{}>)", uri("hidden.rs"), uri("hidden.rs"))},
             "file:///hidden.rs","password=secret-sentinel"]}),
             ),
             Read,
@@ -191,7 +192,7 @@ async fn language_offer_is_lazy_and_each_file_is_checked_before_exposure() {
     );
     assert_eq!(result["omitted"], 10);
     let hover = host.execute("lsp", tool("hover", "src.rs")).await.unwrap();
-    assert!(hover.contains("available"));
+    assert!(hover.contains("available") && hover.contains("See <[path]>"));
     assert!(
         !hover.contains("hidden.rs") && !hover.contains("secret-sentinel"),
         "{hover}"

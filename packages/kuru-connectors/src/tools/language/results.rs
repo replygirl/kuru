@@ -38,12 +38,9 @@ fn start(range: &Value) -> Option<Value> {
 
 const HIDDEN: &str = "[path]";
 
-/// Whether a `file:` URI or an absolute path begins here.
+/// Whether an absolute path begins here.
 fn begins_path(rest: &str) -> bool {
     let bytes = rest.as_bytes();
-    let link = rest
-        .get(..5)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"));
     let unix = bytes.first() == Some(&b'/')
         && bytes
             .get(1)
@@ -52,28 +49,41 @@ fn begins_path(rest: &str) -> bool {
     let drive = bytes.first().is_some_and(u8::is_ascii_alphabetic)
         && bytes.get(1) == Some(&b':')
         && matches!(bytes.get(2), Some(b'/' | b'\\'));
-    link || unix || share || drive
+    unix || share || drive
 }
 
 /// Free text can name a file that nobody checked against the project or its
 /// permissions. Hide absolute paths and keep the rest of the message.
 fn without_paths(text: &str) -> String {
-    let opens = |c: char| c.is_whitespace() || "'\"`([{=,;|:".contains(c);
+    let opens = |c: char| c.is_whitespace() || "'\"`([{=,;|:<".contains(c);
     let mut shown = String::with_capacity(text.len());
     let mut rest = text;
     let mut previous = ' ';
     while let Some(next) = rest.chars().next() {
-        if opens(previous) && begins_path(rest) {
-            let quoted = "'\"`".contains(previous);
-            let end = rest
-                .find(|c: char| {
-                    if quoted {
-                        c == previous || c == '\n'
-                    } else {
-                        c.is_whitespace() || "'\"`()]},;|<>".contains(c)
-                    }
-                })
-                .unwrap_or(rest.len());
+        // File URIs also follow Markdown markers and Unicode punctuation.
+        // Avoid treating the tail of a word such as "profile:" as a scheme.
+        let link = matches!(next, 'f' | 'F')
+            && !previous.is_alphanumeric()
+            && previous != '_'
+            && rest
+                .get(..5)
+                .is_some_and(|s| s.eq_ignore_ascii_case("file:"));
+        if link || (opens(previous) && begins_path(rest)) {
+            let end = match previous {
+                '\'' | '"' | '`' => rest.find([previous, '\n']),
+                '<' => rest.find(['>', '\n']),
+                // Punctuation inside a URI can precede more private components.
+                // Keep closing Markdown and prose punctuation at its edge.
+                _ if link => {
+                    let token = rest
+                        .split(|c: char| c.is_whitespace() || "'\"`<>".contains(c))
+                        .next()
+                        .unwrap_or(rest);
+                    Some(token.trim_end_matches([')', ']', '}', ',', ';', '|']).len())
+                }
+                _ => rest.find(|c: char| c.is_whitespace() || "'\"`()]},;|<>".contains(c)),
+            }
+            .unwrap_or(rest.len());
             shown.push_str(HIDDEN);
             rest = &rest[end..];
             previous = ']';
@@ -350,6 +360,21 @@ fn messages_keep_everything_except_absolute_paths() {
         (r"from \\server\share\x", "from [path]"),
         ("see FILE:///hidden.rs#L3 for more", "see [path] for more"),
         ("[link](file:///hidden.rs)", "[link]([path])"),
+        ("[doc](file:///a(b)/hidden.rs)", "[doc]([path])"),
+        ("See <file:///hidden.rs>", "See <[path]>"),
+        ("See <FiLe:///a(b)/hidden.rs>!", "See <[path]>!"),
+        (
+            "Also [/not-public] and </root/key>",
+            "Also [[path]] and <[path]>",
+        ),
+        (
+            "→file:///hidden.rs | ![src](<file:///a,b/hidden.rs>)",
+            "→[path] | ![src](<[path]>)",
+        ),
+        (
+            "profile: local, my_file: true",
+            "profile: local, my_file: true",
+        ),
         ("", ""),
     ] {
         assert_eq!(without_paths(text), shown, "{text}");
