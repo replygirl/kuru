@@ -94,6 +94,106 @@ async fn stdio_list_rejection_retains_only_the_current_worker() {
 }
 
 #[tokio::test]
+async fn matched_tool_errors_keep_sibling_tools_callable_without_replay() {
+    let init = json!({"protocolVersion":VERSION,"capabilities":{"tools":{}}});
+    let tools = json!({"tools":[tool("update"), tool("status")]});
+    let answer = json!({"content":[]});
+    let script = StdioFixture::new([
+        Step::Read,
+        Step::Write(json!({"jsonrpc":"2.0","id":1,"result":init})),
+        Step::Read,
+        Step::Read,
+        Step::Write(json!({"jsonrpc":"2.0","id":2,"result":tools})),
+        Step::Read,
+        Step::Write(refusal(json!(3))),
+        Step::Read,
+        Step::Write(json!({"jsonrpc":"2.0","id":4,"result":answer})),
+        Step::Eof,
+    ]);
+    let http = HttpFixture::new(vec![
+        initialized(),
+        ack(),
+        Reply::rpc(tools),
+        Reply::json(refusal(json!("$ID"))),
+        Reply::rpc(answer),
+        ack(),
+    ])
+    .await;
+    let mut config = http_config(&http.url);
+    config.insert(
+        "pipe".into(),
+        McpConfig {
+            command: Some(script.command().into()),
+            ..Default::default()
+        },
+    );
+    let hosts = McpHosts::new(Path::new("."), &config).unwrap();
+    assert_eq!(hosts.specs().await.unwrap().len(), 4);
+    for alias in ["test", "pipe"] {
+        let effect = AtomicBool::new(false);
+        let failure = hosts
+            .execute_held(
+                &projected_name(alias, "update"),
+                json!({}),
+                None,
+                Some(&effect),
+                None,
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(failure.kind, ToolFailureKind::McpCall);
+        assert!(!failure.error.to_string().contains("PRIVATE"));
+        assert!(effect.load(Ordering::Acquire));
+        let sibling = projected_name(alias, "status");
+        hosts.selector(&sibling).await.unwrap();
+        hosts.execute(&sibling, json!({})).await.unwrap();
+    }
+    hosts.shutdown().await.unwrap();
+    let [messages]: [Vec<Value>; 1] = script.conversations().try_into().unwrap();
+    assert_eq!(messages.len(), 5);
+    let requests = http.requests.lock().await;
+    assert_eq!(requests.len(), 6);
+    for (i, name) in [(3, "update"), (4, "status")] {
+        assert_eq!(messages[i]["params"]["name"], name);
+        assert_eq!(requests[i].body["params"]["name"], name);
+        assert!(requests[i].headers.contains_key("mcp-session-id"));
+    }
+    assert_eq!(requests[5].method, reqwest::Method::DELETE);
+}
+
+#[tokio::test]
+async fn forbidden_session_delete_is_reported_once_and_allows_fresh_discovery() {
+    let mut forbidden = Reply::json(json!({"message":"PRIVATE"}));
+    forbidden.status = reqwest::StatusCode::FORBIDDEN;
+    let peer = HttpFixture::new(vec![
+        initialized(),
+        ack(),
+        listing("old"),
+        forbidden,
+        initialized(),
+        ack(),
+        listing("fresh"),
+        ack(),
+    ])
+    .await;
+    let hosts = McpHosts::new(Path::new("."), &http_config(&peer.url)).unwrap();
+    let old = hosts.specs().await.unwrap()[0].name.clone();
+    let error = hosts.clients["test"].close().await.unwrap_err().to_string();
+    assert!(error.contains("403") && !error.contains("PRIVATE"));
+    assert!(hosts.selector(&old).await.is_err());
+    let tools = hosts.specs().await.unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].name, projected_name("test", "fresh"));
+    hosts.shutdown().await.unwrap();
+    let requests = peer.requests.lock().await;
+    assert_eq!(requests.len(), 8);
+    assert_eq!(requests[3].method, reqwest::Method::DELETE);
+    assert_eq!(requests[4].body["method"], "initialize");
+    assert!(!requests[4].headers.contains_key("mcp-session-id"));
+}
+
+#[tokio::test]
 async fn cancelling_a_sent_refresh_prevents_permission_and_tool_dispatch() {
     let script = StdioFixture::new([
         Step::Read,

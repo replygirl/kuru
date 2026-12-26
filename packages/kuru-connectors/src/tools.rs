@@ -5221,6 +5221,10 @@ mod tests {
             Step::Write(
                 json!({"jsonrpc":"2.0","id":5,"error":{"code":-32000,"message":format!("failed {SECRET}")}}),
             ),
+            Step::Read,
+            Step::Write(
+                json!({"jsonrpc":"2.0","id":6,"result":{"content":[{"type":"text","text":"back in service"}]}}),
+            ),
             Step::Eof,
         ]);
         let root = tempfile::tempdir().unwrap();
@@ -5268,10 +5272,12 @@ mod tests {
         let failure = host.execute(&name, json!({})).await.unwrap_err();
         assert_eq!(
             failure.to_string(),
-            "MCP tool call failed: configured MCP server fixture is unavailable"
+            "MCP tool call failed: MCP server fixture reported a tool call failure"
         );
         assert!(!format!("{failure:#} {failure:?}").contains(SECRET));
         assert_eq!(failure.chain().count(), 1);
+        let recovered = host.execute(&name, json!({})).await.unwrap();
+        assert!(recovered.contains("back in service"));
         host.shutdown().await.unwrap();
         assert_eq!(
             peer.conversations(),
@@ -5291,8 +5297,9 @@ mod tests {
                 json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"_meta":{"progressToken":3},"name":"remote","arguments":{}}}),
                 json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"_meta":{"progressToken":4},"name":"remote","arguments":{}}}),
                 json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"_meta":{"progressToken":5},"name":"remote","arguments":{}}}),
+                json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"_meta":{"progressToken":6},"name":"remote","arguments":{}}}),
             ]],
-            "the protocol-error cleanup may terminate the peer before its planned EOF, but it must not skip or replay a request"
+            "a matched error keeps the peer usable without skipping or replaying a request"
         );
     }
 

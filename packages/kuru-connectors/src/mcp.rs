@@ -1378,6 +1378,15 @@ impl McpHosts {
                 drop(disable);
                 return Err(self.renew_expired(&alias, client, &mut state, hold).await);
             }
+            Err(error) if error.is::<http::RpcRejection>() => {
+                // A matched response ends this exchange. The peer may have
+                // performed work before failing, so keep the effect uncertain.
+                disable.disarm();
+                return Err(McpCallFailure {
+                    kind: ToolFailureKind::McpCall,
+                    error: anyhow::anyhow!("MCP server {alias} reported a tool call failure"),
+                });
+            }
             Err(error) => {
                 let Ok(required) = error.downcast::<elicitation::LinkRequired>() else {
                     return Err(McpCallFailure::call(&alias));
@@ -2388,13 +2397,18 @@ impl Transport {
             Self::Http(rpc) => {
                 rpc.stop_listening().await;
                 if rpc.session.is_some() {
-                    let result = rpc.prepare(reqwest::Method::DELETE).send().await?;
+                    let status = rpc.prepare(reqwest::Method::DELETE).send().await?.status();
+                    // A permanent refusal must still reach the caller. Retire
+                    // the ID so discovery cannot loop on the forbidden DELETE.
+                    if status.is_success()
+                        || (status.is_client_error() && !matches!(status.as_u16(), 408 | 425 | 429))
+                    {
+                        rpc.session = None;
+                    }
                     ensure!(
-                        result.status().is_success()
-                            || matches!(result.status().as_u16(), 404 | 405),
-                        ShownCause(format!("MCP session DELETE failed: {}", result.status()))
+                        status.is_success() || matches!(status.as_u16(), 404 | 405),
+                        ShownCause(format!("MCP session DELETE failed: {status}"))
                     );
-                    rpc.session = None;
                 }
                 Ok(())
             }
