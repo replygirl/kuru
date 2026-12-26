@@ -7044,7 +7044,7 @@ impl Harness {
             .checked_user_input((&hook_host, &hook_budget), turn_id, prompt, cancellation)
             .await?;
         if self.personal.is_some() {
-            Box::pin(self.prepare_personal()).await?;
+            Box::pin(self.prepare_personal(cancellation)).await?;
             cancellation.check()?;
         }
         if self.parents.is_some() {
