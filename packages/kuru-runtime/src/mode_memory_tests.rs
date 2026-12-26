@@ -556,14 +556,32 @@ fn builtin_memory_namespaces_and_consolidation_plans_remain_exact() {
                 state_prefix: format!("{scope}/{mode}/state/"),
             }
         );
-        assert_eq!(
-            profile.memory.consolidation_plan(&active),
-            ConsolidationPlan {
-                participants: active,
-                prompt: PROMPT.into(),
-                phase: PHASE.into(),
-                max_proposals_per_part: 2
+        let plan = profile.consolidation_plan(&active);
+        assert_eq!(plan.participants, active);
+        match mode {
+            Mode::Transactional => {
+                assert_eq!(plan.max_proposals_per_part, 0);
+                assert_eq!(plan.phase, "dream: consolidate your own memory");
+                assert!(
+                    plan.prompt
+                        .ends_with("No membership suggestions or other tools are available.")
+                );
             }
-        );
+            Mode::Dialogical => {
+                assert_eq!(plan.max_proposals_per_part, 2);
+                assert_eq!(plan.phase, PHASE);
+                assert!(plan.prompt.contains("requires an explicit dream"));
+                assert!(plan.prompt.contains("two public replies"));
+            }
+            _ => assert_eq!(
+                plan,
+                ConsolidationPlan {
+                    participants: active,
+                    prompt: PROMPT.into(),
+                    phase: PHASE.into(),
+                    max_proposals_per_part: 2
+                }
+            ),
+        }
     }
 }

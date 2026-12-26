@@ -2438,10 +2438,12 @@ fn cli_supports_all_modes_model_discovery_persistent_sessions_and_dreaming() {
     let models: Value = serde_json::from_str(&env.success(&["models"])).unwrap();
     assert_eq!(models[0]["id"], "demo");
     assert!(env.success(&["config"]).contains("provider = \"demo\""));
-    for mode in ["ifs", "polyvagal", "freudian", "jungian"] {
+    let mut expected = Vec::new();
+    for mode in kuru_core::Mode::ALL {
+        let members = kuru_core::Framework::builtin(mode).parts;
         let result: Value = serde_json::from_str(&env.success(&[
             "--mode",
-            mode,
+            mode.as_str(),
             "run",
             "Remember the colour emerald",
             "--json",
@@ -2471,12 +2473,25 @@ fn cli_supports_all_modes_model_discovery_persistent_sessions_and_dreaming() {
             serde_json::from_str(&env.success(&["--resume", session, "run", "Continue", "--json"]))
                 .unwrap();
         assert_eq!(resumed["session"], session);
+        for answer in [&result, &resumed] {
+            assert!(
+                members.iter().any(|part| answer["speaker"] == part.id),
+                "{mode} returned an unknown speaker"
+            );
+        }
+        expected.push((session.to_owned(), mode));
         let dream: Value =
             serde_json::from_str(&env.success(&["--resume", session, "dream"])).unwrap();
         assert!(dream["summaries"].as_u64().unwrap() >= 3);
     }
     let sessions: Value = serde_json::from_str(&env.success(&["sessions"])).unwrap();
-    assert!(sessions.as_array().unwrap().len() >= 4);
+    let sessions = sessions.as_array().unwrap();
+    assert!(sessions.len() >= kuru_core::Mode::ALL.len());
+    for (id, mode) in expected {
+        let entry = sessions.iter().find(|row| row["id"] == id).unwrap();
+        assert_eq!(entry["mode"], mode.as_str());
+        assert_eq!(entry["turns"], 2);
+    }
     assert!(
         !env.run(&["--resume", "missing", "run", "no"])
             .status

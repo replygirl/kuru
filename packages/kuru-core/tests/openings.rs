@@ -282,3 +282,58 @@ fn a_request_or_observation_can_weight_a_current_bid_but_never_supply_it() -> Re
     }
     Ok(())
 }
+
+#[test]
+fn directed_questions_require_active_roles_and_drafting_opportunity() -> Result<()> {
+    let mut mode = ModeDeclaration::reference(Mode::Freudian);
+    let reference = mode.resolve(16)?;
+    let role = reference.roles.seeds()[0].role.clone();
+    let valid = json!({"responders":{"evidence":role}});
+    let key = "flow.opening";
+    for bad in [
+        Value::Null,
+        json!({}),
+        json!({"responders":{}}),
+        json!({"responders":{"check":"unknown"}}),
+        json!({"responders":{"Not a kind":role}}),
+        json!({"responders":{"a".repeat(33):role}}),
+        json!({"responders":{"evidence":role},"rounds":1}),
+        json!({"responders":{"evidence":role},"repair":1}),
+        json!([{"evidence":role},true]),
+        json!({"responders": (0..17).map(|i|(format!("kind-{i}"),&role)).collect::<BTreeMap<_,_>>()}),
+    ] {
+        set(&mut mode, key, json!({"exchange":bad}));
+        assert!(mode.resolve(16).is_err(), "{bad}");
+    }
+    set(&mut mode, key, json!({"exchange":valid}));
+    let ordinary = mode.resolve(16)?;
+    let policy = ordinary.flow.opening().unwrap().exchange.as_ref().unwrap();
+    assert!(!policy.repair);
+    assert_eq!(policy.responders["evidence"], role);
+    let changed = json!({"exchange":{"responders":{"evidence":role},"repair":true}});
+    set(&mut mode, key, changed.clone());
+    let decoded: ModeDeclaration = serde_json::from_slice(&serde_json::to_vec(&mode)?)?;
+    let current = decoded.resolve(16)?;
+    assert_ne!(ordinary.version([0; 32]), current.version([0; 32]));
+    assert_eq!(
+        serde_json::to_value(current.flow.opening().unwrap())?["exchange"],
+        changed["exchange"]
+    );
+    for (field, value) in [
+        ("work.order", json!("direct")),
+        ("flow.participation", json!({"shape":"facing_only"})),
+    ] {
+        let mut invalid = mode.clone();
+        set(&mut invalid, field, value);
+        assert!(
+            invalid
+                .resolve(16)
+                .err()
+                .unwrap()
+                .0
+                .iter()
+                .any(|r| r.statement == key)
+        );
+    }
+    Ok(())
+}

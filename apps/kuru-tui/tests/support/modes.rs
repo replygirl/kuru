@@ -37,6 +37,37 @@ fn row<'a>(listing: &'a Value, id: &str) -> &'a Value {
 }
 
 #[test]
+fn builtin_inventory_respects_invocation_choices_without_changing_the_profile() {
+    use kuru_core::{Mode, ModeProfile};
+    let env = Sandbox::new();
+    let defaults = json(&env, &["modes"]);
+    assert_eq!(defaults["modes"].as_array().unwrap().len(), Mode::ALL.len());
+    assert_eq!(row(&defaults, "ifs")["selected"], true);
+
+    let path = env.root.path().join("local.toml");
+    fs::write(&path, "mode='polyvagal'").unwrap();
+    let path = path.to_str().unwrap();
+    for mode in Mode::ALL {
+        let name = mode.as_str();
+        let initial = row(&defaults, name);
+        let current = json(&env, &["--config", path, "--mode", name, "modes", name]);
+        assert_eq!(current["id"], name);
+        assert_eq!(current["selected"], true);
+        assert_eq!(current["available"], true);
+        assert_eq!(current["builtin"], true);
+        let profile = ModeProfile::builtin(mode);
+        assert_eq!(
+            current["parts"],
+            serde_json::json!(profile.roles.authored_order())
+        );
+        assert_eq!(current["version"], initial["version"]);
+    }
+    let configured = json(&env, &["--config", path, "modes"]);
+    assert_eq!(row(&configured, "polyvagal")["selected"], true);
+    assert_eq!(json(&env, &["modes"]), defaults);
+}
+
+#[test]
 fn authored_files_are_reviewed_before_listing_or_launch_and_edits_expire_approval() {
     let env = Sandbox::new();
     let path = file(&env, "first.toml", EXAMPLE);

@@ -2,7 +2,7 @@
 
 use std::f64::consts::{FRAC_PI_2, TAU};
 
-use kuru_core::RelationshipKind;
+use kuru_core::{Mode, RelationshipKind};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -33,44 +33,72 @@ pub(super) struct Identity<'a> {
     pub description: &'static str,
     pub symbol: &'static str,
     pub accent: Role,
+    contour: Option<fn(&Theme, &mut Canvas, f64, Color)>,
 }
 
 pub(super) fn identity<'a>(view: &'a View, mode: &'a str) -> Identity<'a> {
-    match mode {
-        "polyvagal" => Identity {
-            title: "Polyvagal",
-            description: "Connection, action, conservation",
-            symbol: "~",
-            accent: BLUE,
-        },
-        "freudian" => Identity {
-            title: "Freudian",
-            description: "Impulse, reality, standards",
-            symbol: "△",
-            accent: AMBER,
-        },
-        "jungian" => Identity {
-            title: "Jungian",
-            description: "Patterns, shadow, shared memory",
-            symbol: "✧",
-            accent: LILAC,
-        },
-        id if id.starts_with('@') => Identity {
-            title: id
-                .parse()
-                .ok()
-                .map(|mode| view.modes.title(mode))
-                .filter(|s| !s.is_empty())
-                .unwrap_or(id),
-            description: "Authored mode",
-            symbol: "◇",
-            accent: BLUE,
-        },
-        _ => Identity {
+    match mode.parse::<Mode>().ok().filter(|id| id.as_str() == mode) {
+        Some(Mode::Ifs) => Identity {
             title: "IFS",
             description: "Parts in relationship",
             symbol: "◌",
             accent: MINT,
+            contour: Some(orbit),
+        },
+        Some(Mode::Polyvagal) => Identity {
+            title: "Polyvagal",
+            description: "Connection, action, conservation",
+            symbol: "~",
+            accent: BLUE,
+            contour: Some(flowing_traces),
+        },
+        Some(Mode::Freudian) => Identity {
+            title: "Freudian",
+            description: "Impulse, reality, standards",
+            symbol: "△",
+            accent: AMBER,
+            contour: Some(triangle),
+        },
+        Some(Mode::Jungian) => Identity {
+            title: "Jungian",
+            description: "Patterns, shadow, shared memory",
+            symbol: "✧",
+            accent: LILAC,
+            contour: Some(rosette),
+        },
+        Some(Mode::Transactional) => Identity {
+            title: "Transactional Analysis",
+            description: "Question, reply, one repair",
+            symbol: "⇄",
+            accent: AMBER,
+            contour: Some(crossing),
+        },
+        Some(Mode::Dialogical) => Identity {
+            title: "Dialogical Self",
+            description: "Positions and coalitions",
+            symbol: "◔",
+            accent: BLUE,
+            contour: Some(open_arcs),
+        },
+        Some(id @ Mode::Authored(_)) => {
+            let title = view.modes.title(id);
+            Identity {
+                title: if title.is_empty() { mode } else { title },
+                description: "Authored mode",
+                symbol: "◇",
+                accent: BLUE,
+                // File-backed modes show their actual members and links alone.
+                contour: None,
+            }
+        }
+        None => Identity {
+            title: "Unknown mode",
+            description: "Current participants",
+            symbol: "◇",
+            accent: Role::Muted,
+            contour: Some(|_, canvas, _, accent| {
+                canvas.put(canvas.point(0.5, 0.5), '◇', accent);
+            }),
         },
     }
 }
@@ -167,10 +195,10 @@ fn color(theme: &Theme, label: &str) -> Color {
     themed(
         theme,
         match role(label) {
-            "self" | "ego" | "ventral_vagal" => MINT,
-            "manager" | "persona" | "superego" => BLUE,
-            "firefighter" | "id" | "sympathetic" => AMBER,
-            "exile" | "shadow" | "dorsal_vagal" => LILAC,
+            "self" | "ego" | "ventral_vagal" | "adult" | "participant" => MINT,
+            "manager" | "persona" | "superego" | "parent" | "future_reader" => BLUE,
+            "firefighter" | "id" | "sympathetic" | "child" | "other_position" => AMBER,
+            "exile" | "shadow" | "dorsal_vagal" | "meta_position" => LILAC,
             _ => ROSE,
         },
     )
@@ -206,14 +234,9 @@ pub(super) fn draw(frame: &mut Frame<'_>, view: &View, area: Rect) {
     } else {
         0.0
     };
-    let accent = themed(theme, identity(view, &view.mode).accent);
-    match view.mode.as_str() {
-        "polyvagal" => flowing_traces(theme, &mut canvas, phase, accent),
-        "freudian" => triangle(theme, &mut canvas, phase, accent),
-        "jungian" => rosette(theme, &mut canvas, phase, accent),
-        // File-backed modes use their actual members and links alone.
-        id if id.starts_with('@') => {}
-        _ => orbit(theme, &mut canvas, phase, accent),
+    let portrait = identity(view, &view.mode);
+    if let Some(draw_contour) = portrait.contour {
+        draw_contour(theme, &mut canvas, phase, themed(theme, portrait.accent));
     }
     let positions = positions(view, &canvas);
     draw_relationships(&mut canvas, view, &positions, phase);
@@ -366,6 +389,51 @@ fn rosette(theme: &Theme, canvas: &mut Canvas, phase: f64, accent: Color) {
     }
 }
 
+fn crossing(theme: &Theme, canvas: &mut Canvas, phase: f64, accent: Color) {
+    // Two opposite paths. The third crosses both, then curls partway back.
+    for (row, end, tip) in [(0.34, 0.91, '>'), (0.62, 0.09, '<')] {
+        for step in 0..canvas.width {
+            let t = f64::from(step) / f64::from(canvas.width.saturating_sub(1).max(1));
+            let x = if tip == '>' { t } else { 1.0 - t };
+            let color = ambient_color(theme, themed(theme, GHOST), phase, t * TAU, accent);
+            canvas.put(canvas.point(0.09 + x * 0.82, row), '-', color);
+        }
+        canvas.put(canvas.point(end, row), tip, themed(theme, TRACE));
+    }
+    for step in 0..80 {
+        let t = f64::from(step) / 79.0;
+        let point = canvas.point(0.29 + 0.32 * t, 0.92 - 0.75 * t);
+        let color = ambient_color(theme, themed(theme, TRACE), phase, t * TAU, accent);
+        canvas.put(point, '/', color);
+    }
+    for step in 0..32 {
+        let angle = step as f64 * FRAC_PI_2 / 20.0;
+        let point = canvas.point(0.52 + 0.09 * angle.cos(), 0.17 - 0.11 * angle.sin());
+        ornament(theme, canvas, point, step, phase, accent);
+    }
+}
+
+fn open_arcs(theme: &Theme, canvas: &mut Canvas, phase: f64, accent: Color) {
+    for segment in 0..4 {
+        let start = segment as f64 * FRAC_PI_2 - FRAC_PI_2 / 2.0 + 0.13;
+        for step in 0..48 {
+            let angle = start + step as f64 / 47.0 * (FRAC_PI_2 - 0.26);
+            let point = canvas.point(0.50 + 0.45 * angle.cos(), 0.49 + 0.44 * angle.sin());
+            ornament(theme, canvas, point, segment * 48 + step, phase, accent);
+        }
+    }
+    // An emerging fifth arc continues inwards from the upper right.
+    for step in 0..40 {
+        let angle = step as f64 / 39.0 * 2.75 - 0.4;
+        let point = canvas.point(0.66 + 0.16 * angle.cos(), 0.25 + 0.2 * angle.sin());
+        canvas.put(
+            point,
+            ':',
+            ambient_color(theme, themed(theme, TRACE), phase, angle, accent),
+        );
+    }
+}
+
 fn positions(view: &View, canvas: &Canvas) -> Vec<Point> {
     let count = view.parts.len();
     let mut occurrences = std::collections::BTreeMap::<&str, usize>::new();
@@ -406,6 +474,11 @@ fn positions(view: &View, canvas: &Canvas) -> Vec<Point> {
                         0.17 + band as f64 * 0.30,
                     )
                 }
+                "transactional" => match role {
+                    "parent" => (0.2, 0.10),
+                    "adult" => (0.8, 0.10),
+                    _ => (0.5, 0.81),
+                },
                 "freudian" => match role {
                     "ego" => (0.5 + spread * 0.20, 0.12),
                     "id" => (0.20 + spread * 0.14, 0.78),
@@ -530,7 +603,7 @@ fn draw_peers(frame: &mut Frame<'_>, view: &View, area: Rect, positions: &[Point
 mod tests {
     use std::collections::BTreeSet;
 
-    use kuru_core::{Framework, Mode, Relationship};
+    use kuru_core::{Framework, Relationship};
     use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 
     use super::*;
@@ -618,9 +691,27 @@ mod tests {
                     }
                 })
                 .collect::<String>();
-            silhouettes.insert(contour);
+            assert!(!contour.trim().is_empty(), "{mode} has no contour");
+            assert!(silhouettes.insert(contour), "{mode} borrows a portrait");
         }
-        assert_eq!(silhouettes.len(), 4);
+        assert_eq!(silhouettes.len(), Mode::ALL.len());
+    }
+
+    #[test]
+    fn an_unknown_mode_keeps_real_participants_without_borrowing_an_identity() {
+        let mut view = view(Mode::Ifs);
+        view.parts.truncate(1);
+        let ifs = text(&render(&view, 65, 14));
+        for name in ["other", "@bad name", " ifs ", "IFS"] {
+            view.mode = name.into();
+            assert_eq!(identity(&view, name).title, "Unknown mode");
+            let neutral = text(&render(&view, 65, 14));
+            assert!(neutral.contains("Self") && neutral.contains('◇'));
+            assert_ne!(neutral, ifs);
+        }
+        view.mode = "@workshop".into();
+        assert_eq!(identity(&view, &view.mode).title, "@workshop");
+        assert!(!text(&render(&view, 65, 14)).contains('◇'));
     }
 
     #[test]

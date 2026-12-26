@@ -48,6 +48,8 @@ impl TypedValueParser for ModeParser {
                 Mode::Polyvagal => "Polyvagal",
                 Mode::Freudian => "Freudian",
                 Mode::Jungian => "Jungian",
+                Mode::Transactional => "Transactional Analysis allows one repair for a crossed question. Its",
+                Mode::Dialogical => "Dialogical Self supports a new position on an explicit dream when two speakers quote the same proposal, such as “make it easy to hand off”, in public replies to different requests. Its",
                 Mode::Authored(_) => return None,
             };
             let mut roles = Vec::new();
@@ -185,6 +187,10 @@ mod tests {
             assert_eq!(choice.get_name(), mode.to_string());
             let description = choice.get_help().unwrap().to_string();
             assert!(matches_roles(mode, &description));
+            if mode == Mode::Dialogical {
+                assert!(description.contains("two speakers quote the same proposal"));
+                assert!(description.contains("“make it easy to hand off”"));
+            }
             assert!(!matches_roles(mode, &format!("{description}, invented")));
             let spelling = format!(" {} ", mode.as_str().to_uppercase());
             let parsed = Cli::try_parse_from([

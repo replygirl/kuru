@@ -71,18 +71,21 @@ pub enum Reason {
 }
 
 impl Participation {
-    pub fn validate(&self, order: TurnOrder) -> Result<()> {
+    pub(super) fn has_drafts(&self) -> bool {
         let alternate = match &self.change {
             Some(Change::AfterInvocations { shape, .. }) => *shape,
-            Some(Change::SavedPreference { pair, shape }) => {
-                pair.validate()?;
-                *shape
-            }
+            Some(Change::SavedPreference { shape, .. }) => *shape,
             None => self.shape,
         };
+        self.shape != Shape::FacingOnly || alternate != Shape::FacingOnly
+    }
+
+    pub fn validate(&self, order: TurnOrder) -> Result<()> {
+        if let Some(Change::SavedPreference { pair, .. }) = &self.change {
+            pair.validate()?;
+        }
         ensure!(
-            order != TurnOrder::Direct
-                || (self.shape == Shape::FacingOnly && alternate == Shape::FacingOnly),
+            order != TurnOrder::Direct || !self.has_drafts(),
             "direct work forbids preliminary deliberation"
         );
         Ok(())

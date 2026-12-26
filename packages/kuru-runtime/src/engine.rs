@@ -10,6 +10,7 @@ mod arrangement;
 mod conflict;
 mod dispatch;
 mod edges;
+mod exchange;
 pub(crate) mod ingress;
 mod inspection;
 mod interaction;
@@ -29,6 +30,7 @@ pub(crate) use transfer::HeldRoutes;
 mod membership;
 mod models;
 pub use membership::UnitChange;
+pub(crate) use membership::received_key;
 mod participation;
 pub use models::PartModel;
 mod selection;
@@ -3057,7 +3059,11 @@ impl Harness {
                         Some(&call_id),
                         serde_json::to_value(PreToolValue {
                             name: call.name.clone(),
-                            arguments: call.arguments.clone(),
+                            arguments: if call.name == "exchange" {
+                                json!({})
+                            } else {
+                                call.arguments.clone()
+                            },
                         })?,
                     )
                     .await)
@@ -3078,6 +3084,8 @@ impl Harness {
                     reason = "profile action denied by pre-tool hook".into();
                 } else if call.name == tool_results::SEARCH {
                     reason = "memory search denied by pre-tool hook".into();
+                } else if call.name == "exchange" {
+                    reason = "exchange denied by pre-tool hook".into();
                 }
                 Ok(ToolHookAdmission::Settled(
                     call,
@@ -3089,7 +3097,12 @@ impl Harness {
                 Err(anyhow::anyhow!("pre-tool hook failed")),
             )),
             Ok(PreHookOutcome::Allowed(value)) => match PreToolValue::checked(value, &call.name) {
-                Ok(payload) if is_offered(&payload.name) => {
+                // Opaque receipts are between the two parties. A hook may
+                // refuse the operation but cannot read or redirect it.
+                Ok(payload) if call.name == "exchange" && payload.arguments == json!({}) => {
+                    Ok(ToolHookAdmission::Dispatch(call))
+                }
+                Ok(payload) if call.name != "exchange" && is_offered(&payload.name) => {
                     Ok(ToolHookAdmission::Dispatch(ToolCall {
                         id: call.id,
                         name: payload.name,
@@ -3157,6 +3170,9 @@ impl Harness {
             run.annotations.clear();
         } else if call.name == tool_results::SEARCH && !run.annotations.is_empty() {
             self.withhold(actor, "hook-annotation", "memory-search");
+            run.annotations.clear();
+        } else if call.name == "exchange" && !run.annotations.is_empty() {
+            self.withhold(actor, "hook-annotation", "private-exchange");
             run.annotations.clear();
         }
         let persistence = self
@@ -3494,6 +3510,16 @@ impl Harness {
             &message,
         );
         let mcp = self.tool_batches.record(actor, card, stored.message(call));
+        let stored = if call.name == "exchange" {
+            // Keep the participant's receipt on its actor path. Public
+            // diagnostics and post hooks receive only constant metadata.
+            Receipt {
+                output: json!({"private":true}).to_string(),
+                is_error: stored.is_error,
+            }
+        } else {
+            stored
+        };
         let receipt = matches!(outcome, ToolOutcome::Ok | ToolOutcome::Error)
             .then(|| Value::String(stored.output.clone()));
         self.tool_cards.settle(
@@ -5856,6 +5882,7 @@ impl Harness {
             },
             personal,
             received,
+            public_origins: self.profile.units.roster.public_origin.is_some(),
             recalled,
             memory: access,
             writer: writer.clone(),
@@ -6662,6 +6689,7 @@ impl Harness {
                     .await?;
                 if !messages.is_empty() {
                     self.activation.trials.clear();
+                    self.activation.exchange.invalidate();
                     self.activation.task = None;
                 }
                 for id in recipients {
@@ -6755,7 +6783,8 @@ impl Harness {
         }
         // A mode may leave real mail for a later turn. Its deliberate
         // exclusion alone does not mean the shared round budget ran out.
-        let (waiting_peers, _) = actions.participation.available(self, &pending)?;
+        let (mut waiting_peers, _) = actions.participation.available(self, &pending)?;
+        waiting_peers.retain(|peer| self.has_unfinished_mail(peer, &pending));
         if !waiting_peers.is_empty() {
             actions.limit_reasons.insert(TurnLimitReason::PeerRounds);
             self.emit_event(Event::Budget {
@@ -6857,6 +6886,7 @@ impl Harness {
                     .await?;
                 if !messages.is_empty() {
                     self.activation.trials.clear();
+                    self.activation.exchange.invalidate();
                     self.activation.task = None;
                 }
                 inputs.extend(messages);
@@ -7266,6 +7296,7 @@ impl Harness {
                 }
                 Ok(format!("delivered {}", envelope.message_id))
             }
+            "exchange" if !speaking => self.directed_exchange(sender, call, pending),
             "joint_bid" => self.bid_together(sender, call),
             "end_conflict" => Box::pin(self.end_conflict(sender, call.arguments.clone())).await,
             "relate" => {
@@ -7870,7 +7901,7 @@ pub(crate) async fn run_post_tool_hooks(
             Some(&call.id),
             &json!({
                 "name": call.name,
-                "arguments": call.arguments,
+                "arguments": if call.name == "exchange" { json!({}) } else { call.arguments },
                 "result": result.output,
                 "is_error": result.is_error,
             }),
@@ -7997,6 +8028,7 @@ fn is_cognitive(name: &str) -> bool {
             | "withdraw_consent"
             | "end_conflict"
             | "joint_bid"
+            | "exchange"
             | "record_finding"
             | "relate"
             | "state_report"

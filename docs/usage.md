@@ -110,7 +110,7 @@ whole dream and **r** asks to discard it with its summaries. F2 confirms
 undo or rejection and Esc cancels. On an unresolved outcome F2 checks the
 original decision. See [candidate recovery](memory.md#pending-dream-candidates).
 
-The original four frameworks support `protection`, `polarization` and
+All six built-in frameworks support `protection`, `polarization` and
 `alliance` among two to four distinct active parts. Other modes can
 name their own kinds and set their own group sizes.
 Relationship focus normally lasts three completed turns. Use `/focus auto`
@@ -273,9 +273,10 @@ not ask the provider for an update.
 
 On a wide terminal, Activity shows how the mode starts a turn. **All**
 asks the active pool unless you target one part. **Shortlist** asks up to
-the mode's limit. **Facing only** goes straight to a speaker. IFS starts
-with up to three peers or goes directly to an addressed part.
-A skipped part receives no draft request.
+the mode's limit. **Facing only** goes straight to a speaker. Freudian
+starts with all three parts on an undirected request. IFS starts with up
+to three peers or goes directly to an addressed part. A skipped part
+receives no draft request.
 It keeps its identity, private memory and messages. When the mode allows,
 a message, a new relationship or a peer task can bring it in later.
 The activity entry names the cause and leaves the private text out.
@@ -574,8 +575,9 @@ counts; F5 or `/permissions` opens their inspection and revocation view.
 Use Up/Down to select a grant, PgUp/PgDn to read a long scope, and Delete to
 revoke it. Up/Down scrolls long scopes in a pending permission prompt.
 
-Each framework has its own portrait: IFS orbits, polyvagal flows, a Freudian
-triangle and a Jungian rosette. Quiet ASCII contours animate while the pane has
+The portraits distinguish IFS orbits, polyvagal flows, the Freudian
+triangle, the Jungian rosette, Transactional Analysis crossing paths and
+Dialogical Self open arcs. Quiet ASCII contours animate while the pane has
 focus, at up to four frames per second. A faint color highlight moves through
 fixed contour characters over 24 seconds. Typing leaves that rhythm and the composer
 decoration alone. Active work indicators can update at up to 12.5 frames per second.

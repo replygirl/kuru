@@ -12,8 +12,18 @@ use kuru_memory::{
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DreamChange {
-    Add { name: String, role: String },
-    Retire { id: String },
+    Add {
+        name: String,
+        role: String,
+    },
+    Position {
+        name: String,
+        role: String,
+        sources: [PositionSource; 2],
+    },
+    Retire {
+        id: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +141,16 @@ impl Entry {
                         name: name.clone(),
                         role: role.clone(),
                     },
+                    DreamProposal::Position {
+                        name,
+                        role,
+                        sources,
+                        ..
+                    } => DreamChange::Position {
+                        name: name.clone(),
+                        role: role.clone(),
+                        sources: sources.clone(),
+                    },
                     DreamProposal::Retire { id } => DreamChange::Retire { id: id.clone() },
                 })
                 .collect(),
@@ -162,6 +182,12 @@ fn refusal(raw: &str) -> String {
         .and_then(|s| s.parse::<usize>().ok())
     else {
         return match detail {
+            "a new position needs two original public replies" => {
+                "A new position needs two original public replies"
+            }
+            "forming a position requires an explicit dream" => {
+                "Use /dream to propose a durable position"
+            }
             "parts may only retire themselves" => "Parts may only retire themselves",
             "tool is not offered in this phase" => "Tool unavailable in dreams",
             text if text.starts_with("at most ")
@@ -173,7 +199,17 @@ fn refusal(raw: &str) -> String {
         }
         .into();
     };
+    if let Some(id) = detail
+        .strip_prefix("position is archived, use /units restore ")
+        .and_then(|id| Uuid::parse_str(id).ok())
+    {
+        return format!("Proposal {number} · archived position · /units restore {id}");
+    }
     let reason = match detail {
+        "public position already exists" => "public position already exists",
+        "a new position needs two original public replies" => {
+            "a new position needs two original public replies"
+        }
         "runtime framing" => "runtime framing",
         "peer authority" => "peer authority",
         "tool permission" => "tool permission",

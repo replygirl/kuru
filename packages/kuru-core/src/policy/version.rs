@@ -109,7 +109,7 @@ impl ModeProfile {
                 self.memory.profile(),
                 self.memory.timeline_readers(),
                 self.memory.development(),
-                self.memory.consolidation_plan(&ids),
+                self.consolidation_plan(&ids),
                 self.memory.digests(),
             ),
             revisions,

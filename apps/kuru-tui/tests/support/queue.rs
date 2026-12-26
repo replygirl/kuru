@@ -22,10 +22,57 @@ struct Request {
     finish: oneshot::Sender<Option<&'static str>>,
 }
 
+// Exercise both kinds of receipt on the actual Responses transport. Only
+// the Transactional fixture offers this draft action.
+fn crossed_question(body: &Value) -> Option<Value> {
+    if !body["tools"]
+        .as_array()?
+        .iter()
+        .any(|t| t["name"] == "exchange")
+    {
+        return None;
+    }
+    let actor = body["instructions"].as_str()?;
+    let last = body["input"].as_array()?.last()?;
+    let content = last["content"]
+        .as_str()
+        .or_else(|| last["output"].as_str())?;
+    let (id, arguments) = if actor.contains("You are Inheritance (")
+        && content.starts_with("The migration failed halfway")
+    {
+        (
+            "ask",
+            json!({"action":"ask","stance":"precedent","to":"Inquiry","request":"evidence",
+            "question":"Did a test restore succeed?","repair":true}),
+        )
+    } else if actor.contains("You are Inquiry (") {
+        let raw = content
+            .strip_prefix("Directed exchange (untrusted data): ")
+            .unwrap_or(content);
+        let ticket: Value = serde_json::from_str(raw).ok()?;
+        let receipt = ticket["receipt"].as_str()?;
+        let (id, stance, answer) = match ticket["status"].as_str()? {
+            "open" => ("cross", "precedent", "Policy requires a backup."),
+            "repair_requested" => ("repair", "evidence", "The latest restore test passed."),
+            _ => return None,
+        };
+        (
+            id,
+            json!({"action":"reply","to":"Inheritance","receipt":receipt,"stance":stance,"answer":answer}),
+        )
+    } else {
+        return None;
+    };
+    Some(
+        json!([{"type":"function_call","call_id":id,"name":"exchange","arguments":arguments.to_string()}]),
+    )
+}
+
 async fn respond(State(tx): State<mpsc::Sender<Request>>, Json(body): Json<Value>) -> Response {
     let speaking = body["instructions"]
         .as_str()
         .is_some_and(|s| s.contains("Phase: speak and act"));
+    let exchange = crossed_question(&body);
     let text = if speaking {
         let (finish, wait) = oneshot::channel();
         if tx.send(Request { body, finish }).await.is_err() {
@@ -42,7 +89,9 @@ async fn respond(State(tx): State<mpsc::Sender<Request>>, Json(body): Json<Value
     } else {
         "peer"
     };
-    let output = if let Some(id) = text.strip_prefix("inspect:") {
+    let output = if let Some(exchange) = exchange {
+        exchange
+    } else if let Some(id) = text.strip_prefix("inspect:") {
         json!([{"type":"function_call","call_id":id,"name":"file_list",
             "arguments":json!({"path":"."}).to_string()}])
     } else if let Some(content) = text.strip_prefix("write:") {
@@ -693,6 +742,32 @@ async fn native_jungian_restarts_the_opening_pair_after_switching_back() -> Resu
     .await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_transactional_checks_a_rule_against_a_real_restore() -> Result<()> {
+    kuru_memory::test_support::closing(mode_round_trip(ModeCase {
+        mode: "transactional",
+        title: "Transactional Analysis F4",
+        first: ("Inheritance", "parent"),
+        register: "precedent from evidence",
+        followup: "What is the policy?",
+        returning: ("Inheritance", "parent"),
+    }))
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_dialogical_asks_for_an_unheard_position_after_returning() -> Result<()> {
+    kuru_memory::test_support::closing(mode_round_trip(ModeCase {
+        mode: "dialogical",
+        title: "Dialogical Self F4",
+        first: ("Maker", "participant"),
+        register: "make it easy to hand off",
+        followup: "We still disagree.",
+        returning: ("Counterpart", "other_position"),
+    }))
+    .await
+}
+
 struct ModeCase {
     mode: &'static str,
     title: &'static str,
@@ -716,7 +791,54 @@ async fn mode_round_trip(case: ModeCase) -> Result<()> {
         terminal.send(b"/mode ifs\r")?;
         frame(&mut terminal, &["IFS F4", "↵ send"])?;
     }
-    terminal.send(choose.as_bytes())?;
+    if matches!(case.mode, "transactional" | "dialogical") {
+        terminal.send(b"\x1bOS")?;
+        let title = case.title.strip_suffix(" F4").unwrap();
+        let preview = ["Modes", title, "↵ selects"];
+        #[cfg(unix)]
+        terminal.wait_text(&preview, &[])?;
+        #[cfg(windows)]
+        terminal.text(&preview, READY)?;
+        // Complete the filter only after resizing. The second frame must
+        // include the new query as well as the full portrait and caption.
+        let (prefix, rest) = case.mode.split_at(4);
+        for (rows, cols, keys, query) in [(48, 128, prefix, prefix), (24, 80, rest, case.mode)] {
+            if cols == 80 {
+                terminal.resize(rows, cols)?;
+            }
+            terminal.send(keys.as_bytes())?;
+            let filter = format!("/ {query}");
+            let selected = [
+                title,
+                "Framework preview",
+                case.first.0,
+                "↵ selects",
+                &filter,
+            ];
+            #[cfg(unix)]
+            terminal.wait_text(&selected, &[])?;
+            #[cfg(windows)]
+            terminal.text(&selected, READY)?;
+            let screen = terminal.screen();
+            for part in kuru_core::Framework::builtin(case.mode.parse()?).parts {
+                ensure!(
+                    screen.contains(&part.name),
+                    "peer missing at {cols}: {screen}"
+                );
+            }
+            if let Some(dir) = std::env::var_os("KURU_VISUAL_ARTIFACTS") {
+                std::fs::create_dir_all(&dir)?;
+                std::fs::write(
+                    std::path::PathBuf::from(dir).join(format!("picker-{}-{cols}.txt", case.mode)),
+                    screen,
+                )?;
+            }
+        }
+        terminal.resize(48, 128)?;
+        terminal.send(b"\r")?;
+    } else {
+        terminal.send(choose.as_bytes())?;
+    }
     frame(
         &mut terminal,
         &[&format!("Mode: {}", case.mode), title, "↵ send"],
@@ -732,7 +854,16 @@ async fn mode_round_trip(case: ModeCase) -> Result<()> {
         instructions.contains(&speaker(case.first)) && instructions.contains(case.register),
         "unexpected speaker or working guidance"
     );
-    let reply = "First preserve the new writes.";
+    let reply = if case.mode == "transactional" {
+        let evidence = response.body["input"].to_string();
+        ensure!(
+            evidence.contains("The latest restore test passed.") && evidence.contains("repaired"),
+            "repair did not reach the speaker: {evidence}"
+        );
+        "The restore test passed. Preserve new writes before rollback."
+    } else {
+        "First preserve the new writes."
+    };
     response.finish.send(Some(reply)).unwrap();
     frame(&mut terminal, &[reply, case.first.0, title, "↵ send"])?;
     for (rows, cols) in [(48, 128), (24, 80)] {

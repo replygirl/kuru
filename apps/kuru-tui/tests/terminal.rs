@@ -8807,14 +8807,11 @@ async fn real_pty_recall_search_cycles_and_refuses_paste_without_changing_litera
             terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
             let oldest = "recall oldest 猫";
             let newest = "recall newest 日本語";
-            for (index, prompt) in [oldest, newest].into_iter().enumerate() {
+            for (prompt, count) in [(oldest, "1 turn"), (newest, "2 turns")] {
                 terminal.send(prompt.as_bytes())?;
                 terminal.wait_composer_frame(&[prompt, "↵ send"], READY_TIMEOUT)?;
                 terminal.send(b"\r")?;
-                terminal.wait_composer_frame(
-                    &[&format!("{} turns", index + 1), "↵ send"],
-                    READY_TIMEOUT,
-                )?;
+                terminal.wait_composer_frame(&[count, "↵ send"], READY_TIMEOUT)?;
             }
             let draft = "literal draft e\u{301} 猫";
             terminal.send(draft.as_bytes())?;

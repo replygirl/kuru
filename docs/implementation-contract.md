@@ -39,7 +39,8 @@ tokens. Aim for >=95% meaningful line coverage across the whole workspace.
 All data types derive Debug, Clone, Serialize, Deserialize unless inappropriate.
 Use anyhow::Result and serde_json::Value. IDs are strings, generated with UUID.
 
-`Mode`: Ifs, Polyvagal, Freudian, Jungian; Display/FromStr with lowercase names.
+`Mode` includes Ifs, Polyvagal, Freudian, Jungian, Transactional, Dialogical
+and Authored. Built-in keys use lowercase names. Authored names begin with `@`.
 `Part { id: String, name: String, role: String, instruction: String, active: bool }`
 `Framework { mode: Mode, parts: Vec<Part> }`, `Framework::builtin(mode: Mode)`.
 `RelationshipKind` includes Protection, Polarization, Alliance and named kinds.
