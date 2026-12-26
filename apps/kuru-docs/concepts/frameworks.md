@@ -359,6 +359,14 @@ ask who needs an update while another checks a recovery step.
 | Mobilization | sympathetic   | Bring alertness and purposeful action              |
 | Conservation | dorsal_vagal  | Notice overload and suggest simpler recovery paths |
 
+A new Polyvagal roster starts with one part per role. Dreams consolidate
+memories without adding or retiring parts. If an earlier project already
+has a different roster, Kuru keeps those parts and their histories.
+Reopening the project keeps retired parts inactive. If a
+[combined mode](/reference/authored-modes#combine-modes) used the earlier
+Polyvagal definition, start a fresh session for that combination. A saved
+combination requires the same member definitions to resume.
+
 ### How a checkpoint changes the work
 
 Say a migration failed halfway through and you need to decide whether

@@ -194,6 +194,94 @@ async fn existing_polyvagal_session_keeps_its_history_and_requires_current_group
     .await
 }
 
+#[tokio::test]
+async fn closing_the_roster_preserves_earlier_additions_and_retirements() -> Result<()> {
+    kuru_memory::test_support::closing(Box::pin(earlier_roster())).await
+}
+
+async fn earlier_roster() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let memory = MemoryStore::temporary().await?;
+    let config = Config {
+        mode: Mode::Polyvagal,
+        provider: "demo".into(),
+        model: "demo".into(),
+        dream_every: 0,
+        dream_on_exit: false,
+        ..Config::default()
+    };
+    // The earlier built-in inherited both membership choices.
+    let mut previous = ModeDeclaration::builtin(config.mode);
+    let reference = ModeDeclaration::reference(config.mode);
+    for key in ["units.roster", "memory.proposals"] {
+        previous
+            .statements
+            .insert(key.into(), reference.statements[key].clone());
+    }
+    let fake = Fake::new(|_| answer("Check the copy first."));
+    let mut old = Harness::new_with_test_profile(
+        config.clone(),
+        root.path(),
+        memory.clone(),
+        fake.clone(),
+        None,
+        previous.resolve(config.max_parts)?,
+    )
+    .await?;
+    let session = old.session.id.clone();
+    let add = |name: &str, role: &str| DreamProposal::Add {
+        name: name.into(),
+        role: role.into(),
+        instruction: "Check the recovery cost.".into(),
+    };
+    let retired = old.resolve("Mobilization")?;
+    old.run_for("First check", Some(&retired)).await?;
+    let report = old
+        .apply_dream(vec![
+            add("Momentum", "sympathetic"),
+            add("Rest", "dorsal_vagal"),
+            DreamProposal::Retire {
+                id: retired.clone(),
+            },
+        ])
+        .await?;
+    assert_eq!(report.accepted.len(), 3, "{:?}", report.rejected);
+    let added = old.resolve("Rest")?;
+    old.run_for("Second check", Some(&added)).await?;
+    let archived = old.memory_for(&retired).await?;
+    let active = old.memory_for(&added).await?;
+    assert!(!archived.is_empty() && !active.is_empty());
+    let parts = old.topology.parts.clone();
+    old.shutdown(false).await?;
+    drop(old);
+
+    let mut h = Harness::new(config, root.path(), memory.clone(), fake, Some(&session)).await?;
+    assert_eq!(h.topology.parts, parts);
+    let report = h
+        .apply_dream(vec![
+            add("Pause", "dorsal_vagal"),
+            DreamProposal::Retire { id: added.clone() },
+        ])
+        .await?;
+    assert_eq!(report.rejected.len(), 2);
+    assert!(report.rejected.iter().all(|r| r.contains("closed set")));
+    assert!(h.archive_unit(&added).await.is_err());
+    assert!(h.restore_unit(&retired).await.is_err());
+    h.set_mode(Mode::Ifs).await?;
+    h.set_mode(Mode::Polyvagal).await?;
+    assert_eq!(h.topology.parts, parts);
+    assert!(h.resolve(&retired).is_err());
+    assert_eq!(h.memory_for(&retired).await?, archived);
+    assert_eq!(h.memory_for(&added).await?, active);
+    assert_eq!(h.run_for("Check again", Some(&added)).await?.speaker, added);
+    // This cue normally addresses Mobilization. It cannot revive a retired seed.
+    let listing = h.run("List the current directory.").await?;
+    assert_ne!(listing.speaker, retired);
+    assert!(!invited(&listing).contains(retired.as_str()));
+    h.shutdown(false).await?;
+    memory.close().await
+}
+
 /// A discussion opens with two places and a group can hold all three parts.
 /// Focus still has to reach the third, or that alliance could never agree.
 #[tokio::test]
