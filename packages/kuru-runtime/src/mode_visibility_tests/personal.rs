@@ -250,7 +250,7 @@ async fn open(
     project: &Path,
     options: OpenOptions,
     provider: Arc<Recorder>,
-) -> Result<(Harness, MemoryStore, ParentDirectories)> {
+) -> Result<(Box<Harness>, MemoryStore, ParentDirectories)> {
     open_with(data, project, options, provider, config(), profile(), false).await
 }
 
@@ -262,7 +262,7 @@ async fn open_with(
     config: Config,
     profile: ModeProfile,
     interactive: bool,
-) -> Result<(Harness, MemoryStore, ParentDirectories)> {
+) -> Result<(Box<Harness>, MemoryStore, ParentDirectories)> {
     let executable = options.supervisor.clone().context("fixture supervisor")?;
     let memory = MemoryStore::open_managed_observed(options, project.canonicalize()?, executable)
         .1
@@ -278,7 +278,7 @@ async fn open_with(
     .await?;
     let tree = ParentDirectories::for_test(active.workspace_project().clone(), data.clone());
     active.bind_personal_memory(tree.clone(), provider, interactive)?;
-    Ok((active, memory, tree))
+    Ok((Box::new(active), memory, tree))
 }
 
 async fn asks(
