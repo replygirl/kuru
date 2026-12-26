@@ -304,6 +304,10 @@ pub fn install_local(binary: &Path, destination: &Path, target: Option<&str>) ->
         Some(target) => target,
         None => host_target()?,
     })?;
+    install_binary(&build_snapshot(binary)?, destination, target)
+}
+
+pub(crate) fn build_snapshot(binary: &Path) -> Result<Vec<u8>> {
     let binary = absolute(binary)?;
     let parent = Directory::open(
         binary.parent().context("binary has no parent")?,
@@ -316,7 +320,7 @@ pub fn install_local(binary: &Path, destination: &Path, target: Option<&str>) ->
     let bytes = bounded(&mut source, MAX_ARCHIVE_BYTES, "local executable")?;
     ensure!(!bytes.is_empty(), "local executable is empty");
     verify_build_snapshot(&parent, name, &mut source, before, &bytes)?;
-    install_binary(&bytes, destination, target)
+    Ok(bytes)
 }
 
 /// Verify release checksum and the complete archive before exposing candidate bytes.

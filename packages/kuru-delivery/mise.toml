@@ -150,16 +150,53 @@ run = "mise -E npm install --locked node npm"
 description = "Exercise the npm launcher and platform selection through a loopback registry"
 run = "mise -E npm exec -- cargo test -p kuru-delivery --all-features --locked --test npm clients::npm_installs_only_the_matching_release_and_launches_offline -- --ignored --exact --nocapture --test-threads=1"
 
+[tasks."test:npm:native"]
+description = "Run a checked npm install and offline terminal on this host"
+depends = ["//packages/kuru-connectors:speech:prepare", "//packages/kuru-memory:bundle:prepare"]
+shell = "{% if os() == 'windows' %}powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command{% else %}sh -e -c{% endif %}"
+env.PSModulePath = false
+run = '''
+KURU_TEST_NODE="$(mise -E npm which node)"
+KURU_TEST_NPM="$(mise -E npm where npm)"
+export KURU_TEST_NODE KURU_TEST_NPM
+cargo test -p kuru --all-features --locked --test terminal -- --ignored --exact npm_install::installed_npm_launcher_works_offline --nocapture --test-threads=1
+'''
+run_windows = '''
+$ErrorActionPreference = 'Stop'
+$env:KURU_TEST_NODE = (mise -E npm which node).Trim()
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+$env:KURU_TEST_NPM = (mise -E npm where npm).Trim()
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+cargo test -p kuru --all-features --locked --test windows_terminal -- --ignored --exact npm_install::installed_npm_launcher_works_offline --nocapture --test-threads=1
+exit $LASTEXITCODE
+'''
+
+[tasks."test:npm:publish"]
+description = "Exercise partial npm publication against a private loopback registry"
+run = '''
+KURU_NPM_TOOL_ROOT="$(mise -E npm where npm)"
+export KURU_NPM_TOOL_ROOT
+mise -E npm exec -- node --test --test-concurrency=1 tests/support/npm_publish.mjs
+'''
+
+[tasks."release:npm"]
+description = "Check npm readiness or publish exact release packages in the designated Release jobs"
+run = '''
+KURU_NPM_TOOL_ROOT="$(mise -E npm where npm)"
+export KURU_NPM_TOOL_ROOT
+mise -E npm exec -- node support/npm/publish.mjs
+'''
+
 [tasks."test:homebrew"]
 description = "Accept exact staged release bytes through native Homebrew installation and upgrade"
 run = "cargo test -p kuru-delivery --features tooling --locked --test homebrew_acceptance native_homebrew_install_and_upgrade -- --ignored --exact --nocapture --test-threads=1"
 
 [tasks."test:release-contracts"]
-description = "Check release ordering, signing boundaries and Homebrew HTTP contracts"
+description = "Check release ordering, signing boundaries, npm packaging and Homebrew HTTP contracts"
 env.RUST_TEST_THREADS = "2"
 tools."aqua:cocogitto/cocogitto" = "{{vars.kuru_cocogitto_version}}"
 tools."github:jdx/communique" = "{{vars.kuru_communique_version}}"
-run = "cargo test -p kuru-delivery --all-features --locked --test release_workflow --test release_provenance --test homebrew --test signing --test delivery_cli --test homebrew_acceptance"
+run = "cargo test -p kuru-delivery --all-features --locked --test release_workflow --test release_provenance --test npm --test homebrew --test signing --test delivery_cli --test homebrew_acceptance"
 
 [tasks.tool]
 dir = "{{config_root}}/../.."

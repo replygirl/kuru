@@ -159,6 +159,66 @@ fn inconsistent_or_published_candidate_leaves_no_new_install() -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn native_install_inputs_match_release_packaging_and_refuse_drift() -> Result<()> {
+    use package::{NativeInput, assemble_host};
+
+    let root = tempfile::tempdir()?;
+    let dist = candidate(root.path())?;
+    let complete = root.path().join("complete");
+    package::assemble(&dist, VERSION, &complete)?;
+    let target = archive::host_target()?;
+    let native = root.path().join("native");
+    let bytes = assemble_host(NativeInput::Release(&dist), target, VERSION, &native).await?;
+    assert_eq!(bytes, format!("{NATIVE}# {target}\n").as_bytes());
+    let input = root.path().join("binary");
+    fs::write(&input, &bytes)?;
+    let local = root.path().join("local");
+    assert_eq!(
+        assemble_host(NativeInput::Build(&input), target, VERSION, &local).await?,
+        bytes
+    );
+    for pair in [native, local] {
+        assert_eq!(fs::read_dir(&pair)?.count(), 2);
+        for record in fs::read_dir(&pair)? {
+            let entry = record?;
+            assert_eq!(
+                fs::read(entry.path())?,
+                fs::read(complete.join(entry.file_name()))?
+            );
+        }
+    }
+
+    let output = root.path().join("rejected");
+    for (wrong_target, version) in [
+        ("absent-native-target", VERSION),
+        (target, Version([1, 2, 4])),
+    ] {
+        assert!(
+            assemble_host(NativeInput::Release(&dist), wrong_target, version, &output)
+                .await
+                .is_err()
+        );
+        assert!(!output.exists());
+    }
+    let archive = dist.join(archive::archive_name("1.2.3", target)?);
+    for changed in [true, false] {
+        if changed {
+            fs::write(&archive, b"wrong image")?;
+        } else {
+            fs::remove_file(&archive)?;
+        }
+        assert!(
+            assemble_host(NativeInput::Release(&dist), target, VERSION, &output)
+                .await
+                .is_err()
+        );
+        assert!(!output.exists());
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[path = "support/npm_registry.rs"]
 mod npm_registry;
@@ -367,4 +427,251 @@ mod clients {
     async fn pnpm_aliases_match_the_same_native_package() -> Result<()> {
         fixture("pnpm").await
     }
+}
+
+fn native_steps(steps: &[Value], input: &Value) -> Result<()> {
+    let find = |script: &str| {
+        steps
+            .iter()
+            .position(|step| step["run"] == script)
+            .with_context(|| format!("missing {script}"))
+    };
+    let setup = find("mise run //packages/kuru-delivery:setup:npm")?;
+    let test = find("mise run //packages/kuru-delivery:test:npm:native")?;
+    ensure!(
+        setup < test && steps[test]["env"] == *input,
+        "wrong npm input or setup order"
+    );
+    for i in [setup, test] {
+        ensure!(
+            steps[i]["if"].is_null() && steps[i]["continue-on-error"].is_null(),
+            "native npm acceptance is required"
+        );
+    }
+    ensure!(steps[test + 1..].iter().any(|step| {
+        step["run"].as_str().is_some_and(|cmd| {
+            cmd.starts_with("git diff --exit-code -- ")
+                && cmd.contains("packages/kuru-delivery/mise.npm.lock")
+        })
+    }));
+    Ok(())
+}
+
+#[test]
+fn native_acceptance_prepares_every_embedded_input_on_a_fresh_host() -> Result<()> {
+    let config: toml::Value = toml::from_str(include_str!("../mise.toml"))?;
+    let depends = config["tasks"]["test:npm:native"]["depends"]
+        .as_array()
+        .context("native npm test dependencies")?;
+    for required in [
+        "//packages/kuru-connectors:speech:prepare",
+        "//packages/kuru-memory:bundle:prepare",
+    ] {
+        ensure!(
+            depends.iter().any(|task| task.as_str() == Some(required)),
+            "native npm acceptance must prepare {required} before building Kuru"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn each_native_job_selects_the_checked_image_before_promotion() -> Result<()> {
+    for (workflow, job, input) in [
+        (
+            include_str!("../../../.github/workflows/native-tests.yml"),
+            "install",
+            json!({"KURU_NPM_TEST_BINARY":"${{ runner.temp }}/kuru-bin/kuru${{ runner.os == 'Windows' && '.exe' || '' }}"}),
+        ),
+        (
+            include_str!("../../../.github/workflows/ci.yml"),
+            "native-build",
+            json!({"KURU_NPM_TEST_BINARY":"${{ github.workspace }}/target/${{ matrix.target }}/release/kuru"}),
+        ),
+        (
+            include_str!("../../../.github/workflows/release.yml"),
+            "verify-staged",
+            json!({
+                "KURU_NPM_RELEASE_DIR":"${{ github.workspace }}/candidate/dist",
+                "KURU_NPM_VERSION":"${{ needs.plan.outputs.version }}",
+                "KURU_NPM_TARGET":"${{ matrix.target }}"
+            }),
+        ),
+    ] {
+        let wf: Value = serde_yaml_ng::from_str(workflow)?;
+        let steps = wf["jobs"][job]["steps"]
+            .as_array()
+            .context("native steps")?;
+        native_steps(steps, &input)?;
+        let i = steps
+            .iter()
+            .position(|s| s["name"] == "Accept the native package through npm")
+            .context("npm step")?;
+        for key in input.as_object().unwrap().keys() {
+            let mut changed = steps.clone();
+            changed[i]["env"][key] = json!("unverified");
+            ensure!(native_steps(&changed, &input).is_err());
+        }
+        let mut changed = steps.clone();
+        changed[i]["if"] = json!("runner.os == 'Linux'");
+        ensure!(native_steps(&changed, &input).is_err());
+        changed.remove(i);
+        ensure!(native_steps(&changed, &input).is_err());
+        changed.insert(0, steps[i].clone());
+        ensure!(native_steps(&changed, &input).is_err());
+    }
+    Ok(())
+}
+
+fn publish_contract(wf: &Value) -> Result<()> {
+    let jobs = wf["jobs"].as_object().context("release jobs")?;
+    let cmd = "mise run //packages/kuru-delivery:release:npm";
+    let steps = |id: &str| {
+        jobs.get(id)
+            .and_then(|job| job["steps"].as_array())
+            .context("release steps")
+    };
+    let required = |step: &Value| step["if"].is_null() && step["continue-on-error"].is_null();
+    let plan = steps("plan")?;
+    let preflight = plan.last().context("preflight")?;
+    ensure!(
+        required(preflight)
+            && preflight["run"] == cmd
+            && preflight["env"] == json!({"RELEASE_VERSION":"${{ steps.plan.outputs.version }}"})
+    );
+    ensure!(plan.iter().any(|s| s["id"] == "plan" && required(s)));
+    ensure!(jobs["bump"]["needs"] == "plan");
+    for (name, job) in jobs {
+        if name == "publish-npm" {
+            continue;
+        }
+        ensure!(job["environment"] != "npm" && job["environment"]["name"] != "npm");
+        if matches!(name.as_str(), "plan" | "assemble-candidate") {
+            ensure!(job["permissions"]["id-token"].is_null() && job["permissions"] != "write-all");
+        }
+    }
+
+    let assembly = &jobs["assemble-candidate"];
+    ensure!(
+        assembly["outputs"]["npm_manifest"] == "${{ steps.npm-manifest.outputs.sha256 }}"
+            && assembly["outputs"]["npm_artifact"]
+                == "${{ steps.npm-packages.outputs.artifact-id }}"
+    );
+    let parts = steps("assemble-candidate")?;
+    let at = parts
+        .iter()
+        .position(|s| s["id"] == "npm-manifest")
+        .context("npm manifest")?;
+    let package = &parts[at];
+    ensure!(
+        required(package)
+            && parts[..at].iter().any(|s| s["run"]
+                .as_str()
+                .is_some_and(|run| run.contains("release:tool -- assemble")))
+    );
+    ensure!(package["env"]["RELEASE_VERSION"] == "${{ needs.plan.outputs.version }}");
+    let script = package["run"].as_str().context("packaging script")?;
+    for item in [
+        "release:tool -- npm --version \"$RELEASE_VERSION\" --directory dist --output npm-packages",
+        "sha512sum -- *.tgz > SHA512SUMS",
+        "sha256sum SHA512SUMS",
+        "\"$GITHUB_OUTPUT\"",
+    ] {
+        ensure!(script.contains(item));
+    }
+    let upload = parts.get(at + 1).context("npm upload")?;
+    ensure!(
+        required(upload)
+            && upload["id"] == "npm-packages"
+            && upload["with"]["path"] == "npm-packages/"
+            && upload["with"]["if-no-files-found"] == "error"
+    );
+
+    let job = jobs.get("publish-npm").context("publisher")?;
+    ensure!(
+        required(job) && job["needs"] == json!(["plan", "bump", "assemble-candidate", "publish"])
+    );
+    ensure!(job["environment"] == "npm" && job["runs-on"] == "ubuntu-latest");
+    ensure!(job["permissions"] == json!({"contents":"read","id-token":"write"}));
+    let publish = steps("publish-npm")?;
+    ensure!(publish.len() == 5 && publish.iter().all(required));
+    for (action, step) in [
+        ("actions/upload-artifact", upload),
+        ("actions/checkout", &publish[0]),
+        ("jdx/mise-action", &publish[1]),
+        ("actions/download-artifact", &publish[3]),
+    ] {
+        let (name, pin) = step["uses"]
+            .as_str()
+            .and_then(|s| s.split_once('@'))
+            .context("pinned npm delivery action")?;
+        ensure!(name == action && pin.len() == 40 && pin.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+    ensure!(
+        publish[0]["with"]
+            == json!({"ref":"${{ needs.bump.outputs.sha }}","persist-credentials":false})
+    );
+    ensure!(
+        publish[1]["with"]["install_args"] == "-C packages/kuru-delivery -E npm --locked node npm"
+    );
+    let check = publish[2]["run"].as_str().context("selection guard")?;
+    ensure!(
+        check.contains("git rev-parse HEAD")
+            && check.contains("ARTIFACT_ID")
+            && check.contains("MANIFEST_SHA")
+    );
+    ensure!(
+        publish[3]["with"]
+            == json!({
+                "artifact-ids":"${{ needs.assemble-candidate.outputs.npm_artifact }}",
+                "merge-multiple":true, "path":"${{ runner.temp }}/npm-packages"
+            })
+    );
+    ensure!(
+        publish[4]["run"] == cmd
+            && publish[4]["env"]
+                == json!({
+                    "KURU_NPM_PACKAGES":"${{ runner.temp }}/npm-packages",
+                    "KURU_NPM_MANIFEST":"${{ needs.assemble-candidate.outputs.npm_manifest }}",
+                    "RELEASE_VERSION":"${{ needs.plan.outputs.version }}"
+                })
+    );
+    Ok(())
+}
+
+#[test]
+fn only_release_can_publish_the_complete_checked_npm_artifact() -> Result<()> {
+    let wf: Value =
+        serde_yaml_ng::from_str(include_str!("../../../.github/workflows/release.yml"))?;
+    publish_contract(&wf)?;
+    for (path, bad) in [
+        ("/jobs/bump/needs", json!("tests")),
+        ("/jobs/assemble-candidate/outputs/npm_manifest", Value::Null),
+        ("/jobs/assemble-candidate/outputs/npm_artifact", Value::Null),
+        ("/jobs/publish-npm/needs", json!(["assemble-candidate"])),
+        ("/jobs/publish-npm/environment", json!("development")),
+        ("/jobs/publish-npm/permissions", json!("write-all")),
+        ("/jobs/publish-npm/steps/0/with/ref", json!("main")),
+        (
+            "/jobs/publish-npm/steps/1/uses",
+            json!("jdx/mise-action@main"),
+        ),
+        ("/jobs/publish-npm/steps/2/run", json!("true")),
+        ("/jobs/publish-npm/steps/3/with/artifact-ids", json!("1")),
+        (
+            "/jobs/publish-npm/steps/4/env/KURU_NPM_MANIFEST",
+            json!("wrong"),
+        ),
+        ("/jobs/publish-npm/steps/4/run", json!("npm publish")),
+    ] {
+        let mut edited = wf.clone();
+        *edited.pointer_mut(path).context("npm policy location")? = bad;
+        ensure!(publish_contract(&edited).is_err(), "unprotected {path}");
+    }
+    for job in ["plan", "assemble-candidate"] {
+        let mut edited = wf.clone();
+        edited["jobs"][job]["permissions"] = json!({"id-token":"write"});
+        ensure!(publish_contract(&edited).is_err());
+    }
+    Ok(())
 }
