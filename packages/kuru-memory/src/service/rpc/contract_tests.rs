@@ -400,6 +400,7 @@ pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
                 expected_generation: 0,
                 turn_id: "turn".into(),
                 label: Some("label".into()),
+                channel_source: None,
                 expected_transcript_rows: Some(0),
             }),
             mode: Some(crate::SessionModeCheckpoint {
@@ -1748,6 +1749,10 @@ fn session_turn_checkpoint_samples() -> Vec<crate::SessionTurnCheckpoint> {
             expected_generation: 0,
             turn_id: "turn".into(),
             label: Some("label".into()),
+            channel_source: Some(Box::new(crate::ChannelSource {
+                channel: "service".into(),
+                conversation: "conversation".into(),
+            })),
             expected_transcript_rows: Some(0),
         },
         SessionTurnCheckpoint::MarkRetryableInterruption {

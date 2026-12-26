@@ -29,6 +29,7 @@ async fn worker_transcript_survives_removal_and_reopen_but_not_purge() -> Result
                     expected_generation: 0,
                     turn_id: "turn".into(),
                     label: None,
+                    channel_source: None,
                     expected_transcript_rows: None,
                 },
             )

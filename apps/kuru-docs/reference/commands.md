@@ -279,7 +279,7 @@ original text to your draft and lets the turn continue.
 A rewrite changes what the model receives. The **you · added** entry keeps
 your original text. Kuru keeps additions in order on resume, fork and retry.
 In session exports, `added_inputs.entries` records the text and the request
-it preceded. Turns without additions retain their original format.
+it preceded. Local turns without additions retain their original format.
 
 The mode can select only parts already due to receive requests. Adding
 input preserves the turn's limits. A turn accepts at most 1,024 additions
@@ -578,6 +578,13 @@ session's fork boundaries. Add `--label LABEL` for the new title and optionally
 (the default) or `--format jsonl`. Memory export takes `--format json` (the
 default) or `--format markdown` and includes private records. Both write to
 stdout unless you supply `--output PATH`.
+
+When you reopen a session, a label such as **via telegram · group:-10342** marks
+a message received through a channel. Copying the message keeps the text
+alone. Forks and both export formats retain the label's two fields in
+`record.channel_source` as `channel` and `conversation`. Local messages omit
+this field. Check the conversation ID before sharing an export. It can
+identify the sender in a private chat.
 
 ```sh
 kuru --provider demo run hello

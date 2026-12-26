@@ -325,6 +325,7 @@ pub async fn age_open_store(
                         expected_generation: generation,
                         turn_id: turn_id.clone(),
                         label: (turn == 0).then(|| prompt.chars().take(80).collect()),
+                        channel_source: None,
                         expected_transcript_rows: Some(rows),
                     },
                 )

@@ -2818,6 +2818,12 @@ async fn real_pty_public_pages_literal_search_and_deep_item_anchor_at_120_and_80
                             expected_generation: generation,
                             turn_id: turn.clone(),
                             label: None,
+                            channel_source: (index == 4).then(|| {
+                                Box::new(kuru_memory::ChannelSource {
+                                    channel: "fixture".into(),
+                                    conversation: "group-40".into(),
+                                })
+                            }),
                             expected_transcript_rows: None,
                         },
                     )
@@ -2889,7 +2895,12 @@ async fn real_pty_public_pages_literal_search_and_deep_item_anchor_at_120_and_80
         )?;
         terminal.send(b"\x06SEARCH_OLD_003")?;
         terminal.wait_composer_frame(
-            &["older answer SEARCH_OLD_003", "Match", "literal draft 猫"],
+            &[
+                "older answer SEARCH_OLD_003",
+                "via fixture · group-40",
+                "Match",
+                "literal draft 猫",
+            ],
             READY_TIMEOUT,
         )?;
         ensure!(
@@ -2897,11 +2908,30 @@ async fn real_pty_public_pages_literal_search_and_deep_item_anchor_at_120_and_80
             "search skipped the exact answer anchor: {}",
             terminal.screen()
         );
+        let capture = |term: &Terminal, cols: u16| -> Result<()> {
+            if let Some(dir) = std::env::var_os("KURU_VISUAL_ARTIFACTS") {
+                std::fs::create_dir_all(&dir)?;
+                std::fs::write(
+                    std::path::PathBuf::from(dir).join(format!("channel-{cols}.txt")),
+                    term.screen(),
+                )?;
+            }
+            Ok(())
+        };
+        capture(&terminal, 80)?;
+        terminal.resize(35, 120)?;
         terminal.send(b"\r")?;
         terminal.wait_composer_frame(
-            &["old question SEARCH_OLD_003", "Match", "literal draft 猫"],
+            &[
+                "old question SEARCH_OLD_003",
+                "via fixture · group-40",
+                "Match",
+                "literal draft 猫",
+            ],
             READY_TIMEOUT,
         )?;
+        capture(&terminal, 120)?;
+        terminal.resize(24, 80)?;
         terminal.send(b"\x1b")?;
         terminal.wait_composer_frame(
             &["LONG_PUBLIC_ROW", "literal draft 猫", "↵ send"],
@@ -3751,6 +3781,7 @@ async fn cli_and_pty_session_actions_share_catalog_identity_and_public_transcrip
                     expected_generation: generation,
                     turn_id: "cli-pending-turn".into(),
                     label: None,
+                    channel_source: None,
                     expected_transcript_rows: Some(0),
                 },
             )

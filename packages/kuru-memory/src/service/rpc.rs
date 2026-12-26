@@ -4331,6 +4331,7 @@ mod tests {
                     expected_generation: 0,
                     turn_id: "turn".into(),
                     label: None,
+                    channel_source: None,
                     expected_transcript_rows: None,
                 }),
                 mode: None,

@@ -20,6 +20,7 @@ pub enum InputOutcome {
 pub struct TurnInbox {
     session: String,
     turn: String,
+    channel: Option<Arc<kuru_memory::ChannelSource>>,
     state: Arc<Mutex<InboxState>>,
 }
 
@@ -43,7 +44,20 @@ struct InboxState {
 
 impl TurnInbox {
     pub fn new(session: &str, turn: &str) -> Self {
+        Self::with_source(session, turn, None)
+    }
+
+    pub(crate) fn is_channel(&self) -> bool {
+        self.channel.is_some()
+    }
+
+    pub(crate) fn with_source(
+        session: &str,
+        turn: &str,
+        source: Option<kuru_memory::ChannelSource>,
+    ) -> Self {
         Self {
+            channel: source.map(Arc::new),
             session: session.into(),
             turn: turn.into(),
             state: Arc::default(),
@@ -63,7 +77,7 @@ impl TurnInbox {
     }
 
     pub fn offer(&self, text: &str) -> Option<InputTicket> {
-        if text.starts_with(['/', '!']) || text.trim().is_empty() {
+        if self.is_channel() || text.starts_with(['/', '!']) || text.trim().is_empty() {
             return None;
         }
         let mut state = self.state.lock().unwrap();
@@ -234,7 +248,10 @@ impl Harness {
             prompt,
             None,
             &inbox.turn,
-            images.map_or(TurnOrigin::Local, TurnOrigin::Images),
+            match inbox.channel.as_deref() {
+                Some(source) => TurnOrigin::Channel { source, images },
+                None => images.map_or(TurnOrigin::Local, TurnOrigin::Images),
+            },
             cancellation,
             TurnReviewChannels {
                 tools,

@@ -30,6 +30,7 @@ pub(crate) async fn settled_public_turn(
                 expected_generation: catalog.lifecycle_generation,
                 turn_id: turn_id.into(),
                 label: None,
+                channel_source: None,
                 expected_transcript_rows: Some(expected_transcript_rows),
             },
         )

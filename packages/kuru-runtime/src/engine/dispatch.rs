@@ -580,15 +580,8 @@ impl Harness {
                             });
                         }
                         inputs.extend(
-                            self.execute_parallel_reads(
-                                hook_budget,
-                                actor,
-                                invocation_id,
-                                turn_id,
-                                wave,
-                                cancellation,
-                            )
-                            .await?,
+                            self.execute_parallel_reads(turn, actor, invocation_id, wave)
+                                .await?,
                         );
                         continue;
                     }
@@ -785,7 +778,11 @@ impl Harness {
             let (receipt, settled, post) = self.record_tool(
                 actor,
                 &call,
-                (&result, image),
+                (
+                    &result,
+                    image,
+                    reviews.inbox.is_some_and(TurnInbox::is_channel),
+                ),
                 admitted,
                 origin,
                 card.as_ref(),

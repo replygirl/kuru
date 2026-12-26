@@ -21,6 +21,8 @@ use tokio::sync::mpsc;
 
 use crate::{CancellationToken, Event, Harness, ToolOutcome};
 
+mod channel;
+
 struct FirstPathInstructions {
     active: Arc<std::sync::atomic::AtomicBool>,
 }

@@ -3710,12 +3710,23 @@ async fn normal_cli_exports_large_parent_and_fork_in_complete_chronological_reco
                 settlement: PublicTurnSettlement::Completed,
                 user_entry: Some(Message::text("user", format!("question-{index:04}"))),
                 speaker_id: Some("fixture-speaker".into()),
+                channel_source: (index == 1_023).then(|| {
+                    Box::new(kuru_memory::ChannelSource {
+                        channel: "fixture".into(),
+                        conversation: "group-40".into(),
+                    })
+                }),
                 added_inputs: None,
                 terminal_entries: vec![Message::text(
                     "assistant",
                     format!("answer-{index:04}:{large_answer}"),
                 )],
-                record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
+                record_format: if index == 1_023 {
+                    "public_turn.v3"
+                } else {
+                    PUBLIC_TURN_RECORD_FORMAT
+                }
+                .into(),
             });
             predecessor = Some(node_id);
         }
@@ -3771,6 +3782,7 @@ async fn normal_cli_exports_large_parent_and_fork_in_complete_chronological_reco
                     expected_generation: 0,
                     turn_id: "child-own".into(),
                     label: None,
+                    channel_source: None,
                     expected_transcript_rows: Some(0),
                 },
             )
@@ -3856,6 +3868,14 @@ async fn normal_cli_exports_large_parent_and_fork_in_complete_chronological_reco
                             };
                             assert_eq!(record["record"]["turn_id"], expected);
                             assert_eq!(record["record"]["speaker_id"], "fixture-speaker");
+                            if rows == 1_023 {
+                                assert_eq!(
+                                    record["record"]["channel_source"],
+                                    serde_json::json!({"channel":"fixture", "conversation":"group-40"})
+                                );
+                            } else {
+                                assert!(record["record"].get("channel_source").is_none());
+                            }
                             assert_eq!(record["record"]["settlement"], "completed");
                             let turn: PublicTurnRecord =
                                 serde_json::from_value(record["record"].clone()).unwrap();

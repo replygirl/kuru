@@ -53,6 +53,7 @@ async fn episode_case() -> Result<()> {
                 expected_generation: 0,
                 turn_id: "initial".into(),
                 label: None,
+                channel_source: None,
                 expected_transcript_rows: None,
             },
         )

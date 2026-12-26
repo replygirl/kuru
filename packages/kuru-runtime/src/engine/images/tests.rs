@@ -1,4 +1,6 @@
 use super::*;
+
+mod channel;
 use kuru_connectors::{
     ProviderEvent, ProviderSink, estimate_subscription_fixture,
     images::{PreparedImage, fixture_png},
@@ -6,11 +8,15 @@ use kuru_connectors::{
 use kuru_core::{CompletionRequest, ContextEstimate, ContextSourceKind};
 
 #[derive(Default)]
-struct Recorder(Mutex<Vec<CompletionRequest>>);
+struct Recorder(
+    Mutex<Vec<CompletionRequest>>,
+    std::sync::atomic::AtomicUsize,
+);
 
 #[async_trait::async_trait]
 impl Provider for Recorder {
     async fn models(&self) -> Result<Vec<ModelInfo>> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(vec![])
     }
     async fn estimate_context(&self, request: &CompletionRequest) -> Result<ContextEstimate> {

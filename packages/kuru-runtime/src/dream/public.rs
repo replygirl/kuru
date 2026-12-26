@@ -397,6 +397,7 @@ mod tests {
             speaker_id: Some("a".into()),
             continuation_of_node_id: None,
             predecessor_node_id: None,
+            channel_source: None,
             added_inputs: None,
             terminal_entries: vec![Message::text("assistant", "One suggestion")],
             record_format: "public_turn.v1".into(),

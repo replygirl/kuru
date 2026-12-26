@@ -464,6 +464,8 @@ struct TurnJournal {
     id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ingress: Option<Box<Ingress>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    channel_source: Option<Box<kuru_memory::ChannelSource>>,
     prompt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     image_digest: Option<String>,
@@ -576,10 +578,12 @@ impl TurnJournal {
         prompt: &str,
         (image_digest, schema_digest): (Option<&str>, Option<&str>),
         target: Option<&str>,
-        agent: Option<&ingress::AgentMessage>,
+        origin: TurnOrigin<'_>,
     ) -> Result<Option<TurnOutput>> {
         self.validate(id)?;
+        let agent = origin.agent();
         if self.prompt != prompt
+            || self.channel_source.as_deref() != origin.channel()
             || self.image_digest.as_deref() != image_digest
             || self.schema_digest.as_deref() != schema_digest
             || self.target.as_deref() != target
@@ -599,7 +603,7 @@ impl TurnJournal {
 
     fn validate(&self, id: &str) -> Result<()> {
         ensure!(
-            matches!(self.format, 1..=5),
+            matches!(self.format, 1..=7),
             "unsupported turn journal format"
         );
         ensure!(self.id == id, "stored turn journal identity mismatch");
@@ -612,7 +616,28 @@ impl TurnJournal {
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         };
         ensure!(
-            matches!(self.format, 3 | 5) == self.image_digest.is_some()
+            matches!(self.format, 6 | 7) == self.channel_source.is_some(),
+            "stored turn channel identity is invalid"
+        );
+        if let Some(source) = &self.channel_source {
+            source.validate()?;
+            ensure!(
+                self.ingress.is_none()
+                    && self.target.is_none()
+                    && self.admitted_transcript_row.is_some(),
+                "stored turn has conflicting channel coordinates"
+            );
+        } else if let Some(output) = &self.output {
+            ensure!(
+                !output.events.iter().any(|event| matches!(
+                    event,
+                    Event::ToolSettled { observation, .. } if observation.permission_required
+                )),
+                "stored local turn has a channel observation"
+            );
+        }
+        ensure!(
+            matches!(self.format, 3 | 5 | 7) == self.image_digest.is_some()
                 && self.image_digest.as_ref().is_none_or(valid_digest),
             "stored turn image identity is invalid"
         );
@@ -685,6 +710,8 @@ struct RawTurnJournal {
     id: String,
     #[serde(default)]
     ingress: Option<Box<Ingress>>,
+    #[serde(default)]
+    channel_source: Option<Box<kuru_memory::ChannelSource>>,
     prompt: String,
     #[serde(default)]
     image_digest: Option<String>,
@@ -703,7 +730,7 @@ struct RawTurnJournal {
 fn decode_turn_journal(value: Value) -> Result<TurnJournal> {
     let raw: RawTurnJournal = serde_json::from_value(value)?;
     ensure!(
-        matches!(raw.format, 1..=5),
+        matches!(raw.format, 1..=7),
         "unsupported turn journal format"
     );
     let output = raw
@@ -715,7 +742,7 @@ fn decode_turn_journal(value: Value) -> Result<TurnJournal> {
                 .map(|wire| {
                     Ok(match raw.format {
                         1 => Event::from_wire_v1(wire.kind, wire.actor, wire.detail),
-                        2..=5 => Event::from_wire_v2(wire.kind, wire.actor, wire.detail),
+                        2..=7 => Event::from_wire_v2(wire.kind, wire.actor, wire.detail),
                         _ => unreachable!(),
                     })
                 })
@@ -738,6 +765,7 @@ fn decode_turn_journal(value: Value) -> Result<TurnJournal> {
         format: raw.format,
         id: raw.id,
         ingress: raw.ingress,
+        channel_source: raw.channel_source,
         prompt: raw.prompt,
         image_digest: raw.image_digest,
         schema_digest: raw.schema_digest,
@@ -1182,6 +1210,35 @@ impl HarnessAdmission {
         attachments: &kuru_connectors::images::Attachments,
         schema: Option<&crate::AnswerSchema>,
     ) -> Result<Option<ControlledTurnOutput>> {
+        let origin = schema.map_or(TurnOrigin::Images(attachments), |schema| {
+            TurnOrigin::Checked(attachments, schema)
+        });
+        self.stored_untargeted_turn(prompt, id, attachments, origin)
+            .await
+    }
+
+    pub(crate) async fn stored_channel_turn(
+        &self,
+        prompt: &str,
+        id: &str,
+        attachments: &kuru_connectors::images::Attachments,
+        source: &kuru_memory::ChannelSource,
+    ) -> Result<Option<ControlledTurnOutput>> {
+        let origin = TurnOrigin::Channel {
+            source,
+            images: Some(attachments),
+        };
+        self.stored_untargeted_turn(prompt, id, attachments, origin)
+            .await
+    }
+
+    async fn stored_untargeted_turn(
+        &self,
+        prompt: &str,
+        id: &str,
+        attachments: &kuru_connectors::images::Attachments,
+        origin: TurnOrigin<'_>,
+    ) -> Result<Option<ControlledTurnOutput>> {
         let SessionDriverTarget::Catalog(catalog) = &self.target else {
             return Ok(None);
         };
@@ -1199,9 +1256,12 @@ impl HarnessAdmission {
                 session,
                 id,
                 prompt,
-                (binding.as_deref(), schema.map(|s| s.digest.as_str())),
+                (
+                    binding.as_deref(),
+                    origin.schema().map(|schema| schema.digest.as_str()),
+                ),
                 None,
-                None,
+                origin,
             )?
             .map(|output| ControlledTurnOutput {
                 output,
@@ -2786,6 +2846,10 @@ impl Harness {
     ) -> Result<TurnAdmission> {
         TurnJournal::validate_lookup_id(id)?;
         let agent = origin.agent();
+        if let Some(source) = origin.channel() {
+            source.validate()?;
+            ensure!(target.is_none(), "channel turns have no private target");
+        }
         ensure!(
             self.session.agent_context.as_ref() == agent.map(|message| &message.context),
             "turn does not belong to this conversation"
@@ -2806,7 +2870,7 @@ impl Harness {
                 prompt,
                 (image_digest.as_deref(), schema_digest),
                 target,
-                agent,
+                origin,
             )? {
                 return Ok(TurnAdmission::Reuse(output));
             }
@@ -2907,14 +2971,17 @@ impl Harness {
             .checked_add(1)
             .context("admitted transcript row exceeded the store range")?;
         let journal = TurnJournal {
-            // Each format requires its exact bindings. Dropping a digest
-            // cannot silently turn a checked or visual turn into plain text.
-            format: match (schema_digest.is_some(), image_digest.is_some()) {
-                (false, false) => 2,
-                (false, true) => 3,
-                (true, false) => 4,
-                (true, true) => 5,
+            // Each format requires its exact bindings. Dropping a digest or
+            // source cannot turn a checked or channel request into local text.
+            format: match (origin, image_digest.is_some()) {
+                (TurnOrigin::Checked(..), false) => 4,
+                (TurnOrigin::Checked(..), true) => 5,
+                (TurnOrigin::Channel { .. }, false) => 6,
+                (TurnOrigin::Channel { .. }, true) => 7,
+                (_, false) => 2,
+                (_, true) => 3,
             },
+            channel_source: origin.channel().cloned().map(Box::new),
             id: id.into(),
             ingress: agent.map(|message| Box::new(Ingress::start(message))),
             prompt: prompt.into(),
@@ -2967,6 +3034,7 @@ impl Harness {
                     expected_generation: self.session.lifecycle_generation,
                     turn_id: id.into(),
                     label: admission_label.clone(),
+                    channel_source: journal.channel_source.clone(),
                     expected_transcript_rows: Some(expected_transcript_rows),
                 },
             )
@@ -3141,7 +3209,7 @@ impl Harness {
                 let (_, settled, _) = self.record_tool(
                     &actor,
                     &pending.call,
-                    (&Err(error), None),
+                    (&Err(error), None, false),
                     started,
                     ResultOrigin::Runtime,
                     card.as_ref(),
@@ -3569,13 +3637,14 @@ impl Harness {
 
     async fn execute_parallel_reads(
         &mut self,
-        budget: &Arc<HookBudget>,
+        turn: &dispatch::Dispatch<'_>,
         actor: &str,
         invocation_id: &str,
-        turn_id: &str,
         wave: Vec<PreparedToolCall>,
-        cancellation: &CancellationToken,
     ) -> Result<Vec<Message>> {
+        let budget = turn.hook_budget;
+        let cancellation = turn.cancellation;
+        let turn_id = turn.turn_id;
         let result_count = wave.len();
         let mut results = std::iter::repeat_with(|| None)
             .take(result_count)
@@ -3631,7 +3700,11 @@ impl Harness {
             let (receipt, settled, post) = self.record_tool(
                 actor,
                 &call,
-                (&result, None),
+                (
+                    &result,
+                    None,
+                    turn.reviews.inbox.is_some_and(TurnInbox::is_channel),
+                ),
                 admitted,
                 ResultOrigin::ToolHost,
                 card.as_ref(),
@@ -3729,9 +3802,10 @@ impl Harness {
         &mut self,
         actor: &str,
         call: &ToolCall,
-        (result, image): (
+        (result, image, channel): (
             &Result<String>,
             Option<kuru_connectors::images::PreparedImage>,
+            bool,
         ),
         admitted: tokio::time::Instant,
         origin: ResultOrigin,
@@ -3796,6 +3870,11 @@ impl Harness {
             elapsed,
         );
         observation.mcp = mcp;
+        observation.permission_required = channel
+            && outcome == ToolOutcome::Denied
+            && result
+                .as_ref()
+                .is_err_and(kuru_connectors::is_permission_required);
         let settled = Event::ToolSettled {
             actor: actor.into(),
             observation,
@@ -9369,7 +9448,7 @@ mod publication_tests {
                     "one durable request",
                     (None, None),
                     Some(&target),
-                    None,
+                    TurnOrigin::Other,
                 )
                 .unwrap_err();
             assert!(

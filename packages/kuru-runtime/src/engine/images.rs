@@ -1,4 +1,4 @@
-//! Local attachments travel only with admitted user input. The turn
+//! Prepared attachments travel only with admitted user input. The turn
 //! journal binds their exact order without storing another copy.
 use super::*;
 use kuru_connectors::images::Attachments;
@@ -10,7 +10,12 @@ mod tests;
 impl TurnOrigin<'_> {
     pub(super) async fn images(self) -> Result<(Vec<ContentBlock>, Option<String>)> {
         match self {
-            Self::Images(attachments) | Self::Checked(attachments, _) => {
+            Self::Images(attachments)
+            | Self::Checked(attachments, _)
+            | Self::Channel {
+                images: Some(attachments),
+                ..
+            } => {
                 let images = blocks(attachments);
                 let binding = digest(&images).await?;
                 Ok((images, binding))

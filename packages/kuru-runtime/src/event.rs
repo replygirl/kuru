@@ -150,6 +150,9 @@ pub struct ToolObservation {
     pub mcp: Option<Box<kuru_core::McpToolIdentity>>,
     pub arguments: Value,
     pub outcome: ToolOutcome,
+    /// For channel denials only, distinguish an unavailable reviewer from an explicit refusal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub permission_required: bool,
     pub argument_bytes: u64,
     pub result_bytes: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -242,6 +245,7 @@ impl ToolObservation {
             mcp: None,
             arguments,
             outcome,
+            permission_required: false,
             argument_bytes,
             result_bytes,
             result_sha256,
@@ -250,7 +254,8 @@ impl ToolObservation {
     }
 
     fn valid(&self) -> bool {
-        self.argument_bytes == serialized_len(&self.arguments)
+        (!self.permission_required || self.outcome == ToolOutcome::Denied)
+            && self.argument_bytes == serialized_len(&self.arguments)
             && self.argument_bytes <= MAX_TOOL_ARGUMENT_BYTES as u64
             && self.result_bytes <= MAX_TOOL_RESULT_SERIALIZED_BYTES
             && self.result_sha256.as_ref().is_none_or(|digest| {
@@ -1465,6 +1470,21 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     use super::{Event, ToolObservation, ToolOutcome};
+
+    #[test]
+    fn only_a_channel_ask_extends_the_ordinary_denial_wire_record() {
+        let original = r#"{"call_id":"test","name":"file_read","arguments":{},"outcome":"denied","argument_bytes":2,"result_bytes":0,"elapsed_ms":0}"#;
+        let mut observation: ToolObservation = serde_json::from_str(original).unwrap();
+        assert!(!observation.permission_required);
+        assert!(observation.valid());
+        assert_eq!(serde_json::to_string(&observation).unwrap(), original);
+        observation.permission_required = true;
+        let encoded = serde_json::to_string(&observation).unwrap();
+        let mut decoded: ToolObservation = serde_json::from_str(&encoded).unwrap();
+        assert!(decoded.valid() && decoded.permission_required);
+        decoded.outcome = ToolOutcome::Error;
+        assert!(!decoded.valid());
+    }
 
     #[test]
     fn note_activity_withholds_arguments_at_capture_and_replay() {
