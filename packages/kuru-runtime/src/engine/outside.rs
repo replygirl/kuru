@@ -126,19 +126,21 @@ impl HarnessAdmission {
         // A delivery can target a file mode, even when this launch defaults
         // to a built-in. Mail may use a reviewed pool but cannot adopt a
         // different definition or migrate its layout on the owner's behalf.
-        let profile = config.mode_profile(config.mode)?;
+        let mut profile = config.mode_profile(config.mode)?;
         if matches!(config.mode, Mode::Authored(_))
             && matches!(&self.target, SessionDriverTarget::Catalog(_))
             && let Some(value) = memory.get(&format!("{scope}/session/{session}")).await?
         {
-            let saved = Session::deserialize(&value)?;
+            let mut saved = Session::deserialize(&value)?;
             saved.check_binding(None)?;
             ensure!(
                 saved.mode == config.mode && saved.id == *session,
                 "MCP conversation differs from its saved state"
             );
+            saved.bind_composition(&profile, true)?;
         }
         let topology = read_topology_with_profile(memory, scope, &profile).await?;
+        topology_state::bind(&mut profile, &topology)?;
         validate_topology_with_profile(&topology, &config, &profile)?;
         let recipient = match &mail.recipient {
             kuru_core::MailRecipient::Identity(id) => resolve_active_identity(&topology, id)?,
@@ -156,7 +158,7 @@ impl HarnessAdmission {
             .get(&recipient)
             .context("recipient has no active history")?;
         if matches!(config.mode, Mode::Authored(_)) {
-            let storage = profile.mode;
+            let storage = profile.storage_mode(&recipient);
             let layout = memory.mode_layout(scope, storage).await?;
             ensure!(
                 layout.resolve(scope, storage, &recipient)?.history == *namespace,

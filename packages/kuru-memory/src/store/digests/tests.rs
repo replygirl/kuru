@@ -157,6 +157,7 @@ async fn digest_case() -> Result<()> {
     writes.project = Some(scope.clone());
     writes.writer = Writer::Part {
         id: actor.clone(),
+        member: None,
         instruction_sha256: "f".repeat(64),
     };
     selected.writes = Some(Arc::new(writes.clone()));
@@ -340,6 +341,7 @@ async fn corrected_during_dream() -> Result<()> {
         writes.project = Some(scope.clone());
         writes.writer = Writer::Part {
             id: actor.clone(),
+            member: None,
             instruction_sha256: "f".repeat(64),
         };
         view.writes = Some(Arc::new(writes.clone()));

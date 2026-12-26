@@ -1491,6 +1491,7 @@ mod tests {
             .for_actor(grant.into())?
             .authored(&crate::Writer::Part {
                 id: actor.into(),
+                member: None,
                 instruction_sha256: "d".repeat(64),
             })?;
         for text in ["source one", "source two"] {

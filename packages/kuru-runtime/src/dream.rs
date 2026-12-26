@@ -2,18 +2,19 @@ use std::collections::BTreeSet;
 
 use anyhow::{Context, Result, ensure};
 use futures::future::join_all;
-use kuru_core::{ActorPhase, Config, Mode, Part, ToolSpec, screen_dream_addition};
+use kuru_core::{ActorPhase, Config, Mode, Part, ToolSpec, screen_dream_addition, units::Standing};
 use kuru_memory::{
     Candidate, CandidateConflict, CandidateReconciliationResolution, CandidateReconciliationResult,
     MemoryStore, StateExpectation,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 mod digest;
 mod personal;
-mod public;
+pub(crate) mod public;
 pub(crate) mod review;
 pub(crate) use personal::Companion;
 
@@ -462,7 +463,9 @@ impl Harness {
         let mut adjustments = vec![];
         let membership_changed = !report.accepted.is_empty() || review::changed_membership(&stages);
         topology_state::clear_inactive_focus(&mut topology);
-        let actor_namespaces = prepared_actor_namespaces(&self.scope, &self.profile, &topology)?;
+        let mut profile = self.profile.clone();
+        topology_state::bind(&mut profile, &topology)?;
+        let actor_namespaces = prepared_actor_namespaces(&self.scope, &profile, &topology)?;
         let mut updates = vec![];
         for proposal in &report.accepted {
             if let DreamProposal::Position { id: position, .. } = proposal {
@@ -500,6 +503,9 @@ impl Harness {
             if changed || membership.is_some() {
                 let undo = development::Undo {
                     dream_id: Some(id),
+                    promoted: membership
+                        .is_some()
+                        .then(|| Promoted::between(original, &topology)),
                     membership,
                     previous: change.before,
                     consumption: change.consumption,
@@ -509,25 +515,26 @@ impl Harness {
         } else if let Some(before) = membership {
             let mut undo = serde_json::to_value(before)?;
             undo["dream_id"] = json!(id);
+            undo["promoted"] = serde_json::to_value(Promoted::between(original, &topology))?;
             updates.push((keys.dream_undo.clone(), undo));
         }
         updates.push((
             format!("{}/{}/last-dream", self.scope, self.config.mode),
             last,
         ));
-        if membership_changed {
-            updates.push((
-                keys.membership.clone(),
-                serde_json::to_value(MembershipRecord::from_topology(&topology))?,
-            ));
-        }
         cancellation.check()?;
-        if !membership_changed {
-            memory.put_many(&updates).await?;
+        if membership_changed {
+            let mut conditions = vec![];
+            topology_state::append_membership(
+                &topology,
+                keys.membership,
+                expectation,
+                &mut conditions,
+                &mut updates,
+            )?;
+            memory.put_many_conditional(&conditions, &updates).await?;
         } else {
-            memory
-                .put_many_conditional(&[(keys.membership, expectation)], &updates)
-                .await?;
+            memory.put_many(&updates).await?;
         }
         cancellation.check()?;
         let completion = review::Completion {
@@ -549,7 +556,7 @@ impl Harness {
         let target = memory.revision().await?;
         self.pending_publication = Some(PendingPublication {
             config: self.config.clone(),
-            profile: self.profile.clone(),
+            profile,
             actor_namespaces,
             topology,
             session: self.session.clone(),
@@ -1053,15 +1060,63 @@ pub async fn undo_dream(
     let scope = memory.history_scope(scope)?;
     let _dream_lease = memory.acquire_dream_lease().await?;
     let mut undo = prepare_undo_dream(config, scope, memory, resume, None).await?;
-    undo.updates.push((
-        undo.membership_key.clone(),
-        serde_json::to_value(MembershipRecord::from_topology(&undo.topology))?,
-    ));
+    let mut conditions = vec![];
+    topology_state::append_membership(
+        &undo.topology,
+        undo.membership_key,
+        undo.expectation,
+        &mut conditions,
+        &mut undo.updates,
+    )?;
     crate::engine::writers::selected(memory, project, &config.mode_profile(undo.mode)?, resume)
-        .put_many_conditional(&[(undo.membership_key, undo.expectation)], &undo.updates)
+        .put_many_conditional(&conditions, &undo.updates)
         .await?;
     memory.reconcile().await?;
     Ok(())
+}
+
+/// Each part that one dream added or changed, as the dream left it. A part
+/// can also change through another mode that shares it, so an undo only
+/// touches these parts, and only while they are still as the dream left them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct Promoted(BTreeMap<String, (String, String, Standing)>);
+
+impl Promoted {
+    fn state(topology: &Topology, part: &Part) -> (String, String, Standing) {
+        let (name, role) = topology_state::own_label(topology, part);
+        (name, role, topology.standing(part))
+    }
+
+    pub(crate) fn between(before: &Topology, after: &Topology) -> Self {
+        let changed = after.parts.iter().filter_map(|part| {
+            let state = Self::state(after, part);
+            let old = before.parts.iter().find(|old| old.id == part.id);
+            old.is_none_or(|old| Self::state(before, old) != state)
+                .then(|| (part.id.clone(), state))
+        });
+        Self(changed.collect())
+    }
+
+    fn still_applies(&self, previous: &Topology, current: &Topology, part: &Part) -> bool {
+        let Some(expected) = self.0.get(&part.id) else {
+            return false;
+        };
+        let actual = Self::state(current, part);
+        // A new file generation owns its seed's name and role. Undo still
+        // owns the standing it left, subject to the later revision check.
+        *expected == actual
+            || (expected.2 == actual.2
+                && previous
+                    .file
+                    .as_ref()
+                    .zip(current.file.as_ref())
+                    .is_some_and(|(old, now)| {
+                        old.generation != now.generation
+                            && old.supplied.contains(&part.id)
+                            && now.supplied.contains(&part.id)
+                    }))
+    }
 }
 
 struct UndoDream {
@@ -1107,6 +1162,12 @@ async fn prepare_undo_dream(
         .filter(|value| !value.is_null())
         .context("no dreaming change to undo")?;
     let dream_id = serde_json::from_value(value["dream_id"].clone()).ok();
+    // A dream from an earlier version did not record this.
+    let promoted: Option<Promoted> = value
+        .get("promoted")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()?;
     let mut updates = vec![(key, json!(null))];
     let previous = if value.get("previous").is_some() {
         let undo: development::Undo = serde_json::from_value(value)?;
@@ -1143,7 +1204,8 @@ async fn prepare_undo_dream(
     } else {
         validate_topology_with_profile(&current, &config, profile)?;
     }
-    let mut restored = restore_topology(previous, &current, dream_id);
+    let mut restored = restore_topology(previous, &current, dream_id, promoted.as_ref());
+    topology_state::carry_members(&current, &mut restored);
     crate::engine::wording::apply_file(&mut restored, &config, profile)?;
     validate_topology_with_profile(&restored, &config, profile)?;
     Ok(UndoDream {
@@ -1171,10 +1233,17 @@ async fn resume_mode(
             .await?
             .context("session not found in this project")?,
     )?;
+    let mut session = session;
+    session.bind_composition(&config.mode_profile(session.mode)?, true)?;
     Ok(session.mode)
 }
 
-fn restore_topology(mut previous: Topology, current: &Topology, dream: Option<Uuid>) -> Topology {
+fn restore_topology(
+    mut previous: Topology,
+    current: &Topology,
+    dream: Option<Uuid>,
+    promoted: Option<&Promoted>,
+) -> Topology {
     // Each part keeps the pause that belongs to the standing it takes here.
     let mut suspended = previous
         .file
@@ -1182,7 +1251,19 @@ fn restore_topology(mut previous: Topology, current: &Topology, dream: Option<Uu
         .map_or_else(Default::default, |file| file.suspended.clone());
     // Keep newly created identities archived so their memories remain inspectable.
     for part in &current.parts {
-        if let Some(change) = current.changes.get(&part.id)
+        if promoted.is_some_and(|promoted| !promoted.still_applies(&previous, current, part)) {
+            // Another change owns this part's present state.
+            take_pause(&mut suspended, current, &part.id);
+            if let Some(old) = previous.parts.iter_mut().find(|p| p.id == part.id) {
+                old.clone_from(part);
+            } else {
+                previous.parts.push(part.clone());
+            }
+            match current.changes.get(&part.id) {
+                Some(change) => previous.changes.insert(part.id.clone(), change.clone()),
+                None => previous.changes.remove(&part.id),
+            };
+        } else if let Some(change) = current.changes.get(&part.id)
             && Some(change.revision) != dream
             && previous
                 .changes

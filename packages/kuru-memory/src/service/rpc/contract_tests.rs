@@ -753,7 +753,17 @@ pub(super) fn ledger_operation_samples() -> Vec<LedgerOperation> {
 fn sample_writes(attribute_state: bool) -> crate::WriteProvenance {
     let mut writes = crate::WriteProvenance::runtime(
         kuru_core::ModeVersion {
-            mode: Mode::Ifs,
+            mode: Mode::authored("composed").unwrap(),
+            members: vec![
+                kuru_core::composition::VersionMember {
+                    mode: Mode::Ifs,
+                    parts: Some(kuru_core::composition::Parts::Existing),
+                },
+                kuru_core::composition::VersionMember {
+                    mode: Mode::Polyvagal,
+                    parts: None,
+                },
+            ],
             label: Some("example".into()),
             profile_sha256: "a".repeat(64),
             prompts_sha256: "b".repeat(64),
@@ -767,6 +777,7 @@ fn sample_writes(attribute_state: bool) -> crate::WriteProvenance {
             "key",
             crate::Writer::Part {
                 id: "part".into(),
+                member: Some(Mode::Ifs),
                 instruction_sha256: "c".repeat(64),
             },
         );
@@ -1944,7 +1955,11 @@ fn profile_shapes(lines: &mut Vec<String>) -> Result<()> {
 }
 
 fn wire_surface() -> Result<String> {
-    use crate::store::items::transfer::{Action, Step};
+    use crate::store::items::transfer::{Action, Route, Step};
+    let route = || Route {
+        mode: Mode::Ifs,
+        peer: Mode::Freudian,
+    };
     use crate::store::profile::{Change, Query};
     use kuru_core::items::{Disposition, Gate, Transfer};
     let enums = wire_enums()?;
@@ -2101,10 +2116,12 @@ fn wire_surface() -> Result<String> {
                     crate::Writer::Runtime,
                     crate::Writer::Part {
                         id: "part".into(),
+                        member: Some(Mode::Ifs),
                         instruction_sha256: "c".repeat(64),
                     },
                     crate::Writer::Relationship {
                         id: "edge".into(),
+                        member: Some(Mode::Ifs),
                         instruction_sha256: "d".repeat(64),
                     },
                 ],
@@ -2161,6 +2178,7 @@ fn wire_surface() -> Result<String> {
                     },
                     Action::Offer {
                         text: "offer".into(),
+                        route: route(),
                     },
                     Action::Advance {
                         sequence: 1,
@@ -2168,6 +2186,7 @@ fn wire_surface() -> Result<String> {
                         step: Step::Pass {
                             holder: "part".into(),
                         },
+                        route: route(),
                     },
                 ],
                 "action",

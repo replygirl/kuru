@@ -107,6 +107,37 @@ fn authored_files_are_reviewed_before_listing_or_launch_and_edits_expire_approva
 }
 
 #[test]
+fn composed_modes_report_precedence_missing_axes_and_renewed_review() {
+    let env = Sandbox::new();
+    file(&env, "workshop.toml", EXAMPLE);
+    file(&env, "limits.toml", include_str!("limits.toml"));
+    let source = include_str!("combined.toml");
+    let path = file(&env, "combined.toml", source);
+    assert!(rejected(&env, &["modes"]).contains("trust"));
+    env.success(&["trust", "approve", "--yes"]);
+    let listing = json(&env, &["modes"]);
+    let combo = row(&listing, "@combined");
+    assert_eq!(combo["available"], true, "{combo}");
+    assert_eq!(combo["composition"]["governors"]["visibility"], "@limits");
+    let partial = row(&listing, "@limits");
+    assert_eq!(partial["partial"], true);
+    assert_eq!(partial["available"], false);
+    assert_eq!(partial["missing_axes"].as_array().unwrap().len(), 5);
+    let detail = json(&env, &["modes", "@combined"]);
+    let reader = &detail["inspection"]["composition"]["identities"]["workshop.reader"];
+    assert_eq!(reader["member"], "@workshop");
+    assert_eq!(reader["storage"], "@combined");
+    assert_eq!(reader["visibility"], "@limits");
+    assert!(rejected(&env, &["--mode", "@limits", "run", "hello"]).contains("file.partial"));
+    fs::write(path, source.replace("visibility = \"@limits\"", "")).unwrap();
+    rejected(&env, &["modes"]);
+    env.success(&["trust", "approve", "--yes"]);
+    let refused = rejected(&env, &["--mode", "@combined", "run", "hello"]);
+    assert!(refused.contains("composition.precedence"), "{refused}");
+    assert!(!env.data.join("memory").exists());
+}
+
+#[test]
 fn authored_invalid_or_conflicting_modes_refuse_dispatch_before_creating_memory() {
     let env = Sandbox::new();
     for (body, rule) in [

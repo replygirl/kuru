@@ -25,6 +25,27 @@ pub(crate) struct Origin {
     sources: [PositionSource; 2],
 }
 
+/// The stable ID and stored evidence of a position formed in one mode.
+#[cfg(test)]
+pub(crate) fn formed_position(
+    scope: &str,
+    mode: Mode,
+    proposal: &str,
+    speakers: [&str; 2],
+) -> Result<(String, Value)> {
+    let source = |index: usize| PositionSource {
+        speaker: speakers[index].into(),
+        reply: index.to_string().repeat(64),
+    };
+    let origin = Origin {
+        session: "forming-session".into(),
+        proposal: proposal.into(),
+        sources: [source(0), source(1)],
+    };
+    let id = identity(scope, mode, proposal)?.to_string();
+    Ok((id, serde_json::to_value(origin)?))
+}
+
 fn normalized(text: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()
@@ -261,7 +282,8 @@ impl Harness {
         }
         let [a, b] = &origin.sources;
         ensure!(
-            identity(&self.scope, self.profile.mode, &origin.proposal)?.to_string()
+            // An existing part was formed under its own member's name.
+            identity(&self.scope, grant.storage_mode(), &origin.proposal)?.to_string()
                 == request.actor
                 && a.speaker != b.speaker
                 && a.reply != b.reply

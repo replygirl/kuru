@@ -43,12 +43,12 @@ pub async fn read_notes_page(
     );
     let profile = mode.offline_profile()?;
     let mode = profile.mode;
-    let (identity, project) = retained_identity(memory, cwd, &profile, identity).await?;
+    let (identity, project, storage) = retained_identity(memory, cwd, &profile, identity).await?;
     let scope = MessageScope {
         namespace: MessageNamespace {
             history_scope: memory.history_scope(&project)?.into(),
             stream: MessageStream::Notes {
-                mode,
+                mode: storage,
                 owner: identity.clone(),
             },
         },

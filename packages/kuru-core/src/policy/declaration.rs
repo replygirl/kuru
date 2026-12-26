@@ -56,6 +56,8 @@ pub struct DefaultChoice {
 pub struct ModeInspection {
     pub declaration: ModeDeclaration,
     pub defaults: BTreeMap<String, DefaultChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composition: Option<Box<composition::Resolved>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1217,6 +1219,7 @@ impl ModeDeclaration {
         }
         let profile = ModeProfile {
             mode: self.mode,
+            ownership: Default::default(),
             roles: Arc::new(ReferenceRoles {
                 registers,
                 seeds,
@@ -1251,6 +1254,7 @@ impl ModeDeclaration {
             inspection: Arc::new(ModeInspection {
                 declaration: self.clone(),
                 defaults: reader.defaults,
+                composition: None,
             }),
         };
         profile.validate(max_parts).map_err(|error| {

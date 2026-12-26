@@ -171,6 +171,15 @@ under the user configuration directory's `kuru/modes`. The project's
 always keeps its mode ID. Inspect the reviewed catalog and diagnostics with
 `kuru modes`, or request its resolved policy with `kuru modes @ID`.
 
+A [combination](../apps/kuru-docs/reference/authored-modes.md#combine-modes)
+is another file with its own ID and two to eight `[[composition.members]]`.
+Supply every axis and name the governing member in `[composition.governs]`
+where choices overlap. A member contributing roles must declare whether to
+share its standalone membership and private storage (`existing`) or use
+the combination's separate storage (`own`). Kuru refuses ambiguous policy,
+missing members and partial modes selected alone. A resumed combination
+requires the original resolved declaration.
+
 Mode, model and effort choices made in the terminal with F2/F3/F4 or the matching
 slash commands are saved immediately. Relaunching from the same canonical directory
 and data store restores those choices in a new conversation. A symlink to that

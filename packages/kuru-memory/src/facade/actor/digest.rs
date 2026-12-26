@@ -87,7 +87,10 @@ impl ActorMemory {
             let owner = access.checked_view(&self.store)?;
             access.check().await?;
             let namespace = owner
-                .namespace(self.grant.mode(), self.personal_location(None, false)?)
+                .namespace(
+                    self.grant.storage_mode(),
+                    self.personal_location(None, false)?,
+                )
                 .await?;
             let view = match branch {
                 Some(branch) => branch.checked_view(owner, self.view())?,
@@ -135,7 +138,7 @@ impl ActorMemory {
             history: crate::MessageNamespace {
                 history_scope: request.scope.into(),
                 stream: crate::MessageStream::History {
-                    mode: self.grant.mode(),
+                    mode: self.grant.storage_mode(),
                     owner: request.actor.into(),
                 },
             },

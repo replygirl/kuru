@@ -108,6 +108,7 @@ async fn seed(
         .for_actor(Arc::new(grant))?
         .authored(&Writer::Part {
             id: part.clone(),
+            member: None,
             instruction_sha256: "b".repeat(64),
         })?;
     let access = tree.open_personal(selected).await?;

@@ -1,13 +1,24 @@
 use super::*;
 use crate::{SessionDriverTarget, test_support};
 use kuru_core::{
-    ActorPhase, Part, canonical_peer_instruction,
+    ActorPhase, ModeProfile, Part, canonical_peer_instruction,
+    composition::{Axis, Composition, Member, Parts, Source},
     declaration::{ModeDeclaration, Statement},
     visibility::Request,
 };
 
 #[tokio::test]
 async fn managed_transfers_reject_stale_owners_and_recover_one_delivery() -> Result<()> {
+    managed(false).await
+}
+
+/// The same rules hold when each peer is stored under a different member.
+#[tokio::test]
+async fn composed_transfers_follow_existing_peers_across_their_members() -> Result<()> {
+    managed(true).await
+}
+
+async fn managed(composed: bool) -> Result<()> {
     test_support::warm_runtime_cache().await?;
     let root = test_support::tempdir()?;
     let project = root.path().join("project");
@@ -41,7 +52,7 @@ async fn managed_transfers_reject_stale_owners_and_recover_one_delivery() -> Res
                 driver
                     .select(SessionDriverTarget::Catalog(Box::new(record)))
                     .await?;
-                Box::pin(check(&writer, &scope)).await?;
+                Box::pin(check(&writer, &scope, composed)).await?;
                 driver.close().await?;
                 writer.close().await
             },
@@ -60,7 +71,65 @@ async fn managed_transfers_reject_stale_owners_and_recover_one_delivery() -> Res
     root.release(outcome)
 }
 
-async fn check(writer: &MemoryStore, scope: &str) -> Result<()> {
+/// Every rule comes from `declaration`. Its three parts already belong to two
+/// other modes, so a transfer between them crosses from one store to another.
+fn across_members(declaration: ModeDeclaration, peers: &[Part]) -> Result<ModeProfile> {
+    let rules = Mode::authored("rules")?;
+    let mut whole = declaration.resolve(16)?;
+    let mut choices = std::mem::replace(
+        &mut std::sync::Arc::make_mut(&mut whole.inspection).declaration,
+        ModeDeclaration::empty(rules),
+    );
+    for (key, default) in &whole.inspection.defaults {
+        let choice = default.choice.clone();
+        choices.statements.insert(key.clone(), choice);
+    }
+    choices.mode = rules;
+    choices.statements.retain(|key, _| {
+        !["roles.", "units.", "models."]
+            .iter()
+            .any(|own| key.starts_with(own))
+    });
+    let member = |name: &str, parts: &[Part]| -> Result<ModeProfile> {
+        let mut alone = ModeDeclaration::empty(Mode::authored(name)?);
+        alone
+            .statements
+            .insert("roles.seeds".into(), Statement::Value(json!(parts)));
+        Ok(alone.resolve(16)?)
+    };
+    let left = member("left", &peers[..1])?;
+    let right = member("right", &peers[1..])?;
+    let existing = |profile: &ModeProfile| Member {
+        mode: profile.mode,
+        axes: vec![Axis::Roles],
+        parts: Some(Parts::Existing),
+    };
+    Composition {
+        members: vec![
+            existing(&left),
+            existing(&right),
+            Member {
+                mode: rules,
+                axes: Axis::ALL[1..].to_vec(),
+                parts: None,
+            },
+        ],
+        governs: [(Axis::Roles, left.mode)].into(),
+        visibility: Default::default(),
+    }
+    .resolve(
+        Mode::authored("combined")?,
+        &[
+            (left.mode, Source::Standalone(&left)),
+            (right.mode, Source::Standalone(&right)),
+            (rules, Source::Partial(&choices)),
+        ]
+        .into(),
+        16,
+    )
+}
+
+async fn check(writer: &MemoryStore, scope: &str, composed: bool) -> Result<()> {
     let mode = Mode::Freudian;
     let session = "session";
     let mut declaration = ModeDeclaration::empty(mode);
@@ -91,14 +160,26 @@ async fn check(writer: &MemoryStore, scope: &str) -> Result<()> {
             .statements
             .insert(name.into(), Statement::Value(value));
     }
-    let profile = declaration.resolve(16)?;
-    let membership = profile.memory.state_keys(scope, mode).membership;
-    writer
-        .put(
-            &membership,
-            &json!({"record_format":"membership.v1","parts":peers,"relationships":[]}),
-        )
-        .await?;
+    let profile = if composed {
+        across_members(declaration, &peers)?
+    } else {
+        declaration.resolve(16)?
+    };
+    let mode = profile.mode;
+    let mut owners = std::collections::BTreeMap::<Mode, Vec<&Part>>::new();
+    for part in &peers {
+        let owner = profile.storage_mode(&part.id);
+        owners.entry(owner).or_default().push(part);
+    }
+    ensure!(owners.len() == if composed { 2 } else { 1 });
+    for (owner, parts) in owners {
+        writer
+            .put(
+                &kuru_core::StateKeys::for_mode(scope, owner).membership,
+                &json!({"record_format":"membership.v1","parts":parts,"relationships":[]}),
+            )
+            .await?;
+    }
     let actor = |actor: &str, session: &str, frame: &str| {
         writer.for_actor(
             profile

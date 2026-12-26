@@ -284,6 +284,7 @@ impl Harness {
         );
         let mut prior = staged.clone();
         let mut before = None;
+        let mut promoted = None;
         let membership_changed = !report.accepted.is_empty() || changed_membership(&proof.stages);
         if membership_changed || !proof.stages.is_empty() || !proof.adjustments.is_empty() {
             let undo = memory
@@ -294,6 +295,11 @@ impl Harness {
                 undo["dream_id"] == json!(proof.id),
                 "dream undo record changed"
             );
+            promoted = undo
+                .get("promoted")
+                .cloned()
+                .map(serde_json::from_value::<crate::dream::Promoted>)
+                .transpose()?;
             let members = if undo.get("previous").is_some() {
                 let undo: development::Undo = serde_json::from_value(undo)?;
                 undo.previous.check(&self.scope, &self.profile)?;
@@ -354,6 +360,10 @@ impl Harness {
                 && expected.relationships == staged.relationships
                 && expected.changes == staged.changes,
             "staged membership differs from the reviewed proposals or stage effects"
+        );
+        ensure!(
+            promoted.is_none_or(|kept| kept == crate::dream::Promoted::between(&prior, &staged)),
+            "dream undo record names other changes"
         );
         ensure!(fresh, StalePosition);
         Ok(staged)

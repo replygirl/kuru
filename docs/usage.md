@@ -68,7 +68,7 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/exercise [NAME]` | List available exercises or opt into one in this session |
 | `/exercise exit` | Leave the exercise and cancel any running turn |
 | `/procedure [stop]` | Show or stop a mode's shared internal work |
-| `/mode ifs` | Change the current framework by name or exact file ID such as `@workshop` |
+| `/mode ifs` | Change the current framework by name or exact file ID, including a [combination](../apps/kuru-docs/reference/authored-modes.md#combine-modes) such as `@combined` |
 | `/modes [NAME]` | Inspect the mode catalog or one declaration and its defaults |
 | `/model [@PART] [MODEL_ID]` | Pick a model and its advertised default effort |
 | `/effort [@PART] [LEVEL]` | Pick provider reasoning effort |

@@ -183,7 +183,10 @@ impl MemoryStore {
         let producer = match record.writes {
             None => Producer::Unknown,
             Some(writes) => {
-                ensure!(writes.version.mode == owner.mode, HistoryRefusal::Malformed);
+                ensure!(
+                    writes.matches_private_mode(owner.mode),
+                    HistoryRefusal::Malformed
+                );
                 writer = Some(writes.writer);
                 match (writes.turn_id, writes.session_id, record.operation_id) {
                     (Some(turn_id), Some(session_id), _) => Producer::Turn {

@@ -28,6 +28,35 @@ The diagram shows data ownership and routing. The runtime invokes the provider
 for each selected actor; actors are logical Tokio tasks backed by model calls,
 not separate pretrained models or proof of distinct subjective experience.
 
+## Resolving a composition
+
+`kuru_core::composition` resolves two to eight members into one profile
+before a turn. Each member contributes named policies. A policy with more
+than one contributor needs a named winner. Visibility can also be assigned
+to a specific actor. A partial definition has to supply every choice on
+its declared axes. Combining profiles never supplies an omitted choice.
+
+Every contributor of parts chooses existing or separate private storage.
+The resolver combines the authored orders, qualifies ambiguous roles by
+member and checks the whole roster against the ordinary mode contract. It
+rejects repeated identities and layouts that would hide existing notes.
+The resolution record includes the contributions, effective policies,
+storage owners and member digests. It grants no additional tool authority.
+
+The catalog first captures all definitions and then resolves references.
+A composed session pins the resolved generation. Startup checks that pin
+before dispatch and each turn retains its selected profile until settlement.
+The runtime projects the membership of each `existing` contributor from
+one state read cut. It keeps independent parts in the composition's own
+namespace. An identity collision or missing role aborts activation before
+any write. Changes to the participating rosters commit together against
+the observed versions before becoming visible to actors.
+
+Each private write records the composition generation and its contributing
+member. History validation follows that generation's storage choice even
+when the installed files have changed. A policy-only member cannot claim
+a part's write. Standalone receipts keep the original wire representation.
+
 ## Mode versions
 
 `kuru_runtime::mode_version` returns two SHA-256 digests for a resolved
