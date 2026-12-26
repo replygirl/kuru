@@ -5,7 +5,7 @@ use crate::{Address, Audience, Channel, Conversation, Installation, address::ide
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
-mod discord;
+pub(crate) mod discord;
 mod reply;
 mod slack;
 mod telegram;
@@ -56,6 +56,7 @@ pub struct Attachment {
     mime: Option<String>,
     reference: String,
     pub(crate) telegram_unique: Option<Box<str>>,
+    pub(crate) declared_size: Option<u64>,
 }
 
 impl Attachment {
@@ -217,5 +218,6 @@ fn file(
         } else {
             None
         },
+        declared_size: value.get("size").and_then(Value::as_u64),
     })
 }

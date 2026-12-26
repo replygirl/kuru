@@ -6,8 +6,10 @@
 mod access;
 mod address;
 mod credentials;
+mod discord;
 mod http;
 mod record;
+mod socket;
 mod telegram;
 mod wire;
 
@@ -17,6 +19,7 @@ pub use access::{
 };
 pub use address::{Address, Audience, Channel, Conversation, Installation, Workspace};
 pub use credentials::credentials_valid;
+pub use discord::{Discord, DiscordInbox, DiscordMessage};
 pub use http::ConnectionIssue;
 pub use record::{Book, MAX_RECORD_BYTES};
 pub use telegram::{Message, Telegram, Update};
