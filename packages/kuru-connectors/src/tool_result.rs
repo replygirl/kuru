@@ -31,6 +31,12 @@ impl Default for ToolResultBudget {
 }
 
 impl ToolResultBudget {
+    /// Keep a private, already redacted JSON reply intact when its addresses
+    /// and continuation cannot survive ordinary text clipping.
+    pub fn fits(self, text: &str) -> bool {
+        fits(text, self.0, false)
+    }
+
     /// Measure with empty receipts for every proposed ID. Count a byte per
     /// available token for tokenizer estimates and use the same two-byte
     /// ratio as the byte estimator otherwise. Below the metadata floor the

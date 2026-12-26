@@ -24,6 +24,62 @@ notes plus its requested limit and `truncated` flag, so it does not imply a full
 export. The human user can inspect private memory; the separation governs what
 the actors receive.
 
+## Search retained words
+
+Use `/search design decision` while idle. Select a hit with ↑ or ↓ and
+press Enter to open the source. Use ← to return, → and ← to change pages,
+and Esc to close. This private view leaves the conversation and prompt
+history alone. Ctrl+F still searches only the current transcript.
+
+The same search runs locally on the command line without a provider.
+
+```sh
+kuru memory search "design decision"
+kuru memory search --owner ID --session SESSION --kind note "release date"
+kuru memory search --tools --order oldest --limit 5 "binary missing"
+kuru memory search --tools --order oldest --cursor NEXT "binary missing"
+kuru memory search --open SOURCE
+kuru memory --personal search --kind profile "short examples"
+```
+
+Use an exact identity or session ID, or search all retained records in
+this project. Select a kind with `--kind`. Project kinds include
+`message`, `note`, `episode`, `digest`, `summary` and `report`. Only
+`--tools` or `--kind tool` includes tool results. Search leaves out
+reasoning, tool arguments, images, provider state and candidate branches.
+For personal notes and current `profile` entries, use `--personal`
+separately. Pending suggestions stay out. These searches exclude parent
+directories.
+
+Search accepts 1–512 bytes and up to 16 distinct words. It lowercases
+Unicode, keeps punctuation and matches each word anywhere in the text.
+Exact phrases rank first, then more occurrences, then newer records.
+Choose `--order newest` or `--order oldest` for sequence order. Without
+an owner filter, copies of the same spoken line across streams in a
+session appear once.
+
+The JSON response gives an excerpt, owner, available session and mode,
+and a `source` token. Use `--open` in the same store to check and read up
+to 8 KiB of that source. Use the `next` token as `--cursor` with the same
+terms, order and filters. Pages hold up to 64 KiB and default to 10 hits.
+Set `--limit` from 1 to 50. Search checks older records too and keeps the
+best 1,024 matches. Narrow the query if `truncated` is true. A new query
+includes later appends. If earlier results have changed, search again.
+
+During a turn a part can call `memory_search` where it can record a
+note. Its mode limits the search to its own current-session history,
+eligible public conversation and its permitted notes, summaries and
+consolidated records. A part may explicitly look up an unattended note.
+Personal recall requires your project choice, a permitted recipient and
+the mode's grant. The private answer goes to the requesting part as
+untrusted data. The part may refer to it in a reply. Review
+[tool hooks](../reference/hooks) before enabling them.
+
+The owner searches the current records without a separate index. Forget
+changes later results, and purge removes the selected store. Neither
+changes an earlier export or backup. A shell may save command lines
+in its own history.
+
 ## Episodes
 
 A successful dream can leave a part a summary of what happened and what

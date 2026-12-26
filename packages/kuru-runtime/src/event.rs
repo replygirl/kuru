@@ -1297,6 +1297,7 @@ fn projected_arguments(name: &str, arguments: Value) -> Value {
             | "release_carried"
             | "remember"
             | "remember_profile"
+            | crate::tool_results::SEARCH
             | "revise_note"
             | "ask_consent"
             | "withdraw_consent"
@@ -1403,6 +1404,7 @@ mod tests {
     fn note_activity_withholds_arguments_at_capture_and_replay() {
         for (name, arguments) in [
             ("remember", json!({"text":"private"})),
+            (crate::tool_results::SEARCH, json!({"query":"private"})),
             (
                 "remember_profile",
                 json!({"scope":"personal","text":"private"}),

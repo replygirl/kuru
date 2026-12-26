@@ -451,6 +451,7 @@ async fn all_four_reference_modes_select_on_current_reports_and_preserve_request
                         "relate",
                         "state_report",
                         "remember",
+                        "memory_search",
                         "peer_work",
                         "file_read",
                         "file_list",

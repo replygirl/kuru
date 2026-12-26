@@ -277,7 +277,7 @@ impl Provider for AnnotationFitProvider {
 }
 
 /// Run the same one-shot decisions and observable marker writes on each host.
-fn output_hook(stdout: &str, marker: Option<(&str, &str)>) -> HookCommand {
+pub(super) fn output_hook(stdout: &str, marker: Option<(&str, &str)>) -> HookCommand {
     let (unix, windows) = marker
         .map(|(path, value)| {
             (

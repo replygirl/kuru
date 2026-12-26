@@ -19,6 +19,7 @@ use kuru_core::UiConfig;
 
 mod mcp;
 mod personal;
+pub(crate) mod search;
 mod separate;
 pub(crate) mod session;
 
@@ -671,10 +672,10 @@ pub fn doctor_exit_code(error: &anyhow::Error) -> Option<i32> {
 const MEMORY_CONTROLS: &str = "\
 Memory and chat do not expire automatically.
 By default commands cover this project only. Parent stores and personal memory are excluded.
-Use --personal for profile, status, history, notes, forget, export, backup, verify, restore or purge.
+Use --personal for profile, status, history, notes, search, forget, export, backup, verify, restore or purge.
 Personal notes use an exact owner ID or store/NAME. Use --mode before memory (default ifs).
   kuru memory history --limit 5                    List the five latest revisions
-
+  kuru memory search --kind note release           Search active project notes
   kuru memory notes ID                             Read one peer or relationship's notes
   kuru memory diff FROM TO                         Compare revisions
   kuru memory blame ID --note SEQUENCE             Trace a note to its writer
@@ -712,6 +713,8 @@ pub enum MemoryCommand {
     },
     /// Show the active project, engine version and revision.
     Status,
+    /// Search retained messages, notes and summaries or reopen one checked match.
+    Search(Box<search::Search>),
     /// Manage facts, preferences and standing requests with --personal.
     Profile {
         #[command(subcommand)]
@@ -1911,6 +1914,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 | MemoryCommand::Blame { .. }
                 | MemoryCommand::Revert { .. }
                 | MemoryCommand::Notes { .. }
+                | MemoryCommand::Search(_)
                 | MemoryCommand::Timeline { .. }
                 | MemoryCommand::Edit { .. }
                 | MemoryCommand::Edits { .. }
@@ -2231,6 +2235,9 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                         let cursor = cursor.as_deref().map(memory_cursor).transpose()?;
                         let (data, snapshot, next) = read_notes_page(memory, &cwd, &config, identity, cursor, *limit).await?;
                         memory_json(Page { data, snapshot, next: next_memory_cursor(next)? }).await?;
+                    }
+                    MemoryCommand::Search(args)=>{
+                        Box::pin(search::run(memory.search(args.request()?), &mut invocation_signal)).await?;
                     }
                     MemoryCommand::Timeline { identity, limit, cursor } => {
                         let cursor = cursor.as_deref().map(memory_cursor).transpose()?;

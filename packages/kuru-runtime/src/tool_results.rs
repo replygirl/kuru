@@ -14,6 +14,7 @@ use crate::tool_batches::ResultContext;
 
 const MAX_CAPTURES: usize = 256;
 pub(crate) const READ: &str = "tool_result_read";
+pub(crate) const SEARCH: &str = "memory_search";
 
 struct Capture {
     owner: String,
@@ -68,6 +69,22 @@ impl ToolResults {
         origin: ResultOrigin,
     ) -> (Message, Receipt) {
         let is_error = result.is_err();
+        if call.name == SEARCH {
+            // Search pages are authorized at the current cut. Keep them out
+            // of replay, post-hook output and the session recovery cache.
+            let output = match result {
+                Ok(page) if context.budget.fits(page) => page.clone(),
+                Err(_) => context.budget.project(call, result, false, None).output,
+                _ => "memory search result exceeds available context".into(),
+            };
+            return (
+                Message::tool_result(&call.id, Value::String(output), is_error),
+                Receipt {
+                    output: json!({"private":true}).to_string(),
+                    is_error,
+                },
+            );
+        }
         if call.name == READ
             && let Ok(page) = result
         {

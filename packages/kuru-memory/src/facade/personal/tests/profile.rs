@@ -126,6 +126,10 @@ pub(super) async fn exercise(
     assert_eq!(reader.read_profile(confirmed.clone()).await?.total, 0);
     refused(&author, suggest("unseen", Some(original.reference))).await?;
     author.change_profile(suggest("review me", None)).await?;
+    let search = |text: &str| crate::SearchRequest::Find {
+        query: crate::SearchQuery::new(text.into()),
+    };
+    ensure!(reader.search(search("review me")).await?.hits.is_empty());
     assert_eq!(reader.read_profile(current.clone()).await?.total, 1);
     let first = reader.profile(1, None).await?;
     let pending = first.entries[0].sequence;
@@ -195,6 +199,16 @@ pub(super) async fn exercise(
     assert_eq!(entries[0].record.author, ProfileAuthor::Person);
     assert_eq!(entries[1].sequence, id);
     assert_eq!(entries[1].record.value.text, "approved change");
+    let found = reader.search(search("approved change")).await?;
+    let hit = &found.hits[0];
+    ensure!(hit.kind == crate::SearchKind::Profile && hit.session.as_deref() == Some("session-a"));
+    let reopened = reader
+        .search(crate::SearchRequest::Open {
+            source: hit.source.clone(),
+        })
+        .await?;
+    ensure!(reopened.hits[0] == *hit);
+    ensure!(reader.search(search("person's own entry")).await?.hits[0].owner == "you");
     assert!(matches!(
         entries[1].record.status,
         ProfileStatus::CorrectedByPerson {

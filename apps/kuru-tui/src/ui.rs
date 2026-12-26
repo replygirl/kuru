@@ -4885,7 +4885,11 @@ async fn dispatch_command(
     use kuru_runtime::control::catalog::{Operation, Outcome};
     if matches!(
         request.id,
-        CommandId::Parts | CommandId::Relationships | CommandId::Dreams | CommandId::UndoDream
+        CommandId::Parts
+            | CommandId::Relationships
+            | CommandId::Dreams
+            | CommandId::UndoDream
+            | CommandId::Search
     ) || (request.id == CommandId::Personal && request.args.trim() == "profile")
     {
         let panel = inspection::Panel::open(harness, request, inspection, cancellation).await;
@@ -4923,6 +4927,7 @@ async fn dispatch_command(
         | CommandId::Relationships
         | CommandId::Dreams
         | CommandId::UndoDream
+        | CommandId::Search
         | CommandId::Retry => anyhow::bail!("request requires a separate dispatch path"),
         CommandId::Drivers => {
             let number = (!args.is_empty())

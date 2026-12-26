@@ -15,12 +15,16 @@ async fn digest_count_uses_only_one_actors_older_records_and_undo_retains_it() -
 
 async fn count_steps() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let memory = MemoryStore::temporary().await?;
+    let data = kuru_memory::test_support::tempdir()?;
+    let scope = crate::project_scope(root.path())?;
+    let options =
+        kuru_memory::test_support::warmed_open_options(data.path().join("private"), scope.clone())
+            .await?;
+    let memory = MemoryStore::open(options).await?;
     let profile = profile(&[(
         "memory.digests",
         json!({"trigger":{"kind":"count","above":16},"substitute":true}),
     )])?;
-    let scope = crate::project_scope(root.path())?;
     let a = profile.locations(&scope, "a")?;
     let b = profile.locations(&scope, "b")?;
     let token = CancellationToken::new();
@@ -99,7 +103,16 @@ async fn count_steps() -> Result<()> {
         durable[18].derived.as_deref(),
         Some(DerivedRecord::Episode { .. })
     ));
+    let search = || kuru_memory::SearchRequest::Find {
+        query: kuru_memory::SearchQuery::new("SOURCE-LINKED DIGEST".into()),
+    };
+    let before_undo = memory.search(search()).await?;
+    assert_eq!(before_undo.hits.len(), 1);
+    assert_eq!(before_undo.hits[0].kind, kuru_memory::SearchKind::Digest);
     h.undo_dream().await?;
+    let after_undo = memory.search(search()).await?;
+    assert_ne!(after_undo.revision, before_undo.revision);
+    assert_eq!(after_undo.hits, before_undo.hits);
     assert_eq!(h.notes_for("a", 100).await?.notes, durable);
     let actor_access = h.actor_memory(&memory, "a", ActorPhase::Speak).await?;
     let context = actor_access.notes(32).await?;
@@ -141,6 +154,15 @@ async fn count_steps() -> Result<()> {
         .forget_displayed_note(Mode::Freudian, "a", durable[17].sequence)
         .await?;
     assert!(receipt.remaining_digests.is_empty() && receipt.warning.is_none());
+    assert!(memory.search(search()).await?.hits.is_empty());
+    assert!(
+        memory
+            .search(kuru_memory::SearchRequest::Open {
+                source: before_undo.hits[0].source.clone()
+            })
+            .await
+            .is_err()
+    );
     assert!(
         actor_access
             .notes(32)

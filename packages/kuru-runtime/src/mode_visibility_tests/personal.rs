@@ -16,6 +16,7 @@ use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
+mod search;
 mod shared_profile;
 mod unscoped;
 
@@ -373,7 +374,21 @@ async fn two_projects_require_independent_personal_choices_and_a_live_recipient(
                 // prior tool arguments in the assistant's own conversation.
                 tree.set_personal(Some(on.clone()), PersonalChoice::Off)
                     .await?;
-                withheld(&asks(&mut active, &provider, owner, "switch off after writing").await?);
+                *provider.action.lock().unwrap() = Some(Action::Profile(vec![ToolCall {
+                    id: "unoffered-search".into(),
+                    name: crate::tool_results::SEARCH.into(),
+                    arguments: json!({"query":"UNAPPROVED"}),
+                }]));
+                let off = asks(&mut active, &provider, owner, "switch off after writing").await?;
+                withheld(&off);
+                let mut visible = off.iter().filter(|request| speaking(request));
+                let first = visible.next().context("missing offer")?;
+                assert!(first.tools.iter().all(|tool| !matches!(
+                    tool.name.as_str(),
+                    "remember" | crate::tool_results::SEARCH
+                )));
+                let next = visible.next().context("missing refusal")?;
+                assert!(serde_json::to_string(&next.messages)?.contains("tool is not offered"));
                 tree.set_personal(Some(PersonalChoice::Off), on.clone())
                     .await?;
                 // Keep the prepared managed owner alive while borrowing its

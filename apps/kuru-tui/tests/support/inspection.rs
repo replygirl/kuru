@@ -23,6 +23,8 @@ use std::sync::{
 mod dreams;
 #[path = "profile.rs"]
 mod profile;
+#[path = "search.rs"]
+mod search;
 #[path = "versions.rs"]
 mod versions;
 

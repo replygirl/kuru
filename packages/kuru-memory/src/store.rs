@@ -33,6 +33,7 @@ pub(crate) mod messages;
 pub(crate) mod profile;
 pub(crate) mod provenance;
 pub(crate) mod reports;
+pub(crate) mod search;
 pub use provenance::{Revision, RevisionRecord, RevisionSource, WriteProvenance, Writer};
 mod public_transcript_proof;
 mod session_claims;
@@ -3729,7 +3730,7 @@ impl MemoryStore {
         .context("context summary count deadline exceeded")??;
         let mut records = crate::pool::within(QUERY_TIMEOUT, async {
             let select = if schema_version >= 6 {
-                "SELECT s.summary_id, s.actor_namespace, s.session_id, s.source_namespace, s.summary_namespace, s.source_view, s.source_revision, s.after_sequence, s.through_sequence, s.turn_id, s.operation_id, s.producer_actor_id, s.invocation_id, s.record_format, s.summary FROM context_summary_cursors c JOIN context_summaries s ON s.summary_id = c.summary_id AND s.actor_namespace = c.actor_namespace AND s.session_id = c.session_id AND s.source_namespace = c.source_namespace"
+                CURRENT_SUMMARIES
             } else {
                 "SELECT s.summary_id, s.actor_namespace, s.session_id, s.source_namespace, s.summary_namespace, s.source_view, s.source_revision, s.after_sequence, s.through_sequence, s.turn_id, NULL AS operation_id, NULL AS producer_actor_id, s.invocation_id, s.record_format, s.summary FROM context_summary_cursors c JOIN context_summaries s ON s.summary_id = c.summary_id AND s.actor_namespace = c.actor_namespace AND s.session_id = c.session_id AND s.source_namespace = c.source_namespace"
             };
@@ -8059,6 +8060,8 @@ pub(crate) fn validate_context_summary_confirmation(
     );
     Ok(())
 }
+
+const CURRENT_SUMMARIES: &str = "SELECT s.summary_id, s.actor_namespace, s.session_id, s.source_namespace, s.summary_namespace, s.source_view, s.source_revision, s.after_sequence, s.through_sequence, s.turn_id, s.operation_id, s.producer_actor_id, s.invocation_id, s.record_format, s.summary FROM context_summary_cursors c JOIN context_summaries s ON s.summary_id = c.summary_id AND s.actor_namespace = c.actor_namespace AND s.session_id = c.session_id AND s.source_namespace = c.source_namespace";
 
 fn decode_context_summary_item(row: &sqlx::mysql::MySqlRow) -> Result<ContextSummaryItem> {
     let utf8 = |column| -> Result<String> {
