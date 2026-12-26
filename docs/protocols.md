@@ -1099,6 +1099,25 @@ A different file kind must produce an unsupported outcome. A response can acknow
 for the expected room and thread. An explicit rate limit can carry a retry interval.
 Treat an ambiguous send as uncertain and report it instead of repeating it.
 
+### Scheduled senders
+
+A short-lived sender holds the same receiver lease as the live gateway and
+checks the account against the saved destination. Telegram uses
+[`getMe`](https://core.telegram.org/bots/api#getme), Slack uses
+[`auth.test`](https://docs.slack.dev/reference/methods/auth.test/), and
+Discord checks the bot through [Get Current User](https://docs.discord.com/developers/resources/user#get-current-user).
+The sender never starts Socket Mode or the Discord Gateway. A new sender
+cannot recover missed replies through those streams. Keep the live gateway
+running for replies, or stop a schedule locally with `kuru gateway checkins off`
+and its binding ID.
+
+For Telegram, the sender can ask for up to 100 pending updates from
+[offset zero](https://core.telegram.org/bots/api#getupdates) with no long
+poll. It passes only addressed stop requests to the authorization check.
+The scan leaves every update pending for the normal receiver, including
+ordinary questions. A full or malformed page can hide a stop request, so
+delivery must wait for a live receiver to clear the backlog.
+
 ### Slack transport
 
 Use a single Slack workspace installation and a dedicated Socket Mode app.
