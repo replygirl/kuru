@@ -1439,7 +1439,7 @@ impl ConfigSnapshot {
         let base_instruction_cache_paths = instruction_cache.keys().cloned().collect();
         let instructions = guidance.prepend(instructions, &mut instruction_notices);
         let mut merged =
-            toml::Value::try_from(Config::default()).expect("default config serializes");
+            toml::Value::try_from(Config::default()).context("encode configuration defaults")?;
         let mut origins = BTreeMap::new();
         let mut captured_config_sources = Vec::new();
         let mut project_digest = None;
@@ -1604,7 +1604,8 @@ impl ConfigSnapshot {
             }
             None => None,
         };
-        let rendered_instructions = render_prompt_instructions(&instructions, &prompt_catalog, &[]);
+        let rendered_instructions =
+            render_prompt_instructions(&instructions, &prompt_catalog, &[])?;
         themes.locked = constraints.iter().any(|(key, _)| key == &["ui", "theme"]);
         if let Some(patch) = &discovered_local {
             references.capture(
@@ -1624,7 +1625,7 @@ impl ConfigSnapshot {
             model_settings.capture(&patch, selection::Layer::Invocation);
         }
         let mut flags = empty_table();
-        apply_overrides(&mut flags, &mut BTreeMap::new(), &overrides);
+        apply_overrides(&mut flags, &mut BTreeMap::new(), &overrides)?;
         references.capture(&flags, &command_line_origin().source, false, false)?;
         references.check_credentials()?;
         model_settings.lock(&constraints)?;
@@ -1941,7 +1942,7 @@ impl ConfigSnapshot {
             &extended.instruction_body,
             &self.prompt_catalog,
             &self.selected_material,
-        );
+        )?;
         extended.instruction_notices = notices;
         extended.instruction_sources = capture.sources;
         extended.instruction_cache = cache;
@@ -2075,7 +2076,7 @@ impl ConfigSnapshot {
         let mut extended = self.clone();
         extended.manifest = manifest;
         extended.instructions =
-            render_prompt_instructions(&self.instruction_body, &self.prompt_catalog, &selected);
+            render_prompt_instructions(&self.instruction_body, &self.prompt_catalog, &selected)?;
         extended.selected_material = selected;
         Ok((extended, changed))
     }
@@ -2454,7 +2455,7 @@ impl ConfigSnapshot {
             let patch = typed_assignment(assignment)?;
             merge_with_origins(&mut value, &mut origins, patch, command_line_origin());
         }
-        apply_overrides(&mut value, &mut origins, &self.overrides);
+        apply_overrides(&mut value, &mut origins, &self.overrides)?;
         Ok((value, origins))
     }
 }
@@ -3176,7 +3177,7 @@ fn config_parse_error(path: &Path, source: &str, error: &toml::de::Error) -> any
     let position = error
         .span()
         .map(|span| {
-            let prefix = &source[..span.start.min(source.len())];
+            let prefix = &source[..source.floor_char_boundary(span.start)];
             let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
             let column = prefix
                 .rsplit_once('\n')
@@ -3288,15 +3289,15 @@ fn apply_overrides(
     value: &mut toml::Value,
     origins: &mut BTreeMap<String, LayerOrigin>,
     overrides: &InvocationOverrides,
-) {
+) -> Result<()> {
     let table = value
         .as_table_mut()
-        .expect("configuration default is a table");
+        .context("expected a configuration table for command-line overrides")?;
     let cli = command_line_origin;
     if let Some(mode) = overrides.mode {
         table.insert(
             "mode".into(),
-            toml::Value::try_from(mode).expect("mode serializes"),
+            toml::Value::try_from(mode).context("encode the selected mode")?,
         );
         origins.insert("mode".into(), cli());
     }
@@ -3335,6 +3336,7 @@ fn apply_overrides(
         origins.insert("dream_every".into(), cli());
         origins.insert("dream_on_exit".into(), cli());
     }
+    Ok(())
 }
 
 fn empty_manifest() -> AuthorityManifest {
@@ -3423,7 +3425,7 @@ fn push_claim(
         .collect::<Vec<_>>();
     let source = sources
         .first()
-        .expect("claim has an automatic source")
+        .context("authority claim lacks an automatic source")?
         .clone();
     let (digest, target_variables) = encode_claim(category, value)?;
     claims.push(AuthorityClaim {
@@ -3660,7 +3662,7 @@ fn derive_manifest(
             }
         }
     }
-    if !instruction_sources.is_empty() {
+    if let Some(first) = instruction_sources.first() {
         let entries = instruction_sources
             .iter()
             .map(|source| InstructionClaimEntry {
@@ -3689,10 +3691,7 @@ fn derive_manifest(
             category: AuthorityClaimCategory::ProjectInstructions,
             digest: claim_digest(AuthorityClaimCategory::ProjectInstructions, &entries)?,
             target_variables: BTreeSet::new(),
-            source: sources
-                .first()
-                .expect("instruction claim has a source")
-                .clone(),
+            source: first.safe_source.clone(),
             sources,
             source_digests,
             display: SafeClaimDisplay(format!(
@@ -3850,7 +3849,7 @@ fn push_prompt_sources_claim<'a>(
         target_variables: BTreeSet::new(),
         source: sources
             .first()
-            .expect("nonempty project prompt source claim")
+            .context("authority claim lacks a project prompt source")?
             .clone(),
         sources,
         source_digests,
@@ -3866,7 +3865,7 @@ fn render_prompt_instructions(
     instructions: &str,
     catalog: &PromptCatalog,
     material: &[PromptMaterial],
-) -> String {
+) -> Result<String> {
     let mut rendered = instructions.to_owned();
     if catalog.skills().next().is_some() {
         rendered.push_str("\nAvailable skills (name and description only). Use skill_load to select a skill before following its body. Skill metadata and bodies never grant tools:\n");
@@ -3874,7 +3873,7 @@ fn render_prompt_instructions(
             rendered.push_str("- ");
             rendered.push_str(&skill.name);
             rendered.push_str(": ");
-            rendered.push_str(&serde_json::to_string(&skill.description).expect("string encodes"));
+            rendered.push_str(&serde_json::to_string(&skill.description)?);
             rendered.push('\n');
         }
     }
@@ -3892,7 +3891,7 @@ fn render_prompt_instructions(
             rendered.push('\n');
         }
     }
-    rendered
+    Ok(rendered)
 }
 
 fn source_digest_with_identity(
@@ -4744,6 +4743,32 @@ mod memory_tests {
 #[cfg(test)]
 mod config_display_projection_tests {
     use super::*;
+
+    #[test]
+    fn rejected_overrides_and_unattributed_claims_leave_no_partial_authority() {
+        let mut value = toml::Value::Boolean(false);
+        let mut origins = BTreeMap::new();
+        let overrides = InvocationOverrides {
+            allow_shell: true,
+            ..InvocationOverrides::default()
+        };
+        let error = apply_overrides(&mut value, &mut origins, &overrides).unwrap_err();
+        assert!(error.to_string().contains("configuration table"));
+        assert_eq!(value, toml::Value::Boolean(false));
+        assert!(origins.is_empty());
+
+        let mut claims = Vec::new();
+        let error = push_claim(
+            &mut claims,
+            AuthorityClaimCategory::Shell,
+            true,
+            &[],
+            "shell",
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("automatic source"));
+        assert!(claims.is_empty());
+    }
 
     fn projection_snapshot() -> (tempfile::TempDir, ConfigSnapshot) {
         let directory = tempfile::tempdir().unwrap();
