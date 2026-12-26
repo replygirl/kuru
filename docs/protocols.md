@@ -1619,6 +1619,10 @@ login, refresh and revocation. If the issuer does not advertise
 without attempting dynamic registration.
 
 Kuru stores its own alias-bound OAuth records only in the native secret store.
+Each [local user](usage.md#choose-a-local-user) signs in separately for the same
+project and alias. The default user keeps existing logins. A named user's
+account also depends on the selected data directory. If you move it, sign in
+again with that user. Signing out affects only the selected account.
 On Windows, Credential Manager can lose changes that programs make at the same
 moment. Kuru makes its own calls one at a time across all of your sessions, but
 it cannot hold back other programs.

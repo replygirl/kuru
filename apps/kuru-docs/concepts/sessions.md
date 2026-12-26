@@ -174,6 +174,8 @@ kuru sessions share SESSION_ID --note OWNER_ID:SEQUENCE --output conversation.ht
 Read the preview, including the list of omissions at the end. Check other
 passages for quotes or references to anything you removed. To save, use
 the confirmation command at the end of that preview in the same directory.
+It keeps your selected [local user](./data-privacy#local-user-profiles)
+even if your default changes. Kuru does not add the username to the document.
 Use a new filename. If the selection, destination or committed revision has
 changed, preview it again. A relative path starts at the project directory.
 

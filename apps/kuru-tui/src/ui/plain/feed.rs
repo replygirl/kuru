@@ -37,6 +37,7 @@ impl Feed {
                 session: Some(view.session.clone()),
                 ..Self::default()
             };
+            line(lines, "Local user", &view.local_user);
             line(lines, "Session", &view.session);
             line(lines, "Framework", &view.mode);
             line(lines, "Model", &view.model);

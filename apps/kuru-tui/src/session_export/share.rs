@@ -109,7 +109,7 @@ impl Selection {
             .directory()
             .path()
             .join(self.output.file_name().context("missing output name")?);
-        let mut document = Document::new(staged.file_mut(), self, &path, names)?;
+        let mut document = Document::new(staged.file_mut(), self, &path, names, cli.local_user())?;
         document.conversation(&mut spool, self, &mut omitted)?;
         drop(spool);
         if let Some(reader) = reader {
@@ -154,7 +154,8 @@ impl Selection {
         } else {
             writeln!(
                 output,
-                "To save, repeat the same command with --confirm {digest}"
+                "To save, repeat the same command for --profile {} with --confirm {digest}",
+                cli.local_user()
             )?;
         }
         Ok(())
@@ -187,6 +188,7 @@ impl Selection {
                 args.extend([key.into(), quote(path.to_str()?)?]);
             }
         }
+        args.extend(["--profile".into(), cli.local_user().to_owned()]);
         if cli.recover_memory {
             args.push("--recover-memory".into());
         }

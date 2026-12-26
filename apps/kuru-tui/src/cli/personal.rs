@@ -10,18 +10,20 @@ pub use profile::ProfileAction;
 
 pub(super) async fn run(
     command: &MemoryCommand,
-    mode: Mode,
+    cli: &Cli,
     root: Arc<Directory>,
     exclusion: Arc<DirectoryExclusion>,
     signal: &mut Option<crate::headless::RunSignal>,
 ) -> Result<()> {
+    let mode = cli.mode.unwrap_or_default();
     match command {
         MemoryCommand::Restore {
             remap_project: true,
             ..
         } => bail!("personal memory cannot be remapped"),
         MemoryCommand::Purge { yes: false } => bail!(
-            "personal purge removes personal records and their history across projects. Review backups, then confirm with `kuru memory --personal purge --yes`"
+            "personal purge removes personal records and their history across projects. Review backups, then confirm with {}",
+            profiles::personal_purge(cli)
         ),
         MemoryCommand::History {
             revision: Some(_), ..

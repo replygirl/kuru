@@ -220,3 +220,189 @@ fn native_roaming_and_local_defaults_and_explicit_precedence_survive_real_reopen
         .contains("mode = \"freudian\"")
     );
 }
+
+#[test]
+fn local_user_selection_preserves_old_paths_and_rejects_redirects() -> anyhow::Result<()> {
+    use kuru_platform::fs::Directory;
+    use std::io::Write;
+
+    let temporary = tempfile::tempdir()?;
+    let root = temporary.path();
+    let project = root.join("project");
+    let private = root.join("config/kuru");
+    let state = root.join("state");
+    std::fs::create_dir(&project)?;
+    std::fs::create_dir_all(&private)?;
+    let original = private.join("config.toml");
+    std::fs::write(&original, "mode = 'jungian'\n")?;
+    let command = || {
+        let mut cmd = isolated(root, &project);
+        cmd.env("XDG_CONFIG_HOME", root.join("config"))
+            .env("KURU_DATA_DIR", &state);
+        cmd
+    };
+    let run = |args: &[&str]| text(command().args(args));
+    assert!(run(&["profiles"]).contains("Local user  default"));
+    let alias = root.join("alias.toml");
+    std::fs::hard_link(&original, &alias)?;
+    assert!(run(&["config"]).contains("mode = \"jungian\""));
+    std::fs::remove_file(&alias)?;
+    assert!(!state.exists() && !private.join("kuru.ids").exists());
+    for bad in [
+        "",
+        ".",
+        "..",
+        "Upper",
+        "a/../b",
+        "x\\y",
+        "ø",
+        "_user",
+        "5",
+        &"a".repeat(33),
+    ] {
+        let output = command().args(["profiles", "use", bad]).output()?;
+        assert!(!output.status.success(), "invalid name {bad:?}");
+    }
+    assert!(!private.join("kuru.ids").exists());
+
+    let selection = Directory::ensure_private(&private.join("kuru.ids/selection"))?;
+    selection
+        .create_new("active".as_ref())?
+        .write_all(&[b'a'; 33])?;
+    assert!(!command().arg("profiles").output()?.status.success());
+    assert!(run(&["--profile", "default", "profiles"]).contains("Local user  default"));
+    assert!(run(&["profiles", "use", "robin"]).contains("Remembered user  robin"));
+    let report = run(&["profiles"]);
+    assert!(report.contains("Local user  robin") && report.contains("u-robin"));
+    let refusal = isolated(root, &project)
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_DATA_HOME", &state)
+        .args(["memory", "--personal", "purge"])
+        .output()?;
+    assert!(!refusal.status.success());
+    assert!(
+        String::from_utf8(refusal.stderr)?
+            .contains("`kuru --profile robin memory --personal purge --yes`")
+    );
+    assert!(!state.exists());
+    let named = private.join("kuru.ids/u-robin");
+    Directory::ensure_private(&named)?;
+    let config = named.join("config.toml");
+    std::fs::write(&config, "mode = 'freudian'\n")?;
+    assert!(run(&["config"]).contains("mode = \"freudian\""));
+    assert!(run(&["config", "--profile", "default"]).contains("mode = \"jungian\""));
+    assert!(run(&["profiles"]).contains("Local user  robin"));
+
+    let reject = |user: &str, path: &Path| -> anyhow::Result<()> {
+        let output = command()
+            .args(["--profile", user, "--config"])
+            .arg(path)
+            .arg("config")
+            .output()?;
+        assert!(
+            !output.status.success(),
+            "explicit cross-user input {path:?}"
+        );
+        Ok(())
+    };
+    reject("robin", &original)?;
+    reject("default", &config)?;
+    reject("ash", &config)?;
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&config, &alias)?;
+        reject("default", &alias)?;
+        std::fs::remove_file(&alias)?;
+    }
+    std::fs::hard_link(&config, &alias)?;
+    reject("default", &alias)?;
+    std::fs::remove_file(&alias)?;
+
+    // A dotfile manager can retain an ordinary hard-linked default file.
+    // This stays distinct from a second name for the other user's file.
+    std::fs::hard_link(&original, &alias)?;
+    assert!(run(&["--profile", "default", "config"]).contains("mode = \"jungian\""));
+    let explicit = command()
+        .args(["--profile", "default", "--config"])
+        .arg(&alias)
+        .arg("config")
+        .output()?;
+    assert!(!explicit.status.success());
+    assert!(String::from_utf8_lossy(&explicit.stderr).contains("hard links"));
+    reject("robin", &alias)?;
+    std::fs::remove_file(&original)?;
+    std::fs::hard_link(&config, &original)?;
+    assert!(
+        !command()
+            .args(["--profile", "default", "config"])
+            .output()?
+            .status
+            .success()
+    );
+    std::fs::remove_file(&original)?;
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&config, &original)?;
+        assert!(
+            !command()
+                .args(["--profile", "default", "config"])
+                .output()?
+                .status
+                .success()
+        );
+        std::fs::remove_file(&original)?;
+        std::os::unix::fs::symlink(root.join("missing.toml"), &original)?;
+        assert!(!run(&["--profile", "default", "config"]).contains("mode = \"jungian\""));
+        std::fs::remove_file(&original)?;
+        std::fs::hard_link(&alias, root.join("managed.toml"))?;
+        std::os::unix::fs::symlink(&alias, &original)?;
+        assert!(run(&["--profile", "default", "config"]).contains("mode = \"jungian\""));
+        std::fs::remove_file(&original)?;
+    }
+    std::fs::rename(&alias, &original)?;
+    std::fs::write(&alias, "mode = 'jungian'\n")?;
+    assert!(
+        text(command().arg("--config").arg(&alias).arg("config")).contains("mode = \"jungian\"")
+    );
+    for relative in ["kuru.ids/u-robin", "KURU.IDS/u-ash/data"] {
+        let data = state.join(relative);
+        assert!(
+            !command()
+                .arg("--data-dir")
+                .arg(&data)
+                .arg("profiles")
+                .output()?
+                .status
+                .success()
+        );
+        assert!(
+            !command()
+                .env("KURU_DATA_DIR", data)
+                .arg("profiles")
+                .output()?
+                .status
+                .success()
+        );
+    }
+    assert!(!state.exists());
+    std::fs::rename(&config, named.join("saved.toml"))?;
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(named.join("missing.toml"), &config)?;
+        assert!(!command().arg("config").output()?.status.success());
+        assert!(run(&["profiles"]).contains("Local user  robin"));
+        std::fs::remove_file(&config)?;
+    }
+    std::fs::create_dir(&config)?;
+    assert!(!command().arg("config").output()?.status.success());
+    assert!(run(&["--profile", "default", "config"]).contains("mode = \"jungian\""));
+    std::fs::remove_dir(&config)?;
+    std::fs::rename(named.join("saved.toml"), &config)?;
+    std::fs::create_dir(project.join(".kuru"))?;
+    std::fs::write(project.join(".kuru/config.toml"), "profile = 'ash'\n")?;
+    assert!(!command().arg("config").output()?.status.success());
+    assert!(run(&["profiles"]).contains("Local user  robin"));
+    assert!(!private.join("kuru.ids/u-ash").exists());
+    assert!(!state.exists());
+    Ok(())
+}

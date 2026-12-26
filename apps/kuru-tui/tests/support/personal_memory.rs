@@ -300,7 +300,8 @@ async fn exercise(env: &mut Sandbox) -> Result<()> {
     let purge = env.run(&["memory", "purge", "--yes"]);
     let stderr = String::from_utf8(purge.stderr)?;
     ensure!(
-        purge.status.success() && stderr.contains("kuru memory --personal purge --yes"),
+        purge.status.success()
+            && stderr.contains("kuru --profile default memory --personal purge --yes --data-dir"),
         "{stderr}"
     );
     ensure!(

@@ -47,6 +47,7 @@ fn arguments() -> Result<(Builder, String)> {
         .and_then(|s| s.into_string().ok())
         .context("missing UTF-8 prompt")?;
     let mut builder = Builder::new(root, data)
+        .profile("default")
         .review_tools()
         .review_instructions();
     if let Some(id) = args.next() {

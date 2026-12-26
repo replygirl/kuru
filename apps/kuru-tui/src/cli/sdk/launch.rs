@@ -10,11 +10,12 @@ pub struct Builder {
 }
 
 impl Builder {
-    /// Start in a project directory with a private Kuru data directory.
+    /// Start in a project directory with a base directory for private Kuru data.
     pub fn new(workspace: impl Into<PathBuf>, data: impl Into<PathBuf>) -> Self {
         Self {
             cli: Cli {
                 plain: false,
+                profile: None,
                 directory: workspace.into(),
                 config: None,
                 config_values: Vec::new(),
@@ -42,6 +43,15 @@ impl Builder {
             },
             reviews: ReviewAuthority::default(),
         }
+    }
+
+    /// Pin a local user for this launch. `"default"` retains the original
+    /// data directory. Otherwise a named user gets a separate subdirectory.
+    /// Without a pin, preparation follows the terminal's remembered choice.
+    /// The ordinary CLI name rules are checked by [`Self::prepare`].
+    pub fn profile(mut self, name: impl Into<String>) -> Self {
+        self.cli.profile = Some(name.into());
+        self
     }
 
     /// Select a configuration file as host authority. Never take this path
@@ -74,11 +84,12 @@ impl Builder {
 
     /// Capture authority without opening configured memory or a provider.
     pub async fn prepare(self) -> Result<Prepared> {
-        let Self { cli, reviews } = self;
+        let Self { mut cli, reviews } = self;
         let (cli, root, exclusion, user) = tokio::task::spawn_blocking(move || {
-            let (cwd, requested, user) = paths(&cli)?;
+            let profiles::Paths { cwd, data, user } = profiles::Paths::resolve(&cli)?;
+            cli.profile = user.launch_override(&cli).map(str::to_owned);
             let root = Directory::open(&cwd, Privacy::Inherited, NameRetention::Movable)?;
-            let exclusion = DirectoryExclusion::new(&requested)?;
+            let exclusion = profiles::exclusion(&data)?;
             Ok::<_, anyhow::Error>((cli, Arc::new(root), Arc::new(exclusion), user))
         })
         .await??;

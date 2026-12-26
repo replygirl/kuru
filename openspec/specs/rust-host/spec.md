@@ -43,6 +43,7 @@ The documented public SDK SHALL follow semantic versioning. Breaking changes MUS
 
 - **WHEN** a developer follows the embedding guide
 - **THEN** they can identify the supported surface and the required bootstrap and shutdown order
+
 ### Requirement: Review supplemental instructions privately
 
 The Rust host SHALL be able to opt into private, one-use review of a complete supplemental instruction manifest. Opening a workspace or enabling tool review MUST NOT grant this authority. Responses MUST reach only the live evaluator for the offered request. They MUST NOT create a durable grant or bypass replanning.
@@ -67,3 +68,17 @@ The Rust host SHALL report unverified worktree identity before opening independe
 
 - **WHEN** the workspace cannot be verified as a linked checkout or an external agent cannot be activated
 - **THEN** SDK launch reports the same safe diagnostic for that condition as local CLI startup
+
+### Requirement: Pin a local user on the Rust builder
+
+A Rust host SHALL be able to select a local user, including default, before preparing a launch. Validation and selection MUST follow the same precedence as the CLI. The data directory supplied by the host is the base for the chosen user.
+
+#### Scenario: Pin the original store
+
+- **WHEN** a host pins default while another user is remembered
+- **THEN** it opens the original settings and data without changing the selection for other launches
+
+#### Scenario: Invalid selection
+
+- **WHEN** a Rust host provides an invalid user name
+- **THEN** preparation fails before configured activity or opening a store

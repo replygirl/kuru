@@ -573,12 +573,17 @@ impl Directory {
     /// Read the kernel spelling of this retained directory for macOS policy matching.
     #[cfg(target_os = "macos")]
     pub fn policy_path(&self) -> io::Result<PathBuf> {
-        use std::os::unix::ffi::OsStringExt;
         self.revalidate()?;
-        let name = rustix::fs::getpath(&self.anchor().file)?;
+        Self::policy_anchor(self.anchor())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn policy_anchor(anchor: &Anchor) -> io::Result<PathBuf> {
+        use std::os::unix::ffi::OsStringExt;
+        let name = rustix::fs::getpath(&anchor.file)?;
         let path = PathBuf::from(std::ffi::OsString::from_vec(name.into_bytes()));
         let observed = Self::open(&path, Privacy::Inherited, NameRetention::Pinned)?;
-        if observed.identity() != self.identity() {
+        if observed.identity() != anchor.identity {
             return Err(denied("directory changed while selecting a policy path"));
         }
         Ok(path)
@@ -675,7 +680,12 @@ impl Directory {
         Self::open(&path, Privacy::OwnerOnly, NameRetention::Movable)
     }
 
-    fn open_file(&self, name: &OsStr, mode: OpenMode) -> io::Result<File> {
+    fn open_regular(
+        &self,
+        name: &OsStr,
+        mode: OpenMode,
+        inspect: impl FnOnce(&File) -> io::Result<FileInfo>,
+    ) -> io::Result<(File, FileInfo)> {
         component(name)?;
         self.revalidate()?;
         let privacy = if matches!(mode, OpenMode::Lock) {
@@ -693,12 +703,24 @@ impl Directory {
             privacy,
             self.retention,
         )?;
-        checked_file(&file)?;
+        let info = inspect(&file)?;
         if privacy == Privacy::OwnerOnly {
             require_private(&file)?;
         }
         self.revalidate()?;
-        Ok(file)
+        Ok((file, info))
+    }
+
+    fn open_file(&self, name: &OsStr, mode: OpenMode) -> io::Result<File> {
+        self.open_regular(name, mode, checked_file)
+            .map(|(file, _)| file)
+    }
+
+    /// Inspect a regular entry without following links. Multiple hard links
+    /// are visible for alias detection. This grants no handle or read access.
+    pub fn file_info(&self, name: &OsStr) -> io::Result<FileInfo> {
+        self.open_regular(name, OpenMode::Read, regular_file_info)
+            .map(|(_, info)| info)
     }
 
     pub fn read(&self, name: &OsStr) -> io::Result<File> {
@@ -1241,6 +1263,10 @@ mod tests {
             .write_all(b"linked")
             .unwrap();
         std::fs::hard_link(directory.path().join("linked"), &path).unwrap();
+        let info = directory.file_info(name).unwrap();
+        assert_eq!(info.links, 2);
+        assert_eq!(info, directory.file_info(OsStr::new("linked")).unwrap());
+        assert!(directory.read(name).is_err());
         refused("a hardlinked file");
         std::fs::remove_file(&path).unwrap();
 

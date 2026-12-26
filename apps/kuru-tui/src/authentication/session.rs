@@ -89,6 +89,7 @@ pub(crate) struct Terminal {
 }
 
 pub(crate) struct Launch<'a> {
+    pub profile: Option<&'a str>,
     pub data: Arc<Directory>,
     pub exclusion: Arc<DirectoryExclusion>,
     pub memory: &'a MemoryStore,
@@ -137,7 +138,8 @@ impl Launch<'_> {
         };
         ensure!(
             self.interactive || login.is_some(),
-            "ChatGPT is not authenticated. Run kuru login."
+            "ChatGPT is not authenticated. Run {} login.",
+            crate::cli::profiles::command(self.profile)
         );
         let provider = Arc::new(SubscriptionSession::default());
         let destinations = Destinations::new(

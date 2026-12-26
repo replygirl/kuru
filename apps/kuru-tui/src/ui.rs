@@ -384,6 +384,7 @@ pub struct InitialViewData {
 #[derive(Debug, Clone)]
 pub struct View {
     keys: Keys,
+    local_user: String,
     linear: bool,
     voice: voice::Panel,
     profile: String,
@@ -553,6 +554,7 @@ impl View {
             recall: None,
             mode: runtime.mode,
             modes: runtime.modes,
+            local_user: crate::cli::profiles::DEFAULT.to_owned(),
             profile: runtime.profile,
             exercise: runtime.exercise,
             mode_version: runtime.mode_version,
@@ -748,8 +750,9 @@ impl View {
             .as_ref()
             .map_or_else(|| "Usage: unavailable".to_owned(), format_session_usage);
         format!(
-            "Session: {}\nProject: {}\n{}{}{}\nModel: {}\nEffort: {}\nMode: {}\nProfile: {}\nFocus: {}\nTurns: {}\n{}",
+            "Session: {}\nLocal user: {}\nProject: {}\n{}{}{}\nModel: {}\nEffort: {}\nMode: {}\nProfile: {}\nFocus: {}\nTurns: {}\n{}",
             self.session,
+            self.local_user,
             self.project,
             self.memory_directory.as_deref().map_or_else(
                 || "Memory: unavailable".to_owned(),
@@ -3920,6 +3923,7 @@ where
     let mut display = plain::Display::new(terminal, &mut harness);
     if let Some(switches) = terminal_signals.switches.as_ref() {
         view.keys = switches.keys.clone();
+        view.local_user = switches.launcher.local_user().to_owned();
     }
     if let Some(directory) = terminal_signals.directory.take() {
         view.transcript.push(("kuru".into(), directory));
@@ -6342,6 +6346,34 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect()
+    }
+
+    #[test]
+    fn local_user_stays_visible_when_the_conversation_profile_changes() {
+        let mut view = fixture();
+        view.local_user = "robin".into();
+        let mut runtime = runtime_snapshot();
+        runtime.profile = "brief".into();
+        view.apply_runtime(runtime);
+        for width in [28, 38, 80, 120] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 30)).unwrap();
+            terminal.draw(|f| draw(f, &view)).unwrap();
+            let text = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            let names = if width == 28 {
+                "robin/brief"
+            } else {
+                "User robin · Profile brief"
+            };
+            assert!(text.contains(names), "{text}");
+        }
+        let status = view.current_session_status();
+        assert!(status.contains("Local user: robin") && status.contains("Profile: brief"));
     }
 
     #[test]

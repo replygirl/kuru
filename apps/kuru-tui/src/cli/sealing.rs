@@ -32,10 +32,11 @@ pub(super) fn check(cli: &Cli) -> Result<()> {
             io::stderr().lock(),
             "After validating and publishing the sealed copy, Kuru removes the project's plaintext store, including shared worktree memory. Earlier backups, exports and preserved SQLite input remain readable. Removal does not guarantee secure erasure."
         )?;
-        ensure!(
-            *yes,
-            "review the storage change before confirming with `kuru memory seal --yes`"
-        );
+        if !yes {
+            let user = super::profiles::Paths::resolve(cli)?.user;
+            let command = super::profiles::command(user.launch_override(cli));
+            bail!("review the storage change before confirming with `{command} memory seal --yes`");
+        }
     }
     if cli.recover_memory {
         let supported = match &cli.command {

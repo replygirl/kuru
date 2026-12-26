@@ -88,6 +88,10 @@ fn checked_install_captures_only_the_reviewed_bytes_and_the_normal_catalog_limit
     let install = ["package", "install", source, "--approve", sha];
     assert!(env.success(&install).contains("Enabled field-notes"));
     rejected(&env, &install, "already installed");
+    assert!(
+        env.success(&["--profile", "river", "package", "list"])
+            .is_empty()
+    );
     assert_eq!(digest(&env.success(&["package", "inspect", NAME])), sha);
     assert!(!env.data.exists());
     fs::write(
