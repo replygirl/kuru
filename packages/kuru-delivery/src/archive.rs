@@ -672,6 +672,9 @@ fn package_with_docs(
     Ok(archive)
 }
 
+#[cfg(feature = "test-support")]
+pub mod mise_fixture;
+
 #[cfg(test)]
 pub(crate) mod paced_http;
 
