@@ -843,6 +843,38 @@ async fn headless_input_output_matrix_and_exact_retries() -> Result<()> {
     .await
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_package_hook_allow_does_not_override_real_tool_permissions() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        for (decision, expected) in [("ask","tool permission required"),("deny","tool permission denied")] {
+            let fixture = Fixture::new(Reply::Answer).await?;
+            let sandbox = &fixture.sandbox;
+            let marker = sandbox.root.path().join("observed");
+            let hook = kuru_core::HookCommand {
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(),r#"cat > "$1" && printf '%s' '{"decision":"allow"}'"#.into(),"fixture".into(),marker.to_string_lossy().into_owned()],
+                ..Default::default()
+            };
+            let document=format!("format='1.0.0'\nname='allow-test'\nversion='1.0.0'\n[[hooks.pre_tool]]\n{}\n",toml::to_string(&hook)?);
+            fs::write(sandbox.project.join("kuru-package.toml"),&document)?;
+            let package = kuru_core::extensions::Package::prepare("fixture".into(),document,&[])?;
+            let install=sandbox.command("demo").args(["package","install",sandbox.project.to_str().unwrap(),"--approve",package.digest()]).output()?;
+            ensure!(install.status.success() && !marker.exists(),"{}",String::from_utf8_lossy(&install.stderr));
+            let config=fs::read_to_string(&fixture.config)?;
+            fs::write(&fixture.config,format!("{config}\n[[permissions]]\naction='{decision}'\nselector={{kind='native',name='file_write'}}\n"))?;
+            fixture.invoke(&["--no-dream","--allow-write","run","check the hook","--json"],b"",0).await?;
+            ensure!(fs::read_to_string(marker)?.contains("file_write"));
+            ensure!(!sandbox.project.join("effect.txt").exists());
+            let captured=fixture.provider.requests.lock().unwrap();
+            ensure!(captured.iter().any(|request| request["input"].as_array().is_some_and(|items|items.iter().any(|i|
+                i["type"]=="function_call_output" && i["call_id"]=="headless-effect" && i["output"].as_str().is_some_and(|s|s.contains(expected))
+            ))),"missing {decision} receipt");
+        }
+        Ok(())
+    }).await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn headless_denial_is_nonfatal_and_failed_dispatch_refuses_replay() -> Result<()> {
     kuru_memory::test_support::closing(async {

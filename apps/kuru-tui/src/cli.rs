@@ -20,6 +20,8 @@ use kuru_core::UiConfig;
 pub(crate) mod config_set;
 pub use config_set::{ConfigCommand, SetChoice};
 mod mcp;
+mod package;
+pub use package::PackageCommand;
 mod personal;
 pub mod sdk;
 mod sealing;
@@ -310,6 +312,11 @@ pub enum Command {
         /// Build and install the code in this local source checkout.
         #[arg(long)]
         source: Option<PathBuf>,
+    },
+    /// Review and manage user-installed extension packages.
+    Package {
+        #[command(subcommand)]
+        command: PackageCommand,
     },
     /// Inspect or change approval for automatic workspace configuration.
     Trust {
@@ -1450,6 +1457,15 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             source.as_deref(),
         )
         .await;
+    }
+    if matches!(cli.command, Some(Command::Package { .. })) {
+        return tokio::task::spawn_blocking(move || {
+            let Some(Command::Package { command }) = &cli.command else {
+                bail!("missing package command")
+            };
+            package::run(&cli, command)
+        })
+        .await?;
     }
     let (cwd, requested_data, user) = paths(&cli)?;
     // blocking-review: Pin the command root before accepting any invocation configuration.
@@ -2991,6 +3007,7 @@ pub(crate) fn all_claim_categories() -> std::collections::BTreeSet<AuthorityClai
         Category::ToolPermissions,
         Category::LifecycleHooks,
         Category::ModelEnvironment,
+        Category::ProjectPackages,
     ]
     .into_iter()
     .collect()
@@ -3070,6 +3087,7 @@ fn command_claim_categories(
             Category::ProjectCommands,
             Category::LifecycleHooks,
             Category::ModelEnvironment,
+            Category::ProjectPackages,
         ],
         Some(
             Command::Completions { .. }
@@ -3077,6 +3095,7 @@ fn command_claim_categories(
                 command: ControlCommand::Attach { .. },
             }
             | Command::Man
+            | Command::Package { .. }
             | Command::Login { .. }
             | Command::Logout
             | Command::Canary { .. }

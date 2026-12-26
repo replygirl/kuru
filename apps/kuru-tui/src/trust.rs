@@ -649,16 +649,16 @@ fn reconcile_publication(
     let installed = directory.read(destination)?;
     let info = regular_file_info(&installed)?;
     ensure!(
-        info.identity == expected_identity && info.len <= MAX_RECORD_BYTES as u64,
-        "published approval identity or size could not be reconciled"
+        info.identity == expected_identity && info.len == expected_bytes.len() as u64,
+        "published record identity or size could not be reconciled"
     );
     let mut bytes = Vec::new();
     (&installed)
-        .take((MAX_RECORD_BYTES + 1) as u64)
+        .take(expected_bytes.len() as u64 + 1)
         .read_to_end(&mut bytes)?;
     ensure!(
         bytes == expected_bytes,
-        "published approval payload could not be reconciled"
+        "published record payload could not be reconciled"
     );
     directory.verify(destination, &installed)?;
     directory.revalidate()?;
@@ -1191,7 +1191,19 @@ mod tests {
         replace_record(&directory, &name, duplicated.as_bytes());
         assert_eq!(store.inspect(&manifest), ApprovalState::Invalid);
         store.approve_command(&manifest).unwrap();
-        replace_record(&directory, &name, &vec![b'x'; MAX_RECORD_BYTES + 1]);
+        // Package inventories share the publisher, but can be larger than a
+        // workspace approval. Reconcile the exact write, then enforce the
+        // approval-specific cap at the reader.
+        let oversized = vec![b'x'; MAX_RECORD_BYTES + 1];
+        publish(&directory, &name, &oversized).unwrap();
+        let identity = regular_file_info(&directory.read(&name).unwrap())
+            .unwrap()
+            .identity;
+        reconcile_publication(&directory, &name, identity, &oversized).unwrap();
+        assert!(reconcile_publication(&directory, &name, identity, &oversized[1..]).is_err());
+        let mut changed = oversized;
+        changed[0] = b'y';
+        assert!(reconcile_publication(&directory, &name, identity, &changed).is_err());
         assert_eq!(store.inspect(&manifest), ApprovalState::Invalid);
         store.approve_command(&manifest).unwrap();
         assert_eq!(store.inspect(&manifest), ApprovalState::Matching);

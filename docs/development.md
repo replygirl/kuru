@@ -510,10 +510,18 @@ Repository text uses LF line endings on every platform, enforced by
 consistent even when Git is configured with `core.autocrlf=true`.
 
 `kuru-platform` owns checked filesystem operations and Windows process/IPC
-mechanics; `kuru-archive` owns bounded ZIP decoding. Consumers keep their own
+mechanics. `kuru-archive` owns bounded ZIP and source tar decoding. Consumers keep their own
 payload policies and use those shared primitives. The PowerShell bootstrap
 lives in delivery support and uses stock .NET facilities for its small native
 bridge before any downloaded application can be trusted.
+
+Use `kuru_archive::tar_gz::Archive` for external source bundles. Supply
+compressed, expanded and physical record limits. The reader accepts a single
+gzip stream containing a complete tar with relative regular files and
+directories. A leading global PAX comment is available as metadata. Links,
+path overrides, duplicate records and extra streams fail the whole read.
+Check the expected names and content in the consuming package before using
+the returned bytes. The reader never extracts files.
 
 Owned Unix children (`kuru_platform::unix::OwnedProcessGroup`) declare their
 standard streams as a `StdioPlan`; the platform creates each pipe close-on-exec

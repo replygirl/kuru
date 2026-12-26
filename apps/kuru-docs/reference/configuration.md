@@ -161,6 +161,10 @@ tools or private memory.
 
 ## Workspace trust
 
+The optional `[packages]` table maps up to 32 [package names to exact SHA-256 digests](./packages#suggest-packages-to-collaborators).
+Each automatic declaration appears in the trust review. Missing packages remain
+optional. Trusting a checkout never installs a package.
+
 Kuru reviews effective process, mutation, executable, credential-route, and endpoint authority supplied by automatic ancestor `.kuru/config.toml` files before activation. The trust subject is the exact canonical `-C` directory and its current native identity; approval does not cover a parent, child, or replacement directory. User defaults, externally managed policy, an untracked project-local file, explicit `--config`, and CLI flags are deliberate inputs and normally authorize their own effective values. Language servers also require review of the exact checkout, because they can run project code. They do not approve any remaining repository-origin claims.
 
 ```sh

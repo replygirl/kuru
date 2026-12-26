@@ -1847,9 +1847,9 @@ fn an_unkeyed_build_input_or_a_non_input_in_the_key_is_rejected() {
             let start = text.find("name = \"kuru-archive\"").unwrap();
             let list = start + text[start..].find("dependencies = [\n").unwrap();
             let at = list + "dependencies = [\n".len();
-            std::fs::write(path, format!("{} \"tar\",\n{}", &text[..at], &text[at..])).unwrap();
+            std::fs::write(path, format!("{} \"hex\",\n{}", &text[..at], &text[at..])).unwrap();
         },
         HELP,
-        "the archive writer uses locked crate tar, which ENGINE_ARCHIVE_CRATES omits",
+        "the archive writer uses locked crate hex, which ENGINE_ARCHIVE_CRATES omits",
     );
 }
