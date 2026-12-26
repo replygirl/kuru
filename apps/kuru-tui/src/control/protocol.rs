@@ -398,7 +398,7 @@ mod tests {
         };
         let client = async {
             let mut replies = Vec::new();
-            while let Some((bytes, done)) = written.recv().await {
+            while let Some((bytes, done, _)) = written.recv().await {
                 let _: Result<_, _> = done.send(Ok(()));
                 replies.push(serde_json::from_slice::<Value>(&bytes)?);
             }
@@ -567,12 +567,12 @@ mod detach_tests {
             let exchange = async {
                 let detach = b"{\"jsonrpc\":\"2.0\",\"method\":\"session.detach\",\"id\":3}\n";
                 caller.send(Ok(detach.to_vec())).await?;
-                let (forwarded, done) = requests.recv().await.context("missing detach")?;
+                let (forwarded, done, _) = requests.recv().await.context("missing detach")?;
                 ensure!(forwarded == detach);
                 done.send(Ok(())).unwrap();
                 let receipt = b"{\"jsonrpc\":\"2.0\",\"result\":{\"detached\":true,\"unsent\":[]},\"id\":3}\n";
                 owner.send(Ok(receipt.to_vec())).await?;
-                let (reply, done) = replies.recv().await.context("missing receipt")?;
+                let (reply, done, _) = replies.recv().await.context("missing receipt")?;
                 ensure!(reply == receipt);
                 done.send(Ok(())).unwrap();
                 // Pin the race. The caller closes first, while the host's
