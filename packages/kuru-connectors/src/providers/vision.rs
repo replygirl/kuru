@@ -1,16 +1,12 @@
 //! Keep media out of the text tokenizer. Only a typed image creates an
 //! empty input_image slot. Native response ranges never contain such slots.
-use std::{
-    collections::BTreeMap,
-    ops::Range,
-    sync::{Arc, RwLock},
-};
+use std::{collections::BTreeMap, ops::Range, sync::RwLock};
 
 use anyhow::{Context, Result, bail, ensure};
-use kuru_core::{ContentBlock, ContextEstimate, ContextSourceKind, Message, ModelInfo};
+use kuru_core::{ContentBlock, ContextEstimate, ContextSourceKind, ImageData, Message, ModelInfo};
 use serde_json::{Value, json};
 
-use crate::images;
+use crate::images::{self, RequestLimit};
 
 const URL: &str = "data:image/png;base64,";
 const COUNT: &str = "subscription image count limit exceeded before dispatch";
@@ -29,11 +25,17 @@ pub(super) struct Limits {
     payload: usize,
 }
 
+impl Limits {
+    pub(super) fn supports_input(self) -> bool {
+        self.enabled && self.count > 0 && self.payload > 0
+    }
+}
+
 impl Default for Limits {
     fn default() -> Self {
         Self {
             enabled: true,
-            count: 1500,
+            count: images::MAX_IMAGE_COUNT,
             payload: 512_000_000,
         }
     }
@@ -79,13 +81,6 @@ impl Catalog {
     }
 }
 
-pub(super) fn has_images(message: &Message) -> bool {
-    message
-        .blocks
-        .iter()
-        .any(|b| matches!(b, ContentBlock::Image { .. }))
-}
-
 pub(super) fn validate(message: &Message) -> Result<()> {
     let valid = match message.role.as_str() {
         "user" => message.blocks.iter().all(|block| {
@@ -118,7 +113,7 @@ pub(super) struct Images {
     decoded: u64,
     pub(super) bytes: usize,
     pub(super) tokens: u64,
-    data: Vec<Arc<str>>,
+    data: Vec<ImageData>,
 }
 
 impl Images {
@@ -139,18 +134,43 @@ impl Images {
     fn check(&self, limits: Limits, text: usize) -> Result<()> {
         if self.any() {
             ensure!(limits.enabled, UNSUPPORTED);
-            ensure!(self.count <= limits.count, COUNT);
-            ensure!(self.bytes.saturating_add(text) <= limits.payload, PAYLOAD);
+            ensure!(self.count <= limits.count, RequestLimit(COUNT));
+            ensure!(
+                self.bytes.saturating_add(text) <= limits.payload,
+                RequestLimit(PAYLOAD)
+            );
             ensure!(
                 self.bytes <= MAX_WIRE_IMAGES,
-                "request exceeds the 32 MiB prepared image limit"
+                RequestLimit("request exceeds the 32 MiB prepared image limit")
             );
             ensure!(
                 self.decoded <= images::MAX_DECODED_BYTES,
-                "request exceeds the decoded image size limit"
+                RequestLimit("request exceeds the decoded image size limit")
             );
         }
         Ok(())
+    }
+
+    /// Whether a continuation that already carries these images and this much
+    /// text can also carry the images that its tools have read.
+    pub(super) fn check_with(
+        &self,
+        added: &images::Attachments,
+        limits: Limits,
+        text: usize,
+    ) -> Result<()> {
+        let mut total = Self {
+            count: self.count,
+            decoded: self.decoded,
+            bytes: self.bytes,
+            ..Self::default()
+        };
+        for image in added.items() {
+            total.count += 1;
+            total.decoded += image.decoded_len();
+            total.bytes = total.bytes.saturating_add(URL.len() + image.encoded_len());
+        }
+        total.check(limits, text)
     }
 
     /// Keep user bytes out of native output and tool arguments, even if
@@ -179,7 +199,7 @@ impl Images {
             };
             for part in parts.iter_mut().filter(|p| p["type"] == "input_image") {
                 ensure!(part["image_url"] == "", INVALID);
-                let data = remaining.next().context(INVALID)?;
+                let data = remaining.next().context(INVALID)?.as_str();
                 images::verify_stored(data)?;
                 part["image_url"] = Value::String(format!("{URL}{data}"));
             }
@@ -233,17 +253,17 @@ impl Projection {
                     self.images.bytes = self
                         .images
                         .bytes
-                        .saturating_add(URL.len() + data_base64.len());
+                        .saturating_add(URL.len() + data_base64.as_str().len());
                     ensure!(media_type == "image/png", INVALID);
-                    encoded = encoded.saturating_add(data_base64.len());
+                    encoded = encoded.saturating_add(data_base64.as_str().len());
                     ensure!(encoded <= images::MAX_MESSAGE_IMAGE_BYTES, images::ENCODED);
-                    let (width, height) = images::stored_size(data_base64)?;
+                    let (width, height) = images::stored_size(data_base64.as_str())?;
                     self.images.decoded += 4 * u64::from(width) * u64::from(height);
                     self.check(0)?;
                     self.images.tokens +=
                         u64::from(width.div_ceil(32)) * u64::from(height.div_ceil(32));
                     if !self.measuring {
-                        self.images.data.push(Arc::from(data_base64.as_str()));
+                        self.images.data.push(data_base64.clone());
                     }
                     parts.push(json!({"type":"input_image","image_url":"","detail":"high"}));
                 }

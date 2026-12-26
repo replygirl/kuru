@@ -30,6 +30,7 @@ pub(crate) struct OutstandingCall {
 
 struct Batch {
     grant: Arc<NamespaceGrant>,
+    image_read_offered: bool,
     writer: kuru_memory::Writer,
     invocation: String,
     key: String,
@@ -73,6 +74,7 @@ impl ToolBatches {
         invocation: &InvocationStart,
         blocks: &[ContentBlock],
         budget: ToolResultBudget,
+        image_read_offered: bool,
     ) -> Result<(String, Value)> {
         let mut batches = self.lock();
         ensure!(
@@ -86,6 +88,7 @@ impl ToolBatches {
         );
         let batch = Batch {
             grant: grant.clone(),
+            image_read_offered,
             writer: writer.clone(),
             invocation: invocation.invocation_id.clone(),
             key: ActorMemory::tool_batch_key(grant)?,
@@ -239,6 +242,12 @@ impl ToolBatches {
 
     pub(crate) fn grant(&self, actor: &str) -> Option<Arc<NamespaceGrant>> {
         self.lock().get(actor).map(|batch| batch.grant.clone())
+    }
+
+    pub(crate) fn image_read_offered(&self, actor: &str) -> bool {
+        self.lock()
+            .get(actor)
+            .is_some_and(|batch| batch.image_read_offered)
     }
 
     pub(crate) fn actors(&self) -> Vec<String> {

@@ -191,6 +191,14 @@ jobs:
           done
           echo "::error::Ubuntu archive apt attempt 2 of 2 failed with exit status $status (124 = timed out after $budget s)"
           exit "$status"
+      - name: Ensure an isolated X11 display for clipboard tests
+        if: runner.os == 'Linux'
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          if ! command -v xvfb-run || ! command -v Xvfb || ! command -v xauth; then
+            timeout 187 sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=/dev/null install -y --no-install-recommends xvfb xauth
+          fi
       - id: helper-cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:

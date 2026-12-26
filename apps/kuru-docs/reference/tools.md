@@ -171,6 +171,7 @@ A [`[[permissions]]` rule](./configuration#tool-permissions) can `allow`, `ask`,
 | Tool          | Arguments                                                       | Permission fallback                       |
 | ------------- | --------------------------------------------------------------- | ----------------------------------------- |
 | `file_read`   | `path`, optional `offset`, `limit`                              | Always allowed (project read)             |
+| `image_read`  | `path`                                                          | Project image and file read               |
 | `lsp`         | `operation`, `path`, optional `line`, `column`                  | Configured server and file read           |
 | `file_list`   | `path`                                                          | Always allowed (project listing)          |
 | `grep`        | `pattern`, optional `path`, `include_hidden`, `include_ignored` | Per-candidate project read                |
@@ -192,6 +193,19 @@ kuru --allow-write tool file_write \
   --args '{"path":"notes.txt","content":"A working note."}'
 ```
 
+## Project images
+
+With a ChatGPT subscription a part can call `image_read` for a PNG, JPEG,
+still GIF or still WebP. Both `image_read` and `file_read` rules apply to
+the path. A deny wins over an ask and an ask wins over an allow. Kuru
+uses the same [image limits](./commands#headless-input-and-output) as
+for a file you attach. A tool card shows the scaled dimensions.
+
+The calling part receives the prepared image and keeps it in its private
+history. A part can describe what it saw. Restrict sensitive paths because
+Kuru cannot redact pixels. A direct command prints the format, dimensions
+and scaling flag without sending pixels to a model.
+
 ## Language queries
 
 [Configure and review a language server](./configuration#language-servers) to inspect a project file. Use `diagnostics` to see problems or `symbols` to list declarations. For `definition`, `references`, `implementation`, `hover` and `type_definition`, specify the position. Lines and columns start at one. Columns count UTF-16 code units.
@@ -201,7 +215,11 @@ kuru tool lsp --args '{"operation":"symbols","path":"src/main.rs"}'
 kuru tool lsp --args '{"operation":"definition","path":"src/main.rs","line":5,"column":8}'
 ```
 
-Both `lsp` and `file_read` permissions apply. A deny wins over an ask or allow. Headless calls requiring review return `tool permission required`. Unavailable, unapproved and out-of-project locations are omitted and counted. Inputs must be UTF-8 and at most 512 KiB. Results contain up to 128 entries within 128 KiB before ordinary tool output limits.
+Both `lsp` and `file_read` permissions apply. A deny wins over an ask or allow. Unavailable, unapproved and out-of-project locations are omitted and counted. Inputs must be UTF-8 and at most 512 KiB. Results contain up to 128 entries within 128 KiB before ordinary tool output limits.
+
+If a direct `lsp` or `image_read` call needs approval, Kuru exits with
+status 3, leaves stdout empty and reports `permission_required` in the
+final JSON line on stderr. A denial reports `permission_denied` instead.
 
 With existing permission, `file_edit` and `file_write` compare diagnostics from the checked snapshots and include new errors and warnings. This needs a server that answers diagnostic requests or publishes a document version with them, such as `rust-analyzer`. Kuru refuses edits proposed by servers. If the comparison fails, the result still confirms the file change. An unsupported operation, a missing server or a failed response leaves other tools available.
 

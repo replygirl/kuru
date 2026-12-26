@@ -26,7 +26,7 @@ fn uri(picture: &ContentBlock) -> String {
     else {
         panic!("expected image")
     };
-    format!("data:{media_type};base64,{data_base64}")
+    format!("data:{media_type};base64,{}", data_base64.as_str())
 }
 
 fn input_with(picture: ContentBlock) -> CompletionRequest {
@@ -55,6 +55,11 @@ async fn mixed_user_and_tool_images_keep_order_across_native_calls_and_stay_with
         ])
     };
     let peer = Peer::new(vec![
+        Reply::json(json!({"models":[
+            {"slug":"no-pictures","max_input_images":0},
+            {"slug":"text","input_modalities":["text"]},
+            {"slug":"empty-payload","max_payload_bytes":0}
+        ]})),
         call("first"),
         message("isolated"),
         call("second"),
@@ -62,6 +67,11 @@ async fn mixed_user_and_tool_images_keep_order_across_native_calls_and_stay_with
     ])
     .await;
     let (provider, _manager, _directory) = subscription(&peer).await;
+    provider.models().await.unwrap();
+    for model in ["no-pictures", "text", "empty-payload"] {
+        assert!(!provider.supports_image_tools(model));
+    }
+    assert!(provider.supports_image_tools("gpt-5.6-sol"));
     let first = picture(256).await;
     let second = picture(9).await;
     let mut req = input_with(first.clone());
@@ -93,6 +103,31 @@ async fn mixed_user_and_tool_images_keep_order_across_native_calls_and_stay_with
     let mut receipt = Message::tool_result("first", json!({"width":9}), false);
     receipt.blocks.push(second.clone());
     req.messages.push(receipt);
+    // A failed preflight after changing model must neither send nor
+    // consume the previous call chain. Re-evaluate the real model on retry.
+    for (model, reason) in [
+        ("text", "does not support image input"),
+        ("no-pictures", "image count limit"),
+    ] {
+        let mut changed = req.clone();
+        changed.model = model.into();
+        assert!(
+            provider
+                .estimate_context(&changed)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains(reason)
+        );
+        assert!(
+            provider
+                .complete(changed)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains(reason)
+        );
+    }
     let continued = provider.estimate_context(&req).await.unwrap();
     assert!(continued.native_continuation_mandatory);
     assert!(
@@ -123,6 +158,7 @@ async fn mixed_user_and_tool_images_keep_order_across_native_calls_and_stay_with
     ));
     provider.complete(req).await.unwrap();
     let log = peer.requests.lock().await;
+    let log = &log[1..];
     assert_eq!(log.len(), 4);
     assert_eq!(
         initial.final_body_bytes,
@@ -155,6 +191,37 @@ async fn mixed_user_and_tool_images_keep_order_across_native_calls_and_stay_with
         assert_eq!(out["output"][1]["image_url"], uri(&second));
     }
     assert_eq!(log[3].body["input"][7]["output"], "[\"ordinary array\"]");
+}
+
+#[tokio::test]
+async fn compaction_prefix_respects_visual_limits_without_splitting_a_source() {
+    let peer = Peer::new(vec![Reply::json(json!({"models":[
+        {"slug":"one","max_input_images":1},
+        {"slug":"text","input_modalities":["text"]}
+    ]}))])
+    .await;
+    let (provider, _manager, _directory) = subscription(&peer).await;
+    provider.models().await.unwrap();
+    let mut base = request();
+    base.model = "one".into();
+    let mut photo = Message::text("user", "see");
+    photo.blocks.push(picture(4).await);
+    let source = [photo.clone(), Message::text("assistant", "answer"), photo];
+    let fit = largest_fitting_context_prefix(&provider, &base, &source)
+        .await
+        .unwrap();
+    assert_eq!(fit.selected_messages, 2);
+    assert!(
+        fit.estimate
+            .sources
+            .iter()
+            .any(|s| s.kind == ContextSourceKind::ImageInput && s.units == 1)
+    );
+    base.model = "text".into();
+    let error = largest_fitting_context_prefix(&provider, &base, &source)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("does not support image input"));
 }
 
 #[tokio::test]
@@ -228,7 +295,7 @@ async fn malformed_or_misplaced_images_are_denied_even_with_a_valid_leading_sign
     let image = picture(8).await;
     let mut broken = image.clone();
     if let ContentBlock::Image { data_base64, .. } = &mut broken {
-        data_base64.truncate(32);
+        *data_base64 = data_base64.as_str()[..32].into();
     }
     let error = provider.complete(input_with(broken)).await.unwrap_err();
     assert!(error.to_string().contains("could not be decoded"));
@@ -242,4 +309,51 @@ async fn malformed_or_misplaced_images_are_denied_even_with_a_valid_leading_sign
     assert!(provider.complete(req.clone()).await.is_err());
     assert!(DemoProvider.complete(req).await.is_err());
     assert!(peer.requests.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_full_request_has_no_room_for_a_tool_image_and_still_continues() {
+    let peer = Peer::new(vec![
+        stream(vec![
+            done(
+                0,
+                json!({"type":"function_call","name":"image_read","arguments":"{}","call_id":"first"}),
+            ),
+            completed(),
+        ]),
+        message("finished"),
+    ])
+    .await;
+    let (provider, _manager, _directory) = subscription(&peer).await;
+    // Eight pictures at the largest prepared size are exactly the decoded
+    // limit, so a ninth of any size is too much.
+    let large = PreparedImage::from_bytes(crate::images::fixture_png(2048, 2048))
+        .await
+        .unwrap();
+    let mut req = request();
+    req.messages[0]
+        .blocks
+        .extend(std::iter::repeat_n(large.block(), 8));
+    let mut read = crate::images::Attachments::default();
+    read.push(
+        PreparedImage::from_bytes(crate::images::fixture_png(1, 1))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    // Nothing is known about a request that was never sent.
+    provider.check_tool_images(&req.actor, &read).await.unwrap();
+    provider.complete(req.clone()).await.unwrap();
+    let refusal = provider
+        .check_tool_images(&req.actor, &read)
+        .await
+        .unwrap_err();
+    assert!(refusal.is::<crate::images::RequestLimit>(), "{refusal:#}");
+    provider
+        .check_tool_images("project/other", &read)
+        .await
+        .unwrap();
+    req.messages
+        .push(Message::tool_result("first", json!("no room"), true));
+    provider.complete(req).await.unwrap();
 }

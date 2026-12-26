@@ -171,6 +171,8 @@ fn command_text(outcome: DispatchOutcome) -> String {
         DispatchOutcome::Account(_)
         | DispatchOutcome::Shell(_)
         | DispatchOutcome::McpInput(_)
+        | DispatchOutcome::Image(_)
+        | DispatchOutcome::Unsent(_)
         | DispatchOutcome::Session { .. }
         | DispatchOutcome::Sessions(_)
         | DispatchOutcome::Workspace(_)
@@ -442,6 +444,8 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
             | DispatchOutcome::Review(_)
             | DispatchOutcome::Shell(_)
             | DispatchOutcome::McpInput(_)
+            | DispatchOutcome::Image(_)
+            | DispatchOutcome::Unsent(_)
             | DispatchOutcome::Session { .. }
             | DispatchOutcome::Sessions(_)
             | DispatchOutcome::Workspace(_)
@@ -482,6 +486,8 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
             | DispatchOutcome::Review(_)
             | DispatchOutcome::Shell(_)
             | DispatchOutcome::McpInput(_)
+            | DispatchOutcome::Image(_)
+            | DispatchOutcome::Unsent(_)
             | DispatchOutcome::Session { .. }
             | DispatchOutcome::Sessions(_)
             | DispatchOutcome::Workspace(_)
@@ -2381,6 +2387,74 @@ async fn completion_caps_activity_while_a_concurrent_sender_continues_producing(
         assert!(!view.busy);
         assert!(view.operation_start.is_none());
         assert_runtime_projection(&view, &harness).await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_message_refused_before_recording_returns_with_its_images() {
+    kuru_memory::test_support::closing(async {
+        use super::attachments;
+        use kuru_connectors::images::{Attachments, PreparedImage, fixture_png};
+
+        let (_directory, harness, _) = fixture().await;
+        let mut events = harness.subscribe();
+        let harness = Arc::new(tokio::sync::Mutex::new(harness));
+        let initial = {
+            let harness = harness.lock().await;
+            project_initial_view(&harness).await.unwrap()
+        };
+        let mut view = View::from_initial(initial, vec![]);
+        let mut group = Attachments::default();
+        group
+            .push(PreparedImage::from_bytes(fixture_png(10, 8)).await.unwrap())
+            .unwrap();
+        let selection = || attachments::Selection {
+            text: "what is this?".into(),
+            group: group.clone(),
+            labels: vec!["screenshot.png".into()],
+        };
+        // The demo route takes no images, so the turn stops before admission.
+        let refused = {
+            let mut harness = harness.lock().await;
+            let token = CancellationToken::new();
+            let result = harness
+                .run_local_with_images("what is this?", None, "refused", &group, &token)
+                .await;
+            assert!(result.is_err());
+            attachments::outcome(&harness, "refused", Some(selection()), result).await
+        };
+        view.begin_operation();
+        view.insert("a later thought");
+        let mut job = None;
+        apply_completion(
+            (3, refused),
+            3,
+            &mut events,
+            &mut view,
+            &harness,
+            &mut job,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(view.input, "what is this?\na later thought");
+        assert_eq!(view.images.group.items()[0].dimensions(), (10, 8));
+        assert_eq!(view.images.labels, ["screenshot.png"]);
+        assert!(view.notice.as_deref().unwrap().contains("not sent"));
+        assert_eq!(view.transcript.last().unwrap().0, "error");
+        assert!(!view.busy);
+
+        // A recorded turn keeps its own copy for a retry.
+        let mut harness = harness.lock().await;
+        let token = CancellationToken::new();
+        harness
+            .run_local_controlled("hello", None, "recorded", &token)
+            .await
+            .unwrap();
+        let failed = Err(anyhow::anyhow!("a later failure"));
+        let kept = attachments::outcome(&harness, "recorded", Some(selection()), failed).await;
+        assert_eq!(kept.err().unwrap().to_string(), "a later failure");
     })
     .await
 }

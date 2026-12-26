@@ -163,6 +163,9 @@ pub enum Command {
     Run {
         /// Prompt text. Omit to read UTF-8 from stdin, or supply both.
         prompt: Option<String>,
+        /// Attach a project image to the prompt. Repeat to add more, in order.
+        #[arg(long = "image", value_name = "PATH")]
+        images: Vec<String>,
         /// Print one final JSON document instead of plain text.
         #[arg(long)]
         json: bool,
@@ -2281,7 +2284,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                         let catalog = host.catalog().await?;
                         report_mcp_statuses(catalog.mcp(), &config.ui);
                     }
-                    host.execute(name, arguments).await
+                    host.execute(name, arguments).await.map_err(|error|crate::headless::ToolRefusal::direct(name,error))
                 }
                 .await;
                 let cleanup = host.shutdown().await;
@@ -2373,17 +2376,17 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             cli, sources, data: retained_data.clone(), exclusion: exclusion.clone(),
         };
         let ready = if let Some(destination) = destination {
-            let ready = Box::pin(launcher.transfer(&memory, *destination)).await?;
+            let ready = Box::pin(launcher.transfer(&memory, *destination,invocation_signal.as_mut())).await?;
             if let Err(error) = memory.close().await {
                 return ready.cancel(error).await;
             }
             memory_to_close = Some(ready.memory.clone());
             ready
         } else {
-            let current = session::Workspace { project, snapshot, config, preferences, memory };
-            Box::pin(launcher.start(current, resume.as_deref(), None, !exists && !legacy)).await?
+            let current = session::Workspace { project, snapshot, config, preferences, memory, images:Default::default() };
+            Box::pin(launcher.start(current, resume.as_deref(), None, !exists && !legacy,invocation_signal.as_mut())).await?
         };
-        let session::Ready { mut harness, stored, controls, mut root, mut login_provider, .. } = *ready;
+        let session::Ready { mut harness, input, controls, mut root, mut login_provider, .. } = *ready;
         let presentation_ui = harness.config.ui.clone();
         // Only the installed CLI can dispatch its own private worker. Library
         // callers retain the ordinary awaited runtime shutdown.
@@ -2396,6 +2399,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 json,
                 output_format,
                 turn_id,
+                ..
             }) => {
                 let mut events = harness.subscribe();
                 let turn_id = turn_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -2405,7 +2409,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                     &turn_id,
                     json,
                     output_format,
-                    stored,
+                    input,
                     invocation_signal.take().expect("Run retains its input-registered signal"),
                 ).await;
                 let succeeded = delivery.as_ref().is_ok_and(|delivery| {
@@ -2756,7 +2760,10 @@ pub fn headless_exit_code(error: &anyhow::Error) -> Option<i32> {
 
 /// Before dispatch there is no stdout stream. Keep this refusal machine
 /// readable on stderr in every output format.
-pub fn destination_refusal_json(error: &anyhow::Error) -> Option<serde_json::Value> {
+pub fn headless_refusal_json(error: &anyhow::Error) -> Option<serde_json::Value> {
+    if let Some(error) = error.downcast_ref::<crate::headless::ToolRefusal>() {
+        return Some(error.report());
+    }
     error
         .downcast_ref::<crate::headless::DestinationRefusal>()
         .map(|refusal| {

@@ -420,6 +420,49 @@ under the mode's public history policy. The filter removes recognizable
 secrets from commands and output before storage. It can miss secrets.
 Avoid putting sensitive values in commands or printing them.
 
+## Attach an image
+
+On the ChatGPT subscription route (`codex`), type a prompt, press Alt+I
+and enter one path relative to the project. Press Enter to attach on macOS
+and Linux, or F9 on Windows. Check the dimensions in the composer. Repeat
+to add more. Alt+I also opens your selection. Use ↑ and ↓ to inspect it,
+Delete to remove an image and Esc to return. Send the plain prompt with
+the same Enter or F9 key. If Kuru refuses the message before recording it,
+for example because the model takes no images, the text and images return
+to your draft.
+
+To paste a screenshot, copy the image, press Alt+I and then F2.
+The panel labels the selection **Clipboard**. Kuru checks the desktop
+clipboard only on that keypress. If there is no accessible image, for
+example over SSH, save the screenshot in your project and attach it by
+path. On Linux the selection must be available through Wayland data
+control or X11.
+
+Esc discards a pending selection. A desktop service already handling a
+request may have to return first. Linux checks for cancellation while
+waiting on the image stream. It stops if the source sends nothing for five
+seconds. A slow transfer that keeps going can finish.
+
+For a one-shot run, repeat `--image` in the order to send.
+
+```sh
+kuru --provider codex run "Compare these diagrams" --image before.png --image after.jpg
+```
+
+The normal `file_read` rules apply in the selected session's workspace.
+An explicit denial blocks the file. A headless run that still needs
+permission returns status 3 with `permission_required` on stderr. A bad
+image returns status 2 with `image_rejected`. The last line is JSON.
+Scaling notices go to stderr. An exact retry must supply the same
+prepared images in the same order.
+
+Use PNG, JPEG, still GIF or still WebP up to 20 MiB per file. Kuru
+scales the longest side to at most 2048 pixels. It sends the pixels
+you attached, even if the source file or clipboard changes. **Check for secrets
+first.** Text redaction cannot inspect pixels. Images remain in the
+conversation and typed exports. See the [size, model and history
+limits](protocols.md#subscription-image-input).
+
 ## Edit and recall prompts
 
 Press Ctrl+O in an idle composer to edit the full draft, including text
@@ -732,9 +775,11 @@ activity has no outcome or receipt claim and does not add a second settlement.
 Call IDs are request-scoped and are never globally deduplicated. `argument_bytes` is the UTF-8 byte length of serialized projected
 arguments. `result_bytes` and `result_sha256` describe the same serialized
 projected result value, including JSON string quoting and escaping; a call with
-no result has zero result bytes and no digest. Completed journals now write
-format 2 and replay older format-1 event triplets through their legacy
-projector without rewriting historical revisions.
+no result has zero result bytes and no digest. New journals use format 2
+for text or format 3 for an image-bearing submission. Format 3 requires
+the digest of the ordered input images and keeps the same event format.
+Kuru replays older format-1 event triplets through their legacy projector
+without rewriting historical revisions.
 
 An identified MCP call carries `mcp.alias` and `mcp.original_name` alongside
 `name` in the JSON detail of its start and settlement events. Plain tool
@@ -826,6 +871,7 @@ changes and `kuru memory candidates` for retained work after an interruption.
 ```sh
 kuru -C /path/to/project tools
 kuru -C /path/to/project tool file_read --args '{"path":"README.md"}'
+kuru -C /path/to/project tool image_read --args '{"path":"diagram.png"}'
 kuru -C /path/to/project --allow-write tool file_write \
   --args '{"path":"notes.txt","content":"A working note."}'
 kuru -C /path/to/project --allow-write tool file_edit \
@@ -842,6 +888,19 @@ but an unresolved ask refuses immediately instead of opening a prompt. Shell
 uses your process permissions; it is not a sandbox. See
 [tool permissions](configuration.md#tool-permissions) for legacy flags, explicit
 rules, grant lifetimes and deny precedence.
+
+With a ChatGPT subscription a part can call `image_read` on a project
+file. The part receives the [prepared pixels](protocols.md#subscription-image-input)
+in its private tool result. A direct command prints just the format,
+original size, final size and scaling flag. The tool card shows both
+sizes when Kuru scales the image. Use a permission rule for sensitive
+paths because the image itself can contain secrets.
+
+For direct `kuru tool image_read` and `kuru tool lsp` requests, a missing
+grant or explicit denial leaves stdout empty and exits with status 3.
+Read the last line on stderr as JSON. It includes `tool`, `message` and
+an `error` of `permission_required` for an unresolved ask or
+`permission_denied` for a denial.
 
 Native `file_write`, `file_edit`, and `file_delete` keep private, project-bound
 before/after checkpoints in the private data directory. `file_edit` applies 1–64 ordered

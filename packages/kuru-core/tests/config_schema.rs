@@ -920,6 +920,7 @@ fn permission_schema_and_parser_agree_on_documented_and_invalid_rules() {
     let documented = concat!(
         "allow_write=false\n",
         "[[permissions]]\naction='ask'\nselector={kind='native',name='file_write'}\npath='src/**'\n",
+        "[[permissions]]\naction='ask'\nselector={kind='native',name='image_read'}\npath='diagrams/**'\n",
         "[[permissions]]\naction='deny'\nselector={kind='native',name='shell'}\n",
         "[[permissions]]\naction='ask'\nselector={kind='mcp',alias='local_service',tool='write_document'}\n",
         "[[permissions]]\naction='deny'\nselector={kind='mcp_resource',alias='local_service',uri='manual://staff/*'}\n",
@@ -932,11 +933,12 @@ fn permission_schema_and_parser_agree_on_documented_and_invalid_rules() {
         "[external_agents]\nresearch_peer='https://example.test/a2a'\n"
     );
     assert!(validator.is_valid(&json_from_toml(documented)));
-    assert_eq!(parse_config(documented).unwrap().permissions.len(), 9);
+    assert_eq!(parse_config(documented).unwrap().permissions.len(), 10);
 
     for rule in [
         "action='permit'\nselector={kind='native',name='file_write'}",
         "action='allow'\nselector={kind='native',name='missing'}",
+        "action='allow'\nselector={kind='native',name='read_image'}",
         "action='allow'\nselector={kind='native',name='file_write',description='anything'}",
         "action='allow'\nselector={kind='native',name='file_write'}\nextra=true",
         "action='allow'\nselector={kind='native',name='file_write'}\npath='/absolute'",

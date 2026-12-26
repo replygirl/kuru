@@ -183,6 +183,7 @@ impl PeeringPolicy for SelectivePeering {
 #[derive(Clone, Copy)]
 enum FlowChange {
     FirstSecond,
+    FirstPair,
     RedirectTarget,
     InactiveFirst,
     NonpendingNext,
@@ -202,6 +203,15 @@ struct AlternateFlow {
     change: FlowChange,
 }
 
+pub(crate) fn first_pair_profile() -> kuru_core::ModeProfile {
+    let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
+    profile.flow = Arc::new(AlternateFlow {
+        base: profile.flow.clone(),
+        change: FlowChange::FirstPair,
+    });
+    profile
+}
+
 impl FlowPolicy for AlternateFlow {
     fn contribution_senders(&self, eligible: &BTreeSet<String>) -> Vec<String> {
         match self.change {
@@ -213,6 +223,7 @@ impl FlowPolicy for AlternateFlow {
     fn initial_recipients(&self, target: Option<&str>, active_parts: &[String]) -> Vec<String> {
         match self.change {
             FlowChange::FirstSecond if target.is_none() => vec![active_parts[1].clone()],
+            FlowChange::FirstPair if target.is_none() => active_parts[..2].to_vec(),
             FlowChange::RedirectTarget if target.is_some() => vec![
                 active_parts
                     .iter()

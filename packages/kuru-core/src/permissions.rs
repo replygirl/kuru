@@ -31,6 +31,7 @@ impl PermissionAction {
 #[serde(rename_all = "snake_case")]
 pub enum NativeTool {
     FileRead,
+    ImageRead,
     Lsp,
     FileList,
     Grep,
@@ -355,9 +356,14 @@ pub fn decide(
     {
         return PermissionAction::Deny;
     }
-    // A language query reads its input. An explicit file_read denial
-    // cannot be prompted away by a language-specific ask or allow.
-    let needs_read = *selector == PermissionSelector::native(NativeTool::Lsp);
+    // A specialized reader cannot turn a file_read denial or ask into
+    // access by obtaining a more permissive tool-specific rule.
+    let needs_read = matches!(
+        selector,
+        PermissionSelector::Native {
+            name: NativeTool::Lsp | NativeTool::ImageRead
+        }
+    );
     let matched = rules
         .iter()
         .filter(|rule| {

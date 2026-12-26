@@ -254,3 +254,47 @@ The composer SHALL track its editable drafts by their control identities and exp
 #### Scenario: Stop waiting
 - **WHEN** a turn fails or is cancelled with waiting input from several clients
 - **THEN** the terminal recovers only its own unsent drafts and each other client receives the disposition of its own submissions.
+
+### Requirement: Select images on a local draft
+
+A terminal user SHALL be able to attach, inspect and remove project images before explicitly sending the current prompt. The composer SHALL preserve the draft on a failed selection and show a placeholder for selected and submitted images. Attachments SHALL stay with their exact local submission and session. A relay, non-prompt command or later draft SHALL NOT inherit them.
+
+#### Scenario: Failed and removed selections
+
+- **WHEN** a person adds a valid picture, tries an invalid one and removes the original
+- **THEN** Kuru shows each outcome and leaves the original draft editable without an image
+
+#### Scenario: A selected file changes before send
+
+- **WHEN** the terminal submits a prompt after the source file was replaced
+- **THEN** the reviewed prepared bytes reach the selected recipients in order, and neither the path nor image data appear in queue notifications
+
+#### Scenario: Input and authority remain distinct
+
+- **WHEN** pasted text contains line breaks, a relay submits a matching string or the draft's session changes
+- **THEN** no automatic attachment or submission occurs and no other caller acquires those pixels
+
+### Requirement: Paste an image from the local clipboard
+
+Only a deliberate paste-image key in the local attachment panel SHALL ask for a desktop image. Kuru SHALL bind it to the current draft with a visible source and dimensions. The person may review and remove it before sending.
+
+#### Scenario: Select and remove
+
+- **WHEN** the person presses F2 in the image panel with an available image
+- **THEN** Kuru adds one checked image, shows any reduction, preserves the text, and sends nothing until the person submits
+- **AND** deleting that selection leaves other attachments and text intact
+
+#### Scenario: No usable image
+
+- **WHEN** the clipboard cannot be reached, has no supported image or contains invalid or excessive data
+- **THEN** Kuru preserves the draft and previous selections, reports the problem and suggests attachment by path
+
+#### Scenario: Text stays literal
+
+- **WHEN** the person pastes text, edits a path, opens the panel, or presses F2 outside it
+- **THEN** that event neither reads clipboard pixels nor submits the draft
+
+#### Scenario: Send after clipboard replacement
+
+- **WHEN** a selected clipboard image changes on the desktop before submission
+- **THEN** the reviewed pixels travel with the submitted user message and the normal transcript placeholder appears

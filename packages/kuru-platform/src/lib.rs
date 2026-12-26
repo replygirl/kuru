@@ -10,6 +10,8 @@
 //! authority; repeated cleanup requires fresh retained-root wait ownership.
 //! Database, shell, updater and application policy remain with their consumers.
 
+#[cfg(feature = "clipboard")]
+pub mod clipboard;
 pub mod fs;
 pub mod lines;
 pub mod secret;

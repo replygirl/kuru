@@ -1,7 +1,7 @@
 //! One preparation path for untrusted image input. The resulting message
 //! carries pixels only. Never forward a file path or a server-supplied URL.
 
-use std::{io::Cursor, sync::Arc};
+use std::io::Cursor;
 
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -11,15 +11,52 @@ use image::{
     codecs::{gif::GifDecoder, jpeg::JpegDecoder, png::PngDecoder, webp::WebPDecoder},
     imageops::FilterType,
 };
-use kuru_core::ContentBlock;
+use kuru_core::{ContentBlock, ImageData};
+use kuru_platform::clipboard;
 
 #[cfg(test)]
 mod tests;
+
+/// Isolated, deterministic PNG input shared by native conversation fixtures.
+#[cfg(any(test, feature = "test-support"))]
+pub fn fixture_png(width: u32, height: u32) -> Vec<u8> {
+    let pixels = image::RgbImage::from_pixel(width, height, image::Rgb([23, 116, 157]));
+    let mut bytes = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut bytes)
+        .write_image(&pixels, width, height, image::ExtendedColorType::Rgb8)
+        .expect("encode PNG fixture");
+    bytes
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn fixture_animated_gif() -> Vec<u8> {
+    use image::{Frame, Rgba, RgbaImage, codecs::gif::GifEncoder};
+    let mut animated = Vec::new();
+    {
+        let mut writer = GifEncoder::new(&mut animated);
+        for value in [1, 2] {
+            let pixels = RgbaImage::from_pixel(8, 4, Rgba([100, 0, value, 255]));
+            writer.encode_frame(Frame::new(pixels)).unwrap();
+        }
+    }
+    animated
+}
+
+// Installed only by a dedicated terminal fixture child, before its event
+// loop starts. An empty test selection must never read the real clipboard.
+#[cfg(feature = "test-support")]
+static TEST_CLIPBOARD: std::sync::OnceLock<fn() -> Option<Vec<u8>>> = std::sync::OnceLock::new();
+
+#[cfg(feature = "test-support")]
+pub fn fixture_clipboard(source: fn() -> Option<Vec<u8>>) {
+    TEST_CLIPBOARD.set(source).expect("fresh clipboard fixture");
+}
 
 /// File readers must also enforce this limit while reading.
 pub const MAX_SOURCE_BYTES: usize = 20 * 1024 * 1024;
 /// Leave room for text, receipts and JSON in a 16 MiB typed message.
 pub const MAX_MESSAGE_IMAGE_BYTES: usize = 14 * 1024 * 1024;
+pub const MAX_IMAGE_COUNT: usize = 1500;
 pub(crate) const MAX_DECODED_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_SIDE: u32 = 2048;
 
@@ -28,11 +65,62 @@ const SIZE: &str = "image exceeds the decoded size limit";
 const ANIMATION: &str = "animated images are not supported";
 pub(crate) const ENCODED: &str = "prepared images exceed the 14 MiB message allowance";
 
+/// A complete optional message may exceed the remaining visual allowance.
+/// Other errors (including invalid bytes and unsupported models) are fatal.
+#[derive(Debug)]
+pub struct RequestLimit(pub(crate) &'static str);
+
+impl std::fmt::Display for RequestLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for RequestLimit {}
+
+/// Ordered, checked pixels for one local submission. Callers prepare one
+/// source at a time and only retain the normalized bytes once these checks pass.
+#[derive(Clone, Debug, Default)]
+pub struct Attachments {
+    items: Vec<PreparedImage>,
+    bytes: usize,
+    decoded: u64,
+}
+
+impl Attachments {
+    pub fn items(&self) -> &[PreparedImage] {
+        &self.items
+    }
+
+    pub fn push(&mut self, image: PreparedImage) -> Result<()> {
+        ensure!(
+            self.items.len() < MAX_IMAGE_COUNT,
+            "image count exceeds {MAX_IMAGE_COUNT}"
+        );
+        let bytes = self.bytes + image.encoded_len();
+        let decoded = self.decoded + image.decoded_len();
+        ensure!(bytes <= MAX_MESSAGE_IMAGE_BYTES, ENCODED);
+        ensure!(decoded <= MAX_DECODED_BYTES, SIZE);
+        self.bytes = bytes;
+        self.decoded = decoded;
+        self.items.push(image);
+        Ok(())
+    }
+
+    pub fn remove(&mut self, index: usize) -> Option<PreparedImage> {
+        self.items.get(index)?;
+        let image = self.items.remove(index);
+        self.bytes -= image.encoded_len();
+        self.decoded -= image.decoded_len();
+        Some(image)
+    }
+}
+
 #[derive(Clone)]
 pub struct PreparedImage {
     original: (u32, u32),
     size: (u32, u32),
-    png: Arc<str>,
+    png: ImageData,
 }
 
 impl std::fmt::Debug for PreparedImage {
@@ -46,10 +134,85 @@ impl std::fmt::Debug for PreparedImage {
 
 impl PreparedImage {
     pub async fn from_bytes(bytes: Vec<u8>) -> Result<Self> {
-        ensure!(bytes.len() <= MAX_SOURCE_BYTES, "image file exceeds 20 MiB");
-        tokio::task::spawn_blocking(move || prepare(decode(&bytes)?))
+        tokio::task::spawn_blocking(move || Self::from_source(&bytes))
             .await
             .map_err(|_| anyhow::anyhow!(DECODE))?
+    }
+
+    /// Read only a desktop image, following a local attach gesture. Native
+    /// bitmaps lack an upload file and have a separate transfer allowance.
+    pub async fn from_clipboard(cancelled: impl Fn() -> bool + Send + 'static) -> Result<Self> {
+        tokio::task::spawn_blocking(move || {
+            let limits = clipboard::Limits {
+                encoded: MAX_SOURCE_BYTES,
+                bitmap: MAX_DECODED_BYTES as usize,
+            };
+            let read = || {
+                #[cfg(feature = "test-support")]
+                if let Some(source) = TEST_CLIPBOARD.get() {
+                    return source()
+                        .map(clipboard::Image::Encoded)
+                        .ok_or(clipboard::Error::Unavailable);
+                }
+                clipboard::read(limits, &cancelled)
+            };
+            let image = read().map_err(|error| match error {
+                clipboard::Error::Unavailable => {
+                    anyhow::anyhow!("No accessible clipboard image. Attach by path.")
+                }
+                clipboard::Error::TooLarge => {
+                    anyhow::anyhow!("Clipboard image is too large. Attach a smaller file by path.")
+                }
+            })?;
+            ensure!(!cancelled(), "Selection cancelled");
+            Self::from_transfer(image).map_err(|error| anyhow::anyhow!("{error}. Attach by path."))
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!(DECODE))?
+    }
+
+    fn from_transfer(image: clipboard::Image) -> Result<Self> {
+        match image {
+            clipboard::Image::Encoded(bytes) => Self::from_source(&bytes),
+            #[cfg(target_os = "macos")]
+            clipboard::Image::Tiff(bytes) => {
+                let decoder = decoded(image::codecs::tiff::TiffDecoder::new(Cursor::new(bytes)))?;
+                prepare(still(decoder)?)
+            }
+            #[cfg(windows)]
+            clipboard::Image::Dib(bytes) => Self::from_dib(bytes),
+        }
+    }
+
+    /// A CF_DIB block. It has no file header.
+    #[cfg(any(windows, test))]
+    fn from_dib(mut bytes: Vec<u8>) -> Result<Self> {
+        let mut dib = bytes.as_mut_slice();
+        // The headerless decoder skips an extra three masks after V4/V5
+        // headers, even when the pixels immediately follow the embedded
+        // masks. For that exact layout, expose the equivalent V3 prefix
+        // (including alpha) in place without moving the pixel buffer.
+        if let Some(&[size @ (108 | 124), 0, 0, 0]) = dib.first_chunk()
+            && let Some((header, pixels)) = dib.split_at_mut_checked(usize::from(size))
+            && header[16..20] == 3u32.to_le_bytes() // BI_BITFIELDS
+            && header[32..36] == [0; 4] // no palette
+            && header[20..24] == (pixels.len() as u32).to_le_bytes()
+        {
+            const V3: usize = 56;
+            let start = header.len() - V3;
+            header.copy_within(..V3, start);
+            dib = &mut dib[start..];
+            dib[..4].copy_from_slice(&(V3 as u32).to_le_bytes());
+        }
+        let decoder = decoded(image::codecs::bmp::BmpDecoder::new_without_file_header(
+            Cursor::new(dib),
+        ))?;
+        prepare(still(decoder)?)
+    }
+
+    pub(crate) fn from_source(bytes: &[u8]) -> Result<Self> {
+        ensure!(bytes.len() <= MAX_SOURCE_BYTES, "image file exceeds 20 MiB");
+        prepare(decode(bytes)?)
     }
 
     pub fn dimensions(&self) -> (u32, u32) {
@@ -61,13 +224,17 @@ impl PreparedImage {
     }
 
     pub fn encoded_len(&self) -> usize {
-        self.png.len()
+        self.png.as_str().len()
+    }
+
+    pub(crate) fn decoded_len(&self) -> u64 {
+        4 * u64::from(self.size.0) * u64::from(self.size.1)
     }
 
     pub fn block(&self) -> ContentBlock {
         ContentBlock::Image {
             media_type: "image/png".to_owned(),
-            data_base64: self.png.to_string(),
+            data_base64: self.png.clone(),
         }
     }
 }

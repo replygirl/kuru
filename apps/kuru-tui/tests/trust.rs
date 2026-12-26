@@ -507,12 +507,14 @@ fn language_server_launch_needs_exact_workspace_trust_and_source_read_permission
     ] {
         sandbox.write_config(&format!("{config}\n[[permissions]]\nselector={{kind='native',name='{tool}'}}\naction='{action}'\npath='input.rs'"));
         let output = sandbox.run(&[&["--trust-workspace-once"][..], &call].concat());
-        assert!(!output.status.success());
-        assert!(
-            text(&output.stderr).contains(category),
-            "{}",
-            text(&output.stderr)
-        );
+        assert_eq!(output.status.code(), Some(3), "{}", text(&output.stderr));
+        assert!(output.stdout.is_empty());
+        let stderr = text(&output.stderr);
+        let refusal: serde_json::Value =
+            serde_json::from_str(stderr.lines().next_back().unwrap()).unwrap();
+        assert_eq!(refusal["error"], category.replace(' ', "_"));
+        assert_eq!(refusal["tool"], "lsp");
+        assert!(refusal["message"].as_str().unwrap().contains(category));
         assert_eq!(peer.started(), 0);
     }
     sandbox.write_config(&config);

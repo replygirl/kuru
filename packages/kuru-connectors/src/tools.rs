@@ -227,6 +227,7 @@ use crate::{
     web_fetch,
 };
 
+mod attachment;
 mod language;
 mod mentions;
 pub use mentions::{MentionListing, MentionSource};
@@ -241,6 +242,7 @@ pub use parallel::{
 /// authorization grant process/server authority; cwd is not an OS sandbox.
 pub struct ToolHost {
     files: FileTools,
+    subscription: bool,
     language: Option<language::Servers>,
     root_excluded: bool,
     hooks: Arc<HookHost>,
@@ -308,6 +310,9 @@ pub struct ToolCatalog {
 /// the original call once and installs the update before its next inference.
 pub struct ActorToolOutcome {
     pub result: Result<String>,
+    /// Already checked pixels for the invoking part alone. The projected
+    /// result above includes only the image dimensions and format.
+    pub image: Option<crate::images::PreparedImage>,
     pub instructions: Option<String>,
     pub replan_required: bool,
 }
@@ -537,6 +542,7 @@ impl ToolHost {
         let directory = Dir::open_ambient_dir(&root, ambient_authority())?;
         root_guard.revalidate()?;
         Ok(Self {
+            subscription: config.provider == "codex",
             mcp: McpHosts::with_retained_root(root_guard.clone(), &config.mcp)?,
             language: language::Servers::new(&config.lsp),
             files: FileTools {
@@ -931,6 +937,18 @@ impl ToolHost {
             file_read.parameters["properties"]["limit"] =
                 json!({"type":"integer","minimum":1,"maximum":10000,"default":200});
             specs.push(file_read);
+            if self.subscription
+                && self
+                    .permissions
+                    .advertises(&PermissionSelector::native(NativeTool::ImageRead))
+            {
+                specs.push(spec(
+                    "image_read",
+                    "Inspect a project PNG, JPEG, WebP or still GIF. A successful read returns the image only to you and reports any scaling. Pixels are not redacted.",
+                    &["path"],
+                    &["path"],
+                ));
+            }
         }
         let mut notices = Vec::new();
         if !self.root_excluded
@@ -1402,6 +1420,7 @@ impl ToolHost {
         let mut replan_required = false;
         if matches!(name, "resource_list" | "resource_read") {
             return ActorToolOutcome {
+                image: None,
                 result: Box::pin(self.resource_tool(name, args, reviews, actor, hold, effect))
                     .await,
                 instructions,
@@ -1460,6 +1479,7 @@ impl ToolHost {
             }
             .await;
             return ActorToolOutcome {
+                image: None,
                 result: match result {
                     Ok(execution) => project_execution(execution),
                     Err(failure) => project_failure(failure),
@@ -1480,6 +1500,7 @@ impl ToolHost {
             });
             if !self.permissions.advertises(&selector) {
                 return ActorToolOutcome {
+                    image: None,
                     result: project_failure(ToolFailure::permission_denied(anyhow::anyhow!(
                         "tool permission was denied"
                     ))),
@@ -1506,6 +1527,7 @@ impl ToolHost {
                 Err(failure) => project_failure(failure),
             };
             return ActorToolOutcome {
+                image: None,
                 result,
                 instructions,
                 replan_required,
@@ -1611,11 +1633,16 @@ impl ToolHost {
             self.execute_inner(name, args, reviews, actor, origin, authorized_target.as_ref(), &mut instructions, progress, hold, effect).await
         }
         .await;
+        let image = match &result {
+            Ok(ToolExecution::Image(image)) if actor => Some(image.clone()),
+            _ => None,
+        };
         let result = match result {
             Ok(execution) => project_execution(execution),
             Err(failure) => project_failure(failure),
         };
         ActorToolOutcome {
+            image: image.filter(|_| result.is_ok()),
             result,
             instructions,
             replan_required,
@@ -1629,10 +1656,12 @@ impl ToolHost {
     ) -> std::result::Result<(PermissionSelector, Option<ProjectRelativeTarget>), ToolFailure> {
         let native = |tool| PermissionSelector::native(tool);
         let facts = match name {
-            "lsp" | "file_read" | "file_list" | "file_write" | "file_edit" | "file_delete" => {
+            "lsp" | "file_read" | "image_read" | "file_list" | "file_write" | "file_edit"
+            | "file_delete" => {
                 let (tool, writing) = match name {
                     "lsp" => (NativeTool::Lsp, false),
                     "file_read" => (NativeTool::FileRead, false),
+                    "image_read" => (NativeTool::ImageRead, false),
                     "file_list" => (NativeTool::FileList, false),
                     "file_delete" => (NativeTool::FileDelete, true),
                     _ => (NativeTool::FileWrite, true),
@@ -1789,6 +1818,19 @@ impl ToolHost {
                     hold,
                 ))
                 .await
+            }
+            "image_read" => {
+                let target = authorized_target.cloned();
+                self.files
+                    .run_blocking(move |files| {
+                        let _hold = hold;
+                        let target = target.context("image permission target missing")?;
+                        files
+                            .image(string(&args, "path")?, &target)
+                            .map(ToolExecution::Image)
+                    })
+                    .await
+                    .map_err(ToolFailure::built_in)
             }
             "file_read" | "file_list" => {
                 let listing = name == "file_list";
@@ -2741,6 +2783,15 @@ enum SearchCandidateAccess {
 
 fn project_execution(execution: ToolExecution) -> Result<String> {
     match execution {
+        ToolExecution::Image(image) => {
+            let (width, height) = image.dimensions();
+            let (original_width, original_height) = image.original_dimensions();
+            project_json(json!({
+                "media_type": "image/png", "width":width, "height":height,
+                "original_width":original_width, "original_height":original_height,
+                "scaled":image.dimensions()!=image.original_dimensions(),
+            }))
+        }
         ToolExecution::Text(text) => project_text(text),
         ToolExecution::Json(value) => project_json(value),
         ToolExecution::ProjectedText(text) => Ok(text),
@@ -5689,6 +5740,7 @@ mod tests {
             names,
             vec![
                 "file_read",
+                "image_read",
                 "file_list",
                 "grep",
                 "glob",
