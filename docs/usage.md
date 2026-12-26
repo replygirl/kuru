@@ -1153,6 +1153,8 @@ the limits on what each client can do.
 
 ## Local messaging accounts
 
+Start `kuru gateway run` for Telegram, inspect the connection with
+`kuru gateway status` and press Ctrl+C in the receiver to stop it.
 Run `kuru gateway list` to review invitations, senders, groups and bindings.
 See [local administration](protocols.md#local-administration) for token input,
 account authorization, audience review, revocation and rotation. Pair a

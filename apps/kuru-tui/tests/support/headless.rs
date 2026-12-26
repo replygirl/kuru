@@ -25,11 +25,28 @@ use super::Sandbox;
 
 #[path = "answer_schema.rs"]
 mod answer_schema;
+#[cfg(feature = "test-support")]
+#[path = "gateway_session.rs"]
+mod gateway_session;
 
 async fn respond(State(provider): State<Arc<Provider>>, Json(request): Json<Value>) -> Response {
     let speaking = request["instructions"]
         .as_str()
         .is_some_and(|s| s.contains("Phase: speak and act"));
+    // The subscription transport carries the same phase as an attributed
+    // developer item. Never classify the caller's text as an instruction.
+    #[cfg(feature = "test-support")]
+    let speaking = speaking
+        || (request["input"][0]["role"] == "developer"
+            && request["input"][0]["content"]
+                .as_array()
+                .is_some_and(|items| {
+                    items.iter().any(|i| {
+                        i["text"]
+                            .as_str()
+                            .is_some_and(|v| v.contains("Phase: speak and act"))
+                    })
+                }));
     let delegated = matches!(provider.reply, Reply::Denied);
     let working = request["instructions"]
         .as_str()
@@ -93,8 +110,15 @@ async fn respond(State(provider): State<Arc<Provider>>, Json(request): Json<Valu
         && !followup
         && !matches!(provider.reply, Reply::Guidance)
     {
+        let path = "effect.txt";
+        #[cfg(feature = "test-support")]
+        let path = if matches!(provider.reply, Reply::Nested) {
+            "child/effect.txt"
+        } else {
+            path
+        };
         json!([{"type":"function_call","call_id":"headless-effect","name":"file_write",
-            "arguments":json!({"path":"effect.txt","content":provider.reply.body()}).to_string()}])
+            "arguments":json!({"path":path,"content":provider.reply.body()}).to_string()}])
     } else if speaking {
         match provider.reply {
             Reply::Fail => {
@@ -104,12 +128,14 @@ async fn respond(State(provider): State<Arc<Provider>>, Json(request): Json<Valu
                 )
                     .into_response();
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, feature = "test-support"))]
             Reply::Hold => {
                 provider.dispatched.notify_one();
                 provider.release.notified().await;
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
+            #[cfg(feature = "test-support")]
+            Reply::Nested => {}
             Reply::Answer
             | Reply::Denied
             | Reply::Guidance
@@ -156,9 +182,11 @@ enum Reply {
     Checked {
         write: bool,
     },
+    #[cfg(feature = "test-support")]
+    Nested,
     Denied,
     Fail,
-    #[cfg(windows)]
+    #[cfg(any(windows, feature = "test-support"))]
     Hold,
 }
 
@@ -180,9 +208,9 @@ impl Reply {
 struct Provider {
     reply: Reply,
     decline: std::sync::atomic::AtomicBool,
-    #[cfg(windows)]
+    #[cfg(any(windows, feature = "test-support"))]
     dispatched: tokio::sync::Notify,
-    #[cfg(windows)]
+    #[cfg(any(windows, feature = "test-support"))]
     release: tokio::sync::Notify,
     models: AtomicUsize,
     writes: AtomicUsize,
@@ -206,7 +234,7 @@ struct Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        #[cfg(windows)]
+        #[cfg(any(windows, feature = "test-support"))]
         self.provider.release.notify_one();
         self.server.abort();
     }
@@ -218,6 +246,10 @@ impl Fixture {
         let sandbox = Sandbox::warmed().await?;
         #[cfg(windows)]
         let sandbox = Sandbox::warmed().await;
+        Self::in_sandbox(reply, sandbox).await
+    }
+
+    async fn in_sandbox(reply: Reply, sandbox: Sandbox) -> Result<Self> {
         let provider = Arc::new(Provider {
             reply,
             ..Provider::default()
@@ -1058,7 +1090,26 @@ pub(super) async fn local_command(
     args: &[&str],
     input: &[u8],
 ) -> Result<Output> {
-    Fixture::windows_output(sandbox, None, args, input, Delivery::Normal).await
+    Fixture::windows_output(sandbox, None, args, input, Delivery::Normal, None).await
+}
+
+#[cfg(all(windows, feature = "test-support"))]
+pub(super) async fn gateway_command(
+    sandbox: &Sandbox,
+    args: &[&str],
+    input: &[u8],
+    endpoint: std::net::SocketAddr,
+    stop: &tokio::sync::Notify,
+) -> Result<Output> {
+    Fixture::windows_output(
+        sandbox,
+        None,
+        args,
+        input,
+        Delivery::Interrupt,
+        Some((endpoint, stop)),
+    )
+    .await
 }
 
 #[cfg(windows)]
@@ -1069,7 +1120,7 @@ impl Fixture {
         input: &[u8],
         delivery: Delivery,
     ) -> Result<Output> {
-        Self::windows_output(&self.sandbox, Some(self), args, input, delivery).await
+        Self::windows_output(&self.sandbox, Some(self), args, input, delivery, None).await
     }
     async fn windows_output(
         sandbox: &Sandbox,
@@ -1077,6 +1128,7 @@ impl Fixture {
         args: &[&str],
         input: &[u8],
         delivery: Delivery,
+        gateway: Option<(std::net::SocketAddr, &tokio::sync::Notify)>,
     ) -> Result<Output> {
         use kuru_platform::windows::{
             pipe::Pipe,
@@ -1155,6 +1207,16 @@ impl Fixture {
                 spec.environment.push((name.into(), value));
             }
         }
+        if let Some((address, _)) = gateway {
+            spec.environment.extend([
+                ("KURU_GATEWAY_FIXTURE".into(), address.to_string().into()),
+                (
+                    "KURU_TEST_CHATGPT_ADDRESS".into(),
+                    address.to_string().into(),
+                ),
+                ("NO_PROXY".into(), "*".into()),
+            ]);
+        }
         spec.stdin = Stdio::Pipe;
         spec.stdout = Stdio::Pipe;
         spec.stderr = Stdio::Pipe;
@@ -1170,10 +1232,14 @@ impl Fixture {
             };
             let wait = async {
                 if matches!(delivery, Delivery::Interrupt) {
-                    let dispatched = &fixture
-                        .context("interrupt needs a provider")?
-                        .provider
-                        .dispatched;
+                    let dispatched = if let Some((_, stop)) = gateway {
+                        stop
+                    } else {
+                        &fixture
+                            .context("interrupt needs a provider")?
+                            .provider
+                            .dispatched
+                    };
                     tokio::select! {
                         () = dispatched.notified() => child.interrupt()?,
                         status = child.wait(TURN_BUDGET) => return Ok::<_,anyhow::Error>(status?),

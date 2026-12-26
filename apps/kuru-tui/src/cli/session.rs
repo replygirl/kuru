@@ -140,11 +140,20 @@ impl Sources {
     }
 
     pub(super) fn activate(cli: &Cli, snapshot: ConfigSnapshot) -> Result<ConfigSnapshot> {
-        for notice in snapshot.instruction_notices() {
-            eprintln!("{notice}");
-        }
-        for notice in snapshot.prompt_catalog().notices() {
-            eprintln!("{notice}");
+        // The receiver captures a project for each delivery. Its own output
+        // stays limited to connection state.
+        if !matches!(
+            cli.command,
+            Some(Command::Gateway {
+                command: GatewayCommand::Run { .. }
+            })
+        ) {
+            for notice in snapshot.instruction_notices() {
+                eprintln!("{notice}");
+            }
+            for notice in snapshot.prompt_catalog().notices() {
+                eprintln!("{notice}");
+            }
         }
         if matches!(cli.command, Some(Command::Config { .. })) {
             Ok(snapshot)
@@ -397,6 +406,22 @@ impl Launcher {
     }
 }
 
+pub(super) struct DeliveryInput<'a> {
+    pub delivery: &'a kuru_runtime::control::channel::Delivery<'a>,
+    pub prompt: &'a str,
+    pub target: &'a kuru_gateway::Target,
+    pub fresh: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Start<'a> {
+    pub metrics: Option<&'a kuru_runtime::OperationMetrics>,
+    pub resume: Option<&'a str>,
+    pub expected: Option<&'a SessionCatalogRecord>,
+    pub cold: bool,
+    pub delivery: Option<DeliveryInput<'a>>,
+}
+
 impl Workspace {
     pub(super) async fn start(
         self,
@@ -407,6 +432,33 @@ impl Workspace {
         expected: Option<&SessionCatalogRecord>,
         cold: bool,
     ) -> Result<Box<Ready>> {
+        self.start_checked(
+            cli,
+            data,
+            Start {
+                metrics,
+                resume,
+                expected,
+                cold,
+                delivery: None,
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn start_checked(
+        self,
+        cli: &Cli,
+        data: &Arc<Directory>,
+        start: Start<'_>,
+    ) -> Result<Box<Ready>> {
+        let Start {
+            metrics,
+            resume,
+            expected,
+            cold,
+            delivery,
+        } = start;
         let Workspace {
             project,
             snapshot,
@@ -458,7 +510,20 @@ impl Workspace {
                     .transpose(),
                 _ => None,
             };
-            if stored.is_none() {
+            let retry = if let Some(input) = &delivery {
+                let completed = input
+                    .delivery
+                    .completed(&admission, input.prompt, &images)
+                    .await?;
+                ensure!(
+                    input.fresh || completed,
+                    "previous delivery has no proven completion"
+                );
+                completed
+            } else {
+                stored.is_some()
+            };
+            if !retry {
                 admission.check_model_choices(&config).await?;
             }
             let launch = crate::authentication::session::Launch {
@@ -469,7 +534,7 @@ impl Workspace {
                 scope: &scope,
                 cold: cold && resume.is_none(),
                 interactive,
-                retry: stored.is_some(),
+                retry,
             };
             let (provider, models, accounts) = launch.prepare(&mut config).await?;
             project.revalidate_async().await?;
@@ -527,9 +592,16 @@ impl Workspace {
                 expected.is_none() && cli.trust_workspace_once,
             ));
             let has_skills = snapshot.prompt_catalog().skills().next().is_some();
-            let tools = permission_host(exclusion.clone(), root.clone(), &config, &snapshot, true)?
-                .with_instruction_gate(prompt_gate.clone())
-                .with_skill_gate(prompt_gate, has_skills);
+            let tools = scoped_permission_host(
+                exclusion.clone(),
+                root.clone(),
+                &config,
+                &snapshot,
+                true,
+                delivery.as_ref().is_some_and(|input| !input.target.own),
+            )?
+            .with_instruction_gate(prompt_gate.clone())
+            .with_skill_gate(prompt_gate, has_skills);
             Ok::<_, anyhow::Error>((
                 provider,
                 tools,
@@ -560,14 +632,19 @@ impl Workspace {
             harness.continue_metrics(metrics);
         }
         crate::parents::bind(&mut harness, data.clone(), interactive)?;
-        if served {
+        if served
+            || delivery.as_ref().is_some_and(|input| {
+                !input.target.own
+                    || input.target.address.conversation.audience == kuru_gateway::Audience::Group
+            })
+        {
             harness.withhold_personal_context();
         }
         harness.use_reviewed_profiles(snapshot.prompt_catalog());
         harness.use_model_catalog(&models);
         if let Some(controls) = &mut controls {
             controls.models = models;
-        } else if input.stored.is_none() {
+        } else if input.stored.is_none() && delivery.is_none() {
             for notice in harness.model_notices(&models)? {
                 human_stderr(&harness.config.ui, Role::Warning, &notice);
             }

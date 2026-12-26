@@ -911,6 +911,42 @@ on project files or shared notes even when the session is new.
    including all bindings. Stored conversations and messages the platform
    already has remain until removed separately.
 
+### Foreground receiver
+
+Start `kuru gateway run` to receive Telegram messages. For one run without
+native credential storage, pipe the bot token to
+`kuru gateway run --token-stdin telegram`. Use `kuru gateway status` even
+when the bot is offline. A lock held by the receiver distinguishes a live
+connection attempt from a stale status file. Press Ctrl+C to cancel work
+and release ownership. Resolve a rejected token before restarting.
+Each [local user](../apps/kuru-docs/concepts/data-privacy.md#local-user-profiles)
+has separate credentials, pairings, sessions and receiver status. Add
+`--profile NAME` to run or inspect the gateway for another one.
+
+The first authorized message must receive a retention and audience
+notice before Kuru opens the project. Send `kuru status` to see the
+notice again. Conversation text goes through ordinary model, hook and
+permission checks. It cannot select a slash command or change projects.
+The original message and answer are visible with their source in the
+local transcript and export. Replies never include private actor events.
+Gateway turns withhold cross-session summaries. Guests and groups also
+withhold personal memory. Shared project notes can still inform replies.
+An authorized photo uses the same checked image path as a local attachment.
+Choose an image-capable subscription model, or use text on the API-key and
+demo routes. An unsupported photo never submits its caption as a text turn.
+
+For a pending tool call the designated approver can send `kuru allow ID`
+or `kuru deny ID` in the same direct conversation. The complete ID, current
+pairing, installation and workspace must all match. A stale or ambiguous
+answer cannot grant access. If a review cannot be offered or the queue
+fills before a valid answer arrives, the tool remains unapproved.
+
+If a session is busy, its checkout changes or an effect is uncertain,
+inspect that session locally before resending. Each distinct message can
+start a new turn. An exact repeat can return a proven completed answer
+without model discovery or repeated tool execution. Confirmation of a
+platform send is separate from the stored turn.
+
 ### Platform payloads
 
 Use the authenticated bot account as the installation identity. For Slack,
@@ -971,8 +1007,11 @@ or server error. The adapter returns short local failure categories.
 [Long polling](https://core.telegram.org/bots/api#getupdates) asks for up
 to eight message updates with a 20-second wait. Each update carries the
 offset that acknowledges it on the next poll. Advance only after handling
-that update. Return to zero at startup, after an empty page confirms the
-last batch or when pending updates are a day old. Telegram expires old
+that update. A pending tool review keeps its original offset, so a later
+answer on the same page cannot confirm unfinished work. A full page or a
+changed sequence pauses intake until the review ends. Return to zero at
+startup, after an empty page confirms the last batch, if the clock moves
+backward or when pending updates are a day old. Telegram expires old
 updates and can restart the sequence at a lower ID after inactivity.
 A malformed message with a valid sequence can be skipped. An invalid
 batch, conflicting receiver or outage leaves the cursor with the caller.
