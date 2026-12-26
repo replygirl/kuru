@@ -57,7 +57,8 @@ impl Harness {
 
     async fn authorized_companion(&mut self) -> Result<Arc<Active>> {
         if self.active_personal().is_none() {
-            self.prepare_personal().await?;
+            self.prepare_personal(&crate::CancellationToken::new())
+                .await?;
         }
         let active = self
             .active_personal()

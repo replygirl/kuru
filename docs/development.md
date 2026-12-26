@@ -2870,8 +2870,9 @@ at its bound rather than after 2 s.
 
 A personal address selects a separate checked storage owner. The scope
 field in the existing handshake carries the complete personal address
-and the path field identifies its verified directory. The protocol minor
-covers this admission rule even though it changes no serialized field.
+and the path field identifies its verified directory. Personal admission
+reused the existing wire format and version. Owners predating personal
+memory already reject these scopes during project validation.
 The owner accepts only operations listed in `service/rpc.rs` for personal
 memory. Reuse bounded message pages for reads and an attributed append
 with its existing unit receipt for each note. Its session ID records origin.

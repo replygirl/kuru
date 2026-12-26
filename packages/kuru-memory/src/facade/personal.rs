@@ -170,11 +170,29 @@ impl PersonalStore {
         self.store.fixture_pause_next_service_reply(barrier).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) async fn fixture_disconnect(&self) -> Result<()> {
+        self.store.close_transport_for_test().await
+    }
+
     pub(crate) async fn reconcile_append(&self) -> Result<Option<bool>> {
         let Backend::Remote(remote) = &self.store.backend else {
             bail!("personal memory requires an owner attachment");
         };
-        if !remote.session.uncertain_write.load(Ordering::Acquire) {
+        let session = &remote.session;
+        if !session.uncertain_write.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        // The tool may already have settled this unit on a successor.
+        // Release may close the retired client, never admit work on it.
+        if session.closed.load(Ordering::Acquire)
+            && session.checked_successor_rebind.load(Ordering::Acquire)
+            && session
+                .pending_unit
+                .lock()
+                .map_err(|_| anyhow::anyhow!("memory pending receipt is poisoned"))?
+                .is_none()
+        {
             return Ok(None);
         }
         // A dropped begin can only leave a new, unreturned candidate.
