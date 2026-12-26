@@ -100,6 +100,17 @@ impl McpCredentialStore {
     pub(crate) async fn acquire(&self, alias: &str) -> Result<McpCredentialLease> {
         let digest = account_digest(self, alias);
         let name = format!("{}.lock", hex(&digest));
+        // Keep synthetic native entries separate even when the host rapidly
+        // reuses a project's identity. Exercise the real account and lock
+        // derivation before adding this test-only namespace.
+        #[cfg(test)]
+        let digest = {
+            let mut fixture = Sha256::new();
+            fixture.update(b"kuru.mcp.oauth.fixture\0");
+            fixture.update(self.data.as_os_str().as_encoded_bytes());
+            fixture.update(digest);
+            fixture.finalize().into()
+        };
         let store = self.clone();
         let (store, directory, name, file) = self
             .workers
@@ -486,13 +497,20 @@ async fn native<T: Send + 'static>(
 
 fn account_digest(store: &McpCredentialStore, alias: &str) -> [u8; 32] {
     let mut digest = Sha256::new();
-    digest.update(b"kuru.mcp.oauth.account.v1\0");
-    // A short-lived test project can reuse an earlier directory identity.
-    // Scope synthetic accounts to the private fixture, even on a real keyring.
-    #[cfg(test)]
+    if let Some(leaf) = store
+        .exclusion
+        .as_deref()
+        .filter(|leaf| leaf.path() != leaf.excluded_tree())
     {
-        digest.update(b"fixture\0");
-        digest.update(store.data.as_os_str().as_encoded_bytes());
+        // A named local user owns a separate private leaf and lock. Bind
+        // both the manifest and its chunks to that same account boundary.
+        let path = leaf.path().as_os_str().as_encoded_bytes();
+        digest.update(b"kuru.mcp.oauth.local-user.v1\0");
+        digest.update((path.len() as u64).to_be_bytes());
+        digest.update(path);
+    } else {
+        // Preserve accounts created before local profile selection.
+        digest.update(b"kuru.mcp.oauth.account.v1\0");
     }
     digest.update(store.project_identity);
     digest.update((alias.len() as u64).to_be_bytes());
@@ -556,6 +574,55 @@ mod tests {
         let mut oversized = maximum_credential();
         oversized.access_token.push('x');
         assert!(oversized.encode().is_err());
+    }
+
+    #[test]
+    fn local_users_select_distinct_mcp_accounts_before_fixture_namespacing() -> Result<()> {
+        let project = tempfile::tempdir()?;
+        let private = tempfile::tempdir()?;
+        let root = Arc::new(Directory::open(
+            project.path(),
+            Privacy::Inherited,
+            NameRetention::Pinned,
+        )?);
+        let snapshot = ConfigSnapshot::parse_with_sources(
+            None,
+            None,
+            project.path(),
+            None,
+            None,
+            None,
+            &[],
+            InvocationOverrides::default(),
+        )?;
+        let authority = snapshot.manifest().full_digest();
+        let data = private.path().join("data");
+        let open = |exclusion| {
+            McpCredentialStore::new_excluding(root.clone(), authority, Arc::new(exclusion))
+        };
+        let named = |name: &str| -> Result<_> {
+            let leaf = data.join("kuru.ids").join(name);
+            open(DirectoryExclusion::covering(&leaf, &data)?)
+        };
+        let default = open(DirectoryExclusion::new(&data)?)?;
+        let original = McpCredentialStore::new(&data, root.clone(), authority)?;
+        let account = |store: &McpCredentialStore| account_digest(store, "calendar");
+        let robin = named("u-robin")?;
+        let legacy: [u8; 32] = Sha256::new()
+            .chain_update(b"kuru.mcp.oauth.account.v1\0")
+            .chain_update(root.identity().to_bytes())
+            .chain_update(8_u64.to_be_bytes())
+            .chain_update(b"calendar")
+            .finalize()
+            .into();
+        assert_eq!(account(&default), legacy);
+        assert_eq!(account(&default), account(&original));
+        assert_eq!(account(&robin), account(&named("u-robin")?));
+        assert_ne!(account(&robin), account(&named("u-ash")?));
+        assert_ne!(account(&robin), account(&default));
+        assert_ne!(account(&robin), account_digest(&robin, "tasks"));
+        assert!(!data.exists());
+        Ok(())
     }
 
     #[tokio::test]

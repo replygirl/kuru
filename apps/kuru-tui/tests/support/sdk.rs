@@ -77,7 +77,15 @@ async fn rust_host_reviews_before_open_and_reuses_its_session_after_cancel() -> 
         );
         ensure!(!path.exists());
         let id = session_id(&cancelled)?;
+        // The sample pins the original data base, even if the terminal's
+        // remembered selection changes between opening and resuming a session.
+        env.success(&["profiles", "use", "robin"]);
+        let named = env.root.path().join("config/kuru/kuru.ids/u-robin");
+        kuru_platform::fs::Directory::ensure_private(&named)?;
+        std::fs::write(named.join("config.toml"), "invalid named configuration")?;
         let resumed = sample(&env, Some(id), "trust\nonce\n").await?;
+        ensure!(env.success(&["profiles"]).contains("Local user  robin"));
+        ensure!(!env.data.join("kuru.ids").exists());
         ensure!(
             session_id(&resumed)? == id && resumed.contains("Type once"),
             "{resumed}"
@@ -92,6 +100,22 @@ async fn rust_host_reviews_before_open_and_reuses_its_session_after_cancel() -> 
         tokio::task::block_in_place(|| {
             memory::await_owner_exit(&kuru_memory::OpenOptions::new(env.data.clone(), scope))
         })?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn rust_host_rejects_invalid_profile_before_open() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let env = Sandbox::warmed().await;
+        let result = kuru::sdk::Builder::new(&env.project, &env.data)
+            .profile("../other")
+            .prepare()
+            .await;
+        let error = result.err().context("invalid SDK profile accepted")?;
+        ensure!(error.to_string().contains("lowercase letters"), "{error}");
+        ensure!(!env.data.exists());
         Ok(())
     })
     .await

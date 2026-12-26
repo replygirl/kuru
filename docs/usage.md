@@ -16,6 +16,26 @@ for precedence and resetting effort. Inside the terminal, `/config` inspects
 the launch settings. `/config set model MODEL_ID` saves and switches the
 current model while idle.
 
+## Choose a local user
+
+Use `kuru profiles` to check which user and directories are active. Existing
+installations keep their original data as `default`. `kuru --profile robin`
+chooses a separate local user once. `kuru profiles use robin` remembers that
+choice until you choose another, such as `kuru profiles use default`.
+The terminal's User label and `/status` identify the local user. The Profile
+label refers to the conversation style chosen with `/profile`.
+
+Keep the same profile and data directory when following instructions to
+approve a workspace, sign in or purge personal records. If a purge command
+ends in `--data-dir`, supply the same base directory as its final argument.
+
+Each user has separate sign-in, settings, grants, trust, sessions, forks and
+project and personal memory. This includes [MCP logins](protocols.md#mcp-authorization).
+A running terminal retains its choice across workspace changes.
+Anyone using the same operating system account
+can select any user and open files. Use separate operating system accounts
+if you need access control. See [local user profiles](../apps/kuru-docs/concepts/data-privacy.md#local-user-profiles).
+
 ## Terminal controls
 
 | Control | Action |
@@ -828,7 +848,8 @@ with `--omit ID` and optionally include ordinary project notes with
 `--note OWNER_ID:SEQUENCE`. You may select a visible dream episode's text,
 excluding its source history. Digests and originals hidden by a digest
 are unavailable. Use the printed confirmation command to save
-the exact reviewed document to a new file. The command reads one committed
+the exact reviewed document to a new file under the same selected user.
+The command reads one committed
 revision without contacting a provider. Both preview and file are plaintext.
 
 `kuru sessions export` writes one public transcript in chronological order,
