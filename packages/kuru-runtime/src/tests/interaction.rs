@@ -1034,10 +1034,19 @@ async fn project_origin() -> Result<()> {
 
 #[tokio::test]
 async fn granted_steps_reach_only_the_agreed_recipient_and_expire_after_the_turn() -> Result<()> {
-    kuru_memory::test_support::closing(accept_then_expire()).await
+    kuru_memory::test_support::closing(accept_then_expire(kuru_core::Handoffs::Parts)).await
 }
 
-async fn accept_then_expire() -> Result<()> {
+#[tokio::test]
+async fn mixed_handoffs_allow_consent_for_the_peer_share() -> Result<()> {
+    kuru_memory::test_support::closing(accept_then_expire(kuru_core::Handoffs::Mixed {
+        parts: 2,
+        workers: 1,
+    }))
+    .await
+}
+
+async fn accept_then_expire(handoffs: kuru_core::Handoffs) -> Result<()> {
     let root = tempfile::tempdir()?;
     let memory = MemoryStore::temporary().await?;
     let provider = Fake::new(|r| {
@@ -1062,14 +1071,9 @@ async fn accept_then_expire() -> Result<()> {
         }
         answer("answer")
     });
-    let mut h = open(
-        &root,
-        &memory,
-        profile(&[agreement()])?,
-        provider.clone(),
-        None,
-    )
-    .await?;
+    let mut mode = profile(&[agreement()])?;
+    mode.work.handoffs = handoffs;
+    let mut h = open(&root, &memory, mode, provider.clone(), None).await?;
     let output = h.run_for("agreed", Some("a")).await?;
     assert_eq!(h.topology.relationships.len(), 1);
     assert!(output.events.iter().any(|event| matches!(event,

@@ -367,10 +367,29 @@ sender in the runtime. A `peer-work` event and the completed journal retain
 sender, recipient and movement. Tasks, results and advisory replies also carry
 the shared action number. These records omit the bodies.
 
-Workers outside the pool are unavailable. Profile validation refuses
-`work.handoffs` declarations requesting workers alone or weighted alongside
-peers. Background result and takeover choices default to the initiator and
-confer no process authority.
+### Temporary workers
+
+A [mode that enables delegation](configuration.md#worker-handoffs) can
+offer a part the `delegate` tool. The runtime checks the original offer,
+permission and current provider before starting a worker. The caller
+releases its provider slot first, so a single slot suffices. The worker
+receives the brief and applicable user and project instructions on a fresh transport with
+the caller's provider, model and context budget. It has no part history,
+personal memory, roster entry, relationship, speaking turn or question tool.
+The part receives up to 8 KiB of the result. A private transcript stores
+the brief and up to 64 KiB of the answer, keyed to the initiating session,
+turn, part and action. Only the initiating part's private history contains
+the handoff. A public event identifies that part and reports the worker's
+ordinal, outcome and request count.
+
+Each delegation spends a tool slot from the turn. The runtime admits up to
+four direct workers per part per turn. Each worker can ask for inference up
+to eight times, counting transport retries and repeated empty replies.
+Every provider call is attributed to the initiating part in the usage ledger.
+Workers share the turn's cancellation signal. An interrupted checkpoint
+leaves the worker's outcome unconfirmed. Kuru never resends it automatically.
+Background result and takeover choices default to the initiator and confer
+no process authority.
 
 ## Speaker selection
 
@@ -846,8 +865,8 @@ A provider only performs inference. The connector package owns native OpenAI
 authentication, Kuru's private token store and direct HTTP transports. The
 `codex` provider uses ChatGPT subscription access; `responses` uses an explicitly
 selected API-key route. Neither launches an external Codex harness. Kuru owns
-actor context, memory and tools. General-purpose worker subtrees are outside
-the initial architecture. A2A ingress/egress provides the
+actor context, memory, [temporary workers](#temporary-workers) and tools.
+A2A ingress/egress provides the
 path to external peers, with explicit configured endpoints rather than remote
 autodiscovery or implicit trust.
 

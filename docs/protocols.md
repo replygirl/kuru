@@ -663,6 +663,10 @@ actor, invocation, and call IDs and no `turn_id`. Dreams have no `pre_turn`,
 `post_turn`, or `speaker_selected` event. A dream rewrite cannot add another
 tool class or bypass its proposal cap and candidate validation.
 
+The `delegate` handoff hides its brief and result from hooks at every level.
+Hooks receive `{}` for the arguments and a private result marker with the
+error status. A rewrite with nonempty arguments fails before dispatch.
+
 A `pre_turn` rewrite value is `{ "input": string }` (1–131,072 bytes, not blank).
 The final rewritten input replaces the original in every provider projection of
 that turn, including later turns' public-transcript context, resumed sessions

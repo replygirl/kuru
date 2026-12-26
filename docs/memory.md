@@ -567,6 +567,25 @@ sequence. Start a fresh page to see current memory. A restored project keeps
 the IDs in its backup and requires a fresh cursor. The same rules apply on
 the service owner, attached clients and read-only inspection handles.
 
+### Private worker transcripts
+
+Each delegated worker has its own record in project memory. The record
+identifies its session, turn, initiating part and any parent worker. It holds
+the brief, ordered private replies and tool exchanges, and the last confirmed
+outcome. An unfinished record means no final checkpoint was confirmed.
+Reading it never restarts the work.
+
+The project owner can select a session with `MemoryStore::workers`, list
+metadata with `visit`, and `read` one worker ID. A read follows pages at a
+single committed revision. The brief is limited to 4 KiB and the subsequent
+typed messages to 1 MiB in total. Treat this content as private even when
+the public answer mentions the result.
+
+Part history, memory search, session exports and forks omit these records.
+Removing a session keeps them under its original ID. Project backups can
+contain them. Purging the project removes the stored originals and leaves
+any independently exported files in your care.
+
 ### Inspecting parts and relationships
 
 `Harness::pool_review` reads the selected mode's membership, session focus

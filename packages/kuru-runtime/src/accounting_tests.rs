@@ -540,12 +540,12 @@ impl Provider for ThresholdProvider {
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(1)).await;
         if !compact {
-            sink.attempt_started();
+            sink.attempt_started()?;
             tokio::time::advance(Duration::from_millis(20)).await;
             sink.attempt_finished();
             tokio::time::advance(Duration::from_secs(2)).await;
         }
-        sink.attempt_started();
+        sink.attempt_started()?;
         tokio::time::advance(Duration::from_millis(if compact { 10 } else { 40 })).await;
         sink.attempt_finished();
         tokio::time::resume();

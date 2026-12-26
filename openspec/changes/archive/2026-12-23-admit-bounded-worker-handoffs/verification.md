@@ -1,0 +1,17 @@
+# Verification
+
+## 1. Admission and accounting [critical]
+
+- [x] 1.1 @eval (agent) Compare peer-only, worker-only and mixed declarations with scripted work including a cap of one -> The mode fixture exercised peer-only, no-handoff, worker-only and weighted modes. The one-slot run admitted one of two calls. With a 3 to 1 split of four slots, only one worker started. Four of five requests ran under a six-slot turn before per-part fan-out stopped the fifth.
+- [x] 1.2 @integration (agent) Exercise the permission gate with missing authority, explicit denial and a retained matching grant -> The native permission fixture observed the complete checked brief before authorizing one session, verified a second matching call, then reset it. Without a grant the call returned PermissionRequired. An explicit deny overrode allow and raised no prompt. Invalid arguments, secrets and oversized previews were withheld.
+- [x] 1.3 @integration (agent) Drive a native provider retry and credential rotation against a finite attempt budget and check the private pin -> Eight focused connector tests passed. The loopback subscription returned a 401, rotated the fixture credential, rejected the second model request with 503 and saw no third send after the attempt gate refused. The 2.33 fixture contains only the new worker phase and version header. Its rerun passed with recording disabled.
+
+## 2. Dispatch [critical]
+
+- [x] 2.1 @eval (agent) Plant distinct histories and run a worker with one provider permit -> On a real temporary project with a single shared permit, the scripted worker saw the checked instruction and its brief. Distinct private histories and the original prompt stayed out of the request. Only the initiating part retained the brief and answer. An exact turn retry reused the result with no fourth provider call.
+- [x] 2.2 @runtime (agent) Repeat empty or retried requests, then cancel a separate admitted worker with usage -> Eight empty responses and eight sends within a retried request each stopped with WorkerRequests. Cancellation settled recorded usage and released the transport once. A rejected checkpoint left no private answer, recovered one unknown receipt and allowed the next turn without dispatching the child again. A successful checkpoint retained exactly one assistant entry.
+- [x] 2.3 @e2e (agent) Exercise delegated work in isolated terminal and headless flows -> On a native macOS PTY with an authored mode and isolated loopback issuer, the permission prompt showed the exact brief. No worker request reached the fixture until approval and then only the brief appeared in the worker input. The first assertion expected image blocks for plain text. The corrected fixture passed, including stream-json permission-required counts and run --json worker-requests exhaustion after eight empty replies.
+
+## 3. Compatibility
+
+- [x] 3.1 @regression (agent) Check existing mode dispatch and journal behavior, focused tests, formatting, both lint targets, repository and docs -> Passed 14 focused core cases, eight connector cases, the 2.33 contract rerun, 27 runtime cases including all four reference dispatches and journal recovery, and the macOS native terminal and CLI fixture. Formatting, all-target all-feature Clippy for the host and Windows x64, repository metadata and docs checks passed. Native Linux and Windows execution and coverage remain CI work. No live account or provider was used.

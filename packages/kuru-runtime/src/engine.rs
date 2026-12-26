@@ -36,6 +36,7 @@ mod participation;
 pub use models::PartModel;
 mod selection;
 mod work;
+mod workers;
 use crate::prompts;
 
 use std::{
@@ -3172,7 +3173,7 @@ impl Harness {
                         Some(&call_id),
                         serde_json::to_value(PreToolValue {
                             name: call.name.clone(),
-                            arguments: if call.name == "exchange" {
+                            arguments: if opaque_handoff(&call.name) {
                                 json!({})
                             } else {
                                 call.arguments.clone()
@@ -3199,6 +3200,8 @@ impl Harness {
                     reason = "memory search denied by pre-tool hook".into();
                 } else if call.name == "exchange" {
                     reason = "exchange denied by pre-tool hook".into();
+                } else if call.name == "delegate" {
+                    reason = "delegation denied by pre-tool hook".into();
                 }
                 Ok(ToolHookAdmission::Settled(
                     call,
@@ -3212,10 +3215,10 @@ impl Harness {
             Ok(PreHookOutcome::Allowed(value)) => match PreToolValue::checked(value, &call.name) {
                 // Opaque receipts are between the two parties. A hook may
                 // refuse the operation but cannot read or redirect it.
-                Ok(payload) if call.name == "exchange" && payload.arguments == json!({}) => {
+                Ok(payload) if opaque_handoff(&call.name) && payload.arguments == json!({}) => {
                     Ok(ToolHookAdmission::Dispatch(call))
                 }
-                Ok(payload) if call.name != "exchange" && is_offered(&payload.name) => {
+                Ok(payload) if !opaque_handoff(&call.name) && is_offered(&payload.name) => {
                     Ok(ToolHookAdmission::Dispatch(ToolCall {
                         id: call.id,
                         name: payload.name,
@@ -3634,7 +3637,8 @@ impl Harness {
             message.blocks.push(block);
         }
         let mcp = self.tool_batches.record(actor, card, private);
-        let stored = if call.name == "exchange" {
+        let stored = if opaque_handoff(&call.name) && (call.name == "exchange" || !stored.is_error)
+        {
             // Keep the participant's receipt on its actor path. Public
             // diagnostics and post hooks receive only constant metadata.
             Receipt {
@@ -3661,7 +3665,7 @@ impl Harness {
         let mut observation = ToolObservation::from_projected_receipt(
             &call.id,
             &call.name,
-            if call.name == "peer_work" {
+            if matches!(call.name.as_str(), "peer_work" | "delegate") {
                 Value::Null
             } else {
                 call.arguments.clone()
@@ -5976,6 +5980,7 @@ impl Harness {
             UsagePhase::Consult => 3,
             UsagePhase::Dream => 4,
             UsagePhase::Compact => 5,
+            UsagePhase::Worker => 6,
         };
         digest.update([phase_tag]);
         digest.update(ordinal.to_be_bytes());
@@ -6772,13 +6777,28 @@ impl Harness {
                 prompts::DELIBERATE
             };
         let mut tools = self.interaction_tools();
-        if self.profile.work.handoffs == kuru_core::Handoffs::Parts {
+        let (part_slots, worker_slots) = self
+            .profile
+            .work
+            .handoffs
+            .ceilings(self.config.max_tool_calls);
+        if part_slots > 0 {
             tools.push(spec(
                 "peer_work",
                 "Ask an active equal part to do a task with the shared turn budget and permissions. Send only information you intend to share.",
                 json!({"to":{"type":"string"}, "task":{"type":"string"}}),
                 &["to","task"],
             ));
+        }
+        if worker_slots > 0
+            && self
+                .tools
+                .permission_service()
+                .advertises(&kuru_core::PermissionSelector::native(
+                    kuru_core::NativeTool::Delegate,
+                ))
+        {
+            tools.push(workers::delegate_tool());
         }
         let catalog = if self.profile.work.workspace == kuru_core::WorkspaceTools::EveryPart
             && !self.withheld(kuru_core::condition::Ability::Workspace)
@@ -6814,6 +6834,7 @@ impl Harness {
             images: Default::default(),
             used: 0,
             jobs: Vec::new(),
+            handoffs: Default::default(),
             speaker_results: Vec::new(),
             instruction_generation: 0,
             input_tokens: 0,
@@ -8095,6 +8116,10 @@ pub(crate) fn prepared_actor_namespaces(
     .collect()
 }
 
+fn opaque_handoff(name: &str) -> bool {
+    matches!(name, "exchange" | "delegate")
+}
+
 pub(crate) async fn run_post_tool_hooks(
     hook_host: Arc<HookHost>,
     budget: Arc<HookBudget>,
@@ -8117,7 +8142,7 @@ pub(crate) async fn run_post_tool_hooks(
             Some(&call.id),
             &json!({
                 "name": call.name,
-                "arguments": if call.name == "exchange" { json!({}) } else { call.arguments },
+                "arguments": if opaque_handoff(&call.name) { json!({}) } else { call.arguments },
                 "result": result.output,
                 "is_error": result.is_error,
             }),
@@ -8240,6 +8265,7 @@ fn is_cognitive(name: &str) -> bool {
             | "pass_carried"
             | "release_carried"
             | "peer_work"
+            | "delegate"
             | "ask_consent"
             | "withdraw_consent"
             | "end_conflict"

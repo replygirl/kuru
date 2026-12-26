@@ -584,8 +584,9 @@ or cause a second selection. `post_tool` and `post_turn` may observe or annotate
 settled work. A post failure does not change a tool effect, result, receipt,
 usage, answer, or durable conversation, and later post hooks still run.
 
-Directed `exchange` questions and reply receipts stay with their
-participants. Hooks for this action receive an empty argument object
+Directed `exchange` questions and replies stay with their participants.
+A `delegate` brief and its result also stay private at each handoff. Hooks
+for both actions receive an empty argument object
 and the post hook gets only a private result marker and error status.
 A pre hook may still deny dispatch. A changed argument object fails
 admission. Free-form denial reasons and post annotations stay out of
@@ -730,7 +731,7 @@ deny also removes the tool from discovery. The client’s name has no authority.
 See [serving a pool](protocols.md#serve-a-pool-over-stdio) for an example.
 
 Selectors use exact native names (`file_read`, `image_read`, `file_list`, `grep`, `glob`, `lsp`,
-`file_write`, `file_delete`, `shell`, `shell_start`, `shell_poll`, `shell_kill`, `web_fetch`, `web_search`, `ask_user`), an MCP configuration alias and original server tool
+`file_write`, `file_delete`, `shell`, `shell_start`, `shell_poll`, `shell_kill`, `web_fetch`, `web_search`, `delegate`, `ask_user`), an MCP configuration alias and original server tool
 name, or an outbound A2A configuration alias. To write an MCP rule, copy
 `mcp.alias` and `mcp.original_name` from `kuru tools` into the selector's
 `alias` and `tool` fields. File patterns are anchored to the validated
@@ -790,6 +791,30 @@ reopen Kuru from the intended directory to establish its current workspace conte
 If an exact scope cannot be displayed without shortening or redaction, only
 once and deny are available; Kuru will not remember a scope the prompt did not
 fully show.
+
+### Worker handoffs
+
+In an authored mode's `[statements]`, use one `work.handoffs` choice.
+The default `"parts"` keeps handoffs between peers. Use `"none"` to disable
+handoffs or `"workers"` to send tasks only to
+[temporary workers](architecture.md#temporary-workers). For a mix, give
+each destination a positive integer weight.
+
+```toml
+[statements]
+"work.handoffs" = { value = { mixed = { parts = 1, workers = 3 } } }
+```
+
+At `max_tool_calls = 10`, that allows up to three peer tasks and eight
+worker starts. Each share rounds up, and **all** tools together still get
+only ten calls. With one slot, either destination can use it. These
+ceilings reserve no slots and do not change workspace access.
+
+The `delegate` tool asks before sharing a brief of up to 4,096 UTF-8 bytes.
+A saved grant covers further briefs in its scope. Its selector takes no
+path. To disable it, use `action = "deny"` with
+`selector = { kind = "native", name = "delegate" }` in a permission rule.
+Direct tool commands cannot supply the required active turn.
 
 ## Workspace trust
 

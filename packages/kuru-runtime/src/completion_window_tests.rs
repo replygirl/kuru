@@ -210,11 +210,11 @@ impl Provider for DeferredRetry {
 
     async fn stream(&self, _: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()> {
         let wait = STREAM_IDLE_TIMEOUT * 3;
-        sink.attempt_started();
+        sink.attempt_started()?;
         sink.attempt_finished();
         sink.request_progress(wait);
         tokio::time::sleep(wait).await;
-        sink.attempt_started();
+        sink.attempt_started()?;
         self.replayed
             .store(true, std::sync::atomic::Ordering::SeqCst);
         if self.answer {

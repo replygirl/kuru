@@ -89,7 +89,7 @@ fn work_eligibility_and_designation_round_trip_independently() -> Result<()> {
             "facing.dynamic",
             json!({"continuity":{"margin":0.5,"veto":true}}),
         ),
-        ("work.handoffs", json!("workers")),
+        ("work.handoffs", json!({"mixed":{"parts":0,"workers":1}})),
         ("work.order", json!("appoint_supervisor")),
     ] {
         let mut bad = decoded.clone();

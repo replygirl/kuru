@@ -272,7 +272,8 @@ kuru --provider demo run "Plan the next step." --json
 JSON output includes the session, speaker, response text, relationship, token
 counts, compatibility `limited` status, explicit `limit_reasons`,
 `response_outcome`, and the projected event trace. New results distinguish
-`tool-calls`, `peer-rounds`, and an `empty` response. An older limited result with
-no stored cause reports `legacy-unspecified`.
+`tool-calls` and `peer-rounds` from an `empty` response. Delegation can also
+reach `handoff-share`, `worker-fan-out` or `worker-requests`. An older
+limited result with no stored cause reports `legacy-unspecified`.
 
 The [configuration reference](/reference/configuration) describes the budgets and where these settings are stored.

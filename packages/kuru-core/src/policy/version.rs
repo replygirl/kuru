@@ -191,7 +191,7 @@ const REVISIONS: &[(&str, &str)] = &[
     ),
     (
         "work",
-        "547ee2503741a868b7cfd3439fd5359858299be856a1475d06db916d64b63d2d",
+        "5799e9697bab158066592906cc23e71862b0073ef5aaef0524980916cd266102",
     ),
     (
         "visibility",

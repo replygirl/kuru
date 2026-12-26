@@ -2,7 +2,7 @@ use std::{
     collections::BTreeSet,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -105,6 +105,7 @@ struct ProgressWindow<'a> {
     observer: &'a mut dyn ProviderSink,
     personal: Option<&'a crate::personal::Active>,
     search_effect: Option<&'a AtomicBool>,
+    worker: Option<&'a WorkerAttempts>,
     last_progress: &'a LastProgress,
     attempts: &'a mut Vec<u64>,
     active: Option<Attempt>,
@@ -152,7 +153,10 @@ impl ProviderSink for ProgressWindow<'_> {
         self.observer.request_progress(retry_wait);
     }
 
-    fn attempt_started(&mut self) {
+    fn attempt_started(&mut self) -> Result<()> {
+        if let Some(worker) = self.worker {
+            worker.charge()?;
+        }
         if let Some(effect) = self.search_effect {
             effect.store(true, Ordering::Release);
         }
@@ -160,6 +164,7 @@ impl ProviderSink for ProgressWindow<'_> {
             since: Some(tokio::time::Instant::now()),
             elapsed: Duration::ZERO,
         });
+        Ok(())
     }
 
     fn attempt_finished(&mut self) {
@@ -196,8 +201,37 @@ impl ProviderSink for ProgressWindow<'_> {
     }
 }
 
+/// One worker shares this counter across model steps and connector retries.
+#[derive(Default)]
+pub(crate) struct WorkerAttempts(AtomicU8);
+
+impl WorkerAttempts {
+    pub(crate) const MAX: u8 = 8;
+
+    pub(crate) fn used(&self) -> u8 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn charge(&self) -> Result<()> {
+        ensure!(
+            self.0
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                    (n < Self::MAX).then_some(n + 1)
+                })
+                .is_ok(),
+            "worker provider request limit reached"
+        );
+        Ok(())
+    }
+}
+
 pub(crate) enum ProviderCall<'a> {
     Ordinary(CompletionRequest),
+    Worker {
+        request: CompletionRequest,
+        attempts: &'a WorkerAttempts,
+        destination: Option<&'a ContextDestination>,
+    },
     Search {
         request: kuru_connectors::WebSearch,
         personal: Option<&'a crate::personal::Active>,
@@ -241,22 +275,24 @@ async fn bounded_completion_for(
     context: &ParentBudget,
 ) -> Result<Completion> {
     let last_progress = LastProgress::now();
-    let (personal, search_effect) = match &request {
-        ProviderCall::Ordinary(_) => (context.personal.as_deref(), None),
+    let (personal, search_effect, worker) = match &request {
+        ProviderCall::Ordinary(_) => (context.personal.as_deref(), None, None),
+        ProviderCall::Worker { attempts, .. } => (None, None, Some(*attempts)),
         ProviderCall::Search {
             personal, effect, ..
-        } => (*personal, Some(*effect)),
+        } => (*personal, Some(*effect), None),
     };
     let mut window = ProgressWindow {
         observer,
         personal,
         search_effect,
+        worker,
         last_progress: &last_progress,
         attempts,
         active: None,
     };
     if !provider.reports_attempts() {
-        window.attempt_started();
+        window.attempt_started()?;
     }
     tokio::select! {
         biased;
@@ -264,6 +300,8 @@ async fn bounded_completion_for(
             match request {
                 ProviderCall::Ordinary(request) =>
                     collect_completion_for(provider, request, Some(&mut window), context.destination.as_ref()).await,
+                ProviderCall::Worker { request, destination, .. } =>
+                    collect_completion_for(provider, request, Some(&mut window), destination).await,
                 ProviderCall::Search {request,..} => provider.web_search(request, &mut window).await,
             }
         } => result,
@@ -666,6 +704,9 @@ impl WorkerSource {
                                 UsagePhase::Consult => ActorPhase::Consult,
                                 UsagePhase::Dream => ActorPhase::Dream,
                                 UsagePhase::Compact => ActorPhase::Compact,
+                                UsagePhase::Worker => {
+                                    anyhow::bail!("a worker cannot run as a part")
+                                }
                             },
                             completed_turns: work.completed_turns,
                             session: &work.invocation.session_id,
@@ -829,6 +870,10 @@ impl WorkerSource {
                     } else {
                         None
                     };
+                    let delegation = work.tools.iter().any(|tool| tool.name == "delegate");
+                    if delegation && parents.destination.is_none() {
+                        parents.destination = provider.destination();
+                    }
                     let (mut optional_notes, omitted_note_rows) = if work.digest_only {
                         ensure!(
                             work.tools.is_empty() && work.invocation.phase == UsagePhase::Dream,
@@ -1312,6 +1357,15 @@ impl WorkerSource {
                                 &message.blocks,
                                 budget,
                                 crate::tool_batches::Offered {
+                                    worker: (delegation
+                                        && calls.iter().any(|call| call.name == "delegate"))
+                                    .then(|| {
+                                        Box::new(crate::tool_batches::WorkerOffer {
+                                            invocation: work.invocation.clone(),
+                                            destination: parents.destination.clone(),
+                                            budget: work.context_budget.clone(),
+                                        })
+                                    }),
                                     image_read: work
                                         .tools
                                         .iter()
@@ -2246,6 +2300,26 @@ impl AccountingObserver {
         }
         completion_result.map_err(|error| model_failure(&self.invocation, error))
     }
+}
+
+pub(crate) async fn worker_completion(
+    provider: &dyn Provider,
+    request: ProviderCall<'_>,
+    invocation: InvocationStart,
+    ledger: UsageLedger,
+    metrics: OperationMetrics,
+    cancellation: &CancellationToken,
+) -> Result<Completion> {
+    invocation.validate()?;
+    AccountingObserver::isolated(invocation, ledger, metrics)
+        .passive_completion(
+            provider,
+            request,
+            cancellation,
+            "worker call",
+            |_, error| error,
+        )
+        .await
 }
 
 /// Search is one separately admitted provider operation. Do not feed any

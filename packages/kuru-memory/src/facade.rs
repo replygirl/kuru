@@ -29,8 +29,12 @@ mod actor;
 mod driver;
 mod personal;
 mod publication;
+mod workers;
 pub use personal::PersonalStore;
 pub use publication::{PersonalCandidate, PersonalDream};
+pub use workers::{
+    WorkerInfo, WorkerOrigin, WorkerOutcome, WorkerTranscript, WorkerWriter, Workers,
+};
 #[cfg(test)]
 mod message_tests;
 #[cfg(test)]
