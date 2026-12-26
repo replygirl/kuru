@@ -492,7 +492,8 @@ pub struct View {
     mouse_released: bool,
     transcript_navigation: transcript::Navigation,
     transcript_search: Option<transcript::Search>,
-    active_source_view: Option<String>,
+    // A retry can have a different control UUID from the stored turn ID.
+    active_transcript_turn: Option<(String, String)>,
 }
 
 impl View {
@@ -510,7 +511,7 @@ impl View {
             self.tool_card_epoch = self.tool_card_epoch.wrapping_add(1);
             self.transcript_navigation.reset();
             self.transcript_search = None;
-            self.active_source_view = None;
+            self.active_transcript_turn = None;
         }
     }
 
@@ -625,7 +626,7 @@ impl View {
             mouse_released: false,
             transcript_navigation: transcript::Navigation::default(),
             transcript_search: None,
-            active_source_view: None,
+            active_transcript_turn: None,
         }
     }
 
@@ -830,6 +831,7 @@ impl View {
         self.preview = None;
         self.calling_tool.clear();
         self.active_operation_id = None;
+        self.active_transcript_turn = None;
         for phase in self.part_activity.values_mut() {
             if phase != "error" {
                 *phase = "idle".into();
@@ -1363,10 +1365,7 @@ impl View {
         let retained = self
             .transcript
             .push_speaker((speaker, output.text), &self.speaker_id);
-        if retained
-            && let (Some(turn), Some(source)) =
-                (&self.active_operation_id, &self.active_source_view)
-        {
+        if retained && let Some((turn, source)) = &self.active_transcript_turn {
             self.transcript.bind_answer(&self.session, turn, source);
         }
         let id = self
@@ -2609,28 +2608,23 @@ fn safe_terminal_value(value: &str) -> String {
     value.chars().flat_map(char::escape_default).collect()
 }
 
-async fn append_missing_interruption_markers(harness: &Harness, view: &mut View) -> Result<()> {
-    let displayed = view
-        .transcript
-        .iter()
-        .zip(&view.transcript.items)
-        .filter(|((speaker, body), item)| {
-            item.origin == transcript::Origin::Notice
-                && speaker == "kuru"
-                && body == INTERRUPTION_TEXT
-        })
-        .count();
-    let durable = harness
-        .history()
-        .await?
-        .into_iter()
-        .filter(|message| {
-            message.role == INTERRUPTION_ROLE && message.plain_text() == Some(INTERRUPTION_TEXT)
-        })
-        .count();
-    for _ in displayed..durable {
-        view.transcript
-            .push(("kuru".into(), INTERRUPTION_TEXT.into()));
+async fn append_interruption(harness: &Harness, view: &mut View) -> Result<()> {
+    let Some((turn, source)) = &view.active_transcript_turn else {
+        return Ok(());
+    };
+    if harness.session.id != view.session || harness.memory().selected_view_name() != source {
+        return Ok(());
+    }
+    // Read only the active turn's possible locations, the pending entry
+    // and the newest settled record. Leave the reader's window in place.
+    let page = harness
+        .memory()
+        .public_transcript_page(&view.session, None, 1)
+        .await?;
+    if page.session_id == view.session
+        && page.view == *source
+        && view.transcript.append_interruption(&page, turn)
+    {
         view.show_scene = false;
     }
     Ok(())
@@ -3822,14 +3816,14 @@ async fn apply_completion(
         }
         Err(error) if turn_was_cancelled(&error) => {
             let harness = harness.lock().await;
-            let refresh = append_missing_interruption_markers(&harness, view).await;
+            let refresh = append_interruption(&harness, view).await;
             present_interruption_refresh(view, refresh);
             view.status = "Cancelled · turn interrupted".into();
             view.completion_locked = true;
         }
         Err(error) => {
             let harness = harness.lock().await;
-            let refresh = append_missing_interruption_markers(&harness, view).await;
+            let refresh = append_interruption(&harness, view).await;
             present_interruption_refresh(view, refresh);
             view.transcript.push(("error".into(), format!("{error:#}")));
             view.show_scene = false;
@@ -4233,7 +4227,7 @@ where
                     // A retry repeats exact input. Enter queues instead.
                     view.queue.start(turn.id());
                 }
-                view.active_source_view=(id==recorded).then(||public_source.view.clone());
+                view.active_transcript_turn=Some((recorded.clone(),public_source.view.clone()));
                 view.active_operation_id=Some(id);
                 view.request_context=None;
                 view.facing_context=None;
@@ -4454,7 +4448,7 @@ where
                             view.status=legend!(view.keys,"Reading image · ", Cancel => "Esc"," cancels").into_owned();
                             generation=generation.wrapping_add(1);
                             view.active_operation_id=None;
-                            view.active_source_view=None;
+                            view.active_transcript_turn=None;
                             preview_fence.start(generation,None);
                             preview_paint.clear();
                             let harness=harness.clone();
@@ -5056,7 +5050,7 @@ where
                     view.routes.clear();
                     generation=generation.wrapping_add(1);
                     view.active_operation_id=None;
-                    view.active_source_view=None;
+                    view.active_transcript_turn=None;
                     preview_fence.start(generation,None);
                     preview_paint.clear();
                     let harness = harness.clone();
