@@ -1,4 +1,4 @@
-//! Linux subscription access must never request an interactive unlock.
+//! Linux subscription and gateway access must never request an interactive unlock.
 //! Use Secret Service's encrypted get/set calls directly. Its higher-level
 //! search, create and delete helpers can themselves execute a returned prompt.
 use std::{collections::HashMap, io::ErrorKind, time::Duration};
@@ -134,7 +134,11 @@ impl Desktop {
         let properties = HashMap::from([
             (
                 "org.freedesktop.Secret.Item.Label",
-                Value::from("Kuru ChatGPT"),
+                Value::from(if self.usage.is_gateway() {
+                    "Kuru messaging"
+                } else {
+                    "Kuru ChatGPT"
+                }),
             ),
             ("org.freedesktop.Secret.Item.Attributes", Value::from(attrs)),
         ]);
@@ -298,6 +302,28 @@ mod tests {
         let held = reservation(fixture, &account);
         assert!(check_previous(fixture, &account, None, &held).is_ok());
         assert!(check_previous(production, &account, None, &held).is_err());
+    }
+
+    #[test]
+    fn gateway_uses_its_own_lookup_reservation_and_generation() {
+        let account = Account::from_digest([27; 32]);
+        let service = Service::Gateway;
+        let other = Service::Subscription;
+        assert_eq!(attributes(service, &account)["service"], service.name());
+        assert_ne!(attributes(service, &account), attributes(other, &account));
+        let placeholder = reservation(service, &account);
+        assert!(check_previous(service, &account, None, &placeholder).is_ok());
+        assert!(check_previous(other, &account, None, &placeholder).is_err());
+        let generation = Generation::new([3; 16]).unwrap();
+        let record = super::super::NativeSecretRecord::new(generation, vec![7; 32]).unwrap();
+        let bytes = service.encode(&record).unwrap();
+        assert!(check_previous(service, &account, Some(generation), &bytes).is_ok());
+        assert_eq!(
+            check_previous(other, &account, Some(generation), &bytes)
+                .unwrap_err()
+                .kind(),
+            Kind::Corrupt
+        );
     }
 
     #[test]

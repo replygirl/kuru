@@ -20,6 +20,7 @@ when applying that standard. AGENTS.md is canonical; CLAUDE.md imports it with
 - `packages/kuru-platform`: checked native filesystems, owned process primitives and Windows private IPC.
 - `packages/kuru-archive`: bounded archive codecs, independent of filesystems, targets and installation policy.
 - `packages/kuru-connectors`: inference providers, tool host, MCP and outbound A2A.
+- `packages/kuru-gateway`: messaging adapters, account access and conversation bindings.
 - `packages/kuru-runtime`: actor pool, peer routing, relationships, dreaming and A2A ingress.
 - `packages/kuru-delivery`: native updater, shell bootstrap, archive packaging, release and repository tooling.
 - `scripts`: small shell entrypoints for source installation and commit checks.
