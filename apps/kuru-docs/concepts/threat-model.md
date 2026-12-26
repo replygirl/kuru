@@ -4,7 +4,7 @@ Kuru separates project data, workspace files, provider routes, and explicit proc
 
 ## Workspace trust
 
-Automatically discovered repository configuration and instructions are captured and reviewed under the exact-root workspace-trust policy before their configured authority activates. The doctor can parse configuration and inspect the captured trust manifest, but it does not activate hooks, skills, tools, or instructions. A repository-selected Responses environment-variable name is resolved and looked up only after the applicable authority is approved. The fixed ChatGPT subscription status remains independent of that repository approval.
+Automatically discovered repository configuration and instructions are captured and reviewed under the exact-root workspace-trust policy before their configured authority activates. The doctor can parse configuration and inspect the captured trust manifest, but it does not activate hooks, skills, tools, or instructions. Kuru checks a repository-selected API key variable only after approval of the applicable authority. The fixed ChatGPT subscription status remains independent of that repository approval.
 
 Built-in file tools and automatic configuration and prompt discovery exclude Kuru’s private data directory. An approved shell command in the default [unrestricted profile](../reference/tools#shell-profiles) has the user’s normal filesystem and process authority, including access to the private data directory and files outside the workspace.
 
@@ -27,7 +27,20 @@ The operating system account protects the local data directory. [Sealing a proje
 
 A copy of the native [ChatGPT sign-in binding](/guide/authentication#where-your-sign-in-is-kept) contains no tokens. This protects against a copy of Kuru's files once the sign-in has moved. Previous backups and a private file on a host without a credential service can still contain a sign-in. Another process running under your account, including an approved shell command, may be able to request credentials directly from the operating system. A lock, refusal or service failure leaves a native sign-in in place.
 
-The `codex` ChatGPT subscription route, the `responses` API-key route, `anthropic` Messages and each [named connection](/reference/configuration#named-providers) remain separate. A named connection uses only its own endpoint and key variable. Kuru does not switch routes after a failure. Plain doctor checks local status. Explicit `--online` checks access to the selected model catalog and reads the latest release manifest. A successful listing leaves inference untested. Inference requests send their selected content to the configured provider.
+Kuru keeps ChatGPT sign-in on the fixed subscription route. Each
+[API connection](/reference/configuration#named-providers) uses its own
+endpoint and configured key sources. An [ordered key pool](/reference/configuration#ordered-api-keys)
+can change which account pays for a request at the same endpoint.
+
+Review [part assignments](/reference/configuration#assign-a-provider-to-a-part)
+and [provider chains](/reference/configuration#choose-a-fallback-provider).
+A part can send context to a different provider from the session default.
+An explicit chain can move a request after a qualifying rejection, subject
+to [destination review](/guide/authentication#review-a-destination).
+An ambiguous outcome stops the request. During a tool exchange, only
+the issuing provider and key can receive the follow-up result.
+
+Plain doctor checks local status. Explicit `--online` checks access to the selected model catalog and reads the latest release manifest. A successful listing leaves inference untested.
 
 ## Memory ownership and the bundled engine
 
