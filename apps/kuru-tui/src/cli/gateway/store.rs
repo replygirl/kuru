@@ -11,6 +11,9 @@ use std::{
     io::{ErrorKind, Read},
 };
 
+mod decisions;
+pub(super) use decisions::Removal;
+
 const SERVICE: &str = "service.lock";
 const RECEIVER: &str = "receiver.lock";
 fn status_name(channel: Channel) -> &'static str {
@@ -35,6 +38,11 @@ impl Store {
         check_state_path(path, root, Some(exclusion))?;
         let data = Arc::new(Directory::ensure_private(path)?);
         check_state_directory(&data, root, Some(exclusion))?;
+        Self::selected(data)
+    }
+
+    pub(super) fn selected(data: Arc<Directory>) -> Result<Self> {
+        data.revalidate()?;
         let directory = private_child(&data, OsStr::new("gateway"))?;
         Ok(Self { data, directory })
     }

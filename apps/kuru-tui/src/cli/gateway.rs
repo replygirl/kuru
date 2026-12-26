@@ -14,6 +14,8 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(super) mod checkins;
+pub use checkins::Command as CheckinCommand;
 mod credentials;
 mod dispatch;
 mod exchange;
@@ -71,6 +73,11 @@ pub enum GatewayCommand {
         /// Transcribe recordings locally, optionally reading replies aloud. Off by default.
         #[arg(long, value_enum)]
         voice: Option<VoiceMode>,
+    },
+    /// Inspect scheduled check-ins, change personal limits or stop contact.
+    Checkins {
+        #[command(subcommand)]
+        command: CheckinCommand,
     },
     /// Inspect receiver status without contacting any messaging service.
     Status,
@@ -249,6 +256,7 @@ pub(super) async fn local(
                 })?;
                 "Group settings saved.\n".to_owned()
             }
+            GatewayCommand::Checkins { .. } => bail!("use the local check-in route"),
             GatewayCommand::Bind { .. } => bail!("session selection requires project memory"),
         };
         super::write_stdout_ignoring_broken_pipe(response.as_bytes())

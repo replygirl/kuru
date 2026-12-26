@@ -616,6 +616,15 @@ fn movable_record_directory(directory: &Directory) -> Result<Directory> {
 }
 
 pub(crate) fn publish(directory: &Directory, destination: &OsStr, bytes: &[u8]) -> Result<()> {
+    publish_record_file(directory, destination, bytes, Publication::ReplaceRegular)
+}
+
+pub(crate) fn publish_record_file(
+    directory: &Directory,
+    destination: &OsStr,
+    bytes: &[u8],
+    policy: Publication,
+) -> Result<()> {
     let operations = movable_record_directory(directory)?;
     let pending = pending_name(destination);
     remove_pending(&operations, &pending)?;
@@ -623,13 +632,7 @@ pub(crate) fn publish(directory: &Directory, destination: &OsStr, bytes: &[u8]) 
     file.write_all(bytes)?;
     seal_private(&file, false)?;
     let identity = regular_file_info(&file)?.identity;
-    match operations.publish_file(
-        &operations,
-        &pending,
-        &file,
-        destination,
-        Publication::ReplaceRegular,
-    ) {
+    match operations.publish_file(&operations, &pending, &file, destination, policy) {
         Ok(()) => {}
         Err(error) if error.phase == PublicationPhase::Uncertain => {
             reconcile_publication(&operations, destination, identity, bytes)?;

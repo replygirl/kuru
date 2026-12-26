@@ -321,3 +321,42 @@ async fn missing_authored_mode_requires_an_explicit_new_session_choice() -> Resu
     })
     .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_checkin_off_while_busy_preserves_prior_queued_work() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = SERIAL.lock().await;
+        let sandbox = Sandbox::warmed().await?;
+        super::super::checkin_fixture::seed(&sandbox.data, &sandbox.project).await?;
+        let (mut terminal, mut requests, _server) = start(&sandbox).await?;
+        let _held = next(&mut terminal, &mut requests, "opening thought", "fixture")?;
+        terminal.send(b"kept")?;
+        press(&mut terminal, KeyCode::F(9))?;
+        terminal.send(b"/checkins\r")?;
+        draft(
+            &mut terminal,
+            "",
+            &["Queued 1", "Daily limits (UTC)", "esc cancel"],
+        )?;
+        terminal.send(b"/checkins off all\r")?;
+        draft(
+            &mut terminal,
+            "",
+            &["Queued 1", "Turned off one check-in", "esc cancel"],
+        )?;
+        ensure!(
+            super::super::checkin_fixture::policy(&sandbox.data)?
+                .plans()
+                .is_empty()
+        );
+        ensure!(!terminal.screen().contains("FAKE_PRIVATE"));
+        capture_mode(&terminal, "checkins")?;
+        press(&mut terminal, KeyCode::Esc)?;
+        draft(&mut terminal, "kept", &["↵ send"])?;
+        ensure!(requests.is_empty());
+        terminal.send(b"\x03")?;
+        finish(&mut terminal)
+    })
+    .await
+}

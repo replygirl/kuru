@@ -41,6 +41,8 @@ use tokio::sync::watch;
 mod accounts;
 #[path = "support/batch_wave.rs"]
 mod batch_wave;
+#[path = "support/checkin_fixture.rs"]
+mod checkin_fixture;
 #[path = "support/composer_shell.rs"]
 mod composer_shell;
 #[path = "support/digest.rs"]

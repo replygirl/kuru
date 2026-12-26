@@ -1307,3 +1307,49 @@ async fn gateway_uses_only_the_selected_local_user() -> Result<()> {
     })
     .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gateway_checkin_off_needs_a_current_sender_and_no_model_turn() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let f = fixture("ask").await?;
+        let env = &f.sandbox;
+        super::super::checkin_fixture::seed(&env.data, &env.project).await?;
+        let bot = Bot::start().await?;
+        during(env, &bot, async {
+            bot.expect(message(1, 91, 91, "off"), 91, "Pairing code:")
+                .await?;
+            bot.expect(message(2, 90, 90, "off all"), 90, "Only the paired owner")
+                .await?;
+            ensure!(
+                super::super::checkin_fixture::policy(&env.data)?
+                    .plans()
+                    .len()
+                    == 1
+            );
+            bot.expect(message(3, 90, 90, " OFF "), 90, "off in this conversation")
+                .await?;
+            ensure!(
+                super::super::checkin_fixture::policy(&env.data)?
+                    .plans()
+                    .is_empty()
+            );
+            bot.expect(
+                message(4, 90, 90, "kuru checkins limits --total 5"),
+                90,
+                "settings locally",
+            )
+            .await?;
+            bot.expect(
+                message(5, 90, 90, "kuru checkins off"),
+                90,
+                "No check-ins matched",
+            )
+            .await?;
+            Ok(())
+        })
+        .await?;
+        ensure!(contacts(&f) == (0, 0));
+        Ok(())
+    })
+    .await
+}

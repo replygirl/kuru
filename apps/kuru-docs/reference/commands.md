@@ -838,6 +838,34 @@ later. Replies include the public answer and any permission outcome.
 The platform operator can see messages, attachments and replies, including
 the question preview when you enable remote approvals.
 
+### Stopping and inspecting check-ins
+
+Check-ins start off. `kuru gateway checkins list` shows your active plans,
+binding IDs and daily limits. To stop a plan, run
+`kuru gateway checkins off BINDING`. Use `kuru gateway checkins off all`
+to stop every plan for the selected local user. These controls work while
+the receiver is offline. If wake-up cleanup fails, the off decision stays
+in force. Repeat the command to retry cleanup.
+
+In the terminal, use `/checkins`, `/checkins off BINDING` or
+`/checkins off all`, including while a turn runs. While the gateway is
+connected, a paired sender can reply `off` to stop contact in that
+conversation. In a group, address the bot first. Only an account paired
+with `--own` can text `off all`. Use the local controls for immediate
+withdrawal if the connection is unavailable.
+
+The default limit is one delivery per conversation and three total
+across your projects per UTC day. To change both limits, run
+`kuru gateway checkins limits --per-channel 1 --total 2` in a local
+terminal and review the new values. This does not enable any plan.
+Use `--profile NAME` to select a different local user.
+
+`kuru gateway checkins history` lists up to 20 attempts, newest first.
+Use `--before NUMBER` to read earlier records. Blocked and suppressed
+attempts made no send. An uncertain outcome may already have reached
+the conversation and consumes the allowance. Kuru keeps the receipt
+without retrying that delivery.
+
 ### Voice messages
 
 Start `kuru gateway run --voice input` to accept English voice messages.

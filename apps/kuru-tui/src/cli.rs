@@ -20,10 +20,13 @@ use kuru_core::UiConfig;
 pub(crate) mod config_set;
 mod gateway;
 pub use config_set::{ConfigCommand, SetChoice};
+pub(crate) use gateway::checkins::terminal as checkin_control;
 #[cfg(test)]
 pub(crate) use gateway::delivery as gateway_delivery;
 pub(crate) use gateway::serve_delivery;
-pub use gateway::{GatewayCommand, GroupAction as GatewayGroupAction, Platform as GatewayPlatform};
+pub use gateway::{
+    CheckinCommand, GatewayCommand, GroupAction as GatewayGroupAction, Platform as GatewayPlatform,
+};
 mod mcp;
 mod package;
 pub use package::PackageCommand;
@@ -1609,6 +1612,9 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     let data = exclusion.path().to_path_buf();
     if let Some(Command::Gateway { command }) = &cli.command {
         gateway::check(&cli, command)?;
+        if let GatewayCommand::Checkins { command } = command {
+            return Box::pin(gateway::checkins::local(root, exclusion, command.clone())).await;
+        }
         if let GatewayCommand::Run { token_stdin, .. } = command {
             let pipe = *token_stdin;
             let interrupt = invocation_signal.context("missing gateway interrupt")?;

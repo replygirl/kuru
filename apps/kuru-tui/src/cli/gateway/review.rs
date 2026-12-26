@@ -7,7 +7,7 @@ use super::{
     store::State,
 };
 use anyhow::{Result, ensure};
-use kuru_gateway::{Address, Approver, Body, Poll};
+use kuru_gateway::{Address, Approver, Body, Incoming, Poll};
 use kuru_runtime::control::{
     channel::Reply,
     review::{Decision, Question, ReviewEvent, Scope},
@@ -31,14 +31,27 @@ pub(super) struct Live<'a, 'b> {
 #[derive(Debug, PartialEq)]
 enum Command {
     Status,
+    Checkins,
     Answer(Uuid, Decision),
     Invalid,
+}
+
+pub(super) fn off(body: &Body) -> Option<bool> {
+    let Body::Text(text) = body else { return None };
+    match text.trim().to_ascii_lowercase().as_str() {
+        "off" | "kuru off" | "kuru checkins off" => Some(false),
+        "off all" | "kuru off all" | "kuru checkins off all" => Some(true),
+        _ => None,
+    }
 }
 
 fn parse(body: &Body) -> Option<Command> {
     let Body::Text(text) = body else { return None };
     if text == "kuru status" {
         return Some(Command::Status);
+    }
+    if text == "kuru checkins" || text.starts_with("kuru checkins ") {
+        return Some(Command::Checkins);
     }
     let suffix = text.strip_prefix("kuru ")?;
     let (verb, argument) = suffix.split_once(' ').unwrap_or((suffix, ""));
@@ -112,16 +125,41 @@ impl Runner<'_> {
 
     pub(super) async fn command(
         &self,
-        body: &Body,
+        event: &Incoming,
         sender: &Target,
         informed: bool,
         id: Uuid,
         live: Option<Live<'_, '_>>,
     ) -> Result<bool> {
-        let Some(command) = parse(body) else {
+        if let Some(all) = off(&event.body) {
+            let line = if all && !sender.own {
+                "Only the paired owner can turn off every check-in."
+            } else {
+                let actor = sender.clone();
+                let sent = event.sent;
+                let stopped = self
+                    .service
+                    .receiver
+                    .access(move |store| store.reply_off(&actor, all, sent))
+                    .await?;
+                if stopped.count == 0 {
+                    "No check-ins matched that request. If you just enabled one, send off again."
+                } else if stopped.finish().await.is_err() {
+                    "The off request was saved. Retry off locally to finish wake-up removal."
+                } else if all {
+                    "The requested check-ins are off."
+                } else {
+                    "Check-ins are off in this conversation."
+                }
+            };
+            self.send(Recipient::Sender(sender), id, line).await?;
+            return Ok(true);
+        }
+        let Some(command) = parse(&event.body) else {
             return Ok(false);
         };
         let message = match command {
+            Command::Checkins => "Change check-in settings locally in Kuru. Send off here to stop check-ins in this conversation.".into(),
             Command::Status if informed => return Ok(true),
             Command::Status => self.service.notice(&sender.address),
             Command::Answer(request, action) => {
@@ -189,7 +227,7 @@ impl Runner<'_> {
                         if let Some((sender, informed)) =
                             self.route(&event.address, id, event.sent).await?
                             && !self
-                                .command(&event.body, &sender, informed, id, Some(live))
+                                .command(&event, &sender, informed, id, Some(live))
                                 .await?
                         {
                             self.send(
