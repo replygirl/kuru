@@ -8599,7 +8599,7 @@ async fn real_pty_cancels_provider_work_preserves_draft_and_accepts_the_next_tur
         terminal.send(b"\x1bOQ")?;
         terminal.wait_text(&["current turn"], &[])?;
         terminal.send(b"\x1b")?;
-        terminal.wait_text(
+        terminal.wait_composer_frame(
             &[
                 "Cancelled",
                 "Turn interrupted",
@@ -8607,30 +8607,32 @@ async fn real_pty_cancels_provider_work_preserves_draft_and_accepts_the_next_tur
                 "Next thought",
                 "↵ send",
             ],
-            &[],
+            READY_TIMEOUT,
         )?;
         release.send(true)?;
         terminal.send(b"\r")?;
-        terminal.wait_text(
+        terminal.wait_composer_frame(
             &[
                 "Turn interrupted",
                 "FRESH_RESPONSE_MARKER",
                 "32 input tokens",
                 "20 output tokens",
             ],
-            &[],
+            READY_TIMEOUT,
         )?;
+        assert_single_interruption(&terminal.screen())?;
         let completed_requests = requests.load(Ordering::SeqCst);
         terminal.send(b"/retry\r")?;
-        terminal.wait_text(
+        terminal.wait_composer_frame(
             &[
                 "Stored result reused",
                 "Turn interrupted",
                 "FRESH_RESPONSE_MARKER",
                 "↵ send",
             ],
-            &[],
+            READY_TIMEOUT,
         )?;
+        assert_single_interruption(&terminal.screen())?;
         assert_eq!(
             requests.load(Ordering::SeqCst),
             completed_requests,
@@ -8691,16 +8693,16 @@ async fn real_pty_cancels_provider_work_preserves_draft_and_accepts_the_next_tur
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut resumed = Terminal::spawn(resume, 35, 120)?;
-        resumed.wait_text_with_timeout(
+        resumed.wait_composer_frame(
             &[
                 "Turn interrupted",
                 "no completed answer was committed",
                 "FRESH_RESPONSE_MARKER",
                 "↵ send",
             ],
-            &[],
             sandbox.startup_timeout,
         )?;
+        assert_single_interruption(&resumed.screen())?;
         resumed.send(b"/quit\r")?;
         resumed.wait_exit(EXIT_TIMEOUT)?;
         resumed.assert_restored()?;
@@ -8758,6 +8760,26 @@ async fn real_pty_cancels_provider_work_preserves_draft_and_accepts_the_next_tur
         Ok(())
     })
     .await
+}
+
+fn assert_single_interruption(screen: &str) -> Result<()> {
+    ensure!(
+        screen.matches("Turn interrupted").count() == 1,
+        "expected one interruption marker in the completed frame: {screen}"
+    );
+    let mut rest = screen;
+    for text in [
+        "Slow request",
+        "Turn interrupted",
+        "Next thought",
+        "FRESH_RESPONSE_MARKER",
+    ] {
+        rest = rest
+            .split_once(text)
+            .with_context(|| format!("expected {text} in order: {screen}"))?
+            .1;
+    }
+    Ok(())
 }
 
 struct Selection<'a> {
