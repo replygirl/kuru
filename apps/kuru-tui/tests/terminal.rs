@@ -51,6 +51,10 @@ mod editing;
 mod exit_dream;
 #[path = "support/external_editor.rs"]
 mod external_editor;
+#[path = "support/gateway_commands.rs"]
+mod gateway_commands;
+#[path = "support/gateway_review.rs"]
+mod gateway_review;
 #[path = "support/headless.rs"]
 mod headless;
 #[path = "support/highlight.rs"]

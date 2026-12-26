@@ -1053,9 +1053,27 @@ enum Delivery {
 }
 
 #[cfg(windows)]
+pub(super) async fn local_command(
+    sandbox: &Sandbox,
+    args: &[&str],
+    input: &[u8],
+) -> Result<Output> {
+    Fixture::windows_output(sandbox, None, args, input, Delivery::Normal).await
+}
+
+#[cfg(windows)]
 impl Fixture {
     async fn piped_output(
         &self,
+        args: &[&str],
+        input: &[u8],
+        delivery: Delivery,
+    ) -> Result<Output> {
+        Self::windows_output(&self.sandbox, Some(self), args, input, delivery).await
+    }
+    async fn windows_output(
+        sandbox: &Sandbox,
+        fixture: Option<&Fixture>,
         args: &[&str],
         input: &[u8],
         delivery: Delivery,
@@ -1082,7 +1100,7 @@ impl Fixture {
             Ok(bytes)
         }
 
-        let root = &self.sandbox.root;
+        let root = &sandbox.root;
         let mut spec =
             NativeSpawnSpec::new(env!("CARGO_BIN_EXE_kuru").into(), root.path().to_path_buf());
         spec.lifetime = Lifetime::FixtureBreakawayJob;
@@ -1093,16 +1111,20 @@ impl Fixture {
         }
         spec.args = vec![
             "-C".into(),
-            self.sandbox.project.clone().into_os_string(),
+            sandbox.project.clone().into_os_string(),
             "--data-dir".into(),
-            self.sandbox.data.clone().into_os_string(),
-            "--provider".into(),
-            "responses".into(),
-            "--model".into(),
-            self.model.into(),
-            "--config".into(),
-            self.config.clone().into_os_string(),
+            sandbox.data.clone().into_os_string(),
         ];
+        if let Some(fixture) = fixture {
+            spec.args.extend([
+                "--provider".into(),
+                "responses".into(),
+                "--model".into(),
+                fixture.model.into(),
+                "--config".into(),
+                fixture.config.clone().into_os_string(),
+            ]);
+        }
         spec.args
             .extend(args.iter().copied().map(std::ffi::OsString::from));
         spec.environment = vec![
@@ -1148,8 +1170,12 @@ impl Fixture {
             };
             let wait = async {
                 if matches!(delivery, Delivery::Interrupt) {
+                    let dispatched = &fixture
+                        .context("interrupt needs a provider")?
+                        .provider
+                        .dispatched;
                     tokio::select! {
-                        () = self.provider.dispatched.notified() => child.interrupt()?,
+                        () = dispatched.notified() => child.interrupt()?,
                         status = child.wait(TURN_BUDGET) => return Ok::<_,anyhow::Error>(status?),
                     }
                 }

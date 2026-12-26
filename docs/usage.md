@@ -1111,6 +1111,13 @@ only if you also want to allow session and persistent grants. Add
 Read the [control protocol](protocols.md#session-control) for framing, reconnects and
 the limits on what each client can do.
 
+## Local messaging accounts
+
+Run `kuru gateway list` to review invitations, senders, groups and bindings.
+See [local administration](protocols.md#local-administration) for token input,
+account authorization, audience review, revocation and rotation. Pair a
+project only after checking the installation and sender.
+
 ## Authentication and service commands
 
 To connect an MCP client, launch
