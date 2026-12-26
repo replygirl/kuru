@@ -224,11 +224,11 @@ async fn reject_bad_credentials_foreign_tickets_and_invalid_frames() {
         let (result, ()) = tokio::join!(start(&server), async {
             api_call(&server, "auth.test")
                 .await
-                .reply(429, "", "Retry-After: 4\r\n")
+                .reply(429, "", "Retry-After: 901\r\n")
                 .await
                 .unwrap();
         });
-        assert!(matches!(result,Err(Issue::RateLimited(Some(d))) if d==Duration::from_secs(4)));
+        assert!(matches!(result,Err(Issue::RateLimited(Some(d))) if d==Duration::from_secs(901)));
         for url in [
             "ws://wss.slack.com/link/?ticket=x",
             "wss://wss.slack.com@other.invalid/link/?ticket=x",
