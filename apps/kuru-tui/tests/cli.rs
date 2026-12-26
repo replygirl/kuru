@@ -6639,6 +6639,10 @@ async fn exit_dream_cancel_after_headless_return_awaits_cleanup_and_retry_stays_
             let mut command = Command::new(env!("CARGO_BIN_EXE_kuru"));
             #[cfg(windows)]
             command.fixture_allow_independent_service();
+            // Both the initial turn and retry have a complete prompt in argv.
+            // The runner's pipe can stay open for the entire test job.
+            #[cfg(unix)]
+            command.stdin(std::process::Stdio::null());
             command
                 .arg("-C")
                 .arg(&sandbox.project)
