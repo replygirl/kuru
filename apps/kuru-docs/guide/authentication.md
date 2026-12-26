@@ -90,8 +90,12 @@ system for your credentials. Kuru never imports other applications' logins.
 `kuru auth` prints local status as JSON without creating credentials or
 opening project memory. It omits tokens and keys but can include your
 account ID and session expiry. Keep the output private. To check an API
-connection, run `kuru --provider NAME auth`. It checks only local key
-presence and uses the first configured variable in a key pool. To check
+connection, run `kuru --provider NAME auth`. It checks local key availability
+using the first configured variable in a key pool. A missing or blank
+value yields `"api_key_available": false`. If the variable contains invalid
+Unicode, the command reports a text error without printing its contents.
+The [doctor](./troubleshooting#sign-in-and-models) reports a missing or
+unusable key as `route_key_absent`. To check
 catalog access, use [`kuru --provider NAME doctor --online`](./troubleshooting#online-checks).
 
 ### Check subscription access

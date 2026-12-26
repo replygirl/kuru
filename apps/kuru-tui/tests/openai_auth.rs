@@ -151,6 +151,92 @@ fn status_reports_only_api_key_presence_and_never_exposes_the_key() {
 }
 
 #[test]
+fn doctor_and_auth_distinguish_blank_keys_from_local_presence() {
+    for blank in ["", " \t\u{2003} "] {
+        check_unavailable("responses", "OPENAI_API_KEY", blank.as_ref(), None);
+    }
+    check_unavailable(
+        "responses",
+        "OPENAI_API_KEY",
+        "unusable-key-sentinel\n".as_ref(),
+        Some("invalid authentication token"),
+    );
+}
+
+#[test]
+fn doctor_and_auth_keep_non_unicode_keys_private() {
+    use std::ffi::OsString;
+    let mut key = OsString::from("unusable-key-sentinel");
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        key.push(OsString::from_vec(vec![0xff]));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        key.push(OsString::from_wide(&[0xd800]));
+    }
+    check_unavailable(
+        "anthropic",
+        "ANTHROPIC_API_KEY",
+        &key,
+        Some("must contain valid text"),
+    );
+}
+
+fn check_unavailable(provider: &str, name: &str, key: &std::ffi::OsStr, refusal: Option<&str>) {
+    let env = Environment::new();
+    let run = |args: &[&str]| {
+        let output = env
+            .command()
+            .args(["--provider", provider])
+            .env(name, key)
+            .args(args)
+            .output()
+            .unwrap();
+        for bytes in [&output.stdout, &output.stderr] {
+            let text = String::from_utf8_lossy(bytes);
+            assert!(!text.contains(name) && !text.contains("unusable-key-sentinel"));
+        }
+        assert!(!env.native_data().exists());
+        output
+    };
+    let report = run(&["doctor", "--json"]);
+    assert_eq!(report.status.code(), Some(3));
+    let report: Value = serde_json::from_slice(&report.stdout).unwrap();
+    let (route, action) = if provider == "responses" {
+        ("responses_route", "configure_responses")
+    } else {
+        ("provider_connection", "configure_provider_key")
+    };
+    assert!(
+        report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|check| check["id"] == route
+                && check["state"] == "problem"
+                && check["condition"] == "route_key_absent"
+                && check["action"] == action)
+    );
+    let human = run(&["doctor"]);
+    assert_eq!(human.status.code(), Some(3));
+    let human = String::from_utf8_lossy(&human.stdout);
+    assert!(human.contains("the selected API key is missing or unusable"));
+    assert!(human.contains("Configure the selected"));
+    let auth = run(&["auth"]);
+    if let Some(refusal) = refusal {
+        assert!(!auth.status.success());
+        assert!(String::from_utf8_lossy(&auth.stderr).contains(refusal));
+    } else {
+        assert!(auth.status.success());
+        let status: Value = serde_json::from_slice(&auth.stdout).unwrap();
+        assert_eq!(status["api_key_available"], false);
+    }
+}
+
+#[test]
 fn authentication_rejects_removed_external_command_settings() {
     let env = Environment::new();
     let config = env.root.join("old-config.toml");

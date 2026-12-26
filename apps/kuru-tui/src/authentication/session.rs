@@ -374,7 +374,7 @@ impl Account {
             }
         };
         if let Some(name) = &self.key_env {
-            status.api_key_available = std::env::var_os(name).is_some_and(|key| !key.is_empty());
+            status.api_key_available = AuthManager::api_key_available(name).unwrap_or(false);
         }
         format!(
             "ChatGPT · authenticated: {}\naccount_id: {}\nexpires_at: {}\napi_key_available: {}\nSign-in storage · {}",
