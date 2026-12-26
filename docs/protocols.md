@@ -228,6 +228,17 @@ limits come from their own advertisements. Undocumented tokenizer mappings stay
 absent and use the labelled fallback estimate. New IDs can be discovered and
 selected even when no pinned prices or tokenizer facts exist.
 
+Compatible API catalogs may supply `context_window`, `max_output_tokens`,
+boolean `capabilities` entries such as `tools`, a list of `efforts` and
+a `prices` object. The rate fields and decimal units match
+[model assumptions](configuration.md#model-assumptions). Each valid advertised
+fact takes priority over the checked catalog and then configuration. Kuru
+discards a malformed price schedule as a unit, including one that claims a
+catalog citation or basis. A listing with duplicate IDs is ambiguous and
+fails. A declaration never inserts a model into the provider's listing.
+`kuru models` reports the source of enriched facts. A configured effort list
+guides the picker and leaves unlisted explicit efforts up to the server.
+
 Each `ResponsesProvider` owns one `reqwest::Client`, so its requests can reuse
 that client's keep-alive pool while the provider instance remains alive. A
 counted loopback fixture proves reuse for two completed HTTP/1.1 SSE requests
@@ -334,7 +345,8 @@ Possibly dispatched refreshes are reconciled against the exact durable
 credential generation or pending record rather than replayed. Kuru does not
 claim that the remote provider implements request idempotency.
 
-`api_base` and `api_key_env` apply to the `responses` provider only. ChatGPT
+`api_base` and `api_key_env` apply to the built-in `responses` provider or to
+their own [named connection](configuration.md#named-providers). ChatGPT
 credentials never go to the configurable API endpoint, and authentication
 failures never select a different provider automatically. See
 [authentication configuration](configuration.md#authentication) for command and
