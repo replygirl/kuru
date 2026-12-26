@@ -702,6 +702,57 @@ activates your workspace, or contacts a provider. Read the bundled notices
 with `kuru voice licenses`. If the check fails, you can keep typing while
 you repair or reinstall Kuru.
 
+## Messaging accounts
+
+Use `kuru gateway list` on the machine where Kuru runs. You can inspect
+pending invitations, senders, permissions, enabled groups and session IDs
+without reading a token. Local setup does not start a receiver.
+If the record is busy, retry the list. If delivery checks are unavailable,
+you can still inspect access, but Kuru blocks dispatch.
+
+| Command                                                 | Effect                                                            |
+| ------------------------------------------------------- | ----------------------------------------------------------------- |
+| `kuru gateway add telegram`                             | Store or rotate a Telegram bot token.                             |
+| `kuru gateway add discord`                              | Store or rotate a Discord bot token.                              |
+| `kuru gateway add slack`                                | Store or rotate the Slack bot and app token together.             |
+| `kuru gateway remove PLATFORM`                          | Remove that credential. Pairings remain.                          |
+| `kuru -C PROJECT gateway pair CODE`                     | Pair the account with this exact checkout.                        |
+| `kuru gateway revoke PAIRING`                           | Revoke the account and all of its bindings.                       |
+| `kuru gateway group enable PLATFORM INSTALLATION ROOM`  | Admit addressed messages from paired members of one group.        |
+| `kuru gateway group disable PLATFORM INSTALLATION ROOM` | Block that group and retire its bindings.                         |
+| `kuru -C PROJECT gateway bind BINDING SESSION`          | Review an existing session’s audience locally before redirecting. |
+
+Pipe the token from a secret manager into `add`, one line for the bot
+and a second line for Slack’s app token. A terminal prompt would echo
+the secret, so `add` refuses terminal input. Keep tokens out of shell
+arguments, project files and chat. The private data directory selects
+one credential per platform in the operating system’s credential service.
+Use the same `--data-dir` for all commands. If native storage is unavailable,
+Kuru stops credential setup. Stop the receiver before rotating or removing
+its credentials.
+
+Check the platform installation and numeric or opaque account ID before
+pairing. A code lasts 15 minutes and works once. Use `--own` only for an
+account you control. Its turns may use your applicable tool grants. Leave
+this flag off for a guest. Use `--approve` independently to let a direct
+conversation answer a named tool request once or deny it. For this option,
+start pairing in that account’s direct chat. If a group invitation is
+already pending, let that code expire before asking again. Only one
+approver can serve the project and installation. A guest never inherits
+your saved grants.
+
+Choose the project carefully. Paired senders can trigger tools that the
+project permits, including shell commands if allowed. A reply may reflect
+project files and shared project memory. Use a separate project for a
+conversation that needs a different boundary.
+
+A group starts disabled. Each member needs a pairing, and each pairing
+has a separate session in each conversation. The platform operator sees
+messages and attachments. Group members can see replies, including facts
+a reply draws from an earlier conversation after a redirect. Review that
+audience before confirming. Revoking access does not erase memory or copies
+the platform already holds.
+
 ## Headless input and output
 
 `kuru run` executes one turn. It does not start a batch loop or a control server.

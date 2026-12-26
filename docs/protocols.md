@@ -867,6 +867,50 @@ goes first, then the oldest. The next message in a retired thread gets a
 new notice and a fresh session. Direct and room bindings are never retired
 this way.
 
+### Local administration
+
+Use `kuru gateway list` to inspect installation IDs, pending codes and
+pairings without accessing credentials. A busy access record means another
+operation may still be publishing. Retry the list. If delivery checks are
+unavailable, Kuru can still show the access record but blocks dispatch.
+Pipe a token from a secret manager
+to `kuru gateway add PLATFORM`, where `PLATFORM` is `telegram`, `discord`
+or `slack`. Supply a single bot token line, plus one app token line for
+Slack. Terminal input and invalid credentials are refused before any
+credential service operation. Keep tokens out of arguments, repositories,
+session memory and diagnostic logs.
+
+Each data directory names one native credential per platform. Repeating
+`add` rotates it. Removing it with `kuru gateway remove PLATFORM` retains
+the account book. Stop the receiver for either change. Keep using the same
+private `--data-dir`. Moving to a newly created directory requires new
+credentials. Keep the delivery records beside the account book. An
+unavailable or corrupt record blocks dispatch. You can still revoke
+accounts with a damaged delivery record.
+
+Pair only with a project whose approved tools and shared memory the
+sender can use. Allowed commands can affect the host. Replies may draw
+on project files or shared notes even when the session is new.
+
+1. Verify the platform, installation and sender ID in `gateway list`.
+2. Run `kuru -C PROJECT gateway pair CODE` once before expiry. Add `--own`
+   only for your account and `--approve` only if you intend to answer
+   requests through its private chat. That option needs a code issued in
+   the direct chat. Let an outstanding group code expire first. Guests
+   never use your saved grants.
+3. To allow a specific group, use `kuru gateway group enable PLATFORM INSTALLATION ROOM`.
+   For example, `kuru gateway group enable telegram 12345 -67890` admits
+   addressed messages in that group. Replace `enable` with `disable` to
+   stop them and retire the group's bindings.
+4. For a disclosed conversation, `kuru -C PROJECT gateway bind BINDING SESSION`
+   shows the account, room, destination, workspace and audience. Confirm
+   only when the operator and everyone receiving replies may see facts
+   from the existing conversation. Repeat the review if its destination
+   or binding changes. The command requires a local terminal.
+5. Run `kuru gateway revoke PAIRING` to remove that sender's access,
+   including all bindings. Stored conversations and messages the platform
+   already has remain until removed separately.
+
 ### Platform payloads
 
 Use the authenticated bot account as the installation identity. For Slack,
