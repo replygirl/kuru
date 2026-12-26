@@ -14,3 +14,9 @@
 
 - [x] 3.1 @integration (agent) Send a paste with bracketed-paste marks to the real application -> Only its text was typed, including `’` (windows-latest job 160318269837). This also held before the change (job 160308358292).
 - [~] 3.2 @integration (agent) Run the existing terminal tests on Windows x64 and Windows on Arm -> defer: pull request checks select only part of them. One dispatched full CI run covers them before the merge, and the pull request records the result.
+
+## 4. Keys still work where the console refuses input writes [critical]
+
+- [x] 4.1 @regression (agent) Read a held key at a lower integrity level than the console host, and with a read-only standard input, before the write became optional -> Both reads ended with `Access is denied` (windows-latest job 160380236225). Each fixture first confirmed that the console refused a write.
+- [x] 4.2 @regression (agent) Press single keys in the real application at a lower integrity level, before the write became optional -> Kuru exited on the first key with `Error: terminal input`, caused by `Access is denied` (windows-latest job 160400457946, on a temporary branch). An earlier form of this test sent all keys at once and passed without the fix, because no press was last in the queue.
+- [x] 4.3 @e2e (agent) Repeat all three with the fix -> The held key gave its three counted presses in both cases (windows-latest job 160403038980), and the application showed each key and exited normally (windows-latest job 160403038909).

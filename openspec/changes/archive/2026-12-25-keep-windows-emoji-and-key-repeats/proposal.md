@@ -10,6 +10,7 @@ Both come from how crossterm 0.29.0 reads console records. Windows Terminal send
 
 - An emoji from Windows Terminal is typed once.
 - A held key acts exactly as many times as the console reports, even when another repeat arrives while Kuru is reading.
+- In a console that refuses Kuru's input writes, such as an elevated one, every key still works. Only a repeat that arrives during a read can be lost there.
 
 ## Capabilities
 
