@@ -273,7 +273,7 @@ fn attachment_references_require_separate_authorization_and_unrecognized_kinds_d
                     }
                 }
                 Channel::Discord => {
-                    data["d"]["attachments"] = json!([{"url":"https://cdn.discordapp.com/attachments/1/2/largest","content_type":mime}])
+                    data["d"]["attachments"] = json!([{"url":"https://cdn.discordapp.com/attachments/50/2/largest","content_type":mime}])
                 }
                 Channel::Slack => {
                     data["payload"]["event"]["subtype"] = json!("file_share");

@@ -930,6 +930,37 @@ A different file kind must produce an unsupported outcome. A response can acknow
 for the expected room and thread. An explicit rate limit can carry a retry interval.
 Treat an ambiguous send as uncertain and report it instead of repeating it.
 
+### Discord transport
+
+The Discord client uses [Gateway v10](https://docs.discord.com/developers/events/gateway)
+for events and the [HTTP API](https://docs.discord.com/developers/reference)
+for delivery. Use a bot account. Give it [permission](https://docs.discord.com/developers/topics/permissions)
+to view the intended channel and send messages there. Thread replies require permission to send
+messages in threads. File replies also need permission to attach files.
+Kuru requests only direct messages and guild messages. A direct message
+or a message mentioning the bot is available without enabling the privileged
+[message content intent](https://docs.discord.com/developers/events/gateway#message-content-intent).
+In a server, put the mention first. Kuru verifies the recipient of a direct
+message with Discord before classifying it as private.
+
+The client runs one Gateway session. It sends heartbeats during long turns.
+It can queue eight messages and hold one more while disconnected. When
+space returns it tries to [resume](https://docs.discord.com/developers/events/gateway#resuming)
+from the retained sequence. Connection failures back off and retry that
+sequence. A temporary failure to check a DM's recipient keeps the message
+pending and private. If Discord expires the session, the adapter reports
+expiry separately so its caller can reconnect. Messages sent during that
+gap can be lost. Kuru does not save the socket token, sequence or resume
+address in conversation memory.
+
+Only the selected bot can post a reply. Each text part carries a nonce.
+Discord can report a [retry delay](https://docs.discord.com/developers/topics/rate-limits)
+for a refused request. A missing acknowledgement leaves delivery uncertain.
+The client never automatically repeats that POST. An authorized download
+uses a matching Discord attachment URL with no bot authorization header.
+Downloads are limited to 20 MiB or the caller's smaller limit. An optional
+audio reply goes back to the same channel as `reply.wav`, up to 8 MiB.
+
 ### Telegram transport
 
 Telegram places the bot token in the request path. The transport connects
