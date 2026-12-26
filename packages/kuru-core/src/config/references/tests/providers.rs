@@ -398,3 +398,90 @@ fn catalog_facts_follow_the_protocol_and_endpoint_instead_of_the_name() -> Resul
     }
     Ok(())
 }
+
+#[test]
+fn chat_routes_are_reviewed_without_activating_another_protocol() -> Result<()> {
+    use AuthorityClaimCategory as Claim;
+    let personal = TWO
+        .replace("protocol=\"responses\"", "protocol=\"chat-completions\"")
+        .replace("api_key_env=\"EAST_KEY\"", "");
+    let selected = snapshot(&personal, "provider='east'", "", Default::default())?;
+    let _ = selected
+        .references
+        .selected("EAST", &|_| Ok("http://127.0.0.1:8765/v1".into()))?;
+    let checked = selected.bind_workspace_targets()?;
+    let claim = checked
+        .manifest()
+        .claims()
+        .iter()
+        .find(|claim| claim.category() == Claim::ProviderConnection)
+        .context("keyless endpoint needs review")?;
+    assert!(checked.references.values[&key("WEST")].get().is_none());
+    assert!(checked.responses_route()?.is_none());
+    let unselected = checked.clone().for_command([Claim::ResponsesRoute].into());
+    assert!(unselected.api_route()?.is_none());
+    let selected = checked
+        .clone()
+        .for_command([Claim::ProviderConnection].into());
+    let route = selected.api_route()?.unwrap();
+    assert_eq!(route.protocol(), ProviderProtocol::ChatCompletions);
+    assert_eq!(route.api_base(), "http://127.0.0.1:8765/v1");
+    assert_eq!(route.api_key_env(), None);
+    let resolved = selected.finalize_using(&Default::default(), &|_| panic!("re-read"))?;
+    assert_eq!(resolved.provider_route()?.api_key_env(), None);
+    assert_eq!(
+        resolved.provider_route()?.model_route(),
+        crate::ModelRoute::ChatCompletions
+    );
+    let other = snapshot(
+        &personal,
+        "provider='east'\nproviders.east.api_key_env='PROJECT_KEY'",
+        "",
+        Default::default(),
+    )?;
+    assert_ne!(
+        claim.digest(),
+        other
+            .manifest()
+            .claims()
+            .iter()
+            .find(|claim| claim.category() == Claim::ProviderConnection)
+            .unwrap()
+            .digest()
+    );
+    let selected = user(
+        "provider='chat'\n[providers.chat]\nprotocol='chat-completions'\napi_base='${UNREAD}'",
+    )?;
+    assert!(selected.responses_route()?.is_none());
+    assert!(
+        selected
+            .references
+            .values
+            .get(&key("UNREAD"))
+            .is_none_or(|entry| entry.get().is_none())
+    );
+    Ok(())
+}
+
+#[test]
+fn managed_chat_connection_retains_its_explicit_target_and_protocol() -> Result<()> {
+    let personal = "provider='chat'\n[providers.chat]\nprotocol='chat-completions'\napi_base='https://one.example/v1'\napi_key_env='ONE_KEY'";
+    for (field, expected, changed) in [
+        (
+            "api_base",
+            "https://one.example/v1",
+            "https://two.example/v1",
+        ),
+        ("api_key_env", "ONE_KEY", "TWO_KEY"),
+        ("protocol", "chat-completions", "responses"),
+    ] {
+        let policy = format!("constraints.providers.chat.{field}='{expected}'");
+        let patch = format!("providers.chat.{field}='{changed}'");
+        let checked = snapshot(personal, "", &policy, Default::default())?;
+        assert_eq!(checked.api_route()?.unwrap().api_key_env(), Some("ONE_KEY"));
+        let result = snapshot(personal, "", &policy, assignments(&[&patch]))
+            .and_then(|snapshot| snapshot.api_route());
+        assert!(result.is_err(), "{field}");
+    }
+    Ok(())
+}

@@ -222,6 +222,42 @@ For this provider, `api_key_env` changes the environment variable name, and
 never the key itself. ChatGPT credentials are not sent to this configurable
 endpoint, and setting an API key does not change the selected provider.
 
+## Use a Chat Completions server
+
+Add a [named connection](/reference/configuration#named-providers) to your
+user configuration. For example, a local server might use this prefix.
+
+```toml
+[providers.local]
+protocol = "chat-completions"
+api_base = "http://127.0.0.1:11434/v1"
+```
+
+```sh
+kuru --provider local doctor
+kuru --provider local models
+kuru --provider local --model MODEL_ID
+```
+
+Replace `MODEL_ID` with the exact ID of a model you have available. If the
+server does not implement model listing, you can still give the ID directly.
+For an authenticated service, add `api_key_env` with the name of its own
+environment variable. Omitting it sends no authorization header. Use HTTPS
+for remote endpoints and select only servers you trust with your context.
+
+Choose a model and server that can stream text and function calls. You can
+[declare missing capabilities](/reference/configuration#model-assumptions)
+for a text-only model. Image input is unavailable here. Kuru sends only
+the current part's private thinking back to that server during its tool
+rounds. It discards the thinking after the exchange. Servers requiring
+thinking from an earlier conversation may refuse a later request.
+
+Kuru's loopback tests cover [Ollama](https://docs.ollama.com/api/openai-compatibility)
+without a key, [vLLM](https://docs.vllm.ai/en/stable/features/tool_calling/)
+with parallel calls and [DeepSeek](https://api-docs.deepseek.com/guides/thinking_mode)
+with private reasoning. These are protocol fixtures. No live deployment
+has been verified for this adapter.
+
 ## Try the pool offline
 
 ```sh

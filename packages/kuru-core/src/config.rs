@@ -3,7 +3,9 @@ pub use edit::{ChoiceEdit, ChoiceTarget, ConfigChoice};
 mod user;
 pub use user::{UserPrompts, instruction_heading};
 mod provider;
-pub use provider::{ModelRates, ProviderModels, ProviderRoute, ProviderSection};
+pub use provider::{
+    ApiRouteConfig, ModelRates, ProviderModels, ProviderProtocol, ProviderRoute, ProviderSection,
+};
 mod references;
 mod shell;
 pub use shell::{ShellConfig, ShellProfile};
@@ -496,6 +498,7 @@ pub enum AuthorityClaimCategory {
     LanguageServer,
     ModelEnvironment,
     ProjectPackages,
+    ProviderConnection,
 }
 
 impl AuthorityClaimCategory {
@@ -510,6 +513,7 @@ impl AuthorityClaimCategory {
             Self::MemoryDoltBinary => "memory executable",
             Self::MemoryCacheDir => "memory cache",
             Self::ResponsesRoute => "Responses route",
+            Self::ProviderConnection => "provider connection",
             Self::ExternalAgent => "external agent",
             Self::ProjectInstructions => "project instructions",
             Self::ProjectSkillMetadata => "project skill metadata",
@@ -2132,23 +2136,52 @@ impl ConfigSnapshot {
         self.other_providers
     }
 
-    /// Return an active Responses route without loading saved preferences or memory.
+    /// Preserve the existing Responses-only inspection interface.
     pub fn responses_route(&self) -> Result<Option<ResponsesRouteConfig>> {
+        Ok(self
+            .checked_api(Some(ProviderProtocol::Responses))?
+            .and_then(|route| {
+                Some(ResponsesRouteConfig {
+                    api_base: route.api_base,
+                    api_key_env: route.api_key_env?,
+                })
+            }))
+    }
+
+    /// Inspect one approved API connection without opening memory or
+    /// resolving the endpoint of any other configured provider.
+    pub fn api_route(&self) -> Result<Option<ApiRouteConfig>> {
+        self.checked_api(None)
+    }
+
+    fn checked_api(&self, required: Option<ProviderProtocol>) -> Result<Option<ApiRouteConfig>> {
         let (mut value, origins) = self.value_with_preferences(&ProjectPreferences::default())?;
+        let fields = value.as_table().context("expected configuration table")?;
+        let selected = fields
+            .get("provider")
+            .and_then(toml::Value::as_str)
+            .context("expected provider")?;
+        let Some(protocol) = provider::protocol(fields, selected)? else {
+            return Ok(None);
+        };
+        if required.is_some_and(|expected| expected != protocol)
+            || self
+                .scope
+                .as_ref()
+                .is_some_and(|scope| !scope.contains(&protocol.claim()))
+        {
+            return Ok(None);
+        }
         self.resolve_route(&mut value, &origins)?;
         let config: Config = value
             .try_into()
             .map_err(|_| config_error("type", self.workspace()))?;
-        Ok(match config.provider_route()? {
-            ProviderRoute::Responses {
-                api_base,
-                api_key_env,
-            } => Some(ResponsesRouteConfig {
-                api_base: api_base.to_owned(),
-                api_key_env: api_key_env.to_owned(),
-            }),
-            ProviderRoute::Codex | ProviderRoute::Demo => None,
-        })
+        let route = config.provider_route()?;
+        Ok(route.api().map(|(protocol, api_base)| ApiRouteConfig {
+            protocol,
+            api_base: api_base.to_owned(),
+            api_key_env: route.api_key_env().map(str::to_owned),
+        }))
     }
 
     /// Parseable effective TOML before saved project preferences are loaded.
@@ -3625,28 +3658,37 @@ fn derive_manifest(
             "configured memory cache",
         )?;
     }
-    if let ProviderRoute::Responses {
-        api_base,
-        api_key_env,
-    } = config.provider_route()?
-    {
-        let mut response_origins = automatic_origins(origins, "provider");
-        response_origins.extend(automatic_origins(
+    let route = config.provider_route()?;
+    if let Some((protocol, api_base)) = route.api() {
+        let mut provider_origins = automatic_origins(origins, "provider");
+        provider_origins.extend(automatic_origins(
             origins,
             &format!("providers.{}", config.provider),
         ));
         if config.provider == "responses" {
-            response_origins.extend(automatic_origins(origins, "api_base"));
-            response_origins.extend(automatic_origins(origins, "api_key_env"));
+            provider_origins.extend(automatic_origins(origins, "api_base"));
+            provider_origins.extend(automatic_origins(origins, "api_key_env"));
         }
-        if !response_origins.is_empty() {
-            push_claim(
-                &mut claims,
-                AuthorityClaimCategory::ResponsesRoute,
-                (&config.provider, api_base, api_key_env),
-                &response_origins,
-                "Responses credential route",
-            )?;
+        if !provider_origins.is_empty() {
+            let target = (&config.provider, api_base, route.api_key_env());
+            if protocol == ProviderProtocol::Responses {
+                // Keep the existing Responses digest and grants stable.
+                push_claim(
+                    &mut claims,
+                    protocol.claim(),
+                    target,
+                    &provider_origins,
+                    "Responses credential route",
+                )?;
+            } else {
+                push_claim(
+                    &mut claims,
+                    protocol.claim(),
+                    (protocol, target),
+                    &provider_origins,
+                    format!("{} provider connection", protocol.as_str()),
+                )?;
+            }
         }
     }
     // A user-configured server can itself execute code from the opened

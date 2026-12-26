@@ -326,6 +326,7 @@ pub(super) fn target_variables(
         Claim::LanguageServer
             | Claim::LifecycleHooks
             | Claim::ResponsesRoute
+            | Claim::ProviderConnection
             | Claim::McpHttp
             | Claim::McpStdio
             | Claim::ExternalAgent
@@ -607,7 +608,9 @@ impl ConfigSnapshot {
             .context("expected provider")?
             .to_owned();
         if !Config::PROVIDERS.contains(&provider.as_str()) {
-            if active(scope, Claim::ResponsesRoute) {
+            let protocol =
+                provider::protocol(fields, &provider)?.context("expected named provider")?;
+            if active(scope, protocol.claim()) {
                 resolution.named_endpoint(fields, &provider)?;
             } else {
                 inactive.push("providers");

@@ -1715,6 +1715,23 @@ fn provider_sections_match_layer_schema_and_require_independent_final_connection
         assert_eq!(parse_config(text).is_ok(), valid, "parser: {text}");
     };
     check(&pair, true);
+    for key in ["", "\napi_key_env='LOCAL_KEY'"] {
+        let chat = format!(
+            "provider='studio'\n[providers.studio]\nprotocol='chat-completions'\napi_base='http://127.0.0.1:9080/v1'{key}"
+        );
+        check(&chat, true);
+        check(&chat.replace("studio", "responses"), false);
+    }
+    check(
+        "[providers.hidden]\nprotocol='chat-completions'\napi_key_env='bad-key'",
+        false,
+    );
+    assert!(
+        parse_config(
+            "api_base='https://api.example'\nproviders.hidden.protocol='chat-completions'"
+        )
+        .is_err()
+    );
     check(
         "provider='responses'\n[providers.responses]\napi_key_env='_KEY'",
         true,

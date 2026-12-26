@@ -15,6 +15,7 @@ pub enum ModelRoute {
     CodexSubscription,
     OpenAiResponses,
     CustomResponses,
+    ChatCompletions,
     Demo,
 }
 

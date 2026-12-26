@@ -88,8 +88,8 @@ pub use providers::{
     ResponsesProvider, SubscriptionLogin, SubscriptionSession, TextDeltaSource, WebSearch,
     WebSearchFailure, collect_completion, collect_completion_for, discover_subscription_models,
     largest_fitting_context_prefix, measure_provider_context, measure_provider_context_for,
-    observe_responses_catalog, observe_subscription_catalog, provider, provider_for_private_state,
-    subscription_canary, subscription_canary_with_auth,
+    observe_api_catalog, observe_responses_catalog, observe_subscription_catalog, provider,
+    provider_for_private_state, subscription_canary, subscription_canary_with_auth,
 };
 #[cfg(feature = "test-support")]
 pub use providers::{

@@ -4,9 +4,9 @@
 use std::sync::Arc;
 
 use kuru_connectors::{
-    AuthManager, CatalogObservation, observe_responses_catalog, observe_subscription_catalog,
+    AuthManager, CatalogObservation, observe_api_catalog, observe_subscription_catalog,
 };
-use kuru_core::ResponsesRouteConfig;
+use kuru_core::ApiRouteConfig;
 use kuru_delivery::notice::{self, ReleaseCheck};
 use kuru_platform::fs::DirectoryExclusion;
 use serde::Serialize;
@@ -15,7 +15,7 @@ use super::{Action, CheckId, Condition, Finding, State};
 
 pub(super) enum Route {
     Subscription,
-    Responses(ResponsesRouteConfig),
+    Api(ApiRouteConfig),
     Skip(Action),
 }
 
@@ -55,9 +55,12 @@ async fn catalog(route: Route, exclusion: Arc<DirectoryExclusion>) -> Finding {
             };
             (observation, Action::SignIn)
         }
-        Route::Responses(route) => (
-            observe_responses_catalog(&route).await,
-            Action::ConfigureResponses,
+        Route::Api(route) => (
+            observe_api_catalog(&route).await,
+            match route.protocol() {
+                kuru_core::ProviderProtocol::Responses => Action::ConfigureResponses,
+                _ => Action::CheckProvider,
+            },
         ),
     };
     match observation {

@@ -17,6 +17,8 @@ pub(crate) const DIAGNOSTIC_TIMEOUT: Duration = Duration::from_secs(2);
 pub(super) enum Operation {
     ResponsesCompletion,
     ResponsesCatalog,
+    ChatCompletion,
+    ChatCatalog,
     ChatgptCompletion,
     ChatgptCatalog,
     ChatgptDictation,
@@ -27,6 +29,8 @@ impl fmt::Display for Operation {
         formatter.write_str(match self {
             Self::ResponsesCompletion => "Responses completion",
             Self::ResponsesCatalog => "Responses model catalog",
+            Self::ChatCompletion => "Chat completion",
+            Self::ChatCatalog => "Chat model catalog",
             Self::ChatgptCompletion => "ChatGPT completion",
             Self::ChatgptCatalog => "ChatGPT model catalog",
             Self::ChatgptDictation => "ChatGPT dictation",
@@ -39,16 +43,23 @@ impl Operation {
         match self {
             Self::ResponsesCompletion => "responses-completion",
             Self::ResponsesCatalog => "responses-catalog",
+            Self::ChatCompletion => "chat-completion",
+            Self::ChatCatalog => "chat-catalog",
             Self::ChatgptCompletion => "chatgpt-completion",
             Self::ChatgptCatalog => "chatgpt-catalog",
             Self::ChatgptDictation => "chatgpt-dictation",
         }
     }
 
-    /// The API-key Responses route, as opposed to the ChatGPT subscription
-    /// route. Quota, billing and usage wording differs between the two.
-    pub(super) const fn is_responses(self) -> bool {
-        matches!(self, Self::ResponsesCompletion | Self::ResponsesCatalog)
+    /// Configured endpoints use API diagnostic wording and never suggest a subscription login.
+    pub(super) const fn is_configured_api(self) -> bool {
+        matches!(
+            self,
+            Self::ResponsesCompletion
+                | Self::ResponsesCatalog
+                | Self::ChatCompletion
+                | Self::ChatCatalog
+        )
     }
 }
 
@@ -57,7 +68,7 @@ pub(super) fn semantic_contradiction(
     code: CompatibilityCode,
     fallback: &'static str,
 ) -> Error {
-    if operation.is_responses() {
+    if operation.is_configured_api() {
         Error::msg(fallback)
     } else {
         Error::new(ConnectorIncompatibility::new(code))
@@ -147,6 +158,18 @@ impl fmt::Display for RequestRejected {
 
 impl std::error::Error for RequestRejected {}
 
+/// Some compatible inference servers implement no discovery operation.
+#[derive(Debug)]
+pub(super) struct CatalogUnavailable;
+
+impl fmt::Display for CatalogUnavailable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("model listing is unavailable")
+    }
+}
+
+impl std::error::Error for CatalogUnavailable {}
+
 pub(super) struct Rejected {
     pub error: Error,
     pub retryable: bool,
@@ -162,11 +185,15 @@ pub(super) async fn rejected(
     let retryable = match status {
         StatusCode::INTERNAL_SERVER_ERROR | StatusCode::SERVICE_UNAVAILABLE => true,
         StatusCode::TOO_MANY_REQUESTS => {
-            !operation.is_responses() || !is_responses_quota(body.as_ref())
+            !operation.is_configured_api() || !is_responses_quota(body.as_ref())
         }
         _ => false,
     };
-    let error = if matches!(
+    let error = if matches!(operation, Operation::ChatCatalog)
+        && matches!(status.as_u16(), 404 | 405 | 501)
+    {
+        Error::new(CatalogUnavailable)
+    } else if matches!(
         operation,
         Operation::ResponsesCompletion | Operation::ChatgptCompletion
     ) && matches!(status.as_u16(), 400 | 422)
@@ -326,7 +353,7 @@ pub(super) fn function_arguments(operation: Operation) -> Error {
 /// points the user at a ChatGPT subscription, and the ChatGPT route keeps its
 /// subscription wording.
 pub(super) fn stream_event(operation: Operation, event: &Value) -> Error {
-    let responses = operation.is_responses();
+    let api = operation.is_configured_api();
     let message = match event
         .pointer("/response/error/code")
         .or_else(|| event.pointer("/error/code"))
@@ -335,13 +362,13 @@ pub(super) fn stream_event(operation: Operation, event: &Value) -> Error {
         Some("context_length_exceeded") => {
             format!("{operation} exceeded the model context limit")
         }
-        Some("insufficient_quota") if responses => {
+        Some("insufficient_quota") if api => {
             format!("{operation} is blocked by an API quota or billing limit")
         }
         Some("insufficient_quota") => {
             format!("{operation} is blocked by a subscription quota limit")
         }
-        Some("usage_not_included") if responses => {
+        Some("usage_not_included") if api => {
             format!("{operation} usage is not included in the API account's plan or billing")
         }
         Some("usage_not_included") => "ChatGPT subscription does not include this usage".into(),
@@ -349,7 +376,7 @@ pub(super) fn stream_event(operation: Operation, event: &Value) -> Error {
             format!("{operation} was blocked by policy")
         }
         Some("invalid_prompt") => format!("{operation} request was rejected"),
-        Some("server_is_overloaded") if responses => {
+        Some("server_is_overloaded") if api => {
             format!("{operation} service is overloaded")
         }
         Some("server_is_overloaded") => "ChatGPT service is overloaded".into(),
@@ -364,13 +391,13 @@ fn status_message(operation: Operation, status: StatusCode, body: Option<&Value>
         .and_then(|body| body.pointer("/error/code"))
         .and_then(Value::as_str);
     let status = status.as_u16();
-    let responses = operation.is_responses();
-    if responses && matches!(status, 400 | 403 | 404) && code == Some("model_not_found") {
+    let api = operation.is_configured_api();
+    if api && matches!(status, 400 | 403 | 404) && code == Some("model_not_found") {
         return format!(
             "{operation} selected model is unavailable or access is denied (HTTP {status})"
         );
     }
-    if responses && status == 429 && is_responses_quota(body) {
+    if api && status == 429 && is_responses_quota(body) {
         return format!("{operation} is blocked by an API quota or billing limit (HTTP 429)");
     }
     match status {
@@ -573,10 +600,10 @@ mod tests {
 
     #[test]
     fn provider_transport_reuses_the_shared_classifier_wording() {
-        assert!(Operation::ResponsesCompletion.is_responses());
-        assert!(Operation::ResponsesCatalog.is_responses());
-        assert!(!Operation::ChatgptCompletion.is_responses());
-        assert!(!Operation::ChatgptCatalog.is_responses());
+        assert!(Operation::ResponsesCompletion.is_configured_api());
+        assert!(Operation::ResponsesCatalog.is_configured_api());
+        assert!(!Operation::ChatgptCompletion.is_configured_api());
+        assert!(!Operation::ChatgptCatalog.is_configured_api());
         for (kind, expected) in [
             (
                 TransportKind::Timeout,

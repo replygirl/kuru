@@ -20,15 +20,15 @@ pub(crate) mod session;
 
 pub(crate) async fn run(
     command: &Command,
-    responses_api_key_env: Option<&str>,
+    configured_api_key_env: Option<&str>,
     exclusion: Arc<DirectoryExclusion>,
 ) -> Result<()> {
-    let api_key = if let Some(name) = responses_api_key_env {
+    let api_key = if let Some(name) = configured_api_key_env {
         match std::env::var(name) {
             Ok(value) => Some(value),
             Err(std::env::VarError::NotPresent) => None,
             Err(_) => {
-                bail!("configured Responses API-key environment variable must contain valid text")
+                bail!("configured API-key environment variable must contain valid text")
             }
         }
     } else {

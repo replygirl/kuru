@@ -37,7 +37,11 @@ precedence over unverified checks.
 - **The selected environment variable is absent or empty** (`route_key_absent`).
   Set the variable for the process that starts Kuru. Keep keys out of
   project files and diagnostic messages. See the
-  [Responses route](./authentication#use-the-responses-api).
+  [Responses route](./authentication#use-the-responses-api) or the selected
+  [named connection](/reference/configuration#named-providers).
+- **A keyless server** (`route_key_unneeded`). Kuru will send no authorization
+  header to this connection. This finding says nothing about server
+  availability. See [Chat Completions](./authentication#use-a-chat-completions-server).
 - **Other providers are unchecked.** When several [connections](/reference/configuration#named-providers)
   are configured, `other_providers_unchecked` means Kuru left the others
   alone. Run `kuru --provider NAME doctor` or `kuru --provider NAME auth`
@@ -46,8 +50,9 @@ precedence over unverified checks.
   `route_variable_present` establish local presence only. `route_not_selected`
   means the Responses route is inactive. Check the intended provider,
   then use `kuru models` to fetch its live [catalog](./authentication#discover-models-and-effort).
-  Choose an advertised identifier. Avoid switching routes to work around a
-  sign-in failure.
+  Choose an advertised identifier. If a compatible chat server has no
+  model listing, specify its exact local ID with `--model MODEL_ID`.
+  Avoid switching routes to work around a sign-in failure.
 
 ## Online checks
 

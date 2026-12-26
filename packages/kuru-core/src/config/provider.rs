@@ -9,8 +9,45 @@ const LIMIT: usize = 64;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
-enum Protocol {
+pub enum ProviderProtocol {
     Responses,
+    ChatCompletions,
+}
+
+impl ProviderProtocol {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Responses => "responses",
+            Self::ChatCompletions => "chat-completions",
+        }
+    }
+
+    pub(super) const fn claim(self) -> AuthorityClaimCategory {
+        match self {
+            Self::Responses => AuthorityClaimCategory::ResponsesRoute,
+            Self::ChatCompletions => AuthorityClaimCategory::ProviderConnection,
+        }
+    }
+}
+
+/// Selected API connection for inspection after workspace preflight.
+/// No Debug or serialization since URLs can contain private values.
+pub struct ApiRouteConfig {
+    pub(super) protocol: ProviderProtocol,
+    pub(super) api_base: String,
+    pub(super) api_key_env: Option<String>,
+}
+
+impl ApiRouteConfig {
+    pub fn protocol(&self) -> ProviderProtocol {
+        self.protocol
+    }
+    pub fn api_base(&self) -> &str {
+        &self.api_base
+    }
+    pub fn api_key_env(&self) -> Option<&str> {
+        self.api_key_env.as_deref()
+    }
 }
 
 /// A single source can supply just one field of a connection. Only a complete
@@ -18,7 +55,7 @@ enum Protocol {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProviderSection {
-    protocol: Option<Protocol>,
+    protocol: Option<ProviderProtocol>,
     api_base: Option<String>,
     api_key_env: Option<String>,
     #[serde(skip_serializing_if = "ProviderModels::is_empty")]
@@ -35,12 +72,27 @@ pub enum ProviderRoute<'a> {
         api_base: &'a str,
         api_key_env: &'a str,
     },
+    ChatCompletions {
+        api_base: &'a str,
+        api_key_env: Option<&'a str>,
+    },
 }
 
 impl<'a> ProviderRoute<'a> {
+    pub(super) fn api(self) -> Option<(ProviderProtocol, &'a str)> {
+        match self {
+            Self::Responses { api_base, .. } => Some((ProviderProtocol::Responses, api_base)),
+            Self::ChatCompletions { api_base, .. } => {
+                Some((ProviderProtocol::ChatCompletions, api_base))
+            }
+            Self::Codex | Self::Demo => None,
+        }
+    }
+
     pub fn api_key_env(self) -> Option<&'a str> {
         match self {
             Self::Responses { api_key_env, .. } => Some(api_key_env),
+            Self::ChatCompletions { api_key_env, .. } => api_key_env,
             Self::Codex | Self::Demo => None,
         }
     }
@@ -50,7 +102,25 @@ impl<'a> ProviderRoute<'a> {
             Self::Codex => ModelRoute::CodexSubscription,
             Self::Demo => ModelRoute::Demo,
             Self::Responses { api_base, .. } => ModelRoute::responses(api_base),
+            Self::ChatCompletions { .. } => ModelRoute::ChatCompletions,
         }
+    }
+}
+
+/// Determine the required review before expanding any connection target.
+pub(super) fn protocol(fields: &toml::Table, provider: &str) -> Result<Option<ProviderProtocol>> {
+    match provider {
+        "codex" | "demo" => Ok(None),
+        "responses" => Ok(Some(ProviderProtocol::Responses)),
+        name => fields
+            .get("providers")
+            .and_then(|providers| providers.get(name))
+            .and_then(|section| section.get("protocol"))
+            .context("expected configured provider protocol")?
+            .clone()
+            .try_into()
+            .map(Some)
+            .map_err(|_| anyhow::anyhow!("invalid configured provider protocol")),
     }
 }
 
@@ -81,7 +151,10 @@ fn section_name(name: &str) -> Result<()> {
 impl ProviderSection {
     fn check_literals(&self, name: &str, merged: bool) -> Result<()> {
         ensure!(
-            name != "responses" || self.protocol.is_none_or(|p| p == Protocol::Responses),
+            name != "responses"
+                || self
+                    .protocol
+                    .is_none_or(|p| p == ProviderProtocol::Responses),
             "providers.responses.protocol cannot change"
         );
         if let Some(base) = &self.api_base
@@ -99,16 +172,20 @@ impl ProviderSection {
 
     fn route<'a>(&'a self, name: &str) -> Result<ProviderRoute<'a>> {
         let missing = |key: &str| anyhow::anyhow!("providers.{name}.{key} is required");
-        match self.protocol.ok_or_else(|| missing("protocol"))? {
-            Protocol::Responses => Ok(ProviderRoute::Responses {
-                api_base: self
-                    .api_base
-                    .as_deref()
-                    .ok_or_else(|| missing("api_base"))?,
-                api_key_env: self
-                    .api_key_env
-                    .as_deref()
-                    .ok_or_else(|| missing("api_key_env"))?,
+        let protocol = self.protocol.ok_or_else(|| missing("protocol"))?;
+        let api_base = self
+            .api_base
+            .as_deref()
+            .ok_or_else(|| missing("api_base"))?;
+        let api_key_env = self.api_key_env.as_deref();
+        match protocol {
+            ProviderProtocol::Responses => Ok(ProviderRoute::Responses {
+                api_base,
+                api_key_env: api_key_env.ok_or_else(|| missing("api_key_env"))?,
+            }),
+            ProviderProtocol::ChatCompletions => Ok(ProviderRoute::ChatCompletions {
+                api_base,
+                api_key_env,
             }),
         }
     }
@@ -199,7 +276,7 @@ pub(super) fn fill_protocol(values: &mut toml::Value) -> Result<()> {
         .as_table_mut()
         .context("expected configuration table")?
         .entry("protocol")
-        .or_insert(toml::Value::try_from(Protocol::Responses)?);
+        .or_insert(toml::Value::try_from(ProviderProtocol::Responses)?);
     Ok(())
 }
 

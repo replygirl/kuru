@@ -1,5 +1,6 @@
 //! Identity for disclosing private context. Neither credentials nor the full
 //! endpoint belong in application state, diagnostics or serialized requests.
+use kuru_core::ProviderProtocol;
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Eq, PartialEq)]
@@ -8,8 +9,15 @@ pub struct ContextDestination(Route);
 #[derive(Clone, Eq, PartialEq)]
 enum Route {
     Local,
-    ChatGpt { account: String, login: [u8; 32] },
-    Responses { digest: [u8; 32], origin: String },
+    ChatGpt {
+        account: String,
+        login: [u8; 32],
+    },
+    Api {
+        protocol: ProviderProtocol,
+        digest: [u8; 32],
+        origin: String,
+    },
 }
 
 impl ContextDestination {
@@ -25,8 +33,13 @@ impl ContextDestination {
     }
 
     pub(super) fn responses(base: &str) -> Option<Self> {
+        Self::api(ProviderProtocol::Responses, base)
+    }
+
+    pub(super) fn api(protocol: ProviderProtocol, base: &str) -> Option<Self> {
         let url = crate::http::endpoint(base).ok()?;
-        Some(Self(Route::Responses {
+        Some(Self(Route::Api {
+            protocol,
             digest: Sha256::digest(url.as_str().as_bytes()).into(),
             origin: url.origin().ascii_serialization(),
         }))
@@ -40,9 +53,20 @@ impl ContextDestination {
         match &self.0 {
             Route::Local => "offline demo".into(),
             Route::ChatGpt { account, .. } => format!("ChatGPT account {}", account.escape_debug()),
-            Route::Responses { origin, digest } => {
-                let id = u64::from_be_bytes(digest[..8].try_into().expect("fixed digest"));
-                format!("Responses at {origin} ({id:016x})")
+            Route::Api {
+                protocol,
+                origin,
+                digest,
+            } => {
+                let id = digest
+                    .iter()
+                    .take(8)
+                    .fold(0u64, |n, b| (n << 8) | u64::from(*b));
+                let label = match protocol {
+                    ProviderProtocol::Responses => "Responses",
+                    ProviderProtocol::ChatCompletions => "Chat Completions",
+                };
+                format!("{label} at {origin} ({id:016x})")
             }
         }
     }
@@ -57,9 +81,11 @@ impl ContextDestination {
         match &self.0 {
             Route::Local => None,
             Route::ChatGpt { account, .. } => Some(Self::account_key(project, account)),
-            Route::Responses { digest, .. } => Some(
+            Route::Api {
+                protocol, digest, ..
+            } => Some(
                 Sha256::new()
-                    .chain_update(format!("kuru/responses/v1/{project}/"))
+                    .chain_update(format!("kuru/{}/v1/{project}/", protocol.as_str()))
                     .chain_update(digest)
                     .finalize()
                     .into(),
@@ -92,6 +118,14 @@ mod tests {
         let confirmed = initial.approval_key("project");
         assert_eq!(confirmed, rotated.approval_key("project"));
         assert_ne!(confirmed, other.approval_key("project"));
+        let chat = ContextDestination::api(
+            ProviderProtocol::ChatCompletions,
+            "https://example.test/private-route",
+        )
+        .unwrap();
+        assert!(chat != initial);
+        assert_ne!(confirmed, chat.approval_key("project"));
+        assert!(!chat.label().contains("private-route"));
         assert_ne!(confirmed, rotated.approval_key("replacement"));
         assert_ne!(
             confirmed,
