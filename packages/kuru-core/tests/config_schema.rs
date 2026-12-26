@@ -1104,6 +1104,43 @@ fn mcp_oauth_keeps_native_and_schema_validation_in_parity() {
 }
 
 #[test]
+fn scheduled_permission_uses_the_checked_rules_and_cannot_set_contact_preferences() {
+    use kuru_core::{PermissionAction, PermissionSelector};
+
+    let selector = PermissionSelector::Checkin {};
+    assert_eq!(
+        Config::default().permission_decision(&selector, None),
+        PermissionAction::Ask
+    );
+    let grant = "[[permissions]]\naction='allow'\nselector={kind='checkin'}\n";
+    let deny = "[[permissions]]\naction='deny'\nselector={kind='checkin'}\n";
+    let schema = schema();
+    assert!(
+        parse_config(grant)
+            .unwrap()
+            .check_scheduled_delivery()
+            .is_ok()
+    );
+    for rules in [format!("{grant}{deny}"), format!("{deny}{grant}")] {
+        assert!(schema.is_valid(&json_from_toml(&rules)));
+        assert!(
+            parse_config(&rules)
+                .unwrap()
+                .check_scheduled_delivery()
+                .is_err()
+        );
+    }
+    for changed in [
+        grant.replace("checkin'", "checkin',destination='other'"),
+        format!("{grant}path='**'\n"),
+        "checkins={daily_limit=20}".to_owned(),
+    ] {
+        assert!(!schema.is_valid(&json_from_toml(&changed)));
+        assert!(parse_config(&changed).is_err());
+    }
+}
+
+#[test]
 fn permission_schema_and_parser_agree_on_documented_and_invalid_rules() {
     let validator = schema();
     let documented = concat!(

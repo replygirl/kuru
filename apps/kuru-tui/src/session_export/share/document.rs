@@ -337,9 +337,14 @@ fn project(
         PublicTranscriptEntry::Legacy { message, .. } => visit(message, None, None, None)?,
         PublicTranscriptEntry::Turn { mut record } => {
             if let Some(user) = record.user_entry {
-                let origin = record
-                    .channel_source
-                    .map(|source| format!("Person via {}", source.channel));
+                let origin = record.channel_source.map(|source| {
+                    let label = if source.scheduled {
+                        "Scheduled check-in"
+                    } else {
+                        "Person"
+                    };
+                    format!("{label} via {}", source.channel)
+                });
                 visit(user, None, None, origin.as_deref())?;
             }
             let mut terminal = record.terminal_entries.into_iter();

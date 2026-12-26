@@ -773,6 +773,7 @@ async fn a_channel_turn_withholds_other_sessions_without_narrowing_later_local_t
             source: kuru_memory::ChannelSource {
                 channel: "telegram".into(),
                 conversation: "dm:90".into(),
+                scheduled: false,
             },
             installation: "17",
             sender: "90",

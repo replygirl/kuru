@@ -45,7 +45,11 @@ impl Delivery<'_> {
     /// existing delivery must hit the journal's original-input check.
     pub fn turn(&self) -> Result<Uuid> {
         self.source.validate()?;
-        let mut key = b"urn:kuru:channel:delivery:1".to_vec();
+        let mut key = if self.source.scheduled {
+            b"urn:kuru:channel:checkin:1".to_vec()
+        } else {
+            b"urn:kuru:channel:delivery:1".to_vec()
+        };
         for value in [
             self.source.channel.as_str(),
             self.installation,
@@ -97,6 +101,9 @@ pub fn prepare<'a>(
     prompt: String,
     review_bytes: Option<usize>,
 ) -> Result<(Turn<'a>, Reviewer)> {
+    if delivery.source.scheduled {
+        harness.config.check_scheduled_delivery()?;
+    }
     let (admitted, reviewer) = admit(harness.session.id.clone(), delivery, prompt, review_bytes)?;
     Ok((Turn { harness, admitted }, reviewer))
 }
