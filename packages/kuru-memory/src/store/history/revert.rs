@@ -195,25 +195,26 @@ async fn exact_rows(
         "SELECT sequence, role, {session} AS session_id, {} AS fmt, CASE WHEN namespace = ",
         rows::format_column("", cut.version)
     ));
+    let content_bound = pool.values.stored_len(MAX_STATE_BATCH_BYTES);
     query.push_bind(location.as_bytes());
     query.push(format!(
-        " AND role IN ('note','dream') AND OCTET_LENGTH(content) <= {MAX_STATE_BATCH_BYTES}
+        " AND role IN ('note','dream') AND OCTET_LENGTH(content) <= {content_bound}
         AND COALESCE(OCTET_LENGTH({origin}), 0) <= {}
         AND COALESCE(OCTET_LENGTH({derived}), 0) <= {}
         THEN content END AS body, CASE WHEN namespace = ",
-        items::MAX_ORIGIN,
-        episodes::MAX_DERIVED
+        pool.values.stored_len(items::MAX_ORIGIN),
+        pool.values.stored_len(episodes::MAX_DERIVED)
     ));
     query.push_bind(location.as_bytes());
     query.push(format!(
         " AND OCTET_LENGTH({origin}) <= {} THEN {origin} END AS item_origin, CASE WHEN namespace = ",
-        items::MAX_ORIGIN,
+        pool.values.stored_len(items::MAX_ORIGIN),
     ));
     query.push_bind(location.as_bytes());
     query.push(format!(
         " AND OCTET_LENGTH({derived}) <= {} THEN {derived} END AS derived
           FROM messages AS OF '{}' WHERE sequence IN (",
-        episodes::MAX_DERIVED,
+        pool.values.stored_len(episodes::MAX_DERIVED),
         cut.hash
     ));
     let mut ids = query.separated(", ");
@@ -230,13 +231,19 @@ async fn exact_rows(
             .try_get::<Option<_>, _>("body")?
             .ok_or(HistoryRefusal::Ineligible)?;
         let role = String::from_utf8(row.try_get("role")?)?;
-        let item_origin: Option<String> = row.try_get("item_origin")?;
+        let sequence = row.try_get("sequence")?;
+        let content = pool.values.read(Cell::Message(sequence), content)?;
+        let item_origin = pool
+            .values
+            .optional(Cell::Origin(sequence), row.try_get("item_origin")?)?;
         if let Some(mark) = &item_origin {
             ensure!(role == "note", HistoryRefusal::Ineligible);
             items::origin(location, Some(mark.clone())).map_err(|_| HistoryRefusal::Ineligible)?;
         }
-        let derived: Option<String> = row.try_get("derived")?;
-        episodes::row_mark(location, &role, &row, cut.version)
+        let derived = pool
+            .values
+            .optional(Cell::Derived(sequence), row.try_get("derived")?)?;
+        episodes::row_mark(&pool.values, location, &role, &row, cut.version)
             .map_err(|_| HistoryRefusal::Ineligible)?;
         *remaining = remaining
             .checked_sub(
@@ -289,7 +296,7 @@ impl MemoryStore {
                 .bind(right.hash)
                 .fetch_one(self.pool.as_ref())
                 .await?;
-            ensure!(base == target, HistoryRefusal::Unavailable);
+            ensure!(base == left.hash, HistoryRefusal::Unavailable);
             crate::pool::advanced();
             let (left, old) = Snapshot::read(self, left).await?;
             let (right, new) = Snapshot::read(self, right).await?;
@@ -388,14 +395,17 @@ impl MemoryStore {
 }
 
 impl RevertRequest {
-    fn label(&self) -> Result<String> {
+    fn label(&self, codec: &Values) -> Result<String> {
         migrations::commit_hash(&self.target).map_err(|_| HistoryRefusal::Invalid)?;
         migrations::commit_hash(&self.current).map_err(|_| HistoryRefusal::Invalid)?;
         ensure!(self.decisions.len() <= 1000, HistoryRefusal::TooLarge);
         Ok(format!(
             "revert notes to {} {}",
             self.target,
-            provenance::sha(&serde_json::to_string(self)?)
+            codec.receipt(
+                "revert-notes",
+                &provenance::sha(&serde_json::to_string(self)?)
+            )?
         ))
     }
 }
@@ -409,20 +419,27 @@ pub(in crate::store) struct Prepared {
 }
 
 impl Prepared {
-    pub(in crate::store) async fn apply(self, tx: &mut sqlx::Transaction<'_, MySql>) -> Result<()> {
+    pub(in crate::store) async fn apply(
+        self,
+        codec: &Values,
+        tx: &mut sqlx::Transaction<'_, MySql>,
+    ) -> Result<()> {
         // Check the head while holding the ordinary writer guard. No
         // historical query, interaction or actor work runs in this transaction.
         let current: String = sqlx::query_scalar("SELECT DOLT_HASHOF('HEAD')")
             .fetch_one(Observed(tx))
             .await?;
-        ensure!(current == self.current, HistoryRefusal::StalePreview);
-        layout::check_notes(tx, &self.location).await?;
+        ensure!(
+            codec.logical(&current) == self.current,
+            HistoryRefusal::StalePreview
+        );
+        layout::check_notes(codec, tx, &self.location).await?;
         let location = self.location.as_bytes();
         for RevertDecision { sequence, outcome } in self.decisions {
             use RevertOutcome::*;
             match outcome {
                 Retained | StillForgotten => {}
-                Forgotten => forget_selected(tx, &self.location, sequence).await?,
+                Forgotten => forget_selected(codec, tx, &self.location, sequence).await?,
                 Replaced | Restored => {
                     let row = self
                         .earlier
@@ -434,7 +451,7 @@ impl Prepared {
                             WHERE namespace = ? AND sequence = ?",
                         )
                         .bind(&row.format)
-                        .bind(&row.content)
+                        .bind(codec.write(Cell::Message(sequence), &row.content)?)
                         .bind(location)
                         .bind(sequence)
                         .execute(Observed(tx))
@@ -444,7 +461,12 @@ impl Prepared {
                         sqlx::query("INSERT INTO messages (sequence, namespace, session_id, role, content_format, content, item_origin, derived)
                             VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
                             .bind(sequence).bind(location).bind(&row.session).bind(row.role.as_bytes())
-                            .bind(&row.format).bind(&row.content).bind(&row.item_origin).bind(&row.derived)
+                            .bind(&row.format)
+                            .bind(codec.write(Cell::Message(sequence), &row.content)?)
+                            .bind(row.item_origin.as_deref()
+                                .map(|value| codec.write(Cell::Origin(sequence), value)).transpose()?)
+                            .bind(row.derived.as_deref()
+                                .map(|value| codec.write(Cell::Derived(sequence), value)).transpose()?)
                             .execute(Observed(tx)).await?
                     };
                     ensure!(result.rows_affected() == 1, HistoryRefusal::StalePreview);
@@ -452,10 +474,11 @@ impl Prepared {
                         && let Some(mark) =
                             episodes::decode(&self.location, &row.role, row.derived.clone())?
                     {
-                        digests::install(tx, &self.location, sequence, &mark).await?;
+                        digests::install(codec, tx, &self.location, sequence, &mark).await?;
                     }
                     let message = decode_message(row.role.clone(), &row.format, &row.content)?;
                     digests::changed(
+                        codec,
                         tx,
                         &self.location,
                         sequence,
@@ -486,7 +509,7 @@ impl MemoryStore {
                 .as_deref()
                 .ok_or(HistoryRefusal::Ineligible)?,
         )?;
-        let label = request.label()?;
+        let label = request.label(&self.pool.values)?;
         let prepared = self.prepare_revert(request).await?;
         self.mutate(&label, Mutation::RevertNotes(prepared)).await
     }
@@ -518,7 +541,7 @@ impl MemoryStore {
             .collect::<Vec<_>>();
         if !removed.is_empty() {
             crate::pool::within(QUERY_TIMEOUT, async {
-                let hash = migrations::commit_hash(&revision)?;
+                let hash = self.pool.values.physical(migrations::commit_hash(&revision)?);
                 if migrations::version_as_of(&self.pool, hash).await? >= migrations::DIGEST_VERSION {
                     let mut query = QueryBuilder::<MySql>::new(format!(
                         "SELECT source_sequence, digest_sequence FROM digest_sources AS OF '{hash}' WHERE source_sequence IN ("
@@ -547,7 +570,7 @@ impl MemoryStore {
     pub(crate) async fn revert_revision(&self, request: &RevertRequest) -> Result<String> {
         self.readable()?;
         ensure!(self.branch == "main", HistoryRefusal::Unavailable);
-        let label = request.label()?;
+        let label = request.label(&self.pool.values)?;
         let matches: Vec<String> = crate::pool::within(
             QUERY_TIMEOUT,
             sqlx::query_scalar(
@@ -557,7 +580,7 @@ impl MemoryStore {
                 WHERE a.parent_hash = ? AND a.parent_index = 0 AND o.from_id IS NULL
                 AND BINARY o.to_label = BINARY ? LIMIT 2",
             )
-            .bind(&request.current)
+            .bind(self.pool.values.physical(&request.current))
             .bind(&label)
             .fetch_all(self.pool.as_ref()),
         )
@@ -566,6 +589,6 @@ impl MemoryStore {
         let [revision] = matches.as_slice() else {
             bail!("no unique revert receipt, inspect memory history before any further change")
         };
-        Ok(revision.clone())
+        Ok(self.pool.values.logical(revision).to_owned())
     }
 }

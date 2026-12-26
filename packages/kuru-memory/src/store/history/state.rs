@@ -146,9 +146,11 @@ impl<'a> Snapshot<'a> {
             let mut layout = PublishedLayout::default();
             // The binary index range includes only this mode's state reports.
             // Old combined topologies carry their own reports.
+            let bound = memory.pool.values.stored_len(MAX_STATE_BATCH_BYTES);
             let query = sqlx::AssertSqlSafe(format!(
-                "SELECT `key`, IF(OCTET_LENGTH(value) <= {MAX_STATE_BATCH_BYTES}, value, NULL) AS value
-                 FROM state AS OF '{}' WHERE `key` IN (?, ?, ?) OR (`key` >= ? AND `key` < ?)", cut.hash
+                "SELECT `key`, IF(OCTET_LENGTH(value) <= {bound}, value, NULL) AS value
+                 FROM state AS OF '{}' WHERE `key` IN (?, ?, ?) OR (`key` >= ? AND `key` < ?)",
+                cut.hash
             ));
             let mut rows = sqlx::query(query)
                 .bind(format!("{prefix}{members}").into_bytes())
@@ -163,6 +165,10 @@ impl<'a> Snapshot<'a> {
                 let value = row
                     .try_get::<Option<String>, _>("value")?
                     .context("historical mode state exceeds the memory batch limit")?;
+                let value = memory
+                    .pool
+                    .values
+                    .read(Cell::State(key.as_bytes()), value)?;
                 budget = budget
                     .checked_sub(value.len())
                     .context("historical mode state exceeds the memory batch limit")?;

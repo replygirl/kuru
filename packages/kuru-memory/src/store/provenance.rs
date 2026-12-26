@@ -6,7 +6,7 @@ use kuru_core::ModeVersion;
 
 const TAG: &str = "kuru.writes.v1";
 const LIST_CHARS: i64 = 512;
-const MAX_MESSAGE: usize = 60 * 1024;
+pub(super) const MAX_MESSAGE: usize = 60 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "writer", rename_all = "snake_case", deny_unknown_fields)]
@@ -203,6 +203,7 @@ pub(super) fn sha(text: &str) -> String {
 }
 
 pub(super) fn message(
+    codec: &Values,
     label: &str,
     operation: &str,
     writes: Option<&WriteProvenance>,
@@ -226,17 +227,23 @@ pub(super) fn message(
     writes.check_targets(mutation)?;
     let detail = serde_json::to_string(writes)?;
     let version = &writes.version;
-    let encoded = format!(
-        "{first}\n{TAG} {} {} {} {}\n{detail}",
-        version.mode,
-        &version.profile_sha256[..12],
-        detail.len(),
-        sha(&detail)
-    );
+    let render = |detail: &str| {
+        format!(
+            "{first}\n{TAG} {} {} {} {}\n{detail}",
+            version.mode,
+            &version.profile_sha256[..12],
+            detail.len(),
+            sha(detail)
+        )
+    };
+    let encoded = render(&detail);
     ensure!(
         encoded.len() <= MAX_MESSAGE,
         "write provenance exceeds the commit limit"
     );
+    if codec.sealed() {
+        return Ok(render(&codec.write(Cell::Attribution(operation), &detail)?));
+    }
     Ok(encoded)
 }
 
@@ -265,7 +272,7 @@ struct Header<'a> {
     detail: Option<(&'a str, &'a str)>,
 }
 
-fn header(value: &str, total: usize) -> Result<Header<'_>> {
+fn header<'a>(codec: &Values, value: &'a str, total: usize) -> Result<Header<'a>> {
     let marker = value
         .split_once('\n')
         .filter(|(_, rest)| rest.starts_with(TAG));
@@ -281,7 +288,7 @@ fn header(value: &str, total: usize) -> Result<Header<'_>> {
         });
     };
     ensure!(
-        receipt(first).is_some() && total <= MAX_MESSAGE,
+        receipt(first).is_some() && total <= codec.stored_len(MAX_MESSAGE),
         "invalid attributed revision"
     );
     let (info, json) = rest
@@ -312,14 +319,22 @@ fn header(value: &str, total: usize) -> Result<Header<'_>> {
     })
 }
 
-fn record(hash: String, message: &str, total: usize) -> Result<RevisionRecord> {
+fn record(codec: &Values, hash: String, message: &str, total: usize) -> Result<RevisionRecord> {
     ensure!(
-        message.len() == total && total <= MAX_MESSAGE,
+        message.len() == total && total <= codec.stored_len(MAX_MESSAGE),
         "revision message is truncated"
     );
-    let item = header(message, total)?;
+    let item = header(codec, message, total)?;
     let writes = if let Some((checksum, json)) = item.detail {
         ensure!(sha(json) == checksum, "revision evidence was altered");
+        let opened;
+        let json = if codec.sealed() {
+            let operation = receipt(item.first).context("missing operation identity")?;
+            opened = codec.read(Cell::Attribution(operation), json.to_owned())?;
+            &opened
+        } else {
+            json
+        };
         let writes: WriteProvenance =
             serde_json::from_str(json).map_err(|_| anyhow::anyhow!("invalid revision evidence"))?;
         writes.validate()?;
@@ -344,6 +359,54 @@ fn record(hash: String, message: &str, total: usize) -> Result<RevisionRecord> {
     })
 }
 
+#[cfg(test)]
+pub(super) fn protect_message(codec: &Values, message: &str, merge: bool) -> Result<String> {
+    let proof = record(&Values::default(), String::new(), message, message.len())?;
+    let first = &proof.revision.message;
+    if storage(first) {
+        return Ok(first.clone());
+    }
+    if let Some(checksum) = first.strip_prefix("Import preserved SQLite ") {
+        validate_public_node_id("historical import", checksum)?;
+        return Ok(first.clone());
+    }
+    if merge {
+        ensure!(
+            first.starts_with("Merge ") && first.lines().count() == 1 && first.len() <= 256,
+            "unrecognized historical merge"
+        );
+        return Ok(first.clone());
+    }
+    let operation = proof
+        .operation_id
+        .context("unrecognized project commit kind")?;
+    let (label, _) = first.rsplit_once(" [").context("missing operation label")?;
+    let first = format!(
+        "{} [{operation}]",
+        super::replay::rows::label(codec, label)?
+    );
+    let Some(writes) = proof.writes else {
+        return Ok(first);
+    };
+    let (_, detail) = message
+        .rsplit_once('\n')
+        .context("missing historical provenance")?;
+    let encoded = codec.write(Cell::Attribution(&operation), detail)?;
+    let result = format!(
+        "{first}\n{TAG} {} {} {} {}\n{encoded}",
+        writes.version.mode,
+        &writes.version.profile_sha256[..12],
+        encoded.len(),
+        sha(&encoded)
+    );
+    let verified = record(codec, String::new(), &result, result.len())?;
+    ensure!(
+        verified.writes.as_ref() == Some(&writes),
+        "historical attribution changed"
+    );
+    Ok(result)
+}
+
 impl MemoryStore {
     pub async fn revisions(&self, limit: usize) -> Result<Vec<Revision>> {
         self.readable()?;
@@ -361,9 +424,9 @@ impl MemoryStore {
         .context("revision read deadline exceeded")??;
         rows.into_iter()
             .map(|(hash, message, total)| {
-                let item = header(&message, usize::try_from(total)?)?;
+                let item = header(&self.pool.values, &message, usize::try_from(total)?)?;
                 Ok(Revision {
-                    hash,
+                    hash: self.pool.values.logical(&hash).to_owned(),
                     message: item.first.to_owned(),
                     provenance: item.source,
                 })
@@ -377,20 +440,20 @@ impl MemoryStore {
         include_membership: bool,
     ) -> Result<RevisionRecord> {
         self.readable()?;
-        let hash = migrations::commit_hash(hash)?;
+        let hash = self.pool.values.physical(migrations::commit_hash(hash)?);
         crate::pool::within(QUERY_TIMEOUT, async {
             // The log of this exact view establishes reachability. A raw hash
             // alone could also name a private candidate or the usage branch.
             let (message, total): (String, i64) = sqlx::query_as(
                 "SELECT LEFT(message, ?), CAST(OCTET_LENGTH(message) AS SIGNED) FROM dolt_log WHERE commit_hash = ? LIMIT 1",
             )
-            .bind(i64::try_from(MAX_MESSAGE)?)
+            .bind(i64::try_from(self.pool.values.stored_len(MAX_MESSAGE))?)
             .bind(hash)
             .fetch_optional(self.pool.as_ref())
             .await?
             .context("revision is outside this memory view")?;
             crate::pool::advanced();
-            let mut result = record(hash.to_owned(), &message, usize::try_from(total)?)?;
+            let mut result = record(&self.pool.values,self.pool.values.logical(hash).to_owned(), &message, usize::try_from(total)?)?;
             if include_membership
                 && let Some(writes) = &result.writes
                 && writes.writers().any(|(_, writer)| matches!(writer, Writer::Part { .. }))
@@ -404,11 +467,11 @@ impl MemoryStore {
                 let text: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                     "SELECT LEFT(value, ?) FROM state AS OF '{hash}' WHERE `key` = ?"
                 )))
-                .bind(i64::try_from(MAX_STATE_BATCH_BYTES + 1)?)
+                .bind(i64::try_from(self.pool.values.stored_len(MAX_STATE_BATCH_BYTES)+1)?)
                 .bind(key.as_bytes())
                 .fetch_optional(self.pool.as_ref())
                 .await?;
-                if let Some(text) = text {
+                if let Some(text)=self.pool.values.optional(Cell::State(key.as_bytes()),text)?{
                     ensure!(
                         text.len() <= MAX_STATE_BATCH_BYTES,
                         "historical membership exceeds the memory limit"

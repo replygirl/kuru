@@ -1,6 +1,7 @@
 //! Preparation of an already validated private native restore. Original image
 //! checking precedes this job; ordinary writable validation is not relaxed.
 
+use super::native_revision as revision;
 use super::*;
 use crate::backup::{BackupManifest, BackupRefKind, BackupWorkingSet};
 
@@ -74,7 +75,7 @@ pub(crate) async fn prepare(server: &Server, stage: &Path, input: Preparation) -
         }
     }
     let main = server.pool("main").await?;
-    let initial_revision = revision(&main).await?;
+    let initial_revision = super::revision(&main).await?;
     let activation = Activation {
         format: 2,
         project_scope: input.project_scope.clone(),

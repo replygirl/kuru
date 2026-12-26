@@ -74,6 +74,7 @@ async fn a_port_held_without_a_listener_retries_the_bundled_engine() -> Result<(
     let request = Request {
         observe_progress: false,
         expected_instance: None,
+        expected_seal: None,
         binary,
         directory: directory.clone(),
         project_scope: "project/silent-holder".into(),

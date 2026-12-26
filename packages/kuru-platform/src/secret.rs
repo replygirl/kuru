@@ -1,20 +1,42 @@
 //! Exact Kuru-owned records in the host's native credential facility.
 //!
-//! The account is an opaque domain-separated digest supplied by the connector.
-//! This module never enumerates credentials and never accepts another service
-//! namespace. Callers serialize cross-process mutations before using the
-//! generation checks provided here.
+//! The account is an opaque domain-separated digest supplied by the caller.
+//! This module never enumerates credentials or accepts caller-defined services.
+//! Callers serialize cross-process mutations before using generation checks.
 
 use std::{error::Error, fmt};
 
-const SERVICE: &str = "io.kuru.mcp.oauth";
-const MAGIC: &[u8; 16] = b"KURU-MCP-SECRET\0";
+use zeroize::Zeroizing;
+
+#[derive(Clone, Copy, Default)]
+enum Service {
+    #[default]
+    Mcp,
+    Memory,
+}
+
+impl Service {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Mcp => "io.kuru.mcp.oauth",
+            Self::Memory => "io.kuru.memory",
+        }
+    }
+
+    const fn magic(self) -> &'static [u8; 16] {
+        match self {
+            Self::Mcp => b"KURU-MCP-SECRET\0",
+            Self::Memory => b"KURU-MEM-SECRET\0",
+        }
+    }
+}
+
 const ACCOUNT_HEX_BYTES: usize = 64;
 // Windows Credential Manager is the narrowest supported native backend. Its
 // CRED_MAX_CREDENTIAL_BLOB_SIZE is 5 * 512 bytes. The complete encoded item,
 // including this module's generation and length envelope, must fit that bound.
 const MAX_NATIVE_ITEM_BYTES: usize = 5 * 512;
-const ENVELOPE_BYTES: usize = MAGIC.len() + 16 + 4;
+const ENVELOPE_BYTES: usize = Service::Mcp.magic().len() + 16 + 4;
 pub const MAX_NATIVE_SECRET_BYTES: usize = MAX_NATIVE_ITEM_BYTES - ENVELOPE_BYTES;
 
 #[derive(Clone, Eq, PartialEq)]
@@ -78,7 +100,7 @@ impl fmt::Debug for NativeSecretGeneration {
 #[derive(Clone, Eq, PartialEq)]
 pub struct NativeSecretRecord {
     generation: NativeSecretGeneration,
-    secret: Vec<u8>,
+    secret: Zeroizing<Vec<u8>>,
 }
 
 impl NativeSecretRecord {
@@ -86,6 +108,7 @@ impl NativeSecretRecord {
         generation: NativeSecretGeneration,
         secret: Vec<u8>,
     ) -> Result<Self, NativeSecretError> {
+        let secret = Zeroizing::new(secret);
         if secret.is_empty() || secret.len() > MAX_NATIVE_SECRET_BYTES {
             return Err(NativeSecretError::new(NativeSecretErrorKind::Corrupt));
         }
@@ -149,6 +172,31 @@ impl fmt::Display for NativeSecretError {
 
 impl Error for NativeSecretError {}
 
+/// Kuru memory keys use their own fixed service. They are immutable because
+/// another store or an older backup can still require the original key.
+pub struct NativeMemoryKeys;
+
+impl NativeMemoryKeys {
+    const fn store(&self) -> Store<PlatformBackend> {
+        Store::new(PlatformBackend(Service::Memory))
+    }
+
+    pub fn get(
+        &self,
+        account: &NativeSecretAccount,
+    ) -> Result<NativeSecretRecord, NativeSecretError> {
+        self.store().get(account)
+    }
+
+    pub fn create(
+        &self,
+        account: &NativeSecretAccount,
+        record: &NativeSecretRecord,
+    ) -> Result<(), NativeSecretError> {
+        self.store().create(account, record)
+    }
+}
+
 pub struct NativeSecretStore {
     store: Store<PlatformBackend>,
 }
@@ -156,7 +204,7 @@ pub struct NativeSecretStore {
 impl NativeSecretStore {
     pub const fn new() -> Self {
         Self {
-            store: Store::new(PlatformBackend),
+            store: Store::new(PlatformBackend(Service::Mcp)),
         }
     }
 
@@ -211,8 +259,8 @@ impl<B> Store<B> {
 
 impl<B: Backend> Store<B> {
     fn get(&self, account: &NativeSecretAccount) -> Result<NativeSecretRecord, NativeSecretError> {
-        let bytes = self.backend.get(account)?;
-        decode(&bytes)
+        let bytes = Zeroizing::new(self.backend.get(account)?);
+        self.backend.service().decode(&bytes)
     }
 
     fn create(
@@ -220,7 +268,7 @@ impl<B: Backend> Store<B> {
         account: &NativeSecretAccount,
         record: &NativeSecretRecord,
     ) -> Result<(), NativeSecretError> {
-        match self.backend.get(account) {
+        match self.backend.get(account).map(Zeroizing::new) {
             Err(error) if error.kind() == NativeSecretErrorKind::NotFound => {}
             Ok(_) => return Err(NativeSecretError::new(NativeSecretErrorKind::Stale)),
             Err(error) => return Err(error),
@@ -251,7 +299,7 @@ impl<B: Backend> Store<B> {
             return Err(NativeSecretError::new(NativeSecretErrorKind::Stale));
         }
         self.backend.delete(account)?;
-        match self.backend.get(account) {
+        match self.backend.get(account).map(Zeroizing::new) {
             Err(error) if error.kind() == NativeSecretErrorKind::NotFound => Ok(()),
             Ok(_) => Err(NativeSecretError::new(NativeSecretErrorKind::Stale)),
             Err(error) => Err(error),
@@ -263,9 +311,9 @@ impl<B: Backend> Store<B> {
         account: &NativeSecretAccount,
         record: &NativeSecretRecord,
     ) -> Result<(), NativeSecretError> {
-        let encoded = encode(record)?;
+        let encoded = Zeroizing::new(self.backend.service().encode(record)?);
         self.backend.set(account, &encoded)?;
-        if self.backend.get(account)? != encoded {
+        if Zeroizing::new(self.backend.get(account)?) != encoded {
             return Err(NativeSecretError::new(NativeSecretErrorKind::Corrupt));
         }
         Ok(())
@@ -273,35 +321,43 @@ impl<B: Backend> Store<B> {
 }
 
 trait Backend {
+    fn service(&self) -> Service;
     fn get(&self, account: &NativeSecretAccount) -> Result<Vec<u8>, NativeSecretError>;
     fn set(&self, account: &NativeSecretAccount, bytes: &[u8]) -> Result<(), NativeSecretError>;
     fn delete(&self, account: &NativeSecretAccount) -> Result<(), NativeSecretError>;
 }
 
-struct PlatformBackend;
+struct PlatformBackend(Service);
 
 impl PlatformBackend {
     /// The only way to reach a native entry, so no call can skip `exclusive`.
     fn with_entry<T>(
+        &self,
         account: &NativeSecretAccount,
         call: impl FnOnce(&keyring::Entry) -> keyring::Result<T>,
     ) -> Result<T, NativeSecretError> {
-        exclusive(|| keyring::Entry::new(SERVICE, account.as_str()).and_then(|entry| call(&entry)))?
-            .map_err(map_keyring_error)
+        exclusive(|| {
+            keyring::Entry::new(self.0.name(), account.as_str()).and_then(|entry| call(&entry))
+        })?
+        .map_err(map_keyring_error)
     }
 }
 
 impl Backend for PlatformBackend {
+    fn service(&self) -> Service {
+        self.0
+    }
+
     fn get(&self, account: &NativeSecretAccount) -> Result<Vec<u8>, NativeSecretError> {
-        Self::with_entry(account, keyring::Entry::get_secret)
+        self.with_entry(account, keyring::Entry::get_secret)
     }
 
     fn set(&self, account: &NativeSecretAccount, bytes: &[u8]) -> Result<(), NativeSecretError> {
-        Self::with_entry(account, |entry| entry.set_secret(bytes))
+        self.with_entry(account, |entry| entry.set_secret(bytes))
     }
 
     fn delete(&self, account: &NativeSecretAccount) -> Result<(), NativeSecretError> {
-        Self::with_entry(account, keyring::Entry::delete_credential)
+        self.with_entry(account, keyring::Entry::delete_credential)
     }
 }
 
@@ -335,39 +391,42 @@ fn map_keyring_error(error: keyring::Error) -> NativeSecretError {
     NativeSecretError::new(kind)
 }
 
-fn encode(record: &NativeSecretRecord) -> Result<Vec<u8>, NativeSecretError> {
-    if record.secret.is_empty() || record.secret.len() > MAX_NATIVE_SECRET_BYTES {
-        return Err(NativeSecretError::new(NativeSecretErrorKind::Corrupt));
+impl Service {
+    fn encode(self, record: &NativeSecretRecord) -> Result<Vec<u8>, NativeSecretError> {
+        if record.secret.is_empty() || record.secret.len() > MAX_NATIVE_SECRET_BYTES {
+            return Err(NativeSecretError::new(NativeSecretErrorKind::Corrupt));
+        }
+        let length = u32::try_from(record.secret.len())
+            .map_err(|_| NativeSecretError::new(NativeSecretErrorKind::Corrupt))?;
+        let mut bytes = Vec::with_capacity(ENVELOPE_BYTES + record.secret.len());
+        bytes.extend_from_slice(self.magic());
+        bytes.extend_from_slice(&record.generation.as_bytes());
+        bytes.extend_from_slice(&length.to_be_bytes());
+        bytes.extend_from_slice(&record.secret);
+        Ok(bytes)
     }
-    let length = u32::try_from(record.secret.len())
-        .map_err(|_| NativeSecretError::new(NativeSecretErrorKind::Corrupt))?;
-    let mut bytes = Vec::with_capacity(MAGIC.len() + 16 + 4 + record.secret.len());
-    bytes.extend_from_slice(MAGIC);
-    bytes.extend_from_slice(&record.generation.as_bytes());
-    bytes.extend_from_slice(&length.to_be_bytes());
-    bytes.extend_from_slice(&record.secret);
-    Ok(bytes)
-}
 
-fn decode(bytes: &[u8]) -> Result<NativeSecretRecord, NativeSecretError> {
-    if bytes.len() < ENVELOPE_BYTES || &bytes[..MAGIC.len()] != MAGIC {
-        return Err(NativeSecretError::new(NativeSecretErrorKind::Corrupt));
+    fn decode(self, bytes: &[u8]) -> Result<NativeSecretRecord, NativeSecretError> {
+        if bytes.len() < ENVELOPE_BYTES || !bytes.starts_with(self.magic()) {
+            return Err(NativeSecretError::new(NativeSecretErrorKind::Corrupt));
+        }
+        let generation = NativeSecretGeneration::new(
+            bytes[16..32]
+                .try_into()
+                .map_err(|_| NativeSecretError::new(NativeSecretErrorKind::Corrupt))?,
+        )?;
+        let length = usize::try_from(u32::from_be_bytes(
+            bytes[32..36]
+                .try_into()
+                .map_err(|_| NativeSecretError::new(NativeSecretErrorKind::Corrupt))?,
+        ))
+        .map_err(|_| NativeSecretError::new(NativeSecretErrorKind::Corrupt))?;
+        if length == 0 || length > MAX_NATIVE_SECRET_BYTES || bytes.len() != ENVELOPE_BYTES + length
+        {
+            return Err(NativeSecretError::new(NativeSecretErrorKind::Corrupt));
+        }
+        NativeSecretRecord::new(generation, bytes[ENVELOPE_BYTES..].to_vec())
     }
-    let generation = NativeSecretGeneration::new(
-        bytes[16..32]
-            .try_into()
-            .map_err(|_| NativeSecretError::new(NativeSecretErrorKind::Corrupt))?,
-    )?;
-    let length = usize::try_from(u32::from_be_bytes(
-        bytes[32..36]
-            .try_into()
-            .map_err(|_| NativeSecretError::new(NativeSecretErrorKind::Corrupt))?,
-    ))
-    .map_err(|_| NativeSecretError::new(NativeSecretErrorKind::Corrupt))?;
-    if length == 0 || length > MAX_NATIVE_SECRET_BYTES || bytes.len() != ENVELOPE_BYTES + length {
-        return Err(NativeSecretError::new(NativeSecretErrorKind::Corrupt));
-    }
-    NativeSecretRecord::new(generation, bytes[ENVELOPE_BYTES..].to_vec())
 }
 
 #[cfg(test)]
@@ -383,15 +442,26 @@ mod tests {
 
     #[derive(Clone, Default)]
     struct SyntheticBackend {
+        service: Service,
         records: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
     }
 
+    impl SyntheticBackend {
+        fn slot(&self, account: &NativeSecretAccount) -> String {
+            format!("{}/{}", self.service.name(), account.as_str())
+        }
+    }
+
     impl Backend for SyntheticBackend {
+        fn service(&self) -> Service {
+            self.service
+        }
+
         fn get(&self, account: &NativeSecretAccount) -> Result<Vec<u8>, NativeSecretError> {
             self.records
                 .lock()
                 .unwrap()
-                .get(account.as_str())
+                .get(&self.slot(account))
                 .cloned()
                 .ok_or_else(|| NativeSecretError::new(NativeSecretErrorKind::NotFound))
         }
@@ -404,7 +474,7 @@ mod tests {
             self.records
                 .lock()
                 .unwrap()
-                .insert(account.as_str().to_owned(), bytes.to_vec());
+                .insert(self.slot(account), bytes.to_vec());
             Ok(())
         }
 
@@ -413,7 +483,7 @@ mod tests {
                 .records
                 .lock()
                 .unwrap()
-                .remove(account.as_str())
+                .remove(&self.slot(account))
                 .is_some()
             {
                 Ok(())
@@ -474,6 +544,54 @@ mod tests {
     }
 
     #[test]
+    fn memory_and_mcp_use_distinct_services_and_reject_each_others_envelope() {
+        // Only inspect the fixed bindings. Never ask the OS for this synthetic account.
+        let mcp = NativeSecretStore::new().store.backend.service();
+        let memory = NativeMemoryKeys.store().backend.service();
+        assert_eq!(mcp.name(), "io.kuru.mcp.oauth");
+        assert_eq!(memory.name(), "io.kuru.memory");
+        let shared = SyntheticBackend::default();
+        let tokens = Store::new(SyntheticBackend {
+            service: mcp,
+            ..shared.clone()
+        });
+        let keys = Store::new(SyntheticBackend {
+            service: memory,
+            ..shared
+        });
+        let account = NativeSecretAccount::from_digest([93; 32]);
+        let token = record(4, b"token");
+        let key = record(9, &[7; 32]);
+        tokens.create(&account, &token).unwrap();
+        keys.create(&account, &key).unwrap();
+        assert_eq!(keys.get(&account).unwrap(), key);
+        assert_eq!(tokens.get(&account).unwrap(), token);
+        assert_eq!(
+            keys.create(&account, &key).unwrap_err().kind(),
+            NativeSecretErrorKind::Stale
+        );
+
+        let mcp_bytes = tokens.backend.get(&account).unwrap();
+        let memory_bytes = keys.backend.get(&account).unwrap();
+        let legacy = [
+            b"KURU-MCP-SECRET\0".as_slice(),
+            &[4; 16],
+            &5u32.to_be_bytes(),
+            b"token",
+        ]
+        .concat();
+        assert_eq!(mcp_bytes, legacy);
+        tokens.backend.set(&account, &memory_bytes).unwrap();
+        keys.backend.set(&account, &mcp_bytes).unwrap();
+        for store in [keys, tokens] {
+            assert_eq!(
+                store.get(&account).unwrap_err().kind(),
+                NativeSecretErrorKind::Corrupt
+            );
+        }
+    }
+
+    #[test]
     fn exact_record_create_replace_delete_is_generation_checked_and_redacted() {
         let backend = SyntheticBackend::default();
         let store = Store::new(backend.clone());
@@ -528,20 +646,21 @@ mod tests {
             NativeSecretRecord::new(generation(1), vec![0; MAX_NATIVE_SECRET_BYTES + 1]).is_err()
         );
         assert_eq!(
-            encode(&record(1, &vec![0; MAX_NATIVE_SECRET_BYTES]))
+            Service::Mcp
+                .encode(&record(1, &vec![0; MAX_NATIVE_SECRET_BYTES]))
                 .unwrap()
                 .len(),
             MAX_NATIVE_ITEM_BYTES
         );
         assert_eq!(
-            decode(b"malformed").unwrap_err().kind(),
+            Service::Mcp.decode(b"malformed").unwrap_err().kind(),
             NativeSecretErrorKind::Corrupt
         );
 
-        let mut encoded = encode(&record(1, b"value")).unwrap();
+        let mut encoded = Service::Mcp.encode(&record(1, b"value")).unwrap();
         encoded.push(0);
         assert_eq!(
-            decode(&encoded).unwrap_err().kind(),
+            Service::Mcp.decode(&encoded).unwrap_err().kind(),
             NativeSecretErrorKind::Corrupt
         );
     }
@@ -556,6 +675,10 @@ mod tests {
     }
 
     impl Backend for FaultBackend {
+        fn service(&self) -> Service {
+            self.inner.service()
+        }
+
         fn get(&self, account: &NativeSecretAccount) -> Result<Vec<u8>, NativeSecretError> {
             match self.reads.lock().unwrap().pop_front() {
                 Some(value) => value.map_err(NativeSecretError::new),
@@ -601,7 +724,7 @@ mod tests {
             let backend = FaultBackend::default();
             backend
                 .inner
-                .set(&adjacent, &encode(&sentinel).unwrap())
+                .set(&adjacent, &Service::Mcp.encode(&sentinel).unwrap())
                 .unwrap();
             backend.reads.lock().unwrap().push_back(Err(kind));
             let store = Store::new(backend);
@@ -620,7 +743,7 @@ mod tests {
         };
         backend
             .inner
-            .set(&account, &encode(&original).unwrap())
+            .set(&account, &Service::Mcp.encode(&original).unwrap())
             .unwrap();
         let store = Store::new(backend);
         assert_eq!(
@@ -636,7 +759,7 @@ mod tests {
         let backend = FaultBackend::default();
         backend.reads.lock().unwrap().extend([
             Err(NativeSecretErrorKind::NotFound),
-            Ok(encode(&replacement).unwrap()),
+            Ok(Service::Mcp.encode(&replacement).unwrap()),
         ]);
         let store = Store::new(backend);
         assert_eq!(
@@ -654,18 +777,18 @@ mod tests {
             };
             backend
                 .inner
-                .set(&account, &encode(&original).unwrap())
+                .set(&account, &Service::Mcp.encode(&original).unwrap())
                 .unwrap();
             backend
                 .inner
-                .set(&adjacent, &encode(&sentinel).unwrap())
+                .set(&adjacent, &Service::Mcp.encode(&sentinel).unwrap())
                 .unwrap();
             if let Some(kind) = failure {
                 backend
                     .reads
                     .lock()
                     .unwrap()
-                    .extend([Ok(encode(&original).unwrap()), Err(kind)]);
+                    .extend([Ok(Service::Mcp.encode(&original).unwrap()), Err(kind)]);
             }
             let store = Store::new(backend);
             assert_eq!(
@@ -683,7 +806,7 @@ mod tests {
         };
         backend
             .inner
-            .set(&account, &encode(&original).unwrap())
+            .set(&account, &Service::Mcp.encode(&original).unwrap())
             .unwrap();
         let store = Store::new(backend);
         assert_eq!(
@@ -904,11 +1027,11 @@ mod tests {
             let backend = FaultBackend::default();
             backend
                 .inner
-                .set(&account, &encode(&original).unwrap())
+                .set(&account, &Service::Mcp.encode(&original).unwrap())
                 .unwrap();
             backend
                 .inner
-                .set(&adjacent, &encode(&sentinel).unwrap())
+                .set(&adjacent, &Service::Mcp.encode(&sentinel).unwrap())
                 .unwrap();
             let store = Store::new(backend);
             let diagnostic = format!("{:#?}", store.get(&account).unwrap());
@@ -969,14 +1092,16 @@ mod tests {
             let original = record(3, b"recognizable-fake-envelope-payload");
             let replacement = record(4, b"fake-replacement");
             let sentinel = record(5, b"fake-adjacent-record");
-            let encoded = encode(&original).unwrap();
+            let encoded = Service::Mcp.encode(&original).unwrap();
             for fault in 0..7 {
                 let mut corrupt = encoded.clone();
                 match fault {
                     0 => corrupt[0] ^= 0x80,
-                    1 => corrupt[MAGIC.len()..MAGIC.len() + 16].fill(0),
-                    2 => corrupt[MAGIC.len() + 16..ENVELOPE_BYTES].fill(0),
-                    3 => corrupt[MAGIC.len() + 16..ENVELOPE_BYTES]
+                    1 => {
+                        corrupt[Service::Mcp.magic().len()..Service::Mcp.magic().len() + 16].fill(0)
+                    }
+                    2 => corrupt[Service::Mcp.magic().len() + 16..ENVELOPE_BYTES].fill(0),
+                    3 => corrupt[Service::Mcp.magic().len() + 16..ENVELOPE_BYTES]
                         .copy_from_slice(&((MAX_NATIVE_SECRET_BYTES + 1) as u32).to_be_bytes()),
                     4 => {
                         corrupt.pop();
@@ -1028,7 +1153,7 @@ mod tests {
                 let backend = FaultBackend::default();
                 backend
                     .inner
-                    .set(&adjacent, &encode(&sentinel).unwrap())
+                    .set(&adjacent, &Service::Mcp.encode(&sentinel).unwrap())
                     .unwrap();
                 backend
                     .reads
@@ -1043,7 +1168,7 @@ mod tests {
                     .reads
                     .lock()
                     .unwrap()
-                    .extend([Ok(encode(&original).unwrap()), Err(kind)]);
+                    .extend([Ok(Service::Mcp.encode(&original).unwrap()), Err(kind)]);
                 assert_eq!(
                     store
                         .replace(&account, original.generation(), &replacement)

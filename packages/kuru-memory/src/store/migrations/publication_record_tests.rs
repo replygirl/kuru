@@ -379,7 +379,7 @@ async fn read_only_open_of_v7_store_requires_writable_upgrade() -> Result<()> {
         Err(error) => format!("{error:#}"),
     };
     ensure!(
-        error.contains("memory schema version 7 requires writable upgrade to 14"),
+        error.contains("memory schema version 7 requires writable upgrade to 15"),
         "unexpected read-only refusal: {error}"
     );
     let server = super::super::tests::released_server(&options).await?;
@@ -1002,7 +1002,7 @@ async fn reused_completed_v8_attempt_with_disagreeing_backfill_fails_closed() ->
     after_cleanup(checked, server.close().await)
 }
 
-/// The test-only v15 step records its own publication like every step after
+/// The test-only v16 step records its own publication like every step after
 /// the introducing one: its commit holds main's v2..v14 records and its own.
 #[tokio::test]
 async fn later_step_records_itself_over_the_base_records() -> Result<()> {
@@ -1018,21 +1018,21 @@ async fn later_step_records_itself_over_the_base_records() -> Result<()> {
         )
         .await?;
         validate_active_with(TEST_REGISTRY, main).await?;
-        let (v15, v15_head) = sole_branch(main, 15).await?;
+        let (v16, v16_head) = sole_branch(main, 16).await?;
         let records = records_in(main).await?;
         ensure!(
             records[..records.len() - 1] == base_records[..],
-            "the v15 step changed earlier records"
+            "the v16 step changed earlier records"
         );
-        let own = records.last().context("no v15 record")?;
+        let own = records.last().context("no v16 record")?;
         ensure!(
-            own.version == 15
-                && own.branch == v15
-                && own.base == sole_parent(main, &v15_head).await?,
-            "the v15 record differs: {own:?}"
+            own.version == 16
+                && own.branch == v16
+                && own.base == sole_parent(main, &v16_head).await?,
+            "the v16 record differs: {own:?}"
         );
         let classified =
-            classify_historical_attempts_in(TEST_REGISTRY, main, 15, RESERVED_PREFIX).await?;
+            classify_historical_attempts_in(TEST_REGISTRY, main, 16, RESERVED_PREFIX).await?;
         ensure!(
             classified.full == 0 && classified.by_record == usize::try_from(CURRENT_VERSION)?,
             "classified {classified:?}"
