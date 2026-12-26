@@ -5070,7 +5070,8 @@ mod tests {
                     "assistant",
                     format!("managed answer {index:04}"),
                 )],
-                record_format: store::PUBLIC_TURN_RECORD_FORMAT.into(),
+                admitted_at_unix_ms: None,
+                record_format: store::PublicTurnFormat::Original,
             };
             predecessor = Some(turn.node_id.clone());
             turns.push(turn);
@@ -6327,6 +6328,7 @@ mod tests {
                         ensure!(memory.reconcile().await? == Some(true));
                         let pending = sibling.public_transcript_page("managed-turn", None, 0).await?.pending.context("addition lost pending turn")?;
                         ensure!(pending.additions().len() == 1 && pending.additions()[0].text == "correction");
+                        let admitted_at = pending.admitted_at_unix_ms.context("undated pending turn")?;
                         ensure!(sibling.composer_history("managed-turn").await?.prompts.len() == 1);
                         let _ = memory.revision().await?;
                         let settlement_barrier = crate::test_support::ReplyBarrier::default();
@@ -6390,7 +6392,7 @@ mod tests {
                             .await?;
                         ensure!(
                             page.pending.is_none()
-                                && matches!(page.records.as_slice(), [store::PublicTranscriptEntry::Turn { record }] if record.turn_id == "turn-1" && record.settlement == store::PublicTurnSettlement::Completed),
+                                && matches!(page.records.as_slice(), [store::PublicTranscriptEntry::Turn { record }] if record.turn_id == "turn-1" && record.admitted_at_unix_ms == Some(admitted_at) && record.settlement == store::PublicTurnSettlement::Completed),
                             "managed public turn did not settle exactly once"
                         );
                         ensure!(
