@@ -14,7 +14,12 @@ impl ModelPreference {
             self.effort.as_deref(),
         ) {
             ensure!(
-                model.efforts.is_empty() || model.efforts.iter().any(|e| e == effort),
+                model.efforts.is_empty()
+                    || matches!(
+                        model.metadata.efforts_provenance,
+                        Some(crate::FactProvenance::ConfiguredAssumption)
+                    )
+                    || model.efforts.iter().any(|e| e == effort),
                 "effort '{effort}' unsupported by {}; available: {}",
                 model.id,
                 // Preserve the full list for validation and selection, but a

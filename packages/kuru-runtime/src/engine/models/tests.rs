@@ -45,10 +45,10 @@ fn catalog() -> Vec<ModelInfo> {
                     basis: PriceBasis::ApiEquivalent {
                         api_model: model.into(),
                     },
-                    source: SourceCitation {
+                    source: Some(SourceCitation {
                         url: "https://example.invalid/prices".into(),
                         checked_on: "2026-12-20".into(),
-                    },
+                    }),
                     input_per_million_usd: price.into(),
                     cached_input_per_million_usd: None,
                     output_per_million_usd: price.into(),
@@ -809,6 +809,93 @@ async fn removing_part_choices_exposes_the_tier_only_during_deliberation() -> Re
         assert!(format!("{refusal:#}").contains("codex_deliberation"));
         assert_eq!(provider.take().len(), 1);
         h.shutdown(false).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn unlisted_provider_model_sets_limits_for_calls_and_compaction() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let root = tempfile::tempdir()?;
+        let provider = Arc::new(Probe::default());
+        let config = Config {
+            provider: "studio".into(),
+            model: "unlisted".into(),
+            assumed_context_window_tokens: Some(10_000),
+            providers: serde_json::from_value(json!({
+                "studio": {
+                    "protocol": "responses",
+                    "api_base": "https://studio.invalid/v1",
+                    "api_key_env": "STUDIO_KEY",
+                    "models": {"unlisted": {
+                        "context_window_tokens": 64000,
+                        "max_output_tokens": 2048,
+                        "tools": false,
+                        "prices": {"input_per_million_usd":"2","output_per_million_usd":"3"}
+                    }}
+                },
+                "neighbor": {
+                    "protocol": "responses",
+                    "api_base": "https://neighbor.invalid/v1",
+                    "api_key_env": "OTHER_KEY",
+                    "models": {"unlisted": {"context_window_tokens":1, "tools":true}}
+                }
+            }))?,
+            ..config()
+        };
+        let mut harness = Harness::new(
+            config,
+            root.path(),
+            MemoryStore::temporary().await?,
+            provider.clone(),
+            None,
+        )
+        .await?;
+        let actor = harness.resolve("Reality")?;
+        harness.run_for("compare rates", Some(&actor)).await?;
+        harness
+            .compact_controlled(Some(&actor), &CancellationToken::new())
+            .await?;
+        let observed = provider.take();
+        assert!(observed.iter().any(|r| r.actor.ends_with("#compact")));
+        assert!(
+            observed
+                .iter()
+                .any(|r| r.instructions.contains("Phase: speak and act:"))
+        );
+        for request in &observed {
+            assert_eq!(request.model, "unlisted");
+            assert!(request.tools.is_empty());
+            let budget = request.context_budget.as_ref().unwrap();
+            assert_eq!(budget.window, Sourced::configured_assumption(64_000));
+            assert_eq!(
+                budget.output_reserve_tokens,
+                if request.actor.ends_with("#compact") {
+                    1024
+                } else {
+                    2048
+                }
+            );
+        }
+        let totals = harness.session_usage().await?;
+        assert_eq!(totals.invocation_count, observed.len() as u64);
+        let assumed = totals.configured_assumption.unwrap();
+        assert_eq!(
+            assumed.known_usd,
+            Some(format!("0.{:06}", 500 * totals.invocation_count))
+        );
+        assert!(!assumed.incomplete);
+        *provider.peer.lock().unwrap() = Some(harness.resolve("Desire")?);
+        let error = harness
+            .run_for("unsolicited tools", Some(&actor))
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("tool support disabled"),
+            "{error:#}"
+        );
+        assert!(provider.take().iter().all(|r| r.tools.is_empty()));
+        harness.shutdown(false).await
     })
     .await
 }

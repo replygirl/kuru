@@ -494,6 +494,12 @@ On wide terminals, Activity shows how a turn starts. **All** asks the pool unles
 
 `/cost` shows session totals first. Page down for each part and relationship, including archived IDs. The model and effort shown are current. Token counts and estimates come from actual invocation records, including reported usage from compaction and interrupted work. Subscription prices are comparisons to API pricing. They do not indicate a bill or quota.
 
+For configured providers, rates advertised by the server and
+[model assumptions](./configuration#model-assumptions) have separate
+subtotals. Each invocation keeps its original rates even after a settings
+change. The status row marks assumed or server rates and points to `/cost`
+when the totals use more than one source.
+
 Provider time adds each send attempt, including retries, and excludes queueing, request preparation and retry delays. Calls can run concurrently. Earlier records without timing and missing reports or prices remain unknown or incomplete.
 
 ## CLI commands
@@ -1059,7 +1065,7 @@ interrupted.
 | `--profile NAME`          | Choose a [local user](../concepts/data-privacy#local-user-profiles) for this launch              |
 | `--plain`                 | [Read interactive chat in terminal scrollback](#accessibility)                                   |
 | `--debug`                 | Add bounded local operational detail for runtime-owning commands                                 |
-| `--provider NAME`         | Choose `codex`, `responses`, or `demo`                                                           |
+| `--provider NAME`         | Choose `codex`, `responses`, `demo` or a [named provider](./configuration.md#named-providers)    |
 | `--mode NAME`             | Choose a built-in by name or a [file-backed mode](/reference/authored-modes) by exact `@ID`      |
 | `--model ID`              | Use a provider model ID. See `kuru models` for advertised IDs.                                   |
 | `--effort LEVEL`          | Set model-specific reasoning effort. See `kuru models` for advertised values.                    |
