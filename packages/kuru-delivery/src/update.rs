@@ -249,6 +249,10 @@ fn copy_new(
 }
 
 fn save(directory: &Directory, receipt: &Receipt) -> Result<()> {
+    save_held(directory, receipt).map(drop)
+}
+
+fn save_held(directory: &Directory, receipt: &Receipt) -> Result<File> {
     let bytes = serde_json::to_vec(receipt)?;
     ensure!(bytes.len() <= JSON_LIMIT, "update receipt exceeds limit");
     let name = format!("receipt-{}.json", uuid::Uuid::new_v4());
@@ -268,12 +272,15 @@ fn save(directory: &Directory, receipt: &Receipt) -> Result<()> {
         }
         Ok(())
     })();
-    if result.is_err() && directory.verify(OsStr::new(&name), &file).is_ok() {
-        directory
-            .remove_file(OsStr::new(&name), file)
-            .context("remove unpublished receipt draft")?;
+    if let Err(error) = result {
+        if directory.verify(OsStr::new(&name), &file).is_ok() {
+            directory
+                .remove_file(OsStr::new(&name), file)
+                .context("remove unpublished receipt draft")?;
+        }
+        return Err(error);
     }
-    result
+    Ok(file)
 }
 
 fn load(directory: &Directory) -> Result<Option<Receipt>> {
@@ -366,14 +373,14 @@ fn checked_parent(receipt: &Receipt) -> Result<Directory> {
 }
 
 fn cleanup(directory: &Directory, receipt: &mut Receipt) -> Result<()> {
-    cleanup_observed(directory, receipt, &mut |_, _| Ok(()))
+    cleanup_observed(directory, receipt, &mut |_, _| Ok(())).map(drop)
 }
 
 fn cleanup_observed(
     directory: &Directory,
     receipt: &mut Receipt,
     observer: &mut Observer<'_>,
-) -> Result<()> {
+) -> Result<File> {
     let parent = checked_parent(receipt)?;
     drop(verified(&parent, &receipt.installed, &receipt.replacement)?);
     if !absent(&parent, &receipt.displaced)? {
@@ -383,8 +390,7 @@ fn cleanup_observed(
             .is_err()
         {
             receipt.phase = Phase::CleanupPending;
-            save(directory, receipt)?;
-            return Ok(());
+            return save_held(directory, receipt);
         }
     }
     observer("old_removed_before_complete", receipt)?;
@@ -393,7 +399,7 @@ fn cleanup_observed(
         directory.remove_file(OsStr::new(&receipt.backup), backup)?;
     }
     receipt.phase = Phase::Complete;
-    save(directory, receipt)
+    save_held(directory, receipt)
 }
 
 fn rolled_back(directory: &Directory, receipt: &mut Receipt) -> Result<()> {
@@ -1041,7 +1047,15 @@ async fn run_helper_observed(
         return Ok(());
     }
     trace.at("cleanup_after_parent_exit");
-    cleanup_observed(&directory, &mut receipt, &mut observer)?;
+    let record = cleanup_observed(&directory, &mut receipt, &mut observer)?;
+    // Older releases reopen the recorded helper even after cleanup. Only
+    // retire our own completed record, under the installation lease. During
+    // recovery the installer needs the record for its own verification.
+    if receipt.phase == Phase::Complete
+        && receipt.helper_image.bytes > crate::archive::MAX_ARCHIVE_BYTES as u64
+    {
+        directory.remove_file(OsStr::new(RECEIPT), record)?;
+    }
     trace.at("complete");
     Ok(())
 }

@@ -650,8 +650,15 @@ function Read-KuruReceipt($State, $Parent) {
         -not [String]::Equals([Kuru.Bootstrap.Native]::PathName($receipt.parent), $Parent.Path, [StringComparison]::OrdinalIgnoreCase) -or
         -not [Kuru.Bootstrap.Native]::Equal([byte[]]$receipt.parent_identity, $Parent.Id) -or
         $receipt.phase -cnotin @('prepared','old_moved','published','rolled_back','cleanup_pending','complete')) { throw 'Update receipt identity or schema is invalid.' }
-    foreach ($image in @($receipt.original, $receipt.replacement, $receipt.rollback, $receipt.helper_image)) {
-        if ($image.identity.Count -ne 24 -or $image.sha256 -cnotmatch '^[0-9a-f]{64}$' -or $image.bytes -le 0 -or $image.bytes -gt [Kuru.Bootstrap.Native]::Limit) { throw 'Update image record is invalid.' }
+    # A local build and its recovery copies can exceed the release ceiling.
+    $roles = @('original', 'replacement', 'rollback', 'helper_image')
+    if ($receipt.PSObject.Properties.Name -contains 'restored' -and $null -ne $receipt.restored) { $roles += 'restored' }
+    foreach ($role in $roles) {
+        $image = $receipt.$role
+        $limit = if ($role -ceq 'replacement') { [Kuru.Bootstrap.Native]::Limit } else { 2 * [Kuru.Bootstrap.Native]::Limit }
+        if ($image.identity.Count -ne 24 -or $image.sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+            ($image.bytes -isnot [int] -and $image.bytes -isnot [long]) -or
+            $image.bytes -le 0 -or $image.bytes -gt $limit) { throw 'Update image record is invalid.' }
         foreach ($property in $image.PSObject.Properties.Name) { if ($property -notin @('identity','sha256','bytes')) { throw 'Unknown update image field.' } }
     }
     return $receipt
@@ -702,19 +709,20 @@ try {
         if ($null -eq $receipt -or $receipt.phase -cnotin @('complete','rolled_back')) { throw 'Update recovery remains unresolved; installation was not attempted.' }
     }
     if ($null -ne $receipt) {
-            $expected = if ($receipt.phase -ceq 'complete') { $receipt.replacement } elseif ($receipt.PSObject.Properties.Name -contains 'restored' -and $null -ne $receipt.restored) { $receipt.restored } else { $receipt.original }
-            $installed = [Kuru.Bootstrap.Native+FileLease]::new($parent.Child('kuru.exe'), $false, $false, 3)
-            try {
-                if (-not [Kuru.Bootstrap.Native]::Equal($installed.Id, [byte[]]$expected.identity) -or $installed.Stream.Length -ne $expected.bytes -or [Kuru.Bootstrap.Native]::FileHash($installed) -cne $expected.sha256) { throw 'Recovered executable does not match the recorded installed image.' }
-            } finally { $installed.Dispose() }
+        $expected = if ($receipt.phase -ceq 'complete') { $receipt.replacement } elseif ($receipt.PSObject.Properties.Name -contains 'restored' -and $null -ne $receipt.restored) { $receipt.restored } else { $receipt.original }
+        $installed = [Kuru.Bootstrap.Native+FileLease]::new($parent.Child('kuru.exe'), $false, $false, 3)
+        try {
+            if (-not [Kuru.Bootstrap.Native]::Equal($installed.Id, [byte[]]$expected.identity) -or $installed.Stream.Length -ne $expected.bytes -or [Kuru.Bootstrap.Native]::FileHash($installed) -cne $expected.sha256) { throw 'Recovered executable does not match the recorded installed image.' }
+        } finally { $installed.Dispose() }
+        # A fresh install will change the verified identity. Recovery alone
+        # also retires a completed receipt whose helper older updaters reject.
+        if (-not $Recover -or ($receipt.phase -ceq 'complete' -and $receipt.helper_image.bytes -gt [Kuru.Bootstrap.Native]::Limit)) {
+            [Kuru.Bootstrap.Native]::RetireReceipt($state)
+        }
     }
     if ($Recover) {
         Write-Output "Recovery complete for $($parent.Path)."
     } else {
-        # A completed receipt identifies the old installed object. Retire it
-        # only after verification, under the common lock, before a fresh install
-        # establishes another identity. The immutable trusted helper cache stays.
-        if ($null -ne $receipt) { [Kuru.Bootstrap.Native]::RetireReceipt($state) }
         if ($Version -and $Version.StartsWith('v')) { $Version = $Version.Substring(1) }
         if ($Version -and $Version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$') { throw 'Version must be an explicit semantic version.' }
         if (-not $ReleaseBase) { $ReleaseBase = $env:KURU_RELEASE_BASE }

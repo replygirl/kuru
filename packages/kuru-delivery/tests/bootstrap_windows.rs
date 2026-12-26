@@ -1519,6 +1519,51 @@ async fn release_executable_for_another_machine_fails_before_publication() {
 }
 
 #[tokio::test]
+async fn recovery_keeps_distinct_release_and_local_receipt_limits() -> anyhow::Result<()> {
+    use anyhow::ensure;
+
+    let fixture = Fixture::new();
+    let installed = fixture.install.join("kuru.exe");
+    let local_size = MAX_ARCHIVE_BYTES as u64 + 1;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&installed)?
+        .set_len(local_size)?;
+    let identity = regular_file_info(&fs::File::open(&installed)?)?.identity;
+    fixture.crash_gap().await;
+    let receipt_path = fixture.install.join(".kuru-update/receipt.json");
+    let original = fs::read(&receipt_path)?;
+    for (role, limit) in [
+        ("replacement", MAX_ARCHIVE_BYTES),
+        ("rollback", 2 * MAX_ARCHIVE_BYTES),
+    ] {
+        let mut receipt: serde_json::Value = serde_json::from_slice(&original)?;
+        receipt[role]["bytes"] = (limit + 1).into();
+        let invalid = serde_json::to_vec(&receipt)?;
+        replace_receipt(&fixture.install, &invalid);
+        let result = fixture.run(fixture.command().arg("-Recover")).await;
+        ensure!(!result.status.success(), "accepted oversized {role}");
+        ensure!(
+            stderr_message(&result).contains("Update image record is invalid"),
+            "unexpected {role} diagnostic: {}",
+            stderr_message(&result)
+        );
+        ensure!(fs::read(&receipt_path)? == invalid);
+        ensure!(!installed.try_exists()?);
+    }
+    replace_receipt(&fixture.install, &original);
+    success(&fixture.run(fixture.command().arg("-Recover")).await);
+    let restored = regular_file_info(&fs::File::open(&installed)?)?;
+    ensure!(restored.identity == identity && restored.len == local_size);
+    let receipt: serde_json::Value = serde_json::from_slice(&fs::read(&receipt_path)?)?;
+    ensure!(receipt["phase"] == "rolled_back");
+    success(&fixture.run(&mut fixture.command()).await);
+    fixture.installed(&fixture.install);
+    ensure!(!receipt_path.try_exists()?);
+    Ok(())
+}
+
+#[tokio::test]
 async fn recovery_rejects_a_helper_whose_name_and_machine_disagree() {
     let fixture = Fixture::new();
     fixture.crash_gap().await;

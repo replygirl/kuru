@@ -227,6 +227,8 @@ services after its installation pathname is replaced.
 
 On Windows, a verified copy of the current running executable performs publication and records its result before success is reported. It waits for the original process to exit before deleting the displaced image. The trusted helper stays in a private cache for recovery. Close other old Kuru instances if cleanup remains pending, then rerun the normal PowerShell installer. It reconciles the receipt even if an interrupted update left `kuru.exe` absent, and refuses an unknown occupant at that path. `-Recover` performs recovery alone.
 
+An older release installed over a Windows development build larger than 128 MiB may reject the previous helper on its next update. Close old Kuru processes and run the current PowerShell installer with `-Recover` and the same `-InstallDir`. After it verifies the installed image and clears the completed receipt for the oversized helper, retry the update.
+
 For a source installation, select the desired revision and install again, or run:
 
 ```sh
