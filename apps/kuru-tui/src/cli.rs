@@ -3467,14 +3467,17 @@ async fn preflight_workspace(
             _ => bail!("workspace trust was not granted"),
         };
     }
-    let prefix = profiles::command(cli.profile.as_deref());
+    let command =
+        |action: &str| profiles::command(cli.profile.as_deref(), cli.data_dir.is_some(), action);
     let review = if target.is_some() {
         format!(
-            "Review the destination with `{prefix} -C DIRECTORY trust approve`. A one-time approval applies only to the starting directory."
+            "Review the destination with {}. A one-time approval applies only to the starting directory.",
+            command("-C DIRECTORY trust approve")
         )
     } else {
         format!(
-            "Run `{prefix} trust approve` with the same `-C` directory, or repeat this command with `--trust-workspace-once` after review."
+            "Run {} with the same `-C` directory, or repeat this command with `--trust-workspace-once` after review.",
+            command("trust approve")
         )
     };
     let refusal = format!(
