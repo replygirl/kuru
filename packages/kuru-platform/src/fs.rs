@@ -111,6 +111,32 @@ pub struct FileInfo {
     pub len: u64,
 }
 
+/// An exclusive advisory lock held for a single operation.
+#[must_use = "dropping the guard releases the lock"]
+#[derive(Debug)]
+pub struct FileLock(File);
+
+impl FileLock {
+    /// Acquire once without waiting. Verify the held file's name after acquisition.
+    pub fn try_exclusive(file: File) -> Result<Self, std::fs::TryLockError> {
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+
+    pub fn file(&self) -> &File {
+        &self.0
+    }
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        // On Unix a child between fork and exec may hold a duplicate of the
+        // open file description. Unlock before close so the lock ends here.
+        // If unlocking fails, closing the file remains the fallback.
+        let _ = self.0.unlock();
+    }
+}
+
 /// Opaque access-policy capture from one retained regular-file handle.
 pub struct FileAccessToken {
     bytes: Vec<u8>,
