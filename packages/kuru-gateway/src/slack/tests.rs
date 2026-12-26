@@ -91,6 +91,88 @@ async fn upgrade(server: &TcpListener, hello: Value) -> Peer {
     peer
 }
 
+// Keep real loopback I/O on a running clock. Advance only between confirmed
+// protocol events so the OS never races Tokio's automatic time advance.
+async fn gap(seconds: u64) {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(seconds)).await;
+    tokio::time::resume();
+}
+
+async fn pulse(peer: &mut Peer) {
+    peer.send(Message::Ping(b"pulse".to_vec().into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        peer.next().await.unwrap().unwrap(),
+        Message::Pong(b"pulse".to_vec().into())
+    );
+}
+
+#[tokio::test]
+async fn opening_frame_progress_outlives_the_first_wait() {
+    use tokio::io::AsyncWriteExt;
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let conversation = async {
+        discover(&server, URL).await;
+        let (socket, _) = server.accept().await.unwrap();
+        let mut peer = accept_hdr_async(socket, CheckTicket).await.unwrap();
+        pulse(&mut peer).await;
+        gap(9).await;
+        // An unfinished text frame, an interleaved ping to confirm the
+        // receiver reached it, then the final continuation.
+        let first = br#"{"type":"hello","#;
+        let last = br#""connection_info":{"app_id":"A1"}}"#;
+        let mut start = vec![0x01, u8::try_from(first.len()).unwrap()];
+        start.extend(first);
+        peer.get_mut().write_all(&start).await.unwrap();
+        pulse(&mut peer).await;
+        gap(9).await;
+        let mut end = vec![0x80, u8::try_from(last.len()).unwrap()];
+        end.extend(last);
+        peer.get_mut().write_all(&end).await.unwrap();
+        peer
+    };
+    let (opened, _peer) = timeout(LIMIT * 2, async {
+        tokio::join!(start(&server), conversation)
+    })
+    .await
+    .unwrap();
+    assert!(
+        opened.is_ok(),
+        "advancing greeting failed: {:?}",
+        opened.err()
+    );
+}
+
+#[tokio::test]
+async fn opening_requires_a_greeting_even_on_a_live_socket() {
+    for active in [false, true] {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let conversation = async {
+            discover(&server, URL).await;
+            let (socket, _) = server.accept().await.unwrap();
+            let mut peer = accept_hdr_async(socket, CheckTicket).await.unwrap();
+            pulse(&mut peer).await;
+            if active {
+                gap(9).await;
+                pulse(&mut peer).await;
+                gap(9).await;
+                peer.send(Message::Ping(Default::default())).await.unwrap();
+            } else {
+                gap(18).await;
+            }
+            peer
+        };
+        let (opened, _peer) = timeout(Duration::from_secs(25), async {
+            tokio::join!(start(&server), conversation)
+        })
+        .await
+        .unwrap();
+        assert_eq!(opened.err(), Some(Issue::Unavailable));
+    }
+}
+
 async fn ready() -> (TcpListener, Gateway, Inbox, Peer) {
     let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (opened, peer) = tokio::join!(
@@ -156,13 +238,7 @@ async fn only_the_connected_installation_reaches_the_receiver() {
             json!({"type":"interactive","envelope_id":"unknown"}),
         )
         .await;
-        peer.send(Message::Ping(b"pulse".to_vec().into()))
-            .await
-            .unwrap();
-        assert_eq!(
-            peer.next().await.unwrap().unwrap(),
-            Message::Pong(b"pulse".to_vec().into())
-        );
+        pulse(&mut peer).await;
         accepted(&mut peer, event(2)).await;
         let message = next(&mut inbox).await;
         assert_eq!(message.id, "Ev2");
