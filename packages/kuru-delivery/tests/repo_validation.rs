@@ -1914,6 +1914,38 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
     );
     assert_eq!(batches(&plan(&before, &tree().await).await), separate);
 
+    // An integration test can import a support module owned by a
+    // different crate, without declaring a Cargo dependency on it.
+    let bridge = "packages/kuru-core/tests/support/setup.rs";
+    let inner = "packages/kuru-core/tests/support/cleanup.rs";
+    let root_test = "apps/kuru-tui/tests/installer.rs";
+    repo.write(
+        root_test,
+        "#[path = \"../../../packages/kuru-core/tests/support/setup.rs\"]\nmod setup;\n#[test]\nfn install() { setup::run(); }\n",
+    );
+    repo.write(
+        bridge,
+        "#[path = \"cleanup.rs\"]\nmod cleanup;\npub fn run() { cleanup::check(); }\n",
+    );
+    repo.write(inner, "pub fn check() {}\n");
+    let baseline = tree().await;
+    repo.write(inner, "pub fn check() { assert!(true); }\n");
+    let indirect = tree().await;
+    repo.write(bridge, "pub fn run() {}\n");
+    let direct = tree().await;
+    repo.write(
+        "packages/kuru-core/tests/other/setup.rs",
+        "pub fn run() {}\n",
+    );
+    let unrelated = tree().await;
+    repo.write(root_test, "#[test]\nfn unrelated() {}\n");
+    assert_eq!(batches(&plan(&baseline, &indirect).await), both);
+    assert_eq!(batches(&plan(&indirect, &direct).await), both);
+    assert_eq!(
+        batches(&plan(&direct, &unrelated).await),
+        ["//packages/kuru-core:test"]
+    );
+
     // Later changes in this checkout must never change the earlier plan.
     assert_eq!(
         plan(&docs, &docs).await,

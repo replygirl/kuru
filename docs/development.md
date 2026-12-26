@@ -185,6 +185,10 @@ no ordinary matches.
 A second pass follows public names across the workspace dependencies declared
 in the proposed Cargo manifests. A change inside a library can therefore
 select an unchanged test through a chain of callers in other packages.
+An integration test can also compile another package's Rust files directly.
+The selector follows explicit `#[path = "..."]` modules under `tests/`,
+including nested paths, and includes the tests declared in the importing
+integration target when one of those external sources changes.
 Each package keeps its own matches and full-suite fallback. Inspect the
 cross-package matches with `bash packages/kuru-delivery/support/pr-impact.sh HEAD^1 HEAD`.
 
