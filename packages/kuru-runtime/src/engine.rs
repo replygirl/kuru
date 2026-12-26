@@ -1410,11 +1410,25 @@ impl Harness {
     ) -> Result<Self> {
         let cwd = cwd.canonicalize()?;
         let tools = ToolHost::new(&cwd, &config)?;
-        let instructions = load_instructions(&cwd)?;
-        let admission = Self::admit_session(memory, &cwd, resume).await?;
+        Self::with_test_profile_and_tools(config, &cwd, memory, provider, resume, profile, tools)
+            .await
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) async fn with_test_profile_and_tools(
+        config: Config,
+        cwd: &Path,
+        memory: MemoryStore,
+        provider: Arc<dyn Provider>,
+        resume: Option<&str>,
+        profile: ModeProfile,
+        tools: ToolHost,
+    ) -> Result<Self> {
+        let instructions = load_instructions(cwd)?;
+        let admission = Self::admit_session(memory, cwd, resume).await?;
         Self::construct(
             config,
-            &cwd,
+            cwd,
             instructions,
             admission,
             provider,
@@ -2575,6 +2589,16 @@ impl Harness {
     pub fn memory(&self) -> &MemoryStore {
         &self.memory
     }
+
+    /// Owner inspection uses the active session and its original history
+    /// namespace, including after restore. Nothing is appended to context.
+    pub async fn worker_history(&self) -> Result<kuru_memory::WorkerPage> {
+        self.memory
+            .workers(&self.scope, &self.session.id)?
+            .page()
+            .await
+    }
+
     pub async fn load_preferences(memory: &MemoryStore, cwd: &Path) -> Result<ProjectPreferences> {
         let canonical_scope = Project::from_cwd(cwd).await?.scope();
         read_preferences(memory, memory.history_scope(&canonical_scope)?).await
@@ -3696,32 +3720,7 @@ impl Harness {
         let context = self.tool_batches.result_context(actor, call);
         let from_host = matches!(origin, ResultOrigin::ToolHost);
         let (mut message, stored) = self.tool_results.settle(context, call, result, origin);
-        let outcome = match result {
-            Ok(_)
-                if call.name == "shell"
-                    && serde_json::from_str::<Value>(&stored.output)
-                        .ok()
-                        .and_then(|value| value["success"].as_bool())
-                        == Some(false) =>
-            {
-                ToolOutcome::Error
-            }
-            Ok(_) => ToolOutcome::Ok,
-            Err(error) if error.is::<ToolStop>() => {
-                match error.downcast_ref::<ToolStop>().expect("typed tool stop") {
-                    ToolStop::NotStarted => ToolOutcome::NotStarted,
-                    ToolStop::Unknown => ToolOutcome::Unknown,
-                }
-            }
-            Err(error)
-                if turn_was_cancelled(error)
-                    || error.is::<kuru_connectors::ParallelReadCancelled>() =>
-            {
-                ToolOutcome::Cancelled
-            }
-            Err(error) if is_permission_denied(error) => ToolOutcome::Denied,
-            Err(_) => ToolOutcome::Error,
-        };
+        let outcome = tool_outcome(call, result, &stored);
         self.observe_check(
             actor,
             &call.name,
@@ -8272,6 +8271,35 @@ pub(crate) fn prepared_actor_namespaces(
         ))
     })
     .collect()
+}
+
+fn tool_outcome(call: &ToolCall, result: &Result<String>, stored: &Receipt) -> ToolOutcome {
+    match result {
+        Ok(_)
+            if call.name == "shell"
+                && serde_json::from_str::<Value>(&stored.output)
+                    .ok()
+                    .and_then(|value| value["success"].as_bool())
+                    == Some(false) =>
+        {
+            ToolOutcome::Error
+        }
+        Ok(_) => ToolOutcome::Ok,
+        Err(error) if error.is::<ToolStop>() => {
+            match error.downcast_ref::<ToolStop>().expect("typed tool stop") {
+                ToolStop::NotStarted => ToolOutcome::NotStarted,
+                ToolStop::Unknown => ToolOutcome::Unknown,
+            }
+        }
+        Err(error)
+            if turn_was_cancelled(error)
+                || error.is::<kuru_connectors::ParallelReadCancelled>() =>
+        {
+            ToolOutcome::Cancelled
+        }
+        Err(error) if is_permission_denied(error) => ToolOutcome::Denied,
+        Err(_) => ToolOutcome::Error,
+    }
 }
 
 fn opaque_handoff(name: &str) -> bool {

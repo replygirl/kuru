@@ -110,7 +110,10 @@ async fn worker_transcript_survives_removal_and_reopen_but_not_purge() -> Result
         memory.remove_session(SESSION, 0).await?;
         memory.close().await?;
         let reopened = MemoryStore::open(options.clone()).await?;
-        let transcript = reopened.workers(&scope, SESSION)?.read(&id).await?;
+        let selected = reopened.workers(&scope, SESSION)?.page().await?;
+        assert_eq!(selected.rows()[0].id, id);
+        let transcript = selected.read(0).await?;
+        drop(selected);
         assert_eq!(transcript.info.origin.part, *part);
         assert_eq!(transcript.info.outcome, Some(WorkerOutcome::Limited));
         assert_eq!(transcript.messages[0].plain_text(), Some(SECRET));
@@ -118,6 +121,7 @@ async fn worker_transcript_survives_removal_and_reopen_but_not_purge() -> Result
         assert!(MemoryStore::purge(options.clone()).await?.removed_trees > 0);
         let fresh = MemoryStore::open(options).await?;
         assert!(fresh.workers(&scope, SESSION)?.read(&id).await.is_err());
+        assert!(fresh.workers(&scope, SESSION)?.page().await.is_err());
         fresh.close().await
     })
     .await
@@ -225,21 +229,25 @@ async fn worker_transcript_keeps_checked_private_pages_and_one_writer() -> Resul
                 false,
             ));
             parent.checkpoint(&entries, None).await?;
-            reader
-                .with_state_read_cut(async |cut| {
-                    parent
-                        .checkpoint(
-                            &[Message::text("assistant", "result")],
-                            Some(WorkerOutcome::Returned),
-                        )
-                        .await?;
-                    let earlier = review.read_at(cut, &id).await?;
-                    assert_eq!(earlier.info.origin, origin(1, None));
-                    assert_eq!(earlier.info.outcome, None);
-                    assert_eq!(earlier.messages, entries);
-                    Ok(())
-                })
+            let page = reader.workers(&scope, "session")?.page().await?;
+            let retained = Arc::downgrade(&page.selection);
+            assert!(page.belongs_to(&writer, driver.project(), "session")?);
+            assert!(!page.belongs_to(&writer, driver.project(), "other")?);
+            assert!(page.read(page.rows().len()).await.is_err());
+            assert_eq!(page.rows(), &[parent.info().clone(), child.info().clone()]);
+            let row = 0;
+            parent
+                .checkpoint(
+                    &[Message::text("assistant", "result")],
+                    Some(WorkerOutcome::Returned),
+                )
                 .await?;
+            let earlier = page.read(row).await?;
+            assert_eq!(earlier.info.origin, origin(1, None));
+            assert_eq!(earlier.info.outcome, None);
+            assert_eq!(earlier.messages, entries);
+            drop(page);
+            assert!(retained.upgrade().is_none());
             assert!(parent.checkpoint(&entries, None).await.is_err());
             assert!(
                 workers()?
@@ -266,6 +274,27 @@ async fn worker_transcript_keeps_checked_private_pages_and_one_writer() -> Resul
                 .await?;
             assert_eq!(listed.len(), 2);
             assert!(listed.contains(parent.info()) && listed.contains(child.info()));
+            let mut other = workers()?
+                .start(
+                    WorkerOrigin {
+                        turn_id: "another".into(),
+                        ..origin(1, None)
+                    },
+                    "other",
+                )
+                .await?;
+            other.checkpoint(&[], Some(WorkerOutcome::Returned)).await?;
+            let other_page = reader.workers(&scope, "session")?.page().await?;
+            assert_eq!(
+                other_page.rows(),
+                &[
+                    other.info().clone(),
+                    parent.info().clone(),
+                    child.info().clone()
+                ]
+            );
+            assert_eq!(other_page.read(0).await?.brief, "other");
+            drop(other_page);
             let mut interrupted = workers()?.start(origin(3, None), "unfinished").await?;
             driver
                 .select(crate::SessionDriverTarget::Absent("elsewhere".into()))
@@ -291,5 +320,77 @@ async fn worker_transcript_keeps_checked_private_pages_and_one_writer() -> Resul
             Ok(())
         },
     )
+    .await
+}
+
+#[tokio::test]
+async fn worker_index_keeps_its_revision_across_full_pages_and_fails_closed() -> Result<()> {
+    crate::test_support::closing(async {
+        let root = tempfile::tempdir()?;
+        let scope = format!("project/{}", "b".repeat(64));
+        let options =
+            crate::test_support::warmed_open_options(root.path().join("private"), scope.clone())
+                .await?;
+        let memory = MemoryStore::open(options).await?;
+        memory
+            .create_session("session", Mode::Ifs, "worker index")
+            .await?;
+        let workers = || memory.workers(&scope, "session");
+        let index = workers()?;
+        let mut batch = Vec::new();
+        let count = u16::try_from(crate::MAX_STATE_BATCH_KEYS)?;
+        // Seed one exact state page through one managed write. Only the
+        // follow-up workers need live writers.
+        for ordinal in 1..=count {
+            let origin = origin(ordinal, None);
+            let id = index.id(&origin)?;
+            let record = Record {
+                info: WorkerInfo {
+                    id: id.clone(),
+                    origin,
+                    session_id: "session".into(),
+                    outcome: None,
+                },
+                brief: "private check".into(),
+                entries: 0,
+                bytes: 0,
+            };
+            batch.push((index.key(&id)?, serde_json::to_value(record)?));
+        }
+        memory.put_many(&batch).await?;
+        let mut full = workers()?.page().await?;
+        assert!(full.has_more());
+        assert_eq!(full.rows().len(), crate::MAX_STATE_BATCH_KEYS);
+        let mut later = workers()?.start(origin(count + 1, None), "later").await?;
+        assert!(!full.advance().await?);
+        assert_eq!(full.rows().len(), crate::MAX_STATE_BATCH_KEYS);
+        assert!(!full.has_more());
+        assert_eq!(full.read(0).await?.brief, "private check");
+        drop(full);
+
+        let mut page = workers()?.page().await?;
+        let first = page.clone();
+        let release = Arc::downgrade(&first.selection);
+        later.checkpoint(&[], Some(WorkerOutcome::Returned)).await?;
+        assert!(page.advance().await?);
+        assert!(first.rows().last().unwrap().id < page.rows()[0].id);
+        assert_eq!(page.rows().len(), 1);
+        assert!(!page.advance().await?);
+        let old = page.read(0).await?;
+        assert_eq!(old.revision, first.read(0).await?.revision);
+        assert!(old.info.outcome.is_none());
+        first.selection.cut.close().await?;
+        assert!(page.read(0).await.is_err());
+        drop(first);
+        drop(page);
+        assert!(release.upgrade().is_none());
+        assert_eq!(
+            index.read(&later.info().id).await?.info.outcome,
+            Some(WorkerOutcome::Returned)
+        );
+        drop(later);
+        drop(index);
+        memory.close().await
+    })
     .await
 }

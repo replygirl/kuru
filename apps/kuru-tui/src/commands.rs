@@ -75,6 +75,7 @@ pub(crate) enum CommandId {
     Tools,
     UndoDream,
     Units,
+    Workers,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -465,6 +466,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         usage: "/units [apply EVENT | archive|restore|undo ID]",
         summary: "Inspect standing and reverse changes",
     },
+    CommandSpec {
+        id: CommandId::Workers,
+        name: "/workers",
+        usage: "/workers",
+        summary: "Inspect this session's private worker transcripts",
+    },
 ];
 
 pub(crate) fn built_in_names() -> Vec<&'static str> {
@@ -534,6 +541,9 @@ impl CommandRequest<'_> {
                 BusyAction::Refuse("Wait for this operation to finish before using /condition")
             }
             Units => BusyAction::Refuse("Wait for this operation to finish before using /units"),
+            Workers => {
+                BusyAction::Refuse("Wait for this operation to finish before inspecting workers")
+            }
             MemoryHistory if self.args.is_empty() => {
                 BusyAction::Refuse("Wait for this operation to finish before browsing revisions")
             }

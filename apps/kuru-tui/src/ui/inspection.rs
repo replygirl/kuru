@@ -10,6 +10,7 @@ mod dreams;
 mod profile;
 mod search;
 mod versions;
+mod workers;
 
 const PAGE: usize = 24;
 
@@ -18,6 +19,7 @@ pub(super) enum Request {
     Dream(dreams::Action),
     Profile(profile::Action),
     Search(Box<search::Page>),
+    Workers(Box<workers::Page>),
     Versions(Box<versions::Action>),
     Activity(String, Option<Arc<OlderActivity>>),
     Timeline(String, Option<MessageCursor>),
@@ -32,6 +34,7 @@ enum Screen {
     Dreams(dreams::Page),
     Profile(profile::Page),
     Search(Box<search::Page>),
+    Workers(Box<workers::Page>),
     Parts,
     Timeline {
         parent: &'static str,
@@ -59,7 +62,7 @@ impl Row {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct Panel {
     screen: Screen,
     pub(super) title: &'static str,
@@ -70,6 +73,16 @@ pub(crate) struct Panel {
     pub(super) notice: String,
     pub(super) request: Option<Request>,
     older: Option<Request>,
+}
+
+impl std::fmt::Debug for Panel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Private records are for the foreground view only.
+        f.debug_struct("Panel")
+            .field("title", &self.title)
+            .field("rows", &self.rows.len())
+            .finish_non_exhaustive()
+    }
 }
 
 fn reported_at(milliseconds: u64) -> String {
@@ -163,6 +176,19 @@ impl Panel {
         cancellation: &CancellationToken,
     ) -> Result<Self> {
         match request {
+            Some(Request::Workers(page)) => {
+                ensure!(command.id == CommandId::Workers, "worker selection changed");
+                Box::pin(workers::open(harness, Some(page), cancellation)).await
+            }
+            None if command.id == CommandId::Workers => {
+                if !command.args.is_empty() {
+                    let mut panel =
+                        Self::new(Screen::Unavailable, "Private workers", String::new());
+                    panel.notice = "Use /workers without arguments".into();
+                    return Ok(panel);
+                }
+                Box::pin(workers::open(harness, None, cancellation)).await
+            }
             Some(Request::Search(page)) => {
                 Box::pin(search::open(harness, "", Some(page), cancellation)).await
             }
@@ -396,6 +422,7 @@ impl Panel {
             Screen::Dreams(ref page) => return page.help(keys, self),
             Screen::Profile(ref page) => return page.help(keys, self.selected),
             Screen::Search(ref page) => return page.help(keys),
+            Screen::Workers(ref page) => return page.help(keys),
             Screen::Parts => {
                 legend!(keys, "", ReviewSwitch => "Tab", " relationships · ", ReviewTimeline => "t", " states · ", ReviewDreams => "d", " dreams · ")
             }
@@ -429,6 +456,14 @@ impl Panel {
     fn key(&mut self, key: KeyEvent) -> Option<String> {
         if !key.modifiers.is_empty() {
             return None;
+        }
+        if let Screen::Workers(page) = &self.screen
+            && matches!(key.code, KeyCode::Enter | KeyCode::Left | KeyCode::Right)
+        {
+            if key.kind == KeyEventKind::Press {
+                self.request = page.key(key.code, self.selected);
+            }
+            return self.request.as_ref().map(|_| "/workers".into());
         }
         if let Screen::Search(page) = &mut self.screen
             && matches!(key.code, KeyCode::Enter | KeyCode::Left | KeyCode::Right)

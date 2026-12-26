@@ -1293,17 +1293,7 @@ impl WorkerSource {
                         }
                     }
                     let calls = completion.calls();
-                    ensure!(
-                        calls.len() <= 1024,
-                        "provider returned more than 1024 calls in one batch"
-                    );
-                    ensure!(
-                        calls
-                            .iter()
-                            .all(|call| !call.id.is_empty() && call.id.len() <= 256)
-                            && calls.iter().map(|call| call.id.len()).sum::<usize>() <= 32_768,
-                        "provider call identifiers exceed the bounded replay budget"
-                    );
+                    validate_call_ids(&calls)?;
                     let durable_blocks =
                         durable_completion_blocks(&completion, privacy, &work.tools)?;
                     if !isolated && !durable_blocks.is_empty() {
@@ -1368,6 +1358,9 @@ impl WorkerSource {
                                             invocation: work.invocation.clone(),
                                             destination: parents.destination.clone(),
                                             budget: work.context_budget.clone(),
+                                            tools: crate::tool_batches::WorkerOffer::workspace(
+                                                &work.tools,
+                                            ),
                                         })
                                     }),
                                     image_read: work
@@ -2916,6 +2909,41 @@ fn historical_message(mut message: Message) -> Message {
     };
     protect_memory_calls(&mut message.blocks, privacy);
     message
+}
+
+pub(crate) fn validate_call_ids(calls: &[kuru_core::ToolCall]) -> Result<()> {
+    ensure!(
+        calls.len() <= 1024,
+        "provider returned more than 1024 calls in one batch"
+    );
+    ensure!(
+        calls
+            .iter()
+            .all(|call| !call.id.is_empty() && call.id.len() <= 256)
+            && calls.iter().map(|call| call.id.len()).sum::<usize>() <= 32_768,
+        "provider call identifiers exceed the bounded replay budget"
+    );
+    Ok(())
+}
+
+/// Workers have no personal conversation or server metadata. Project their
+/// typed proposals before they enter the private transcript and next request.
+pub(crate) fn worker_proposal(completion: &Completion) -> Result<Message> {
+    let mut blocks = durable_completion_blocks(completion, HistoryPrivacy::ALL, &[])?;
+    for block in &mut blocks {
+        match block {
+            ContentBlock::Text { text } => *text = kuru_connectors::project_text(text)?,
+            ContentBlock::ToolUse { arguments, .. } => {
+                let safe = kuru_connectors::project_json(arguments.take())?;
+                *arguments = serde_json::from_str(&safe)?;
+            }
+            _ => anyhow::bail!("invalid worker proposal"),
+        }
+    }
+    Ok(Message {
+        role: "assistant".into(),
+        blocks,
+    })
 }
 
 fn durable_completion_blocks(

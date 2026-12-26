@@ -3,7 +3,7 @@
 use super::{REVISIONS, digest};
 use crate::{
     ActorPhase, FacingInput, FacingPolicy, Handoffs, Mode, ModeProfile, Part, PriorActivation,
-    Relationship, RelationshipKind, RelationshipOrigin, WorkPolicy,
+    Relationship, RelationshipKind, RelationshipOrigin, WorkPolicy, WorkerLimits,
     arrangement::{Arrangement, Progress},
     canonical_peer_instruction,
     condition::Scope,
@@ -223,7 +223,7 @@ fn decisions(p: &ModeProfile) -> Result<Vec<(&'static str, String)>> {
         ),
         (
             "work",
-            digest(
+            digest((
                 [
                     Handoffs::None,
                     Handoffs::Parts,
@@ -233,8 +233,16 @@ fn decisions(p: &ModeProfile) -> Result<Vec<(&'static str, String)>> {
                         workers: 1,
                     },
                 ]
-                .map(|handoffs| WorkPolicy { handoffs, ..p.work }.validate().is_ok()),
-            ),
+                .map(|handoffs| {
+                    (
+                        WorkPolicy { handoffs, ..p.work }.validate().is_ok(),
+                        handoffs.ceilings(7),
+                    )
+                }),
+                p.work.workers,
+                [(1, 1), (4, 4), (3, 5)]
+                    .map(|(depth, fan_out)| WorkerLimits { depth, fan_out }.validate().is_ok()),
+            )),
         ),
         (
             "visibility",

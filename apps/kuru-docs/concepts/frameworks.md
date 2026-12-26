@@ -174,6 +174,10 @@ go back to the requester. Transfers and calls draw from one turn allowance.
 Each part keeps its private history. The speaker receives its own draft, or
 the members' contributions when a relationship speaks.
 
+A mode can also let a part give a [temporary worker](../reference/tools#temporary-workers)
+a brief. The worker can return a result, but it has no place in the
+roster, private part memory, relationships or speaking turn.
+
 A mode can also allow one directed question during a turn. A rule for
 backups might be useful but leave “Was this backup verified?” open.
 If a clarification was requested and the mode allows it, the recipient

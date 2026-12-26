@@ -11,6 +11,7 @@ fn scope() -> JobScope {
     JobScope {
         version: ModeProfile::builtin(Mode::Ifs).version([0; 32]),
         policy: WorkPolicy::default(),
+        worker: None,
         shell_denied: false,
         owner_loss: Box::pin(std::future::pending()),
     }
@@ -475,7 +476,7 @@ async fn polls_follow_one_live_stream_without_disclosing_split_credentials() -> 
 fn output_lag_and_occupancy_never_replace_a_running_owner() -> Result<()> {
     let jobs = Jobs::default();
     let context = origin("north");
-    let job = jobs.reserve(&context, scope().version, None)?;
+    let job = jobs.reserve(&context, &scope(), None)?;
     let mut stream = crate::redaction::StreamingProjection::new(4096);
     stream.push("ππ".as_bytes())?;
     stream.push(&[0xf0, 0x9f])?;
@@ -495,11 +496,11 @@ fn output_lag_and_occupancy_never_replace_a_running_owner() -> Result<()> {
         late.skipped_bytes + 8
     );
     for _ in 1..JOBS {
-        jobs.reserve(&context, scope().version, None)?;
+        jobs.reserve(&context, &scope(), None)?;
     }
-    assert!(jobs.reserve(&context, scope().version, None).is_err());
+    assert!(jobs.reserve(&context, &scope(), None).is_err());
     job.settle(Err(anyhow::anyhow!("simulated failure")));
-    let replacement = jobs.reserve(&context, scope().version, None)?;
+    let replacement = jobs.reserve(&context, &scope(), None)?;
     assert_ne!(job.handle, replacement.handle);
     assert!(jobs.find(&context.session_id, &job.handle).is_err());
     Ok(())
@@ -510,45 +511,82 @@ fn output_lag_and_occupancy_never_replace_a_running_owner() -> Result<()> {
 #[test]
 #[ignore = "invoked by the owned shell tree test"]
 fn session_job_child() -> Result<()> {
-    use std::io::{Read, Write};
-    let port = std::env::var("KURU_SHELL_CHILD_PORT")?.parse::<u16>()?;
-    let mut socket = std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))?;
-    socket.set_read_timeout(Some(crate::IO_TIMEOUT))?;
-    socket.write_all(b"r")?;
-    let mut byte = [0u8; 1];
-    let _ = socket.read(&mut byte)?;
-    Ok(())
+    super::fixture::child()
 }
 
 fn child_command(port: u16) -> Result<String> {
-    let binary = std::env::current_exe()?;
-    let exe = binary.to_str().context("test binary is not UTF-8")?;
-    let args = "--exact jobs::tests::session_job_child --ignored --nocapture";
-    let profile = std::env::var("LLVM_PROFILE_FILE").ok();
-    #[cfg(unix)]
-    {
-        let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
-        let env = profile
-            .as_deref()
-            .map(|s| format!("LLVM_PROFILE_FILE={} ", quote(s)))
-            .unwrap_or_default();
-        Ok(format!(
-            "{env}KURU_SHELL_CHILD_PORT={port} {} {args}; exit $?",
-            quote(exe)
-        ))
+    super::fixture::command(port, "jobs::tests::session_job_child")
+}
+
+#[tokio::test]
+async fn worker_close_drains_only_its_own_job_and_never_shares_the_handle() -> Result<()> {
+    crate::shell_warmup::warm_up_stock_powershell_engine().await?;
+    let root = tempfile::tempdir()?;
+    let host = ToolHost::new(
+        root.path(),
+        &Config {
+            allow_shell: true,
+            ..Default::default()
+        },
+    )?;
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+    let command = child_command(listener.local_addr()?.port())?;
+    let local = host.session_jobs("active");
+    let worker = |id: &str| {
+        let mut auth = scope();
+        auth.worker = Some(id.to_owned());
+        auth.policy.background_takeover = BackgroundAccess::ActivePeers;
+        auth.policy.background_results = BackgroundAccess::ActivePeers;
+        auth
+    };
+    let connected = || async {
+        let (mut stream, _) = listener.accept().await?;
+        ensure!(stream.read_u8().await? == b'r');
+        Ok::<_, anyhow::Error>(stream)
+    };
+    let part = start(&host, &command, scope(), Arc::new(())).await?;
+    let _live = timeout(crate::IO_TIMEOUT, connected())
+        .await
+        .context("part process did not start")??;
+    let handle = start(&host, &command, worker("one"), Arc::new(())).await?;
+    let mut child = timeout(crate::IO_TIMEOUT, connected())
+        .await
+        .context("worker process did not start")??;
+    assert_eq!(local.list().len(), 1);
+    assert!(local.read(&handle).is_err());
+    for (other, target) in [
+        (worker("one"), &part),
+        (worker("two"), &handle),
+        (scope(), &handle),
+    ] {
+        assert!(
+            operate(&host, "north", other, "shell_kill", target)
+                .await
+                .is_err()
+        );
     }
-    #[cfg(windows)]
+    operate(&host, "north", worker("one"), "shell_poll", &handle).await?;
+    host.close_worker_jobs("active", "one").await?;
+    let mut byte = [0u8; 1];
+    match timeout(crate::IO_TIMEOUT, child.read(&mut byte))
+        .await
+        .context("worker left a descendant alive")?
     {
-        let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
-        let env = profile
-            .as_deref()
-            .map(|s| format!("$env:LLVM_PROFILE_FILE={}; ", quote(s)))
-            .unwrap_or_default();
-        Ok(format!(
-            "{env}$env:KURU_SHELL_CHILD_PORT='{port}'; & {} {args}; exit $LASTEXITCODE",
-            quote(exe)
-        ))
+        Ok(0) => {}
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+            ) => {}
+        outcome => anyhow::bail!("unexpected worker descendant response {outcome:?}"),
     }
+    assert!(
+        operate(&host, "north", worker("one"), "shell_poll", &handle)
+            .await
+            .is_err()
+    );
+    assert_eq!(local.stop(&part).await?.status, JobStatus::Stopped);
+    host.shutdown().await
 }
 
 #[tokio::test]
@@ -702,7 +740,7 @@ async fn abandoning_an_unadopted_start_fences_worker_registration() -> Result<()
 async fn stop_before_registration_retains_the_job_until_its_runner_settles() -> Result<()> {
     let jobs = Jobs::default();
     let context = origin("north");
-    let job = jobs.reserve(&context, scope().version, None)?;
+    let job = jobs.reserve(&context, &scope(), None)?;
     let runner = Runner(job.clone());
     let start = tokio::time::Instant::now();
     assert_eq!(job.stop().await.status, JobStatus::CleanupUnconfirmed);

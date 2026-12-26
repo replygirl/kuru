@@ -273,6 +273,7 @@ The label accompanies the two digests even if the author reuses a label.
 | `work.order` | `deliberate_then_speak` by default or `direct` to admit recipients without requesting drafts | Required |
 | `work.workspace` | `every_part` by default, or `none` | No workspace tools |
 | `work.handoffs` | `parts` by default, `none`, `workers` or `{"mixed":{"parts":1,"workers":1}}` with positive weights | No handoffs |
+| `work.workers` | `{"depth":3,"fan_out":4}` by default. Lower either positive limit to restrict permitted handoffs. The first worker is at depth one. Each part or worker has its own direct child count for the turn | Required |
 | `work.results` | `requester` by default, or `speaker` | Required |
 | `work.speaker_inputs` | `own_or_members` by default, `none`, or `all_contributions` when the flow allows sharing | Omit contributions |
 | `work.background_results`, `work.background_takeover` | `initiator_only` by default, or `active_peers` | Initiator only |

@@ -86,12 +86,18 @@ pub(super) async fn run(
             ..
         }
         | Command::Sessions {
-            command: None | Some(SessionCommand::Export { .. }),
+            command:
+                None
+                | Some(
+                    SessionCommand::Export { .. }
+                    | SessionCommand::Workers { .. }
+                    | SessionCommand::WorkerExport { .. },
+                ),
             ..
         } => {
             sealing::recover(&mut options, recovery).await?;
             let reader = MemoryStore::inspect_separate_store(options, &project).await?;
-            let result = inspect(command, &reader, root.path()).await;
+            let result = inspect(command, &reader, &scope, root.path()).await;
             finish(result, reader.close().await, "separate store inspection")?;
         }
         _ => bail!("a separate store supports only inspection, export, backup and confirmed purge"),
@@ -99,7 +105,7 @@ pub(super) async fn run(
     Ok(())
 }
 
-async fn inspect(command: &Command, reader: &MemoryStore, cwd: &Path) -> Result<()> {
+async fn inspect(command: &Command, reader: &MemoryStore, scope: &str, cwd: &Path) -> Result<()> {
     match command {
         Command::Memory {
             command: MemoryCommand::Status,
@@ -129,15 +135,10 @@ async fn inspect(command: &Command, reader: &MemoryStore, cwd: &Path) -> Result<
             memory_export::export(reader, *format, output.as_deref(), cwd).await?;
         }
         Command::Sessions {
-            command:
-                Some(SessionCommand::Export {
-                    session,
-                    format,
-                    output,
-                }),
+            command: Some(command),
             ..
         } => {
-            crate::session_export::export(reader, session, *format, output.as_deref(), cwd).await?;
+            session::inspect(command, reader, scope, cwd).await?;
         }
         Command::Sessions { command: None, .. } => {
             // Read catalog metadata directly. Loading a runtime session or
