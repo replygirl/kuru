@@ -28,6 +28,23 @@ fn route() -> Address {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn inherited_service_descriptor_does_not_extend_gateway_ownership() -> Result<()> {
+    let root = tempdir()?;
+    let store = area(root.path())?;
+    let owner = store.service()?;
+    // Stand in for the descriptor inherited during a concurrent child launch.
+    let inherited = owner.file().try_clone()?;
+    assert!(store.service().is_err());
+    drop(owner);
+    let successor = store.service()?;
+    drop(inherited);
+    assert!(store.service().is_err());
+    drop(successor);
+    Ok(())
+}
+
 #[test]
 fn private_records_reopen_but_oversize_aliases_and_busy_locks_refuse_changes() -> Result<()> {
     let root = tempdir()?;
