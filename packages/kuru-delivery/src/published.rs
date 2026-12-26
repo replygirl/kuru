@@ -133,12 +133,23 @@ impl PublicGitHub {
         bounded_body(response, limit).await
     }
 
+    /// Only a timeout while connecting to a fixed listing page gets a
+    /// second attempt. A stalled response or an HTTP error ends selection.
+    async fn listing_response(&self, url: Url) -> Result<Response> {
+        let attempt = || self.checked_request(url.clone()).send();
+        let response = match attempt().await {
+            Err(error) if error.is_connect() && error.is_timeout() => attempt().await,
+            result => result,
+        };
+        checked_response(response)
+    }
+
     /// One page (from 1) of the repository's release listing and whether
     /// GitHub names the page after it. The page URL is always built here from
     /// the fixed listing path; a server-supplied `Link` URL is never requested,
     /// it only decides whether the next page exists.
     async fn release_page(&self, number: usize) -> Result<(Vec<PublishedRelease>, bool)> {
-        let response = send(self.checked_request(listing_page_url(number)?)).await?;
+        let response = self.listing_response(listing_page_url(number)?).await?;
         let link = response
             .headers()
             .get(LINK)
@@ -219,9 +230,11 @@ fn published_client() -> Result<Client> {
 /// Send one published release request, naming that phase if it fails. An
 /// unsuccessful status keeps its own message.
 async fn send(request: RequestBuilder) -> Result<Response> {
-    Ok(request
-        .send()
-        .await
+    checked_response(request.send().await)
+}
+
+fn checked_response(response: reqwest::Result<Response>) -> Result<Response> {
+    Ok(response
         .context("send published release request")?
         .error_for_status()?)
 }
@@ -1418,6 +1431,83 @@ mod tests {
     mod download_timeouts {
         use super::*;
         use crate::archive::paced_http::{Pace, PacedServer};
+
+        use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+        use std::{
+            io::ErrorKind,
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+        };
+
+        struct ListingLookup {
+            calls: AtomicUsize,
+            kind: ErrorKind,
+        }
+
+        impl Resolve for ListingLookup {
+            fn resolve(&self, name: Name) -> Resolving {
+                // Only the local fixture recovers. The fixed GitHub listing
+                // host always fails here, before any socket can open.
+                let first = self.calls.fetch_add(1, Ordering::Relaxed) == 0;
+                let failed = first || name.as_str() != "listing.invalid";
+                let kind = self.kind;
+                Box::pin(async move {
+                    if failed {
+                        return Err(std::io::Error::from(kind).into());
+                    }
+                    let addrs: Addrs = Box::new(std::iter::once(([127, 0, 0, 1], 0).into()));
+                    Ok(addrs)
+                })
+            }
+        }
+
+        fn listing_client(kind: ErrorKind) -> (PublicGitHub, Arc<ListingLookup>) {
+            let lookup = Arc::new(ListingLookup {
+                calls: AtomicUsize::new(0),
+                kind,
+            });
+            let client = published_builder(IDLE, IDLE)
+                .dns_resolver(lookup.clone())
+                .build()
+                .unwrap();
+            (PublicGitHub::with_client(client, None), lookup)
+        }
+
+        #[tokio::test]
+        async fn listing_recovers_from_one_connection_timeout() {
+            let (github, lookup) = listing_client(ErrorKind::TimedOut);
+            let server = PacedServer::start(Pace::Trickle {
+                chunks: 1,
+                gap: Duration::ZERO,
+            })
+            .await;
+            let mut url = server.url.clone();
+            url.set_host(Some("listing.invalid")).unwrap();
+            let result = tokio::time::timeout(BOUND, async {
+                bounded_body(github.listing_response(url).await?, METADATA_LIMIT).await
+            })
+            .await
+            .expect("release listing must finish within its attempt limit");
+            assert_eq!(result.unwrap(), PacedServer::body(1));
+            assert_eq!(lookup.calls.load(Ordering::Relaxed), 2);
+        }
+
+        #[tokio::test]
+        async fn listing_stops_after_two_timeouts_or_one_other_failure() {
+            for (kind, attempts) in [(ErrorKind::TimedOut, 2), (ErrorKind::NotFound, 1)] {
+                let (github, lookup) = listing_client(kind);
+                let error = tokio::time::timeout(BOUND, github.release_page(2))
+                    .await
+                    .expect("release listing must stop on persistent failure")
+                    .unwrap_err();
+                assert!(error.to_string().contains("send published release request"));
+                let cause = error.downcast_ref::<reqwest::Error>().unwrap();
+                assert_eq!(cause.url(), Some(&listing_page_url(2).unwrap()));
+                assert_eq!(lookup.calls.load(Ordering::Relaxed), attempts);
+            }
+        }
 
         const IDLE: Duration = Duration::from_millis(500);
         const GAP: Duration = Duration::from_millis(50);
