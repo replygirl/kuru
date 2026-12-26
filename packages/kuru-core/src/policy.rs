@@ -369,6 +369,11 @@ impl ModeProfile {
             .consolidation_for(active_parts, &self.units.roster)
     }
 
+    /// Reads a shipped policy. Resolve saved and user-selected modes through
+    /// [`crate::Config::mode_profile`] so a missing definition returns an error.
+    ///
+    /// # Panics
+    /// Requires a member of [`Mode::ALL`].
     pub fn builtin(mode: Mode) -> Self {
         declaration::builtin(mode)
     }
