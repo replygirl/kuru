@@ -1,7 +1,6 @@
 //! The terminal keeps its native lease and draft throughout an attached delivery.
 use super::*;
 use crate::{EXIT_TIMEOUT, READY_TIMEOUT, Terminal, gateway_review};
-use kuru_memory::{MemoryStore, project::Project};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gateway_with_terminal_reviews_only_at_the_appointed_account_and_replays_once() -> Result<()>
@@ -10,35 +9,6 @@ async fn gateway_with_terminal_reviews_only_at_the_appointed_account_and_replays
         tokio::time::timeout(Duration::from_secs(300), Box::pin(live())).await?
     })
     .await
-}
-
-async fn seed(env: &Sandbox) -> Result<String> {
-    let project = Project::from_cwd(&env.project).await?;
-    let options =
-        kuru_memory::test_support::warmed_open_options(env.data.clone(), project.scope()).await?;
-    let store = MemoryStore::open(options).await?;
-    let mut harness = kuru_runtime::Harness::new(
-        kuru_core::Config {
-            provider: "demo".into(),
-            model: "demo".into(),
-            mode: kuru_core::Mode::Freudian,
-            dream_on_exit: false,
-            dream_every: 0,
-            max_rounds: 1,
-            ..Default::default()
-        },
-        &env.project,
-        store.clone(),
-        Arc::new(kuru_connectors::DemoProvider),
-        None,
-    )
-    .await?;
-    let selected = harness.session.id.clone();
-    harness.run("locally seeded").await?;
-    harness.shutdown(false).await?;
-    drop(harness);
-    store.close().await?;
-    Ok(selected)
 }
 
 fn bind(env: &Sandbox, selected: &str) -> Result<()> {

@@ -64,6 +64,11 @@ async fn respond(State(provider): State<Arc<Provider>>, Json(request): Json<Valu
         requests.push(request);
         requests.len()
     };
+    #[cfg(feature = "test-support")]
+    if speaking && provider.pause_answer.swap(false, Ordering::SeqCst) {
+        provider.dispatched.notify_one();
+        provider.release.notified().await;
+    }
     let output = if matches!(provider.reply, Reply::Continuity) {
         if prior && provider.decline.swap(false, Ordering::SeqCst) {
             return (
@@ -208,6 +213,8 @@ impl Reply {
 struct Provider {
     reply: Reply,
     decline: std::sync::atomic::AtomicBool,
+    #[cfg(feature = "test-support")]
+    pause_answer: std::sync::atomic::AtomicBool,
     #[cfg(any(windows, feature = "test-support"))]
     dispatched: tokio::sync::Notify,
     #[cfg(any(windows, feature = "test-support"))]

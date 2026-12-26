@@ -1101,6 +1101,24 @@ Treat an ambiguous send as uncertain and report it instead of repeating it.
 
 ### Scheduled senders
 
+A running gateway checks for due plans at minute intervals on its existing
+platform connection. On Telegram it first waits for the inbox to clear so
+a held stop request can take effect. Ordinary incoming messages keep their
+own review path. A scheduled turn never asks a reviewer for approval.
+
+A single local dispatch lease covers reservation, generation and sending.
+The session driver checks the current sender, workspace, session, purpose,
+attempt and lease again before admitting work. An open terminal can keep
+its session and draft during the handoff. A failed handoff leaves the
+attempt blocked. A schedule cannot start a second driver in its place.
+
+Only one complete, new public text message is eligible. An answer that
+requires permission, uses a denied tool, is truncated or needs several
+platform messages stays local. Immediately before sending, the dispatcher
+rechecks consent, destination and limits and records a charge. A lost
+confirmation remains uncertain and counts toward the cap. Neither a
+reconnect nor a rate limit retries that attempt.
+
 A short-lived sender holds the same receiver lease as the live gateway and
 checks the account against the saved destination. Telegram uses
 [`getMe`](https://core.telegram.org/bots/api#getme), Slack uses

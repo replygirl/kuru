@@ -246,8 +246,24 @@ impl Runner<'_> {
         mut reviewer: Drive<'_>,
         approver: Option<&Approver>,
         target: &Target,
-        inbox: &mut Inbox,
+        inbox: Option<&mut Inbox>,
     ) -> Result<Reply> {
+        let Some(inbox) = inbox else {
+            // The live inbox still handles incoming messages independently.
+            // Unattended work cannot receive a permission answer from it.
+            ensure!(approver.is_none(), "unexpected scheduled reviewer");
+            return tokio::select! {
+                biased;
+                () = self.service.stop.cancelled() => reviewer.stop().await,
+                answer = reviewer.next() => match answer? {
+                    Update::Answer(reply) => Ok(reply),
+                    Update::Review(_) => {
+                        let _=reviewer.stop().await;
+                        anyhow::bail!("unexpected scheduled review")
+                    }
+                }
+            };
+        };
         let mut pending = None;
         let mut next_poll = None;
         let mut recheck = tokio::time::interval(Duration::from_secs(2));

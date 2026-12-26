@@ -294,7 +294,7 @@ async fn compare_paired_access() -> Result<()> {
             ensure!(
                 receiver
                     .store
-                    .reserve(&current, event, sent + 1, true)
+                    .reserve(&current, event, sent + 1, true, None)
                     .is_err()
             );
             previous = Some(current);

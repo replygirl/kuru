@@ -12,7 +12,7 @@ use std::{
 };
 
 mod decisions;
-pub(super) use decisions::Removal;
+pub(super) use decisions::{Removal, Scheduled};
 
 const SERVICE: &str = "service.lock";
 const RECEIVER: &str = "receiver.lock";
@@ -216,9 +216,14 @@ impl Store {
         id: Uuid,
         sent: u64,
         fresh: bool,
+        purpose: Option<&str>,
     ) -> Result<Option<kuru_gateway::Approver>> {
         let guard = self.operation()?;
         let book = self.book()?;
+        if let Some(purpose) = purpose {
+            ensure!(fresh, "cannot recover scheduled work");
+            self.check_reservation(&book, target, id, sent, purpose)?;
+        }
         let mut window = self.window()?;
         ensure!(
             window.reserve(&book, target, id, sent, now()?)? == fresh,
@@ -228,7 +233,11 @@ impl Store {
         if fresh {
             self.write(WINDOW, &window.encode()?)?;
         }
-        Ok(book.approver(target))
+        Ok(if purpose.is_some() {
+            None
+        } else {
+            book.approver(target)
+        })
     }
 
     // Read access and delivery evidence under one lock. Contention means
@@ -306,6 +315,7 @@ pub(super) struct Receiver {
     live: File,
     exclusive: File,
     operation: std::sync::Mutex<()>,
+    pub(super) dispatch: tokio::sync::Mutex<()>,
     pub store: Store,
 }
 
@@ -321,6 +331,7 @@ impl Receiver {
             live,
             exclusive,
             operation: std::sync::Mutex::new(()),
+            dispatch: tokio::sync::Mutex::new(()),
             store,
         };
         receiver.check()?;

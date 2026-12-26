@@ -23,6 +23,7 @@ pub(crate) use exchange::serve_delivery;
 mod launch;
 mod review;
 mod runner;
+mod scheduled;
 mod speech;
 mod store;
 pub(super) use self::runner::run;
@@ -169,6 +170,15 @@ pub(crate) fn delivery<'a>(
         sender: &address.sender,
         event,
     })
+}
+
+fn scheduled_delivery<'a>(
+    address: &'a Address,
+    event: &'a str,
+) -> Result<kuru_runtime::control::channel::Delivery<'a>> {
+    let mut request = delivery(address, event)?;
+    request.source.scheduled = true;
+    Ok(request)
 }
 
 fn now() -> Result<u64> {
