@@ -1,13 +1,11 @@
 //! Socket Mode tickets are short-lived capabilities. Never attach either
 //! token to the WebSocket or include its URL in a diagnostic.
 use super::*;
-use crate::socket::Stream;
-use futures::{SinkExt, StreamExt};
+use crate::socket::{SILENCE, Stream};
 use serde_json::json;
-use tokio::time::timeout;
-use tokio_tungstenite::tungstenite::{Error as SocketError, Message};
+use tokio_tungstenite::tungstenite::Message;
 
-const HANDSHAKE: Duration = Duration::from_secs(15);
+// Probe only after forty-five seconds without an incoming transfer.
 const IDLE: Duration = Duration::from_secs(45);
 
 fn endpoint(url: &str) -> Result<(&str, &str)> {
@@ -41,19 +39,15 @@ pub(super) async fn start(
 ) -> Result<SlackInbox> {
     let (host, path) = endpoint(url)?;
     let transport = crate::socket::Transport::prepare(fixture).await?;
-    let (stream, app) = timeout(HANDSHAKE, async {
-        let mut stream = transport.connect(host, path, ENVELOPE).await?;
-        let hello = receive(&mut stream).await?;
-        let id = hello["connection_info"]["app_id"]
-            .as_str()
-            .ok_or(Issue::Invalid)?;
-        if hello["type"] != "hello" || !valid_id(id) {
-            return Err(Issue::Invalid);
-        }
-        Ok((stream, id.to_owned()))
-    })
-    .await
-    .map_err(|_| Issue::Unavailable)??;
+    let mut stream = transport.connect(host, path, ENVELOPE).await?;
+    let hello = decode(stream.greeting().await?)?;
+    let id = hello["connection_info"]["app_id"]
+        .as_str()
+        .ok_or(Issue::Invalid)?;
+    if hello["type"] != "hello" || !valid_id(id) {
+        return Err(Issue::Invalid);
+    }
+    let app = id.to_owned();
     let (push, receiver) = mpsc::channel(DEPTH);
     let worker = tokio::spawn(async move {
         if let Err(issue) = listen(stream, &app, &adapter, &push).await {
@@ -73,37 +67,27 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-async fn send(stream: &mut Stream, message: Message) -> Result<()> {
-    timeout(HANDSHAKE, stream.send(message))
-        .await
-        .map_err(|_| Issue::Unavailable)?
-        .map_err(|_| Issue::Unavailable)
+fn decode(message: Message) -> Result<Value> {
+    match message {
+        Message::Text(text) => serde_json::from_str(&text).map_err(|_| Issue::Invalid),
+        Message::Close(_) => Err(Issue::Unavailable),
+        _ => Err(Issue::Invalid),
+    }
 }
 
 async fn receive(stream: &mut Stream) -> Result<Value> {
     loop {
-        let frame = match timeout(IDLE, stream.next()).await {
-            Ok(frame) => frame,
-            Err(_) => {
-                send(stream, Message::Ping(Default::default())).await?;
-                timeout(HANDSHAKE, stream.next())
-                    .await
-                    .map_err(|_| Issue::Unavailable)?
+        let frame = match stream.wait(IDLE).await? {
+            Some(message) => message,
+            None => {
+                stream.send(Message::Ping(Default::default())).await?;
+                stream.wait(SILENCE).await?.ok_or(Issue::Unavailable)?
             }
         };
         match frame {
-            Some(Ok(Message::Text(text))) => {
-                return serde_json::from_str(&text).map_err(|_| Issue::Invalid);
-            }
-            Some(Ok(Message::Ping(_))) => timeout(HANDSHAKE, stream.flush())
-                .await
-                .map_err(|_| Issue::Unavailable)?
-                .map_err(|_| Issue::Unavailable)?,
-            Some(Ok(Message::Pong(_))) => {}
-            Some(Err(SocketError::Capacity(_))) => return Err(Issue::TooLarge),
-            Some(Err(SocketError::Utf8(_))) => return Err(Issue::Invalid),
-            Some(Ok(Message::Close(_)) | Err(_)) | None => return Err(Issue::Unavailable),
-            _ => return Err(Issue::Invalid),
+            Message::Ping(_) => stream.flush().await?,
+            Message::Pong(_) => {}
+            other => return decode(other),
         }
     }
 }
@@ -134,10 +118,8 @@ async fn listen(
         {
             push.try_send(Ok(message)).map_err(|_| Issue::Unavailable)?;
         }
-        send(
-            &mut stream,
-            Message::text(json!({"envelope_id":receipt}).to_string()),
-        )
-        .await?;
+        stream
+            .send(Message::text(json!({"envelope_id":receipt}).to_string()))
+            .await?;
     }
 }
