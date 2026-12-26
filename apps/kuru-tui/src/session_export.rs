@@ -15,6 +15,8 @@ use crate::{
     memory_export::{OutputTarget, StagedExport},
 };
 
+pub(crate) mod share;
+
 const FORMAT_VERSION: u32 = 1;
 const SPOOL_NAME: &str = "session.spool";
 
@@ -51,34 +53,15 @@ pub async fn export(
     let staging_parent = match target.as_ref() {
         Some(target) => target.directory(),
         None => {
-            // blocking-review: Standalone export retains the checked parent through spool cleanup.
-            temporary_parent = Directory::open(
-                &std::env::temp_dir(),
-                Privacy::Inherited,
-                NameRetention::Movable,
-            )
-            .context("open system session-export staging parent")?;
+            temporary_parent = temporary_staging_parent()?;
             &temporary_parent
         }
     };
     let mut staged = StagedExport::new(staging_parent)?;
     let mut spool = staged.create_auxiliary(OsStr::new(SPOOL_NAME))?;
     let (catalog, snapshot) = memory
-        .with_state_read_cut(async |cut| {
-            let catalog = cut
-                .session_catalog_record(session_id)
-                .await?
-                .context("session is absent from this project")?;
-            let snapshot = spool_newest_first(cut, session_id, &mut spool).await?;
-            Ok((catalog, snapshot))
-        })
+        .with_state_read_cut(async |cut| capture(cut, session_id, &mut spool).await)
         .await?;
-    ensure!(
-        snapshot.head_node_id == catalog.head_node_id
-            && snapshot.pending.as_ref().map(|record| &record.node_id)
-                == catalog.pending_node_id.as_ref(),
-        "session catalog changed before its public transcript was captured"
-    );
     render(
         staged.file_mut(),
         &mut spool,
@@ -116,12 +99,40 @@ pub async fn export(
     }
 }
 
+fn temporary_staging_parent() -> Result<Directory> {
+    Directory::open(
+        &std::env::temp_dir(),
+        Privacy::Inherited,
+        NameRetention::Movable,
+    )
+    .context("open system session-export staging parent")
+}
+
 struct Snapshot {
     view: String,
     revision: String,
     head_node_id: Option<String>,
     pending: Option<PublicTurnRecord>,
     total_rows: u64,
+}
+
+async fn capture(
+    cut: &kuru_memory::StateReadCut,
+    session_id: &str,
+    spool: &mut File,
+) -> Result<(SessionCatalogRecord, Snapshot)> {
+    let catalog = cut
+        .session_catalog_record(session_id)
+        .await?
+        .context("session is absent from this project")?;
+    let snapshot = spool_newest_first(cut, session_id, spool).await?;
+    ensure!(
+        snapshot.head_node_id == catalog.head_node_id
+            && snapshot.pending.as_ref().map(|record| &record.node_id)
+                == catalog.pending_node_id.as_ref(),
+        "session catalog changed before its public transcript was captured"
+    );
+    Ok((catalog, snapshot))
 }
 
 async fn spool_newest_first(
@@ -190,6 +201,27 @@ fn render(
             writeln!(writer, "\n```\n\n## Public transcript")?;
         }
     }
+    chronological(spool, |entry| match format {
+        SessionExportFormat::Jsonl => write_json_line(&mut writer, &entry),
+        SessionExportFormat::Markdown => write_markdown_record(&mut writer, &entry),
+    })?;
+    if let Some(record) = pending {
+        let pending = PendingRecord {
+            kind: "pending",
+            record,
+        };
+        match format {
+            SessionExportFormat::Jsonl => write_json_line(&mut writer, &pending)?,
+            SessionExportFormat::Markdown => write_markdown_record(&mut writer, &pending)?,
+        }
+    }
+    writer.flush().context("flush completed session export")
+}
+
+fn chronological(
+    spool: &mut File,
+    mut visit: impl FnMut(PublicTranscriptEntry) -> Result<()>,
+) -> Result<()> {
     let mut end = spool.seek(SeekFrom::End(0))?;
     while end > 0 {
         ensure!(end >= 8, "session export spool frame is truncated");
@@ -205,24 +237,10 @@ fn render(
         spool.seek(SeekFrom::Start(start))?;
         let mut bytes = vec![0; usize::try_from(length)?];
         spool.read_exact(&mut bytes)?;
-        let entry: PublicTranscriptEntry = serde_json::from_slice(&bytes)?;
-        match format {
-            SessionExportFormat::Jsonl => write_json_line(&mut writer, &entry)?,
-            SessionExportFormat::Markdown => write_markdown_record(&mut writer, &entry)?,
-        }
+        visit(serde_json::from_slice(&bytes)?)?;
         end = start;
     }
-    if let Some(record) = pending {
-        let pending = PendingRecord {
-            kind: "pending",
-            record,
-        };
-        match format {
-            SessionExportFormat::Jsonl => write_json_line(&mut writer, &pending)?,
-            SessionExportFormat::Markdown => write_markdown_record(&mut writer, &pending)?,
-        }
-    }
-    writer.flush().context("flush completed session export")
+    Ok(())
 }
 
 fn write_json_line(writer: &mut impl Write, value: &impl Serialize) -> Result<()> {

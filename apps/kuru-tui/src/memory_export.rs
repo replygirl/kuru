@@ -333,6 +333,21 @@ impl StagedExport {
             .context("flush completed export staging file")
     }
 
+    /// Only a confirmed, complete payload may reach the chosen directory.
+    /// The sensitive source spool and any preview stay on local scratch space.
+    pub(crate) fn stage_confirmed(mut self, parent: &Directory) -> Result<Self> {
+        let expected = self.file_mut().stream_position()?;
+        self.file_mut().rewind()?;
+        let mut staged = Self::new(parent)?;
+        let bytes = io::copy(self.file_mut(), staged.file_mut())?;
+        ensure!(
+            bytes == expected,
+            "confirmed document changed before publication"
+        );
+        self.cleanup()?;
+        Ok(staged)
+    }
+
     pub(crate) fn copy_stdout(mut self) -> Result<()> {
         let mut source = self
             .file
@@ -471,6 +486,24 @@ impl Drop for PrivateStage {
 #[cfg(test)]
 mod render_tests {
     use super::*;
+
+    #[test]
+    fn incomplete_confirmed_copy_leaves_neither_source_nor_destination_staging() -> Result<()> {
+        let scratch = tempfile::tempdir()?;
+        let output = tempfile::tempdir()?;
+        let parent = Directory::open(scratch.path(), Privacy::Inherited, NameRetention::Movable)?;
+        let target = OutputTarget::open(Path::new("share.html"), output.path())?;
+        let mut source = StagedExport::new(&parent)?;
+        source.file_mut().write_all(b"reviewed document")?;
+        source.file_mut().set_len(1)?;
+        let Err(error) = source.stage_confirmed(target.directory()) else {
+            anyhow::bail!("copied a shortened selection")
+        };
+        ensure!(error.to_string().contains("changed before publication"));
+        ensure!(std::fs::read_dir(output.path())?.next().is_none());
+        ensure!(std::fs::read_dir(scratch.path())?.next().is_none());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn cancelled_session_spool_cleans_its_owned_stage_and_keeps_destination() {
