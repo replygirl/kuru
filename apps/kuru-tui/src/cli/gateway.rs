@@ -15,8 +15,23 @@ use std::{
 use uuid::Uuid;
 
 mod credentials;
+mod dispatch;
+mod launch;
+mod review;
+mod runner;
 mod store;
-use store::Store;
+pub(super) use self::runner::run;
+use kuru_gateway::Target;
+use kuru_runtime::CancellationToken;
+use store::{Receiver, Store};
+
+struct Service {
+    cli: Cli,
+    sources: super::session::Sources,
+    exclusion: Arc<DirectoryExclusion>,
+    receiver: Arc<Receiver>,
+    stop: CancellationToken,
+}
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum Platform {
@@ -43,6 +58,14 @@ pub enum GroupAction {
 
 #[derive(Clone, Debug, Subcommand)]
 pub enum GatewayCommand {
+    /// Receive messages in the foreground until interrupted.
+    Run {
+        /// Read one installation's credentials from a pipe for this run only.
+        #[arg(long, value_enum)]
+        token_stdin: Option<Platform>,
+    },
+    /// Inspect receiver status without contacting any messaging service.
+    Status,
     /// Store or rotate an installation. Pipe the bot token on one line and Slack's app token on a second.
     Add {
         /// Service that issued the credentials.
@@ -109,13 +132,15 @@ pub(super) fn check(cli: &Cli, command: &GatewayCommand) -> Result<()> {
             && cli.effort.is_none()
             && cli.resume.is_none()
             && !cli.continue_session
+            && cli.shell_profile.is_none()
             && !cli.allow_shell
             && !cli.allow_write
             && !cli.trust_workspace_once
             && !cli.no_dream
+            && cli.metrics.is_none()
             && !cli.debug
             && !cli.recover_memory,
-        "gateway commands accept only the project and data directory selectors"
+        "the only global options for gateway commands are --profile, -C and --data-dir"
     );
     if matches!(command, GatewayCommand::Bind { .. }) {
         ensure!(
@@ -124,6 +149,21 @@ pub(super) fn check(cli: &Cli, command: &GatewayCommand) -> Result<()> {
         );
     }
     Ok(())
+}
+
+pub(crate) fn delivery<'a>(
+    address: &'a Address,
+    event: &'a str,
+) -> Result<kuru_runtime::control::channel::Delivery<'a>> {
+    Ok(kuru_runtime::control::channel::Delivery {
+        source: kuru_memory::ChannelSource {
+            channel: address.installation.channel.name().to_owned(),
+            conversation: address.conversation.id()?,
+        },
+        installation: &address.installation.id,
+        sender: &address.sender,
+        event,
+    })
 }
 
 fn now() -> Result<u64> {
@@ -155,6 +195,8 @@ pub(super) async fn local(
     tokio::task::spawn_blocking(move || {
         let store = Store::open(&root, &exclusion)?;
         let response = match command {
+            GatewayCommand::Run { .. } => bail!("gateway run requires a foreground receiver"),
+            GatewayCommand::Status => store.status()?,
             GatewayCommand::Add { platform } => {
                 credentials::add(&store, platform.channel())?;
                 format!(

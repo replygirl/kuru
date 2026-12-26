@@ -952,10 +952,21 @@ async fn headless_held_stdin_sigint_precedes_every_authority_boundary() -> Resul
 /// Test-only one-shot pipe driver. Every launch is platform-owned; both output
 /// pipes drain concurrently and the retained root is reaped on every outcome.
 async fn headless_piped_output(
-    mut command: Command,
+    command: Command,
     input: Vec<u8>,
     allowance: Duration,
 ) -> Result<std::process::Output> {
+    capture_piped_command(command, input, allowance, None).await
+}
+
+async fn capture_piped_command(
+    mut command: Command,
+    input: Vec<u8>,
+    allowance: Duration,
+    _on_stop: Option<&tokio::sync::Notify>,
+) -> Result<std::process::Output> {
+    #[cfg(feature = "test-support")]
+    let mut stop = _on_stop;
     use kuru_platform::unix::{OwnedProcessGroup, Reap, RootState, StdioPlan, StdioSlot};
     command.env_remove("KURU_REDUCED_MOTION");
     let mut child = OwnedProcessGroup::spawn(
@@ -992,6 +1003,14 @@ async fn headless_piped_output(
                 state => anyhow::bail!("headless root state: {state:?}"),
             }
             ensure!(Instant::now() < deadline, "headless child did not settle");
+            #[cfg(feature = "test-support")]
+            if let Some(signal) = stop {
+                tokio::select! {
+                    ()=signal.notified()=>{child.interrupt()?;stop=None;},
+                    ()=tokio::time::sleep(Duration::from_millis(10))=>{},
+                }
+                continue;
+            }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }

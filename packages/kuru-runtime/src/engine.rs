@@ -933,6 +933,7 @@ pub struct Harness {
     pub(crate) memory: MemoryStore,
     pub(crate) parents: Option<crate::parents::Parents>,
     pub(crate) personal: Option<Box<crate::personal::Personal>>,
+    pub(crate) channel_turn: bool,
     driver: SessionDriver,
     pending_selection: Option<PreparedSessionSelection>,
     reopening_driver: Option<(MemoryStore, SessionDriver)>,
@@ -1706,6 +1707,7 @@ impl Harness {
             compaction_notices: CompactionNotices::default(),
             parents: None,
             personal: None,
+            channel_turn: false,
             tool_cards: ToolCards::new(),
             tool_batches: ToolBatches::default(),
             metrics: OperationMetrics::default(),
@@ -6054,6 +6056,8 @@ impl Harness {
                 .grant_current(request, &stages, state, Some(&self.topology.parts))?;
         if self.is_agent_conversation() {
             grant.withhold_cross_session("agent-conversation");
+        } else if self.channel_turn {
+            grant.withhold_cross_session("gateway");
         }
         grant.check(request, actor.namespace())?;
         memory.for_actor(grant.into())
