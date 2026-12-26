@@ -154,7 +154,7 @@ impl Harness {
             // Dreams never read the preference profile. A mode with only
             // project notes and stores still needs to settle prior writes.
             if self.profile.memory.personal().is_some() {
-                Box::pin(self.prepare_personal()).await?;
+                Box::pin(self.prepare_personal(cancellation)).await?;
             } else {
                 Box::pin(self.release_personal()).await?;
             }
