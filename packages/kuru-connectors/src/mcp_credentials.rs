@@ -102,7 +102,7 @@ impl McpCredentialStore {
     }
 
     pub(crate) async fn acquire(&self, alias: &str) -> Result<McpCredentialLease> {
-        let digest = account_digest(self.project_identity, alias);
+        let digest = account_digest(self, alias);
         let name = format!("{}.lock", hex(&digest));
         let store = self.clone();
         let (store, directory, name, file) = self
@@ -1076,10 +1076,17 @@ async fn native<T: Send + 'static>(
         .context("native secret operation worker stopped")?
 }
 
-fn account_digest(project_identity: [u8; 24], alias: &str) -> [u8; 32] {
+fn account_digest(store: &McpCredentialStore, alias: &str) -> [u8; 32] {
     let mut digest = Sha256::new();
     digest.update(b"kuru.mcp.oauth.account.v1\0");
-    digest.update(project_identity);
+    // A short-lived test project can reuse an earlier directory identity.
+    // Scope synthetic accounts to the private fixture, even on a real keyring.
+    #[cfg(test)]
+    {
+        digest.update(b"fixture\0");
+        digest.update(store.data.as_os_str().as_encoded_bytes());
+    }
+    digest.update(store.project_identity);
     digest.update((alias.len() as u64).to_be_bytes());
     digest.update(alias.as_bytes());
     digest.finalize().into()
@@ -1575,6 +1582,17 @@ mod tests {
             McpCredentialStore::new(data.path(), root, snapshot.manifest().full_digest()).unwrap(),
         );
         let held = store.acquire("first").await.unwrap();
+        // Simulate a reused project identity while two fixture roots exist.
+        let other = private_parent
+            .create_private_directory(OsStr::new("other"))
+            .unwrap();
+        let open = |path: &Path| {
+            McpCredentialStore::new(path, store.root.clone(), snapshot.manifest().full_digest())
+                .unwrap()
+        };
+        let second = open(other.path()).acquire("first").await.unwrap();
+        assert!(held.manifest_account != second.manifest_account);
+        drop(second);
         tokio::time::pause();
         let start = Instant::now();
         let error = store.acquire("first").await.err().unwrap();
@@ -1585,7 +1603,7 @@ mod tests {
         drop(other_alias);
         // The first poll now starts a worker. Observe actual contention on
         // the same alias instead of inferring it from that pending poll.
-        let digest = account_digest(store.project_identity, "first");
+        let digest = account_digest(&store, "first");
         let probe = store
             .create_directory()
             .unwrap()
@@ -1598,9 +1616,13 @@ mod tests {
         assert!(futures::poll!(contender.as_mut()).is_pending());
         store.workers.drain().await;
         assert!(futures::poll!(contender.as_mut()).is_pending());
+        let expected = held.manifest_account.clone();
         drop(held);
         let acquired = contender.await.unwrap();
         drop(acquired);
+        let reopened = open(data.path()).acquire("first").await.unwrap();
+        assert!(reopened.manifest_account == expected);
+        drop(reopened);
 
         let lock_directory = data.path().join(&store.directory_name);
         let entries = std::fs::read_dir(lock_directory)
