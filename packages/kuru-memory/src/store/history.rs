@@ -112,6 +112,24 @@ struct HistoricalCut<'a> {
     version: i32,
 }
 
+// An absent schema table or singleton can precede Kuru initialization.
+// Keep acquisition, execution and deadline failures available to callers.
+fn schema_read_error(error: anyhow::Error) -> anyhow::Error {
+    let absent = match error.downcast_ref::<sqlx::Error>() {
+        Some(sqlx::Error::RowNotFound) => true,
+        // ER_NO_SUCH_TABLE. The bundled engine uses generic SQLSTATE HY000 here.
+        Some(sqlx::Error::Database(database)) => database
+            .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
+            .is_some_and(|mysql| mysql.number() == 1146),
+        _ => false,
+    };
+    if absent {
+        HistoryRefusal::Unsupported.into()
+    } else {
+        error
+    }
+}
+
 impl<'a> HistoricalCut<'a> {
     async fn select(memory: &'a MemoryStore, target: &'a RevisionTarget) -> Result<Self> {
         memory.readable()?;
@@ -134,7 +152,7 @@ impl<'a> HistoricalCut<'a> {
         crate::pool::advanced();
         let version = migrations::version_as_of(&memory.pool, hash)
             .await
-            .map_err(|_| HistoryRefusal::Unsupported)?;
+            .map_err(schema_read_error)?;
         ensure!(
             (1..=migrations::CURRENT_VERSION).contains(&version),
             HistoryRefusal::Unsupported
