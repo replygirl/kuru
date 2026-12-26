@@ -995,6 +995,23 @@ impl Installation {
         // fixture root.
         kuru_memory::test_support::await_managed_quiescence(&options).await
     }
+    async fn offline_speech(&self) -> Result<()> {
+        let checked = execute(self.command().args(["voice", "check"])).await?;
+        ensure!(
+            checked.status.success()
+                && String::from_utf8_lossy(&checked.stdout).contains("Local speech ready"),
+            "offline speech check failed: {}",
+            String::from_utf8_lossy(&checked.stderr)
+        );
+        let licenses = execute(self.command().args(["voice", "licenses"])).await?;
+        ensure!(
+            licenses.status.success()
+                && licenses.stdout == kuru_connectors::speech::NOTICES.as_bytes(),
+            "bundled speech licenses are incomplete"
+        );
+        Ok(())
+    }
+
     async fn native_auth_status(&self) -> Result<()> {
         let output = execute(self.command().arg("auth"))
             .await
@@ -2000,6 +2017,7 @@ async fn packaged_roundtrip(root: &Path) -> Result<()> {
         "direct installation changed its stable man page"
     );
     let first = Installation::new(root, "direct", mode, &project, &installed)?;
+    first.offline_speech().await?;
     first.native_auth_status().await?;
     let reported = execute(first.command().arg("--version"))
         .await
@@ -2079,6 +2097,7 @@ async fn packaged_roundtrip(root: &Path) -> Result<()> {
     #[cfg(windows)]
     verify_installed_powershell_activation(root, &installed).await?;
     let second = Installation::new(root, "updated", mode, &project, &installed)?;
+    second.offline_speech().await?;
     second.native_auth_status().await?;
     second
         .conversation(

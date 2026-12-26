@@ -633,9 +633,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.6.0"
+version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f74872d07caf508b30a21f6836e7d7016a2eaf7d9ff4f48deaa58cd8a0407630"
+checksum = "6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915"
 dependencies = [
  "find-msvc-tools",
  "jobserver",
@@ -1472,9 +1472,9 @@ dependencies = [
 
 [[package]]
 name = "find-msvc-tools"
-version = "0.1.14"
+version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aedcfb3409746eddb02b9e19ebda1c3394f759a152e48ee875a0844d1b955484"
+checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "fixedbitset"
@@ -1502,6 +1502,12 @@ dependencies = [
  "miniz_oxide 0.9.1",
  "zlib-rs",
 ]
+
+[[package]]
+name = "flite-rs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2c9f547101762d179767ad7deefa297a8b4201a80a7f0cebaf787ed017c591c8"
 
 [[package]]
 name = "fluent-uri"
@@ -2637,6 +2643,7 @@ dependencies = [
  "base64 0.23.1",
  "cap-fs-ext",
  "cap-std",
+ "flite-rs",
  "futures",
  "getrandom 0.4.3",
  "grep-matcher",
@@ -2649,6 +2656,7 @@ dependencies = [
  "kuru-platform",
  "nix 0.31.3",
  "reqwest",
+ "roest-whisper",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -2748,10 +2756,12 @@ dependencies = [
  "flatbuffers",
  "keyring",
  "landlock",
+ "maudio",
  "nix 0.31.3",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "portable-pty",
  "rustix",
  "seccompy",
  "secret-service",
@@ -2905,6 +2915,24 @@ name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
+
+[[package]]
+name = "maudio"
+version = "0.1.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4891623bbd5f2eb701961d6760b7abd634b5d68e5dbb2cda44df679872341428"
+dependencies = [
+ "maudio-sys",
+]
+
+[[package]]
+name = "maudio-sys"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2030fedc90b53e3eeeb8e62ee51a4f4105ced3c43f7be011df17919776e2b713"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "maybe-owned"
@@ -3974,6 +4002,12 @@ dependencies = [
  "serde_json",
  "syn 3.0.6",
 ]
+
+[[package]]
+name = "roest-whisper"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1a9b3e26f180ad5f22e191f05f0d81c1c32f2cf6e00e43960ea5c11255c07842"
 
 [[package]]
 name = "roff"

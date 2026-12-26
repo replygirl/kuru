@@ -160,8 +160,24 @@ pub struct Cli {
     pub command: Option<Command>,
 }
 
+// A const slice can embed a full model per code generation unit.
+static SPEECH_MODEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/speech.bin"));
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum VoiceAction {
+    /// Load the embedded local engines without using any device.
+    Check,
+    /// Display notices for the engines and model.
+    Licenses,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Check local speech or read the bundled licenses.
+    Voice {
+        #[arg(value_enum)]
+        action: VoiceAction,
+    },
     /// Print shell completions derived from the current command tree.
     Completions {
         /// Shell that will load the generated script.
@@ -1436,6 +1452,22 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     }
     if let Some(command @ (Command::Completions { .. } | Command::Man)) = &cli.command {
         return write_stdout_ignoring_broken_pipe(&shell_support_output(command)?);
+    }
+    if let Some(Command::Voice { action }) = &cli.command {
+        use kuru_connectors::speech::{NOTICES, Recognizer, Synthesizer};
+        let output = match action {
+            VoiceAction::Check => {
+                tokio::task::spawn_blocking(|| -> Result<()> {
+                    let _recognizer = Recognizer::load(SPEECH_MODEL)?;
+                    let _synthesizer = Synthesizer::load()?;
+                    Ok(())
+                })
+                .await??;
+                "Local speech ready. Recognition uses Whisper tiny.en. Playback uses Flite. No device was opened.\n"
+            }
+            VoiceAction::Licenses => NOTICES,
+        };
+        return write_stdout_ignoring_broken_pipe(output.as_bytes());
     }
     if let Some(Command::Doctor { json, online }) = &cli.command {
         let signal = online.then(|| {
@@ -3096,6 +3128,7 @@ fn command_claim_categories(
             }
             | Command::Man
             | Command::Package { .. }
+            | Command::Voice { .. }
             | Command::Login { .. }
             | Command::Logout
             | Command::Canary { .. }

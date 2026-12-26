@@ -458,6 +458,10 @@ impl Build {
 /// Read and validate the complete manifest. Validation of another target's
 /// entry is structural only: no input of that target is fetched or read.
 pub(crate) fn load_manifest(path: &Path) -> Result<Manifest> {
+    parse_manifest(&manifest_bytes(path)?)
+}
+
+fn manifest_bytes(path: &Path) -> Result<Vec<u8>> {
     let (directory, name) = input_parent(path)?;
     let mut file = directory.read(&name, false)?;
     ensure!(
@@ -471,7 +475,7 @@ pub(crate) fn load_manifest(path: &Path) -> Result<Manifest> {
         "bundle manifest exceeds 64 KiB"
     );
     directory.verify(&name, &file, false)?;
-    parse_manifest(&bytes)
+    Ok(bytes)
 }
 
 pub(crate) fn parse_manifest(bytes: &[u8]) -> Result<Manifest> {
@@ -543,12 +547,47 @@ pub fn bundle_directory(manifest: &Path, override_dir: Option<PathBuf>) -> Resul
         .and_then(Path::parent)
         .and_then(Path::parent)
         .and_then(Path::parent)
-        .context("manifest must live under packages/kuru-memory/support")?;
+        .context("manifest must live under its owning package's support directory")?;
     ensure!(
-        manifest.ends_with("packages/kuru-memory/support/dolt-assets.json"),
-        "provide --bundle-dir for a manifest outside packages/kuru-memory/support"
+        manifest.ends_with("packages/kuru-memory/support/dolt-assets.json")
+            || manifest.ends_with("packages/kuru-connectors/support/speech-model.json"),
+        "provide --bundle-dir for a nonstandard bundle manifest"
     );
     Ok(workspace.join("target/kuru-bundles"))
+}
+
+/// Prepare one platform-independent object through the same bounded importer
+/// used by the native engine. A manifest can select a revision, never a host.
+pub async fn prepare_speech(options: &PrepareOptions) -> Result<PathBuf> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Model {
+        revision: String,
+        bytes: u64,
+        sha256: String,
+    }
+    ensure!(
+        options.bundle_dir.is_absolute(),
+        "bundle directory must be absolute"
+    );
+    let model: Model = serde_json::from_slice(&manifest_bytes(&options.manifest)?)?;
+    ensure!(
+        hex(&model.revision, 40)
+            && hex(&model.sha256, 64)
+            && (1..=32 * 1024 * 1024).contains(&model.bytes),
+        "invalid speech model pin"
+    );
+    let asset = Asset {
+        target: "speech".into(),
+        url: format!(
+            "https://huggingface.co/Pomni/whisper-tiny.en-ggml-allquants/resolve/{}/ggml-tiny.en-q5_0.bin",
+            model.revision
+        ),
+        built: false,
+        compressed_bytes: model.bytes,
+        archive_sha256: model.sha256,
+    };
+    prepare_asset(options, &asset, None).await
 }
 
 pub async fn prepare(options: &PrepareOptions) -> Result<PathBuf> {

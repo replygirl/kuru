@@ -635,3 +635,45 @@ async fn built_entry_rules_are_enforced_by_the_independent_preparer() {
         assert!(!fixture.cache.exists(), "{case} touched the cache");
     }
 }
+
+#[tokio::test]
+async fn speech_is_one_exact_revision_across_targets_with_no_offline_fallback() {
+    let fixture = Fixture::new();
+    let pin = json!({
+        "revision":"e".repeat(40),
+        "sha256":digest(&fixture.bytes),
+        "bytes":fixture.bytes.len(),
+    });
+    for (field, value) in [
+        ("revision", json!("branch")),
+        ("sha256", json!("../outside")),
+        ("bytes", json!(0)),
+        ("bytes", json!(32 * 1024 * 1024 + 1)),
+        ("url", json!("https://example.test")),
+    ] {
+        let mut invalid = pin.clone();
+        invalid[field] = value;
+        fs::write(&fixture.manifest, invalid.to_string()).unwrap();
+        assert!(bundle::prepare_speech(&fixture.options()).await.is_err());
+        assert!(!fixture.output().exists());
+    }
+    fs::write(&fixture.manifest, pin.to_string()).unwrap();
+    let mut other = fixture.options();
+    other.target = OTHER.into();
+    other.archive = None;
+    assert!(error(bundle::prepare_speech(&other).await).contains("missing in offline mode"));
+    fs::write(&fixture.input, vec![0; fixture.bytes.len()]).unwrap();
+    assert!(error(bundle::prepare_speech(&fixture.options()).await).contains("checksum mismatch"));
+    assert!(!fixture.output().exists());
+    fixture.clean_staging();
+    fs::write(&fixture.input, &fixture.bytes).unwrap();
+    let prepared = bundle::prepare_speech(&fixture.options()).await.unwrap();
+    assert_eq!(identity(&prepared), identity(&fixture.output()));
+    assert_eq!(fs::read(&prepared).unwrap(), fixture.bytes);
+    let id = identity(&prepared);
+    assert_eq!(bundle::prepare_speech(&other).await.unwrap(), prepared);
+    assert_eq!(identity(&prepared), id);
+    fs::hard_link(&prepared, fixture.root.path().join("linked")).unwrap();
+    assert!(bundle::prepare_speech(&other).await.is_err());
+    fixture.clean_staging();
+}

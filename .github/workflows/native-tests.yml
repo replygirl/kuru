@@ -238,6 +238,7 @@ jobs:
         shell: bash
         run: |
           # bundle:prepare checks each archive against its committed pin again.
+          mise run //packages/kuru-connectors:speech:prepare -- --archive "$RUNNER_TEMP/bundle-inputs/speech.bin" --offline
           cd -- "$RUNNER_TEMP/bundle-inputs"
           shopt -s nullglob
           archives=(*.archive)
@@ -524,6 +525,8 @@ jobs:
         run: cargo fetch --locked
       - name: Prepare the package-owned bundle
         run: mise run //packages/kuru-memory:bundle:prepare
+      - name: Prepare the verified offline speech model
+        run: mise run //packages/kuru-connectors:speech:prepare
       - name: Prepare the package-owned bundle fixtures
         if: runner.os == 'Windows'
         run: mise run //packages/kuru-memory:bundle:test-fixtures
