@@ -93,7 +93,7 @@ pub const UPDATE_HANDOFF_WAITS: [(&str, Duration); 7] = [
     ),
     ("pipe.close(STARTUP).await?;", STARTUP),
     (
-        "Some(child.wait(STARTUP+CLEANUP).await)",
+        "Err((error,child.wait(STARTUP+CLEANUP).await))",
         STARTUP.saturating_add(CLEANUP),
     ),
     ("tokio::time::timeout(CLEANUP,&muttask)", CLEANUP),
@@ -134,6 +134,7 @@ pub const MISE_RETRY_BACKOFF: [Duration; 4] = [
 /// environment overrides none of these settings, and every other request is
 /// answered by the local fixture server. `fetch_remote_versions_timeout`
 /// (20 s) is shorter than `http_timeout`, so it adds nothing.
+#[cfg(test)]
 pub fn mise_stalled_request() -> Duration {
     let attempts = u32::try_from(MISE_HTTP_RETRIES + 1).expect("mise attempts fit u32");
     MISE_HTTP_TIMEOUT.saturating_mul(attempts)
@@ -145,55 +146,63 @@ pub fn mise_stalled_request() -> Duration {
 /// The coverage job this process runs under, as its workflow records it: the
 /// job start (`KURU_COVERAGE_JOB_STARTED`) and the job limit
 /// (`KURU_COVERAGE_JOB_MINUTES`), or neither.
-fn recorded_job() -> Option<(u64, u64)> {
-    let read = |name: &str| {
-        std::env::var(name).ok().map(|value| {
-            value
-                .parse::<u64>()
-                .unwrap_or_else(|_| panic!("{name} is not whole seconds or minutes: {value}"))
-        })
+fn recorded_job() -> Result<Option<(u64, u64)>, String> {
+    let read = |name: &str| match std::env::var(name) {
+        Ok(value) => value
+            .parse::<u64>()
+            .map(Some)
+            .map_err(|_| format!("{name} is not whole seconds or minutes: {value}")),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(format!("read {name}: {error}")),
     };
     match (
-        read("KURU_COVERAGE_JOB_STARTED"),
-        read("KURU_COVERAGE_JOB_MINUTES"),
+        read("KURU_COVERAGE_JOB_STARTED")?,
+        read("KURU_COVERAGE_JOB_MINUTES")?,
     ) {
-        (Some(started), Some(minutes)) => Some((started, minutes)),
-        (None, None) => None,
-        (started, minutes) => panic!(
+        (Some(started), Some(minutes)) => Ok(Some((started, minutes))),
+        (None, None) => Ok(None),
+        (started, minutes) => Err(format!(
             "a coverage job records both its start and its limit, found start {started:?} \
              and limit {minutes:?}"
-        ),
+        )),
     }
 }
 
 /// Every `KURU_COVERAGE_JOB_MINUTES` the workflows give their coverage jobs.
+#[cfg(test)]
 pub fn workflow_job_minutes() -> Vec<u64> {
+    read_workflow_minutes().unwrap_or_else(|error| panic!("{error}"))
+}
+
+fn read_workflow_minutes() -> Result<Vec<u64>, String> {
     let workflows =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
     let mut limits = Vec::new();
     for workflow in ["ci.yml", "native-tests.yml"] {
         let text = std::fs::read_to_string(workflows.join(workflow))
-            .unwrap_or_else(|error| panic!("read {workflow}: {error}"));
-        limits.extend(
-            text.lines()
-                .filter_map(|line| line.trim().strip_prefix("KURU_COVERAGE_JOB_MINUTES: \""))
-                .map(|value| {
-                    value
-                        .strip_suffix('"')
-                        .and_then(|minutes| minutes.parse::<u64>().ok())
-                        .unwrap_or_else(|| panic!("{workflow} job limit is not minutes: {value}"))
-                }),
-        );
+            .map_err(|error| format!("read {workflow}: {error}"))?;
+        for value in text
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("KURU_COVERAGE_JOB_MINUTES: \""))
+        {
+            let minutes = value
+                .strip_suffix('"')
+                .and_then(|minutes| minutes.parse::<u64>().ok())
+                .ok_or_else(|| format!("{workflow} job limit is not minutes: {value}"))?;
+            limits.push(minutes);
+        }
     }
-    assert!(!limits.is_empty(), "no coverage job limit found");
-    limits
+    if limits.is_empty() {
+        return Err("no coverage job limit found".into());
+    }
+    Ok(limits)
 }
 
-fn unix_now() -> u64 {
+fn unix_now() -> Result<u64, String> {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .expect("system clock precedes the Unix epoch")
-        .as_secs()
+        .map(|elapsed| elapsed.as_secs())
+        .map_err(|_| "system clock precedes the Unix epoch".into())
 }
 
 /// A run that records no job (a local run, or the release workflow's ordinary
@@ -201,9 +210,12 @@ fn unix_now() -> u64 {
 /// bounded launch, with the shortest limit any coverage job has. In the
 /// release `tests` job that window is not tied to the job's own start; see
 /// the derivation record's follow-on.
-static LOCAL_JOB: LazyLock<(u64, u64)> = LazyLock::new(|| {
-    let minutes = workflow_job_minutes().into_iter().min().unwrap();
-    (unix_now(), minutes)
+static LOCAL_JOB: LazyLock<Result<(u64, u64), String>> = LazyLock::new(|| {
+    let minutes = read_workflow_minutes()?
+        .into_iter()
+        .min()
+        .ok_or("no coverage job limit found")?;
+    Ok((unix_now()?, minutes))
 });
 
 /// Time left before the inner test deadline of the job `(started, minutes)`
@@ -231,7 +243,15 @@ pub fn remaining_at(job: (u64, u64), now: u64) -> Result<Duration, String> {
 /// jobs set the limit only on their test steps while the start persists for
 /// the job, and only those steps run these binaries, so a run that records
 /// one without the other is refused.
+pub fn checked_job_deadline() -> Result<Duration, String> {
+    let job = match recorded_job()? {
+        Some(job) => job,
+        None => LOCAL_JOB.clone()?,
+    };
+    remaining_at(job, unix_now()?)
+}
+
+#[cfg(test)]
 pub fn until_job_deadline() -> Duration {
-    let job = recorded_job().unwrap_or_else(|| *LOCAL_JOB);
-    remaining_at(job, unix_now()).unwrap_or_else(|error| panic!("{error}"))
+    checked_job_deadline().unwrap_or_else(|error| panic!("{error}"))
 }

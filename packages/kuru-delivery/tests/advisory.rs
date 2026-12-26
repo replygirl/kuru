@@ -596,6 +596,39 @@ async fn git_helpers_name_arguments_directory_and_elapsed_time_when_the_launch_f
 }
 
 #[tokio::test]
+async fn fixture_refuses_invalid_job_timing_before_git_dispatch() {
+    let root = tempfile::tempdir().unwrap();
+    for (started, minutes, reason) in [
+        ("word", Some("1"), "KURU_COVERAGE_JOB_STARTED"),
+        ("1", None, "both its start and its limit"),
+        ("1", Some("60"), "inner test deadline"),
+    ] {
+        let mut child = command::Command::new(env!("CARGO_BIN_EXE_kuru-delivery-fixture"));
+        child
+            .arg("--db")
+            .arg(root.path().join("absent"))
+            .env("KURU_AUDIT_CAPTURE", root.path().join("capture.json"))
+            .env("KURU_AUDIT_ADVANCE_HEAD", "1")
+            .env("KURU_COVERAGE_JOB_STARTED", started)
+            .env_remove("KURU_COVERAGE_JOB_MINUTES");
+        if let Some(minutes) = minutes {
+            child.env("KURU_COVERAGE_JOB_MINUTES", minutes);
+        }
+        let output =
+            command::bounded_output(&mut child, launch_budget::until_job_deadline(), 64 * 1024)
+                .await
+                .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(reason), "{stderr}");
+        assert!(
+            !stderr.contains("panicked") && !stderr.contains("controlled scanner git"),
+            "{stderr}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn fixture_head_advance_names_git_arguments_directory_and_elapsed_time_when_it_fails() {
     let root = tempfile::tempdir().unwrap();
     let missing = root.path().join("absent");
