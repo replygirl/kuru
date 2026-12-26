@@ -205,7 +205,11 @@ async fn main() -> anyhow::Result<()> {
             return Ok(0);
         }
         let lower = plan.mode == "app-with-lower-integrity";
-        ensure!(lower || plan.mode == "app", "unknown terminal fixture mode");
+        let redirect = plan.mode == "app-without-terminal-stdout";
+        ensure!(
+            lower || redirect || plan.mode == "app",
+            "unknown terminal fixture mode"
+        );
         // The observer shares the console too. Keep it alive for the
         // editor interrupt, without changing the child process's handler.
         let _interrupt = plan
@@ -222,7 +226,9 @@ async fn main() -> anyhow::Result<()> {
             .map(|(key, value)| (key.into(), value.into()))
             .collect();
         spec.stdin = inherited_stdio(StandardStream::Input)?;
-        spec.stdout = inherited_stdio(StandardStream::Output)?;
+        if !redirect {
+            spec.stdout = inherited_stdio(StandardStream::Output)?;
+        }
         spec.stderr = inherited_stdio(StandardStream::Error)?;
         if lower {
             // The console host keeps its level. Kuru inherits the lower one.
