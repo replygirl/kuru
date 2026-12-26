@@ -2316,7 +2316,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             && let Err(error) = config.mode_profile(config.mode)
         {
             if !interactive {return Err(error);}
-            if !modes::choose(&mut config, &error)? {return Ok(())}
+            if !modes::choose(&mut config, &error).await? {return Ok(())}
         }
         let retained_data = Arc::new(retain_data()?);
         let memory = match existing_memory {
@@ -2349,7 +2349,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             && matches!(row.mode, Mode::Authored(_))
             && let Err(error) = config.mode_profile(row.mode)
         {
-            if !modes::choose(&mut config, &error)? {return Ok(())}
+            if !modes::choose(&mut config, &error).await? {return Ok(())}
             resume = None;
         }
         let mut launcher = session::Launcher {

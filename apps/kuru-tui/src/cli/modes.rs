@@ -150,7 +150,20 @@ pub(super) async fn report(
 
 /// Before raw mode, offer an explicit fresh session or a clean exit. An
 /// existing session always keeps its saved identity until it can be reopened.
-pub(super) fn choose(config: &mut Config, error: &anyhow::Error) -> Result<bool> {
+pub(super) async fn choose(config: &mut Config, error: &anyhow::Error) -> Result<bool> {
+    choose_with(config, error, || {
+        let mut input = String::new();
+        std::io::BufRead::read_line(&mut io::stdin().lock().take(128), &mut input)?;
+        Ok(input)
+    })
+    .await
+}
+
+async fn choose_with(
+    config: &mut Config,
+    error: &anyhow::Error,
+    read: impl FnOnce() -> io::Result<String> + Send + 'static,
+) -> Result<bool> {
     let choices = config
         .modes
         .available()
@@ -168,8 +181,11 @@ pub(super) fn choose(config: &mut Config, error: &anyhow::Error) -> Result<bool>
     }
     eprint!("Mode ID (blank to exit) › ");
     io::stderr().flush()?;
-    let mut input = String::new();
-    std::io::BufRead::read_line(&mut io::stdin().lock().take(128), &mut input)?;
+    // Project memory can already be attached. Its tasks and the cleanup of
+    // this launch must keep running while the person decides.
+    let input = tokio::task::spawn_blocking(read)
+        .await
+        .context("read mode choice")??;
     if input.trim().is_empty() {
         return Ok(false);
     }
@@ -183,4 +199,37 @@ pub(super) fn choose(config: &mut Config, error: &anyhow::Error) -> Result<bool>
     );
     config.mode = mode;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One thread runs the prompt and the memory tasks beside it. The answer
+    /// arrives only after such a task ran, so a blocked thread never sees it.
+    #[tokio::test]
+    async fn waiting_for_a_mode_choice_leaves_other_tasks_running() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            for (typed, accepted) in [("freudian\n", true), ("\n", false)] {
+                let (answer, typing) = std::sync::mpsc::channel();
+                let beside = tokio::spawn(async move {
+                    tokio::task::yield_now().await;
+                    answer.send(typed.to_owned())
+                });
+                let mut config = Config::default();
+                let missing = anyhow::anyhow!("mode file is unavailable");
+                let chosen = choose_with(&mut config, &missing, move || {
+                    typing
+                        .recv_timeout(std::time::Duration::from_secs(20))
+                        .map_err(|_| io::Error::other("the prompt stopped other tasks"))
+                })
+                .await?;
+                assert_eq!(chosen, accepted);
+                assert_eq!(config.mode == Mode::Freudian, accepted);
+                beside.await??;
+            }
+            Ok(())
+        })
+        .await
+    }
 }
