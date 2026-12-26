@@ -26,12 +26,18 @@
       "default": "codex"
     },
     "providers": {
-      "description": "Named connections. Layers may set individual fields. A merged connection needs protocol, api_base and api_key_env. The built-in responses section can use its existing defaults and shares fields with the top-level spelling.",
+      "description": "Named connections. Layers may set individual fields. A merged connection needs protocol and api_base. The key variable is optional for chat-completions and required for named responses connections. The built-in responses section can use its existing defaults and shares fields with the top-level spelling.",
       "type": "object",
       "maxProperties": 64,
       "propertyNames": {
         "pattern": "^[A-Za-z0-9_-]{1,64}$",
         "not": { "enum": ["codex", "demo", "anthropic"] }
+      },
+      "properties": {
+        "responses": {
+          "$ref": "#/$defs/provider",
+          "properties": { "protocol": { "const": "responses" } }
+        }
       },
       "additionalProperties": { "$ref": "#/$defs/provider" }
     },
@@ -311,7 +317,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "protocol": { "const": "responses" },
+        "protocol": { "enum": ["responses", "chat-completions"] },
         "api_base": {
           "type": "string",
           "$ref": "#/$defs/referenceUrl",

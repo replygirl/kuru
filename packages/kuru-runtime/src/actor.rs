@@ -135,6 +135,10 @@ impl Drop for ProgressWindow<'_> {
 }
 
 impl ProviderSink for ProgressWindow<'_> {
+    fn request_scope(&self) -> Option<(&str, &str)> {
+        self.observer.request_scope()
+    }
+
     fn continuity(&mut self) -> Option<&mut Continuity> {
         self.observer.continuity()
     }
@@ -572,6 +576,10 @@ struct AccountingObserver {
 }
 
 impl ProviderSink for AccountingObserver {
+    fn request_scope(&self) -> Option<(&str, &str)> {
+        Some((&self.invocation.session_id, &self.invocation.operation_id))
+    }
+
     fn continuity(&mut self) -> Option<&mut Continuity> {
         self.continuity.as_deref_mut()
     }
