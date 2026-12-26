@@ -1408,10 +1408,14 @@ pub(crate) fn line_page(before: &[&str], selected: &[&str]) -> Result<String, Pr
     String::from_utf8(output).map_err(|_| ProjectionError::SizeBound)
 }
 
-pub fn json(input: Value) -> Result<String, ProjectionError> {
+pub(crate) fn json_size(input: &impl serde::Serialize) -> Result<usize, ProjectionError> {
     let mut original = CountingWriter::default();
-    serde_json::to_writer(&mut original, &input).map_err(|_| ProjectionError::SizeBound)?;
-    let limit = relative_bound(original.bytes)?;
+    serde_json::to_writer(&mut original, input).map_err(|_| ProjectionError::SizeBound)?;
+    Ok(original.bytes)
+}
+
+pub fn json(input: Value) -> Result<String, ProjectionError> {
+    let limit = relative_bound(json_size(&input)?)?;
     let projected = project_value(input)?;
     let mut output = BoundedWriter::new(limit);
     serde_json::to_writer(&mut output, &projected).map_err(|_| ProjectionError::SizeBound)?;

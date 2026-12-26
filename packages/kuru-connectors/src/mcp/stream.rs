@@ -1,5 +1,8 @@
 //! Event state belongs to one JSON-RPC response, across any resumed connections.
 
+mod listen;
+pub(super) use listen::Listener;
+
 use std::{collections::HashSet, time::Duration};
 
 use anyhow::{Context, Result, ensure};
@@ -70,14 +73,25 @@ struct Sse {
 }
 
 impl Sse {
+    fn cursor_header(&self) -> Result<HeaderValue> {
+        let mut cursor = HeaderValue::from_bytes(self.cursor.as_bytes())
+            .context("MCP SSE event ID is not a valid header value")?;
+        cursor.set_sensitive(true);
+        Ok(cursor)
+    }
+
+    fn discard_partial(&mut self) {
+        self.lines = http::EventLines::default();
+        self.data.clear();
+        self.pending_id = None;
+    }
+
     async fn next_resume(&mut self) -> Result<HeaderValue> {
         ensure!(
             !self.cursor.is_empty(),
             "MCP SSE stream ended before response"
         );
-        let mut cursor = HeaderValue::from_bytes(self.cursor.as_bytes())
-            .context("MCP SSE event ID is not a valid header value")?;
-        cursor.set_sensitive(true);
+        let cursor = self.cursor_header()?;
         // Count only a new resume point. A replayed sequence can change IDs
         // many times within a GET or cycle back through earlier cursors.
         // Every retained ID has already counted against this RPC's byte cap.
@@ -90,9 +104,7 @@ impl Sse {
         );
         self.stalled_gets += 1;
         // Only the committed cursor, pacing and request budget survive.
-        self.lines = http::EventLines::default();
-        self.data.clear();
-        self.pending_id = None;
+        self.discard_partial();
         if !self.retry.is_zero() {
             tokio::time::sleep(self.retry).await;
         }
@@ -105,6 +117,12 @@ impl Sse {
             self.total <= MAX_BYTES,
             "MCP SSE response exceeds size limit"
         );
+        self.events(bytes)
+    }
+
+    // Listening streams have no cumulative lifetime limit. Every line and
+    // unfinished multi-line event must still fit the protocol budget.
+    fn events(&mut self, bytes: &[u8]) -> Result<Vec<Value>> {
         let mut events = Vec::new();
         self.lines.push(bytes, |line| {
             if line.is_empty() {
@@ -123,6 +141,10 @@ impl Sse {
                 let value = value.strip_prefix(' ').unwrap_or(value);
                 match field {
                     "data" => {
+                        ensure!(
+                            self.data.len() + value.len() <= MAX_BYTES,
+                            "MCP SSE event exceeds size limit"
+                        );
                         self.data.push_str(value);
                         self.data.push('\n');
                     }

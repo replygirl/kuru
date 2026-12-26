@@ -1,4 +1,5 @@
 pub(crate) mod notifications;
+mod retention;
 pub mod server;
 mod stream;
 
@@ -17,12 +18,13 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
 use futures::future::join_all;
-use kuru_core::{McpConfig, McpOAuthConfig, PermissionSelector, ToolSpec};
+use kuru_core::{McpConfig, McpOAuthConfig, McpToolIdentity, PermissionSelector, ToolSpec};
 use kuru_platform::fs::{Directory, DirectoryExclusion};
 #[cfg(test)]
 use kuru_platform::fs::{NameRetention, Privacy};
-use notifications::Request;
+use notifications::{Changes, Request};
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, WWW_AUTHENTICATE};
+use retention::{CatalogBinding, PreviousCatalog};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -129,10 +131,12 @@ pub enum McpAvailability {
     Degraded,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct McpStatus {
     alias: String,
     availability: McpAvailability,
+    #[serde(skip)]
+    pub(crate) names_only: bool,
     diagnostic: Option<String>,
 }
 
@@ -405,6 +409,12 @@ pub(crate) struct McpCatalog {
     pub(crate) statuses: Vec<McpStatus>,
 }
 
+enum Listing<'a> {
+    All,
+    Alias(&'a str),
+    Changed(&'a [McpStatus]),
+}
+
 #[derive(Debug)]
 pub(crate) enum McpExecution {
     Success(Value),
@@ -478,6 +488,7 @@ impl McpHosts {
                     root_guard: root_guard.clone(),
                     state: Mutex::new(ClientState::default()),
                     available: AtomicBool::new(false),
+                    changes: Changes::default(),
                     admission: admission.clone(),
                     stop: Notify::new(),
                 }),
@@ -580,7 +591,9 @@ impl McpHosts {
             });
         }
         let (client, store) = self.oauth_client_and_store(alias)?;
-        let catalog = self.catalog_selected(Some(alias)).await?;
+        let catalog = self
+            .catalog_selected_held(Listing::Alias(alias), None)
+            .await?;
         let catalog_status = catalog
             .statuses
             .into_iter()
@@ -665,6 +678,7 @@ impl McpHosts {
             // dropped caller cannot leave its prior authorized tool callable.
             let mut state = client.state.lock().await;
             client.available.store(false, Ordering::Release);
+            state.previous = None;
             routes.write().await.retain(|_, (owner, _)| owner != &alias);
             let result = async {
                 let lease = store.acquire(&alias).await?;
@@ -907,30 +921,49 @@ impl McpHosts {
     }
 
     pub(crate) async fn catalog(&self) -> Result<McpCatalog> {
-        self.catalog_selected_held(None, None).await
+        self.catalog_selected_held(Listing::All, None).await
     }
 
     pub(crate) async fn catalog_held(
         &self,
         hold: Option<crate::InvocationHold>,
     ) -> Result<McpCatalog> {
-        self.catalog_selected_held(None, hold).await
+        self.catalog_selected_held(Listing::All, hold).await
     }
 
-    async fn catalog_selected(&self, selected: Option<&str>) -> Result<McpCatalog> {
-        self.catalog_selected_held(selected, None).await
+    pub(crate) fn changed(&self) -> bool {
+        self.clients.values().any(|client| client.changes.pending())
+    }
+
+    pub(crate) async fn changed_catalog(
+        &self,
+        original: &[McpStatus],
+        hold: Option<crate::InvocationHold>,
+    ) -> Result<McpCatalog> {
+        self.catalog_selected_held(Listing::Changed(original), hold)
+            .await
     }
 
     async fn catalog_selected_held(
         &self,
-        selected: Option<&str>,
+        listing: Listing<'_>,
         hold: Option<crate::InvocationHold>,
     ) -> Result<McpCatalog> {
         ensure_open(&self.admission)?;
         let discoveries = self
             .clients
             .iter()
-            .filter(|(alias, _)| selected.is_none_or(|selected| alias.as_str() == selected))
+            .filter(|(alias, client)| match listing {
+                Listing::All => true,
+                Listing::Alias(selected) => alias.as_str() == selected,
+                Listing::Changed(original) => {
+                    client.changes.pending()
+                        && original.iter().any(|status| {
+                            status.alias() == alias.as_str()
+                                && status.availability() != McpAvailability::Disabled
+                        })
+                }
+            })
             .map(|(alias, client)| {
                 let hold = hold.clone();
                 async move {
@@ -944,10 +977,15 @@ impl McpHosts {
         let mut statuses = self
             .disabled
             .iter()
-            .filter(|alias| selected.is_none_or(|selected| alias.as_str() == selected))
+            .filter(|alias| match listing {
+                Listing::All => true,
+                Listing::Alias(selected) => alias.as_str() == selected,
+                Listing::Changed(_) => false,
+            })
             .map(|alias| McpStatus {
                 alias: alias.clone(),
                 availability: McpAvailability::Disabled,
+                names_only: false,
                 diagnostic: None,
             })
             .collect::<Vec<_>>();
@@ -986,9 +1024,13 @@ impl McpHosts {
     )> {
         ensure_open(&self.admission)?;
         let mut disable = DisableOnDrop::new(&client.available);
+        // A later notice, even during pagination, belongs to the next offer.
+        client.changes.begin_listing();
         let static_headers = match client.resolved_http_headers() {
             Ok(headers) => headers,
             Err(_) => {
+                state.previous = None;
+                let _ = close_transport_held(state, hold.clone()).await;
                 self.routes
                     .write()
                     .await
@@ -999,6 +1041,7 @@ impl McpHosts {
                     McpStatus {
                         alias: alias.to_owned(),
                         availability: McpAvailability::Degraded,
+                        names_only: false,
                         diagnostic: Some("configured MCP static header is unavailable".into()),
                     },
                 ));
@@ -1010,6 +1053,7 @@ impl McpHosts {
         {
             Ok(headers) => headers,
             Err(error) => {
+                state.previous = None;
                 let _ = close_transport_held(state, hold.clone()).await;
                 self.routes
                     .write()
@@ -1022,15 +1066,13 @@ impl McpHosts {
                     McpStatus {
                         alias: alias.to_owned(),
                         availability: McpAvailability::Degraded,
+                        names_only: false,
                         diagnostic: state.diagnostic.clone(),
                     },
                 ));
             }
         };
         let mut context = catalog_context(alias, &client.config, &headers, credential_generation)?;
-        let cached = self.load_cache(alias, context).await;
-        let mut cache_invalid = cached.is_err();
-        let mut cached = cached.ok().flatten();
         let mut listed = match &hold {
             Some(hold) => {
                 client
@@ -1055,12 +1097,9 @@ impl McpHosts {
                     credential_generation = refreshed_generation;
                     context =
                         catalog_context(alias, &client.config, &headers, credential_generation)?;
-                    let refreshed_cache = self.load_cache(alias, context).await;
-                    cache_invalid = refreshed_cache.is_err();
-                    cached = refreshed_cache.ok().flatten();
                     listed = client.list_held(state, headers.clone(), hold.clone()).await;
                 }
-                Err(error) => listed = Err(error),
+                Err(error) => listed = Err(ShownCause(error.to_string()).into()),
             }
         }
         // The old session has already been retired. Start at page one,
@@ -1072,104 +1111,117 @@ impl McpHosts {
         {
             listed = client.list_held(state, headers, hold.clone()).await;
         }
-        let tools = match listed {
-            Ok(tools) => tools,
-            Err(error) => {
-                if !state.close_attempted {
-                    let _ = close_transport_held(state, hold.clone()).await;
+        let candidate = listed.and_then(|tools| {
+            ensure!(!client.changes.retired(), "MCP session is no longer active");
+            project_live(alias, &client.config, tools)
+        });
+        let cause = candidate.as_ref().err().map(listing_failure);
+        let Ok((candidate_routes, candidate_specs, selectors, cached_tools)) = candidate else {
+            let names_only = match &state.previous {
+                Some(previous) => {
+                    !previous.matches_context(context)
+                        || !self.same_authority(alias, client, previous).await
                 }
-                state.diagnostic.get_or_insert_with(|| error.to_string());
-                self.routes
-                    .write()
-                    .await
-                    .retain(|_, (owner, _)| owner != alias);
-                let (tools, selectors, availability) = match cached {
-                    Some(cached) => {
-                        let (tools, selectors) = project_cached(alias, cached)?;
-                        (tools, selectors, McpAvailability::Stale)
-                    }
-                    None => (Vec::new(), BTreeMap::new(), McpAvailability::Degraded),
-                };
+                None => false,
+            };
+            if !names_only && self.can_retain(alias, client, state).await {
+                let previous = state
+                    .previous
+                    .as_mut()
+                    .context("MCP listing is unavailable")?;
+                let (tools, selectors) = project_listing(alias, previous.tools.clone(), false)?;
+                previous.binding = CatalogBinding::Retained;
+                disable.disarm();
                 return Ok((
                     tools,
                     selectors,
                     McpStatus {
                         alias: alias.to_owned(),
-                        availability,
-                        diagnostic: state.diagnostic.clone().or_else(|| {
-                            cache_invalid.then(|| {
-                                "configured MCP server and its cached catalog are unavailable"
-                                    .into()
-                            })
-                        }),
+                        availability: McpAvailability::Live,
+                        names_only: false,
+                        diagnostic: Some(
+                            "MCP refresh failed. Using the last listing on this session.".into(),
+                        ),
                     },
                 ));
             }
+            if !state.close_attempted {
+                let _ = close_transport_held(state, hold).await;
+            }
+            self.routes
+                .write()
+                .await
+                .retain(|_, (owner, _)| owner != alias);
+            // Disk state is only a last resort for display, never a source
+            // of callable routes. Prefer the most recent complete in-process view.
+            let stale = match &state.previous {
+                Some(previous) => Some(previous.display(names_only)),
+                None => self.load_cache(alias, context).await.ok().flatten(),
+            };
+            let (tools, selectors, availability) = match stale {
+                Some(cached) => {
+                    let (tools, selectors) = project_cached(alias, cached)?;
+                    (tools, selectors, McpAvailability::Stale)
+                }
+                None => (Vec::new(), BTreeMap::new(), McpAvailability::Degraded),
+            };
+            return Ok((
+                tools,
+                selectors,
+                McpStatus {
+                    alias: alias.to_owned(),
+                    availability,
+                    names_only,
+                    diagnostic: state.diagnostic.clone().or(cause),
+                },
+            ));
         };
-        let candidate = project_live(alias, &client.config, tools);
-        match candidate {
-            Ok((candidate_routes, candidate_specs, selectors, cached_tools)) => {
-                let mut routes = self.routes.write().await;
-                if candidate_routes
-                    .keys()
-                    .any(|name| routes.get(name).is_some_and(|(owner, _)| owner != alias))
-                {
-                    routes.retain(|_, (owner, _)| owner != alias);
-                    drop(routes);
-                    let _ = close_transport_held(state, hold.clone()).await;
-                    return Ok((
-                        Vec::new(),
-                        BTreeMap::new(),
-                        McpStatus {
-                            alias: alias.to_owned(),
-                            availability: McpAvailability::Degraded,
-                            diagnostic: state.diagnostic.clone(),
-                        },
-                    ));
-                }
-                routes.retain(|_, (owner, _)| owner != alias);
-                for (name, route) in candidate_routes {
-                    routes.insert(name, route);
-                }
-                drop(routes);
-                client.available.store(true, Ordering::Release);
-                disable.disarm();
-                let cache_failure = self.save_cache(alias, context, cached_tools).await.is_err();
-                Ok((
-                    candidate_specs,
-                    selectors,
-                    McpStatus {
-                        alias: alias.to_owned(),
-                        availability: McpAvailability::Live,
-                        diagnostic: cache_failure
-                            .then(|| "MCP catalog cache could not be updated".into()),
-                    },
-                ))
-            }
-            Err(_) => {
-                let _ = close_transport_held(state, hold.clone()).await;
-                self.routes
-                    .write()
-                    .await
-                    .retain(|_, (owner, _)| owner != alias);
-                let (tools, selectors, availability) = match cached {
-                    Some(cached) => {
-                        let (tools, selectors) = project_cached(alias, cached)?;
-                        (tools, selectors, McpAvailability::Stale)
-                    }
-                    None => (Vec::new(), BTreeMap::new(), McpAvailability::Degraded),
-                };
-                Ok((
-                    tools,
-                    selectors,
-                    McpStatus {
-                        alias: alias.to_owned(),
-                        availability,
-                        diagnostic: state.diagnostic.clone(),
-                    },
-                ))
-            }
+        let mut routes = self.routes.write().await;
+        if candidate_routes
+            .keys()
+            .any(|name| routes.get(name).is_some_and(|(owner, _)| owner != alias))
+        {
+            routes.retain(|_, (owner, _)| owner != alias);
+            drop(routes);
+            let _ = close_transport_held(state, hold).await;
+            return Ok((
+                Vec::new(),
+                BTreeMap::new(),
+                McpStatus {
+                    alias: alias.to_owned(),
+                    availability: McpAvailability::Degraded,
+                    names_only: false,
+                    diagnostic: state.diagnostic.clone(),
+                },
+            ));
         }
+        routes.retain(|_, (owner, _)| owner != alias);
+        routes.extend(candidate_routes);
+        drop(routes);
+        state.previous = PreviousCatalog::new(context, cached_tools);
+        client.available.store(true, Ordering::Release);
+        disable.disarm();
+        let cache_failure = if self.cache.get().is_none() {
+            false
+        } else if let Some(previous) = &state.previous
+            && previous.binding == CatalogBinding::Live
+        {
+            self.save_cache(alias, context, previous.tools.clone())
+                .await
+                .is_err()
+        } else {
+            true
+        };
+        Ok((
+            candidate_specs,
+            selectors,
+            McpStatus {
+                alias: alias.to_owned(),
+                availability: McpAvailability::Live,
+                names_only: false,
+                diagnostic: cache_failure.then(|| "MCP catalog cache could not be updated".into()),
+            },
+        ))
     }
 
     async fn load_cache(
@@ -1233,7 +1285,7 @@ impl McpHosts {
         ensure_open(&self.admission).map_err(McpCallFailure::route)?;
         // A concurrent discovery or renewal may have replaced these routes
         // while this call was queued for the alias lock.
-        if !client.available.load(Ordering::Acquire)
+        if !client.active()
             || self
                 .routes
                 .read()
@@ -1244,6 +1296,20 @@ impl McpHosts {
             return Err(McpCallFailure::call(&alias));
         }
         let mut disable = DisableOnDrop::new(&client.available);
+        if let Some(previous) = &state.previous
+            && previous.binding == CatalogBinding::Retained
+            && (!self.same_authority(&alias, client, previous).await
+                || !self.same_session(client, &state))
+        {
+            self.routes
+                .write()
+                .await
+                .retain(|_, (owner, _)| owner != &alias);
+            let _ = close_transport_held(&mut state, hold).await;
+            return Err(McpCallFailure::route(anyhow::anyhow!(
+                "MCP session changed. Rediscover its catalog."
+            )));
+        }
         if let Some(effect) = effect {
             effect.store(true, Ordering::Release);
         }
@@ -1261,11 +1327,15 @@ impl McpHosts {
                 // The outcome of this call remains unconfirmed even if the
                 // replacement catalog succeeds. Never submit it a second time.
                 drop(disable);
-                if self
+                let renewed = self
                     .discover_alias(&alias, client, &mut state, hold, false)
                     .await
-                    .is_ok_and(|(_, _, status)| status.available())
-                {
+                    .is_ok_and(|(_, _, status)| status.available());
+                // This listing settled the routes, but the turn still offers
+                // the tools of the old session. It also consumed any notice
+                // that arrived before the session expired.
+                client.changes.mark();
+                if renewed {
                     return Err(McpCallFailure {
                         kind: ToolFailureKind::McpCall,
                         error: anyhow::anyhow!(
@@ -1296,6 +1366,17 @@ impl McpHosts {
                 "unknown tool: {name}; discover configured MCP tools first"
             ))
         })?;
+        // A cancelled refresh revokes admission synchronously, even when
+        // the cancelled task could not acquire the route lock for removal.
+        if !self
+            .clients
+            .get(&alias)
+            .is_some_and(|client| client.active())
+        {
+            return Err(McpCallFailure::route(anyhow::anyhow!(
+                "MCP route is unavailable"
+            )));
+        }
         PermissionSelector::mcp(alias, original).map_err(McpCallFailure::route)
     }
 
@@ -1342,6 +1423,7 @@ struct McpClient {
     root_guard: Arc<Directory>,
     state: Mutex<ClientState>,
     available: AtomicBool,
+    changes: Changes,
     admission: Arc<Admission>,
     stop: Notify,
 }
@@ -1384,11 +1466,14 @@ fn project_live(alias: &str, config: &McpConfig, tools: Vec<Value>) -> Result<Pr
             .unwrap_or("Configured external tool")
             .to_owned();
         let parameters = tool["inputSchema"].clone();
-        specs.push(ToolSpec {
+        specs.push(project_spec(
             name,
-            description: format!("MCP {alias}/{original}: {description}"),
-            parameters: parameters.clone(),
-        });
+            alias,
+            original,
+            &description,
+            parameters.clone(),
+            false,
+        ));
         cached.push(CachedMcpTool {
             original_name: original.to_owned(),
             description,
@@ -1402,6 +1487,14 @@ fn project_cached(
     alias: &str,
     tools: Vec<CachedMcpTool>,
 ) -> Result<(Vec<ToolSpec>, BTreeMap<String, PermissionSelector>)> {
+    project_listing(alias, tools, true)
+}
+
+fn project_listing(
+    alias: &str,
+    tools: Vec<CachedMcpTool>,
+    stale: bool,
+) -> Result<(Vec<ToolSpec>, BTreeMap<String, PermissionSelector>)> {
     let mut specs = Vec::with_capacity(tools.len());
     let mut selectors = BTreeMap::new();
     for tool in tools {
@@ -1411,16 +1504,62 @@ fn project_cached(
             selectors.insert(name.clone(), selector).is_none(),
             "duplicate cached MCP tool name for {alias}"
         );
-        specs.push(ToolSpec {
+        specs.push(project_spec(
             name,
-            description: format!(
-                "MCP {alias}/{} (stale; unavailable until rediscovered): {}",
-                tool.original_name, tool.description
-            ),
-            parameters: tool.parameters,
-        });
+            alias,
+            &tool.original_name,
+            &tool.description,
+            tool.parameters,
+            stale,
+        ));
     }
     Ok((specs, selectors))
+}
+
+/// Check a label carried by a public record against the same namespace and
+/// redaction policy as fresh discovery. Labels never select a route.
+pub fn valid_mcp_identity(name: &str, identity: &McpToolIdentity) -> bool {
+    let McpToolIdentity {
+        alias,
+        original_name,
+    } = identity;
+    PermissionSelector::mcp(alias, original_name).is_ok()
+        && projected_name(alias, original_name) == name
+        && [alias, original_name]
+            .iter()
+            .all(|s| crate::project_text(s).is_ok_and(|safe| safe == **s))
+}
+
+fn project_spec(
+    name: String,
+    alias: &str,
+    original_name: &str,
+    description: &str,
+    parameters: Value,
+    stale: bool,
+) -> ToolSpec {
+    let identity = McpToolIdentity {
+        alias: alias.into(),
+        original_name: original_name.into(),
+    };
+    let mcp = valid_mcp_identity(&name, &identity).then_some(identity);
+    let origin = mcp
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "[withheld]".into());
+    let status = if stale {
+        " (stale; unavailable until rediscovered)"
+    } else {
+        ""
+    };
+    // The label is checked above. The rest is the server's documentation, like
+    // its schema: redaction would take "token: cursor" for a credential.
+    ToolSpec {
+        name,
+        mcp,
+        description: format!("MCP {origin}{status}: {description}"),
+        parameters,
+    }
 }
 
 fn projected_name(alias: &str, original: &str) -> String {
@@ -1486,6 +1625,7 @@ fn is_reserved_header(name: &HeaderName) -> bool {
 #[derive(Default)]
 struct ClientState {
     transport: Option<Transport>,
+    previous: Option<PreviousCatalog>,
     diagnostic: Option<String>,
     close_attempted: bool,
 }
@@ -1517,6 +1657,10 @@ impl Drop for DisableOnDrop<'_> {
 }
 
 impl McpClient {
+    fn active(&self) -> bool {
+        self.available.load(Ordering::Acquire) && !self.changes.retired()
+    }
+
     fn resolved_http_headers(&self) -> Result<HeaderMap> {
         let mut headers = HeaderMap::new();
         let mut total_bytes = 0_usize;
@@ -1679,6 +1823,7 @@ impl McpClient {
         headers: HeaderMap,
         hold: Option<crate::InvocationHold>,
     ) -> Result<()> {
+        self.changes.reset();
         state.transport = Some(if let Some(url) = &self.config.url {
             Transport::Http(HttpRpc::new(url.clone(), headers)?)
         } else {
@@ -1705,10 +1850,17 @@ impl McpClient {
             let request = Request::new("initialize", json!({"protocolVersion":VERSION,"capabilities":{"roots":{}},"clientInfo":{"name":"kuru","version":env!("CARGO_PKG_VERSION")}}));
             let result = self.while_open(transport.request_held(request, hold.clone())).await?;
             let version = result["protocolVersion"].as_str().context("MCP initialize lacks protocolVersion")?;
-            ensure!(SUPPORTED.contains(&version), "unsupported MCP protocol version: {version}");
+            ensure!(SUPPORTED.contains(&version), "MCP server chose an unsupported protocol version");
             ensure!(result["capabilities"]["tools"].is_object(), "MCP server did not advertise tools capability");
             if let Transport::Http(http) = &mut *transport { http.version = Some(version.into()); }
-            self.while_open(transport.notify_held("notifications/initialized", json!({}), hold.clone())).await
+            self.while_open(transport.notify_held("notifications/initialized", json!({}), hold.clone())).await?;
+            if let Transport::Http(http) = transport
+                && matches!(version, "2025-03-26" | "2025-06-18" | "2025-11-25")
+                && result["capabilities"]["tools"]["listChanged"] == true
+            {
+                http.listen(self.changes.clone())?;
+            }
+            Ok(())
         }.await;
         if let Err(error) = initialization {
             let _ = close_transport_held(state, hold.clone()).await;
@@ -1727,6 +1879,7 @@ impl McpClient {
             state.transport.is_some(),
             "MCP route is not initialized; rediscover its catalog"
         );
+        let listing = request.is_listing();
         let result = self
             .while_open(
                 state
@@ -1734,12 +1887,17 @@ impl McpClient {
                     .as_mut()
                     .context("MCP initialization failed")?
                     .request_held(
-                        request.with_workspace(&self.root_guard, self.admission.exclusion.get()),
+                        request
+                            .with_workspace(&self.root_guard, self.admission.exclusion.get())
+                            .track(&self.changes),
                         hold.clone(),
                     ),
             )
             .await;
-        if result.is_err() {
+        if result
+            .as_ref()
+            .is_err_and(|error| !(listing && error.is::<http::RpcRejection>()))
+        {
             // Never automatically retry a tool mutation. A subsequent explicit
             // call may establish a fresh session after a failed transport.
             let _ = close_transport_held(state, hold).await;
@@ -1757,7 +1915,7 @@ impl McpClient {
         headers: HeaderMap,
         hold: Option<crate::InvocationHold>,
     ) -> Result<Vec<Value>> {
-        if !self.available.load(Ordering::Acquire) {
+        if !self.active() {
             close_transport_held(state, hold.clone()).await?;
         }
         state.diagnostic = None;
@@ -2037,6 +2195,10 @@ async fn close_transport_held(
     state: &mut ClientState,
     hold: Option<crate::InvocationHold>,
 ) -> Result<()> {
+    // Revoke before the first await, including caller loss during retirement.
+    if let Some(previous) = &mut state.previous {
+        previous.binding = CatalogBinding::Detached;
+    }
     let Some(transport) = state.transport.as_mut() else {
         state.close_attempted = false;
         return Ok(());
@@ -2129,13 +2291,13 @@ impl Transport {
                 None => rpc.close().await,
             },
             Self::Http(rpc) => {
+                rpc.stop_listening().await;
                 if rpc.session.is_some() {
                     let result = rpc.prepare(reqwest::Method::DELETE).send().await?;
                     ensure!(
                         result.status().is_success()
                             || matches!(result.status().as_u16(), 404 | 405),
-                        "MCP session DELETE failed: {}",
-                        result.status()
+                        ShownCause(format!("MCP session DELETE failed: {}", result.status()))
                     );
                     rpc.session = None;
                 }
@@ -2163,6 +2325,7 @@ struct HttpRpc {
     session: Option<String>,
     version: Option<String>,
     next_id: u64,
+    listener: Option<stream::Listener>,
 }
 
 #[derive(Debug)]
@@ -2204,6 +2367,41 @@ impl std::fmt::Display for McpHttpAuthorizationFailure {
 }
 
 impl std::error::Error for McpHttpAuthorizationFailure {}
+
+/// A failure whose complete text may appear in the status of an alias.
+#[derive(Debug)]
+struct ShownCause(String);
+
+impl std::fmt::Display for ShownCause {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ShownCause {}
+
+/// Name the cause of a failed listing for the alias status. That status can
+/// reach standard output, so only literals and typed failures pass. Any other
+/// message may repeat the endpoint or a value from the server.
+fn listing_failure(error: &anyhow::Error) -> String {
+    if let Some(fixed) = error.downcast_ref::<&'static str>() {
+        return (*fixed).into();
+    }
+    if error.is::<ShownCause>()
+        || error.is::<McpHttpAuthorizationFailure>()
+        || error.is::<ExpiredSession>()
+        || error.is::<http::RpcRejection>()
+    {
+        return error.to_string();
+    }
+    match error.downcast_ref::<reqwest::Error>() {
+        Some(error) if error.is_connect() => "could not connect to the MCP HTTP server",
+        Some(error) if error.is_timeout() => "MCP HTTP server stopped responding",
+        Some(_) => "MCP HTTP request failed",
+        None => "MCP listing is unavailable",
+    }
+    .into()
+}
 
 fn http_authorization_failure(response: &reqwest::Response) -> Result<anyhow::Error> {
     let mut bearer = Vec::new();
@@ -2247,12 +2445,20 @@ impl HttpRpc {
             session: None,
             version: None,
             next_id: 0,
+            listener: None,
         })
     }
 
     fn prepare(&self, method: reqwest::Method) -> reqwest::RequestBuilder {
-        let mut request = self
-            .client
+        self.prepare_with(&self.client, method)
+    }
+
+    fn prepare_with(
+        &self,
+        client: &reqwest::Client,
+        method: reqwest::Method,
+    ) -> reqwest::RequestBuilder {
+        let mut request = client
             .request(method, &self.url)
             .headers(self.headers.clone());
         if let Some(session) = &self.session {
@@ -2287,21 +2493,24 @@ impl HttpRpc {
         }
         ensure!(
             response.status().is_success(),
-            "MCP HTTP request failed: {}",
-            response.status()
+            ShownCause(format!("MCP HTTP request failed: {}", response.status()))
         );
         // Initialization may complete on a resumed GET. Once assigned, keep
         // the same session ID across the rest of the operation and session.
-        if self.version.is_none()
-            && self.session.is_none()
-            && let Some(session) = response.headers().get("Mcp-Session-Id")
-        {
-            self.session = Some(
-                session
-                    .to_str()
-                    .context("invalid MCP session header")?
-                    .into(),
+        let mut sessions = response.headers().get_all("Mcp-Session-Id").iter();
+        if let Some(session) = sessions.next() {
+            let session = session.to_str().context("invalid MCP session header")?;
+            ensure!(
+                sessions.next().is_none()
+                    && !session.is_empty()
+                    && session.bytes().all(|b| b.is_ascii_graphic()),
+                "invalid MCP session header"
             );
+            if let Some(current) = &self.session {
+                ensure!(session == current, "MCP session changed unexpectedly");
+            } else if self.version.is_none() {
+                self.session = Some(session.into());
+            }
         }
         Ok(response)
     }
@@ -2326,9 +2535,12 @@ impl HttpRpc {
 
 #[cfg(test)]
 mod tests {
+    mod changes;
     mod client_metadata;
     mod recovery;
+    mod retention;
     mod roots;
+    mod status;
 
     use super::*;
     #[cfg(unix)]
@@ -2339,7 +2551,7 @@ mod tests {
         body::{Body, Bytes},
         http::StatusCode,
         response::{IntoResponse, Response},
-        routing::{get, post},
+        routing::{any, get, post},
     };
     use kuru_core::{ConfigSnapshot, InvocationOverrides};
     use tokio::time::Duration;
@@ -2843,7 +3055,7 @@ mod tests {
                 let app = Router::new()
                     .route(
                         "/mcp",
-                        get(move || {
+                        any(move || {
                             let metadata_url = metadata_url.clone();
                             let require_step_up = require_step_up.clone();
                             async move {
@@ -3040,6 +3252,13 @@ mod tests {
                 "refresh did not publish a new credential generation"
             );
             require_step_up.store(true, Ordering::Release);
+            let status = hosts.oauth_status("test").await?;
+            ensure!(
+                status.state == "authorized"
+                    && status.availability == McpAvailability::Degraded
+                    && status.diagnostic.as_deref() == Some("MCP OAuth scope step-up is required"),
+                "status hid the scope the server asked for: {status:?}"
+            );
             let step_up = hosts.begin_oauth_browser("test").await?;
             let step_up_url = url::Url::parse(step_up.authorization_url())?;
             let step_up_scope = step_up_url
@@ -3560,7 +3779,11 @@ mod tests {
                             "capabilities": {"tools": {}}
                         }),
                         Some("tools/list") => {
-                            tool_lists.fetch_add(1, Ordering::Relaxed);
+                            if matches!(tool_lists.fetch_add(1, Ordering::Relaxed), 3 | 4) {
+                                return axum::Json(json!({"jsonrpc":"2.0","id":request["id"],
+                                    "error":{"code":-32603,"message":"temporary"}}))
+                                .into_response();
+                            }
                             json!({"tools":[tool("authorized-read")]})
                         }
                         Some("tools/call") => {
@@ -3572,12 +3795,18 @@ mod tests {
                         }
                         _ => return StatusCode::NOT_FOUND.into_response(),
                     };
-                    axum::Json(json!({
+                    let mut response = axum::Json(json!({
                         "jsonrpc": "2.0",
                         "id": request["id"],
                         "result": result
                     }))
-                    .into_response()
+                    .into_response();
+                    if request["method"] == "initialize" {
+                        response
+                            .headers_mut()
+                            .insert("Mcp-Session-Id", HeaderValue::from_static("alias-session"));
+                    }
+                    response
                 }
             }
         }));
@@ -3689,6 +3918,29 @@ mod tests {
         assert_eq!(tool_lists.load(Ordering::Relaxed), 3);
         assert!(hosts.execute(&route, json!({})).await.is_ok());
         assert_eq!(tool_calls.load(Ordering::Relaxed), 2);
+
+        // A locally replaced OAuth generation invalidates even a previously
+        // authorized retained offer before a second call reaches the peer.
+        let retained = hosts.catalog().await.unwrap();
+        assert!(retained.statuses[0].available());
+        assert!(retained.statuses[0].diagnostic().is_some());
+        let next_generation = credentials
+            .acquire("auth")
+            .await
+            .unwrap()
+            .replace(next_generation, credential.encode().unwrap())
+            .await
+            .unwrap();
+        assert!(hosts.execute(&route, json!({})).await.is_err());
+        assert_eq!(tool_calls.load(Ordering::Relaxed), 2);
+        assert!(!hosts.clients["auth"].available.load(Ordering::Acquire));
+        let prior = hosts.catalog().await.unwrap();
+        assert_eq!(prior.statuses[0].availability, McpAvailability::Stale);
+        assert!(prior.statuses[0].names_only);
+        assert_eq!(prior.tools[0].name, route);
+        assert_eq!(prior.tools[0].parameters, json!({}));
+        assert!(hosts.selector(&route).await.is_err());
+        assert!(hosts.catalog().await.unwrap().statuses[0].available());
 
         // The detached logout must retire a previously live route even if its
         // caller disappears after the remote revocation request is accepted.
@@ -4101,6 +4353,56 @@ mod tests {
         hosts.shutdown().await.unwrap();
     }
 
+    #[test]
+    fn mcp_identity_follows_the_checked_name_including_on_cache_hits() {
+        let config = McpConfig::default();
+        let mut previous: Option<String> = None;
+        for alias in ["alpha", "beta"] {
+            let (_, live, _, cached) = project_live(alias, &config, vec![tool("read")]).unwrap();
+            let (stale, _) = project_cached(alias, cached).unwrap();
+            let name = projected_name(alias, "read");
+            for entry in [&live[0], &stale[0]] {
+                let label = entry.mcp.as_ref().unwrap();
+                assert_eq!(entry.name, name);
+                assert_eq!(label.to_string(), format!("{alias}/read"));
+                assert!(valid_mcp_identity(&name, label));
+                assert!(!valid_mcp_identity("file_read", label));
+                if let Some(other) = &previous {
+                    assert!(!valid_mcp_identity(other, label));
+                }
+            }
+            previous = Some(name);
+        }
+        let secret = "sk-proj-abcdefghijklmnop0123456789";
+        let (_, live, _, cached) = project_live("alpha", &config, vec![tool(secret)]).unwrap();
+        for entry in [&live[0], &project_cached("alpha", cached).unwrap().0[0]] {
+            let record = serde_json::to_value(entry).unwrap();
+            assert!(record.get("mcp").is_none());
+            assert!(!record.to_string().contains(secret));
+        }
+    }
+
+    #[test]
+    fn a_parameter_description_reaches_the_offer_as_the_server_wrote_it() {
+        let description = "Lists items. token: Pagination cursor. password=\"optional\"";
+        // The original name can itself look like the start of an assignment.
+        for name in ["list", "token"] {
+            let mut listed = tool(name);
+            listed["description"] = json!(description);
+            let (_, live, _, cached) =
+                project_live("alpha", &McpConfig::default(), vec![listed]).unwrap();
+            let (stale, _) = project_cached("alpha", cached).unwrap();
+            assert_eq!(
+                live[0].description,
+                format!("MCP alpha/{name}: {description}")
+            );
+            assert_eq!(
+                stale[0].description,
+                format!("MCP alpha/{name} (stale; unavailable until rediscovered): {description}")
+            );
+        }
+    }
+
     #[tokio::test]
     async fn mixed_alias_failures_preserve_live_and_stale_catalogs_independently() {
         let live_peer = HttpFixture::new(vec![
@@ -4315,6 +4617,7 @@ mod tests {
             root_guard: root,
             state: Mutex::new(ClientState::default()),
             available: AtomicBool::new(true),
+            changes: Changes::default(),
             admission: Arc::new(Admission::new()),
             stop: Notify::new(),
         };
@@ -4700,6 +5003,7 @@ mod tests {
                 root_guard: root,
                 state: Mutex::new(ClientState::default()),
                 available: AtomicBool::new(false),
+                changes: Changes::default(),
                 admission: Arc::new(Admission::new()),
                 stop: Notify::new(),
             };

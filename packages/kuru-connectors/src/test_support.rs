@@ -652,6 +652,7 @@ pub fn request() -> kuru_core::CompletionRequest {
         model: "future-model".into(),
         effort: Some("future-effort".into()),
         tools: vec![kuru_core::ToolSpec {
+            mcp: None,
             name: "file_read".into(),
             description: "Read".into(),
             parameters: json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}),

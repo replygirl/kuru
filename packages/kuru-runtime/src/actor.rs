@@ -1093,7 +1093,8 @@ impl WorkerSource {
                             && calls.iter().map(|call| call.id.len()).sum::<usize>() <= 32_768,
                         "provider call identifiers exceed the bounded replay budget"
                     );
-                    let durable_blocks = durable_completion_blocks(&completion, privacy)?;
+                    let durable_blocks =
+                        durable_completion_blocks(&completion, privacy, &work.tools)?;
                     if !isolated && !durable_blocks.is_empty() {
                         work.cancellation.check()?;
                         let message = Message {
@@ -1146,7 +1147,7 @@ impl WorkerSource {
                                 grant,
                                 &work.writer,
                                 &work.invocation,
-                                calls,
+                                &message.blocks,
                                 budget,
                             )?;
                             work.memory
@@ -1836,6 +1837,28 @@ fn ordinary_request(
     messages.extend_from_slice(shared_summaries);
     messages.extend_from_slice(private);
     messages.extend(required.iter().cloned());
+    // Retain the checked offer for admission. Providers still receive the
+    // exact unique tool names and schemas they received before inspection.
+    let tools = work
+        .tools
+        .iter()
+        .map(|tool| ToolSpec {
+            name: tool.name.clone(),
+            description: tool.description.clone(),
+            parameters: tool.parameters.clone(),
+            mcp: None,
+        })
+        .collect::<Vec<_>>();
+    let inventory = source_inventory(
+        &work.instructions,
+        public,
+        notes,
+        summary,
+        shared_summaries,
+        private,
+        required,
+        &tools,
+    )?;
     Ok((
         CompletionRequest {
             actor: namespace.into(),
@@ -1846,18 +1869,9 @@ fn ordinary_request(
             context_budget: Some(work.context_budget.clone()),
             model: work.invocation.model.clone(),
             effort: work.invocation.effort.clone(),
-            tools: work.tools.clone(),
+            tools,
         },
-        source_inventory(
-            &work.instructions,
-            public,
-            notes,
-            summary,
-            shared_summaries,
-            private,
-            required,
-            &work.tools,
-        )?,
+        inventory,
     ))
 }
 
@@ -2468,6 +2482,7 @@ fn historical_message(mut message: Message) -> Message {
 fn durable_completion_blocks(
     completion: &Completion,
     privacy: HistoryPrivacy,
+    offered: &[ToolSpec],
 ) -> Result<Vec<ContentBlock>> {
     let mut retained_text_bytes = 128 * 1024;
     let mut blocks = completion
@@ -2481,6 +2496,23 @@ fn durable_completion_blocks(
                 Some(ContentBlock::Text { text: bounded })
             }
             ContentBlock::Text { .. } | ContentBlock::ReasoningSummary { .. } => None,
+            ContentBlock::ToolUse {
+                id,
+                name,
+                arguments,
+                ..
+            } => Some(ContentBlock::ToolUse {
+                id: id.clone(),
+                name: name.clone(),
+                arguments: arguments.clone(),
+                // Neither an argument nor a provider-supplied block label
+                // identifies a server. Only the exact offered name does.
+                mcp: offered
+                    .iter()
+                    .find(|spec| spec.name == *name)
+                    .and_then(|spec| spec.mcp.clone())
+                    .map(Box::new),
+            }),
             other => Some(other.clone()),
         })
         .collect::<Vec<_>>();
@@ -2602,10 +2634,10 @@ mod tool_receipt_tests {
         let kept = historical_message(old).blocks;
         assert_eq!(
             kept,
-            durable_completion_blocks(&reply, HistoryPrivacy::default()).unwrap()
+            durable_completion_blocks(&reply, HistoryPrivacy::default(), &[]).unwrap()
         );
         assert!(
-            matches!(kept.as_slice(), [ContentBlock::ToolUse { id, name, arguments }] if id == "r" && name == "state_report" && arguments == &json!({}))
+            matches!(kept.as_slice(), [ContentBlock::ToolUse { id, name, arguments, mcp: None }] if id == "r" && name == "state_report" && arguments == &json!({}))
         );
         assert_eq!(reply.calls()[0].arguments["note"], "hidden");
         let stored = |name: &str| Message {
@@ -2614,6 +2646,7 @@ mod tool_receipt_tests {
                 id: "old".into(),
                 name: name.into(),
                 arguments: json!({"text":"earlier personal wording"}),
+                mcp: None,
             }],
         };
         for name in [
@@ -2677,7 +2710,7 @@ mod tool_receipt_tests {
             }
             assert!(!is_private_note(&call, grant.uses_personal_storage()));
             let current = Completion::from_legacy("local reply", vec![call], 1, 1);
-            let blocks = durable_completion_blocks(&current, privacy)?;
+            let blocks = durable_completion_blocks(&current, privacy, &[])?;
             assert_eq!(blocks, current.blocks);
             let restored = historical_message(Message {
                 role: "assistant".into(),
@@ -2707,7 +2740,7 @@ mod tool_receipt_tests {
             assert!(strip_companions(&mut dispatch.blocks, privacy), "{name}");
             assert!(dispatch.text_projection().is_empty());
             assert_eq!(dispatch.calls(), original.calls());
-            let stored = durable_completion_blocks(&dispatch, privacy)?;
+            let stored = durable_completion_blocks(&dispatch, privacy, &[])?;
             assert!(matches!(&stored[..],[
                 ContentBlock::ToolUse{id,arguments,..},ContentBlock::ToolUse{id:other,arguments:second,..}
             ] if id=="local-call" && other=="mixed" && arguments==&json!({}) && second==&json!({})));
@@ -2755,7 +2788,7 @@ mod tool_receipt_tests {
                 mail: protected && name == "peer_send",
                 ..Default::default()
             };
-            let saved = durable_completion_blocks(&reply, privacy).unwrap();
+            let saved = durable_completion_blocks(&reply, privacy, &[]).unwrap();
             let recovered = crate::engine::outside::for_provider(historical_message(Message {
                 role: "assistant".into(),
                 blocks: reply.blocks.clone(),
@@ -2797,6 +2830,40 @@ mod tool_receipt_tests {
     }
 
     #[test]
+    fn durable_mcp_labels_only_follow_the_offered_name() {
+        let checked = kuru_core::McpToolIdentity {
+            alias: "checked".into(),
+            original_name: "read".into(),
+        };
+        let offer = ToolSpec {
+            name: "mcp_known".into(),
+            description: String::new(),
+            parameters: json!({}),
+            mcp: Some(checked.clone()),
+        };
+        let mut completion = Completion::from_legacy("", Vec::new(), 0, 0);
+        for name in ["mcp_known", "mcp_missing", "file_read"] {
+            completion.blocks.push(ContentBlock::ToolUse {
+                id: name.into(),
+                name: name.into(),
+                arguments: json!({}),
+                mcp: Some(Box::new(kuru_core::McpToolIdentity {
+                    alias: "spoof".into(),
+                    original_name: "fake".into(),
+                })),
+            });
+        }
+        let recorded =
+            durable_completion_blocks(&completion, HistoryPrivacy::ALL, &[offer]).unwrap();
+        for (index, block) in recorded.iter().enumerate() {
+            let ContentBlock::ToolUse { mcp, .. } = block else {
+                panic!()
+            };
+            assert_eq!(mcp.as_deref(), (index == 0).then_some(&checked));
+        }
+    }
+
+    #[test]
     fn durable_completion_bounds_structured_blocks_without_damaging_calls() {
         let ordinary = Completion::from_legacy(
             "safe answer",
@@ -2808,9 +2875,9 @@ mod tool_receipt_tests {
             1,
             1,
         );
-        let blocks = durable_completion_blocks(&ordinary, HistoryPrivacy::default()).unwrap();
+        let blocks = durable_completion_blocks(&ordinary, HistoryPrivacy::default(), &[]).unwrap();
         assert_eq!(
-            durable_completion_blocks(&ordinary, HistoryPrivacy::ALL).unwrap(),
+            durable_completion_blocks(&ordinary, HistoryPrivacy::ALL, &[]).unwrap(),
             ordinary.blocks
         );
         assert_eq!(blocks, ordinary.blocks);
@@ -2829,9 +2896,9 @@ mod tool_receipt_tests {
             1,
             1,
         );
-        let private = durable_completion_blocks(&personal, HistoryPrivacy::default()).unwrap();
+        let private = durable_completion_blocks(&personal, HistoryPrivacy::default(), &[]).unwrap();
         assert!(
-            matches!(&private[..],[ContentBlock::ToolUse { id, name, arguments }]
+            matches!(&private[..],[ContentBlock::ToolUse { id, name, arguments, mcp: None }]
             if id=="personal-call" && name=="remember" && arguments==&json!({}))
         );
 
@@ -2846,23 +2913,24 @@ mod tool_receipt_tests {
             1,
         );
         assert_eq!(
-            durable_completion_blocks(&mail, HistoryPrivacy::default()).unwrap(),
+            durable_completion_blocks(&mail, HistoryPrivacy::default(), &[]).unwrap(),
             mail.blocks
         );
 
         let mut oversized = ordinary.clone();
         oversized.blocks.push(ContentBlock::ToolUse {
+            mcp: None,
             id: "call-2".into(),
             name: "file_read".into(),
             arguments: json!({"path":"x".repeat(1024 * 1024)}),
         });
-        assert!(durable_completion_blocks(&oversized, HistoryPrivacy::ALL).is_err());
+        assert!(durable_completion_blocks(&oversized, HistoryPrivacy::ALL, &[]).is_err());
 
         let mut long_text = Completion::from_legacy("\n".repeat(128 * 1024), vec![], 1, 1);
         long_text.blocks.push(ContentBlock::ReasoningSummary {
             text: "private summary".into(),
         });
-        let blocks = durable_completion_blocks(&long_text, HistoryPrivacy::default()).unwrap();
+        let blocks = durable_completion_blocks(&long_text, HistoryPrivacy::default(), &[]).unwrap();
         assert_eq!(blocks.len(), 1);
         assert_eq!(
             blocks[0],

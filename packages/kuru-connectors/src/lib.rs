@@ -58,7 +58,7 @@ pub use instruction_review::{
 };
 pub use mcp::{
     McpAvailability, McpBrowserLogin, McpDeviceLogin, McpOAuthAliasStatus, McpOAuthLogout,
-    McpStatus,
+    McpStatus, valid_mcp_identity,
 };
 pub use mcp_cache::McpCatalogStore;
 pub use mcp_credentials::McpCredentialStore;

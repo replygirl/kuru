@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use reqwest::{Client, Response};
 use serde_json::Value;
 
@@ -25,10 +25,14 @@ pub(crate) fn client() -> Result<Client> {
 }
 
 pub(crate) fn client_builder() -> Result<reqwest::ClientBuilder> {
+    // An initial response or another body frame restarts the silence window.
+    Ok(connection_builder()?.read_timeout(IO_TIMEOUT))
+}
+
+/// Standing event listeners can be silent indefinitely after initial headers.
+/// Their owner must separately bound startup and cancel them at teardown.
+pub(crate) fn connection_builder() -> Result<reqwest::ClientBuilder> {
     let builder = Client::builder()
-        // An initial response or another body frame restarts the silence
-        // window. Connection setup has no intermediate result to observe.
-        .read_timeout(IO_TIMEOUT)
         .connect_timeout(std::time::Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none());
     #[cfg(feature = "test-support")]
@@ -151,15 +155,38 @@ impl EventLines {
     }
 }
 
+/// A complete reply rejecting our exact request. The server's message and
+/// data can contain secrets, so neither is part of the error.
+#[derive(Debug)]
+pub(crate) struct RpcRejection;
+
+impl std::fmt::Display for RpcRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JSON-RPC failure")
+    }
+}
+
+impl std::error::Error for RpcRejection {}
+
 pub(crate) fn rpc_result(value: Value, id: &Value) -> Result<Value> {
     ensure!(value.get("id") == Some(id), "JSON-RPC response ID mismatch");
+    ensure!(
+        value.get("jsonrpc").is_none_or(|v| v == "2.0"),
+        "invalid JSON-RPC response version"
+    );
+    ensure!(
+        value.get("method").is_none(),
+        "JSON-RPC response has a method"
+    );
     if let Some(error) = value.get("error") {
-        // Error data may contain credentials/headers echoed by a remote server.
-        bail!(
-            "JSON-RPC error {}: {}",
-            error["code"],
-            error["message"].as_str().unwrap_or("unknown error")
+        ensure!(
+            value["jsonrpc"] == "2.0"
+                && value.get("result").is_none()
+                && error["code"].is_i64()
+                && error["message"].is_string(),
+            "malformed JSON-RPC failure"
         );
+        return Err(RpcRejection.into());
     }
     value
         .get("result")
@@ -199,6 +226,31 @@ mod tests {
             rpc_result(json!({"id":1,"result":{"ok":true}}), &json!(1)).unwrap()["ok"],
             true
         );
+    }
+
+    #[test]
+    fn only_an_unambiguous_rejection_can_keep_a_listing_session() {
+        let id = json!(123);
+        let refusal = json!({"jsonrpc":"2.0","id":id,
+            "error":{"code":-32603,"message":"PRIVATE","data":"PRIVATE"}});
+        let error = rpc_result(refusal.clone(), &id).unwrap_err();
+        assert!(error.is::<RpcRejection>());
+        assert!(!format!("{error:#}").contains("PRIVATE"));
+        for (key, value) in [
+            ("jsonrpc", json!(null)),
+            ("jsonrpc", json!("2.1")),
+            ("id", json!("123")),
+            ("method", json!("ping")),
+            ("result", Value::Null),
+            ("error", json!({"code":"PRIVATE","message":"PRIVATE"})),
+            ("error", json!({"code":-1,"message":[]})),
+        ] {
+            let mut invalid = refusal.clone();
+            invalid[key] = value;
+            let error = rpc_result(invalid, &id).unwrap_err();
+            assert!(!error.is::<RpcRejection>());
+            assert!(!format!("{error:#}").contains("PRIVATE"));
+        }
     }
 
     #[tokio::test]

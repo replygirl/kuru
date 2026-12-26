@@ -1110,7 +1110,9 @@ impl View {
                 actor,
                 call_id,
                 name,
+                mcp,
             } => {
+                let name = mcp.map(|label| label.to_string()).unwrap_or(name);
                 self.part_activity.insert(actor.clone(), "tool".into());
                 if actor == self.speaker_id {
                     self.calling_tool
@@ -1120,6 +1122,10 @@ impl View {
             }
             Event::ToolSettled { actor, observation } => {
                 self.part_activity.insert(actor.clone(), "tool".into());
+                let label = observation
+                    .mcp
+                    .map(|identity| identity.to_string())
+                    .unwrap_or(observation.name);
                 // Clear by the actor and call ID recorded at `ToolStarted`, never
                 // by whoever currently speaks. Historical wire events lack a
                 // start ID, so only those fall back to their actor/name pair.
@@ -1129,7 +1135,7 @@ impl View {
                         .position(|(started_actor, started_id, name)| {
                             started_actor == &actor
                                 && (started_id == &observation.call_id
-                                    || (started_id.is_empty() && *name == observation.name))
+                                    || (started_id.is_empty() && *name == label))
                         })
                 {
                     self.calling_tool.remove(pos);
@@ -1156,7 +1162,7 @@ impl View {
                     actor,
                     format!(
                         "{} · {:?} · {} ms",
-                        observation.name, observation.outcome, observation.elapsed_ms
+                        label, observation.outcome, observation.elapsed_ms
                     ),
                 )
             }
@@ -5595,6 +5601,7 @@ mod tests {
 
     fn settled(call_id: &str, name: &str) -> ToolObservation {
         ToolObservation {
+            mcp: None,
             call_id: call_id.into(),
             name: name.into(),
             arguments: serde_json::json!({"activation":0.4,"note":"bounded"}),
@@ -5713,6 +5720,7 @@ mod tests {
 
         // A peer's call never displaces the facing activity.
         view.event(Event::ToolStarted {
+            mcp: None,
             actor: "peer".into(),
             call_id: "peer-call".into(),
             name: "peer_send".into(),
@@ -5721,6 +5729,7 @@ mod tests {
         assert!(rendered(&view).contains("activity · Calling tool"));
 
         view.event(Event::ToolStarted {
+            mcp: None,
             actor: "facing".into(),
             call_id: "call-1".into(),
             name: "state_report".into(),
@@ -5768,11 +5777,13 @@ mod tests {
         view.preview = Some(progress("turn", 1, 1));
 
         view.event(Event::ToolStarted {
+            mcp: None,
             actor: "facing".into(),
             call_id: "call-a".into(),
             name: "file_read".into(),
         });
         view.event(Event::ToolStarted {
+            mcp: None,
             actor: "facing".into(),
             call_id: "call-b".into(),
             name: "file_read".into(),
@@ -5828,6 +5839,7 @@ mod tests {
         view.preview = Some(progress("turn", 1, 1));
 
         view.event(Event::ToolStarted {
+            mcp: None,
             actor: "facing".into(),
             call_id: "call-1".into(),
             name: "state_report".into(),
@@ -6527,6 +6539,7 @@ mod tests {
 
     pub(super) fn card_fixture(id: &str, ordinal: u64) -> Arc<kuru_runtime::ToolCard> {
         Arc::new(kuru_runtime::ToolCard {
+            mcp: None,
             id: id.into(),
             session_id: "plain-session".into(),
             source_view: "main".into(),
@@ -8198,6 +8211,7 @@ mod tests {
         for index in 0..(ACTIVITY_DRAIN_CAP + 44) {
             activity_tx
                 .send(Event::ToolStarted {
+                    mcp: None,
                     actor: "part".into(),
                     call_id: format!("work-{index}"),
                     name: format!("work-{index}"),
@@ -9160,6 +9174,7 @@ mod tests {
         view.busy = true;
         for i in 0..110 {
             view.event(Event::ToolStarted {
+                mcp: None,
                 actor: "peer".into(),
                 call_id: format!("call{i}"),
                 name: format!("call{i}"),

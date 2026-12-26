@@ -891,6 +891,7 @@ mod tests {
                     text: "before".into(),
                 },
                 ContentBlock::ToolUse {
+                    mcp: None,
                     id: "tool-7".into(),
                     name: "file_read".into(),
                     arguments: json!({"path":"README.md"}),

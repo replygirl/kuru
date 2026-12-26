@@ -148,3 +148,12 @@ A task condition SHALL identify the cue and its cause through bounded activity. 
 - **WHEN** the outcome changes the current cue or brings in an eligible part
 - **THEN** the recorded change is visible on the active surface and available on exact replay
 - **AND** unsupported or malformed metadata is withheld
+
+### Requirement: Project admitted MCP identity on tool events
+
+The start and settlement events for an identified MCP tool SHALL carry the safe original identity alongside the projected name. Older plain tool events SHALL remain readable.
+
+#### Scenario: Recovered work retains its identity
+
+- **WHEN** an admitted call is interrupted
+- **THEN** the public record matches its admitted identity even if discovery is unavailable.

@@ -2259,6 +2259,7 @@ async fn completion_caps_activity_while_a_concurrent_sender_continues_producing(
         for index in 0..(ACTIVITY_DRAIN_CAP + 44) {
             activity_tx
                 .send(kuru_runtime::Event::ToolStarted {
+                    mcp: None,
                     actor: "part".into(),
                     call_id: format!("queued-{index}"),
                     name: format!("queued-{index}"),
@@ -2271,6 +2272,7 @@ async fn completion_caps_activity_while_a_concurrent_sender_continues_producing(
                 for index in 0..128 {
                     activity_tx
                         .send(kuru_runtime::Event::ToolStarted {
+                            mcp: None,
                             actor: "part".into(),
                             call_id: format!("concurrent-{index}"),
                             name: format!("concurrent-{index}"),

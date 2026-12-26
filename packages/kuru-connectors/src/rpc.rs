@@ -21,7 +21,7 @@ use crate::{
     http::{rpc_result, write_frame},
     mcp::{
         Admission,
-        notifications::{Notifications, Request, client_reply},
+        notifications::{Changes, Request, client_reply},
     },
     native_cleanup::{self, IdleWindow, Owner, POLL},
     redaction::Scanner,
@@ -104,6 +104,10 @@ pub(crate) struct Rpc {
 }
 
 impl Rpc {
+    pub(crate) fn is_open(&self) -> bool {
+        !self.commands.is_closed()
+    }
+
     #[cfg(test)]
     pub(crate) fn unconfirmed_for_test() -> Self {
         let (commands, receiver) = mpsc::unbounded_channel();
@@ -294,6 +298,7 @@ struct Session {
     _root_guard: Arc<Directory>,
     next_id: u64,
     listening: bool,
+    changes: Option<Changes>,
     partial: Vec<u8>,
 }
 
@@ -621,6 +626,7 @@ impl Session {
             _root_guard: root_guard,
             next_id: 0,
             listening: false,
+            changes: None,
             partial: Vec::new(),
         })
     }
@@ -644,8 +650,8 @@ impl Session {
                 self.send_wire(reply, crate::IO_TIMEOUT).await.ok()?;
             } else if message.get("id").is_some() {
                 return None;
-            } else {
-                Notifications::default().receive(&message).ok()?;
+            } else if let Some(changes) = &self.changes {
+                changes.observe(&message);
             }
         }
     }
@@ -691,6 +697,8 @@ impl Session {
         reply: &mut oneshot::Sender<HeldReply<Value>>,
     ) -> Operation<Value> {
         self.next_id = self.next_id.saturating_add(1);
+        let listing = request.is_listing();
+        self.changes.clone_from(&request.changes);
         let operation = self.request_wire(json!(self.next_id), request, duration);
         tokio::pin!(operation);
         tokio::select! {
@@ -698,6 +706,9 @@ impl Session {
             _ = reply.closed() => Operation::CallerLost,
             result = &mut operation => match result {
                 Ok(value) => Operation::Complete(Ok(value)),
+                Err(error) if listing && error.is::<crate::http::RpcRejection>() => {
+                    Operation::Complete(Err(error))
+                }
                 Err(error) if error.is::<tokio::time::error::Elapsed>() => {
                     Operation::Stop(Err(anyhow::anyhow!("JSON-RPC request timed out")))
                 }

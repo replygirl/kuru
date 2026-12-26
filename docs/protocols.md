@@ -840,6 +840,13 @@ session ID and version headers and are closed when possible. Stdio subprocesses
 have an independent native owner which continuously drains stderr and retains
 process and pipe ownership through bounded cleanup.
 
+In `kuru tools` and `/tools`, an MCP entry carries a unique `name` and
+an `mcp` object with `alias` and `original_name`. The terminal card shows
+`alias/original_name`. Kuru records that pair from the offer on the private
+tool use. The next model request keeps the unique name and omits the added
+metadata. A cached identity alone cannot authorize a call. Older records,
+unknown proposals and labels withheld by redaction may lack this field.
+
 Each tool call supplies a
 [`_meta.progressToken`](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress).
 Increasing `notifications/progress` values for that request can update its
@@ -847,6 +854,27 @@ pending terminal card. The optional total is displayed when usable. Kuru
 discards free-form messages and omits progress from results, history and model
 requests. Stdio also drains notifications when idle. Both transports answer
 `ping` and reject `sampling/createMessage` as unsupported.
+
+An MCP [tool list change](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
+sets a pending refresh for that alias. Kuru checks for changes before the
+next provider request or parallel wave and refreshes each changed alias
+once. A notice received during refresh waits for the following wave.
+A session that expires during a call sets the same pending refresh, so the
+next offer shows the tools of the new session.
+Already proposed calls keep their original names and hook selection.
+
+On Streamable HTTP versions from March through November 2025, a server
+advertising `tools.listChanged` also gets a separate listening GET with
+the negotiated headers. This connection can remain quiet between calls.
+Each event is bounded independently. After a disconnect Kuru reconnects
+with its own last complete event ID when present, observes `retry` and
+backs off repeated disconnects. HTTP 405 ends listening for this session.
+So does a 401, 403 or 404 before the server has accepted a listening stream,
+because listening is optional and the tools may still work. The next request
+finds a session or login that is really lost. On a later reconnect the same
+answers revoke the old routes, as a different session ID always does. Kuru
+stops the listener before DELETE.
+Listening alone never grants access to roots or other user data.
 
 The client advertises [roots](https://modelcontextprotocol.io/specification/2025-11-25/client/roots)
 on all four negotiated versions. A server may ask for `roots/list`
@@ -877,7 +905,7 @@ redirects the request or repeats the original POST. A missing cursor, three
 consecutive GETs without cursor progress, cancellation or the shared 2 MiB
 response limit ends recovery. Resuming only reads the outstanding response.
 
-HTTP 404 on a request carrying a session ID retires that session. Kuru tries
+HTTP 404 on a listing or call carrying a session ID retires that session. Kuru tries
 one new initialization without the expired ID and restarts discovery at page
 one. Only the complete, validated and filtered catalog restores routes. An
 expired tool call reports failure even when renewal succeeds. Check the effect
@@ -898,9 +926,24 @@ Pagination is bounded and repeated
 cursors are rejected. Tool mutations are not retried automatically after
 transport failure. Discovery validates and publishes each configured alias
 separately, so one failed server does not hide
-built-in tools or tools from healthy servers. Failed aliases report fixed status
-and their prior routes dispatch nothing. A later explicit discovery can recover
-an alias after its complete catalog validates.
+built-in tools or tools from healthy servers.
+
+If a live server rejects a listing or supplies invalid pages, Kuru can keep
+the previous complete catalog on that same stdio worker or HTTP session ID.
+The alias stays live with a refresh diagnostic only while its reviewed
+workspace, credential context and published routes still match. Partial
+results never replace known tools. An ambiguous reply, lost session or
+cancelled request disqualifies the old routes. Stale entries are for
+inspection only until a complete live discovery succeeds. The status of a
+stale or degraded alias names the cause when Kuru knows it, such as a scope
+step-up, an HTTP status or a command that did not start. A failed listing
+over HTTP is described without the endpoint or the server's own message.
+Kuru retains at most 2 MiB of listing metadata per alias for this recovery.
+A larger listing can still serve its fresh offer. When possible, Kuru keeps
+only its names for stale inspection after a failure.
+After an authority change the running process may also display prior names
+alone. These names never enter model or hook offers. Only a complete stale
+entry with matching authority can appear in an offer, marked unavailable.
 
 The adapter is a tools client. It does not implement every optional MCP surface,
 such as prompts/resources UI, elicitation or sampling. For HTTP authorization,

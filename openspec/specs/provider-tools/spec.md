@@ -575,7 +575,7 @@ MCP discovery SHALL validate and publish each configured server alias as one com
 
 #### Scenario: Alias discovery or dispatch fails
 
-- **WHEN** an alias encounters a start, initialization, catalog transport, pagination, size or schema failure or a call transport or protocol failure after possible dispatch, including caller cancellation
+- **WHEN** an alias encounters a start, initialization, catalog transport, pagination, size or schema failure or a call transport or protocol failure after possible dispatch, including caller cancellation, without conclusive evidence supporting continued use of its preceding live catalog
 - **THEN** Kuru MUST mark only that alias unavailable, omit its live tools, report fixed alias-specific status and reject use of its previous routes until a complete catalog operation validates and republishes that alias
 
 #### Scenario: One failed alias does not abort the turn
@@ -600,13 +600,19 @@ MCP discovery SHALL validate and publish each configured server alias as one com
 
 #### Scenario: Expired listing or call
 
-- **WHEN** a request carrying an MCP session ID receives HTTP 404
+- **WHEN** a listing or call request carrying an MCP session ID receives HTTP 404
 - **THEN** Kuru abandons that ID, initializes at most one fresh session without it and restarts the entire filtered listing before publishing routes. A failed call stays failed and later calls can use only newly validated routes.
 
 #### Scenario: Replacement session refused
 
 - **WHEN** initialization or listing fails during session replacement
 - **THEN** the alias stays unavailable, the previous routes cannot dispatch and other aliases remain usable
+
+#### Scenario: Refused refresh on an intact session
+
+- **WHEN** an already live alias answers a listing with a matched RPC rejection or invalid listing data, its checked session and authority remain unchanged and every prior route still agrees
+- **THEN** Kuru MAY keep the complete previous offer live, report a fixed refresh diagnostic and refuse every newly proposed route until a complete successful listing
+- **AND** a credential fault, lost session, broken transport, ambiguous RPC response, cancellation or failed tool dispatch cannot qualify for this exception
 
 ### Requirement: Owned MCP stderr diagnostics
 
@@ -1309,3 +1315,34 @@ For a negotiated version with roots, the client SHALL answer an associated `root
 
 - **WHEN** a server requests roots or sampling outside any associated exchange
 - **THEN** the client refuses the request and sends no local data.
+
+### Requirement: Identify the MCP catalog entry
+
+Live and cached MCP tool specifications SHALL carry a checked alias and original name separately from the unique name. Provider inputs and permission selectors SHALL keep their existing identities. Unsafe identity text SHALL be withheld from projections.
+
+#### Scenario: Two aliases list one original name
+
+- **WHEN** two servers list tools with the same name and one later becomes unavailable
+- **THEN** the listings retain their distinct identities and names, and stale status conveys no authority.
+
+### Requirement: Coalesced MCP list notifications
+
+Kuru SHALL observe configured MCP tool-list changes on active stdio and HTTP streams and between calls. It MUST keep bounded per-alias change state, independent of active call progress and receipts. A negotiated Streamable HTTP session offering change notifications SHALL own an independently cancellable listening stream.
+
+#### Scenario: Notifications arrive without an active request
+
+- **WHEN** an initialized stdio worker or a negotiated HTTP listener receives many list-change notifications
+- **THEN** Kuru records one pending refresh for that alias without retaining notification bodies, renewing a call's progress, altering receipts or exposing a workspace
+- **AND** a method carrying a request ID cannot act as a change notification
+
+#### Scenario: A standing stream disconnects or is unavailable
+
+- **WHEN** a legacy Streamable HTTP server rejects standalone GET with 405, disconnects immediately or sends a resumable event ID
+- **THEN** Kuru avoids retry loops, keeps its listening cursor separate from request cursors, respects retry pacing and never replays the originating tool call
+- **AND** a 401, 403 or 404 before the session has accepted a listening stream only ends listening and keeps the published routes, while the same answers to a later reconnect revoke them
+- **AND** session expiry prevents further use of its routes, and shutdown cancels and joins the listener before any session DELETE
+
+#### Scenario: A peer has no negotiated listening stream
+
+- **WHEN** a configured alias is disabled, lacks an advertised list-change capability or negotiates a revision without the legacy HTTP listening contract
+- **THEN** the client makes no standing GET for that alias

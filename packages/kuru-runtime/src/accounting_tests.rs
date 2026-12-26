@@ -3612,6 +3612,7 @@ async fn demo_effective_prompt_retries_whole_multilingual_rows_under_one_admissi
             Message::tool_result("required-tool", json!({"value":"current exact 🦉"}), false),
         ];
         let tools = vec![ToolSpec {
+            mcp: None,
             name: "required_tool".into(),
             description: "Tool schema remains available during fit".into(),
             parameters: json!({"type":"object","properties":{"value":{"type":"string"}}}),
