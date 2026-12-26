@@ -5,6 +5,7 @@
 
 mod access;
 mod address;
+mod connected;
 mod credentials;
 mod discord;
 mod http;
@@ -13,11 +14,16 @@ mod socket;
 mod telegram;
 mod wire;
 
+#[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
+
 pub use access::{
     Access, Approver, Binding, Decision, DeliveryWindow, Group, Invitation, Notice, Pairing,
     Review, Target,
 };
 pub use address::{Address, Audience, Channel, Conversation, Installation, Workspace};
+pub use connected::{Delivery, Gateway, Inbox, Packet, Poll, Receipt};
 pub use credentials::credentials_valid;
 pub use discord::{Discord, DiscordInbox, DiscordMessage};
 pub use http::ConnectionIssue;
