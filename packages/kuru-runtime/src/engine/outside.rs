@@ -175,6 +175,7 @@ impl HarnessAdmission {
         let project = self.driver.project();
         project.revalidate_async().await?;
         stop.check()?;
+        let memory = super::writers::selected(memory, project.scope(), &profile, Some(session));
         if matches!(&self.target, SessionDriverTarget::Absent(_)) {
             memory
                 .create_session_at(project, session, config.mode, "")
@@ -241,6 +242,11 @@ async fn lost_delivery_reply_is_fenced_and_recovered_without_a_second_message() 
             ensure!(memory.put("attempt-during-uncertainty", &json!(true)).await.is_err());
             ensure!(memory.reconcile().await? == Some(true));
             let before = memory.status().await?.revision;
+            let record = memory.revision_record(&before, false).await?;
+            ensure!(matches!(record.revision.provenance, kuru_memory::RevisionSource::Mode { mode:Mode::Ifs,.. }), "delivery has no selected mode");
+            let writes = record.writes.context("delivery provenance")?;
+            ensure!(writes.project.as_ref() == Some(&scope));
+            ensure!(writes.session_id.as_ref() == Some(&session));
             ensure!(admission.deliver(config,&mail,"label",&stop,None).await? == session);
             ensure!(before == memory.status().await?.revision);
             let history = memory.history(&format!("{scope}/ifs/identity/{id}"), 10).await?;

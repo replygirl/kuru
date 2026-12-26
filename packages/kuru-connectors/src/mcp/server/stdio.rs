@@ -19,14 +19,21 @@ pub(super) async fn send(output: &Output, reply: Value) -> Result<()> {
         ))?;
     }
     bytes.push(b'\n');
-    let (tx, rx) = oneshot::channel();
+    let (tx, mut rx) = oneshot::channel();
+    let (progress, mut written) = watch::channel(0);
     output
-        .send((bytes, tx))
+        .send((bytes, tx, Some(progress)))
         .await
         .map_err(|_| anyhow::anyhow!("MCP output closed"))?;
-    tokio::time::timeout(IO_TIMEOUT, rx)
-        .await
-        .context("MCP output stalled")?
-        .context("MCP writer stopped")??;
-    Ok(())
+    loop {
+        tokio::select! {
+            biased;
+            result = &mut rx => {
+                result.context("MCP writer stopped")??;
+                return Ok(());
+            }
+            Ok(()) = written.changed() => {}
+            _ = tokio::time::sleep(IO_TIMEOUT) => anyhow::bail!("MCP output stalled"),
+        }
+    }
 }
