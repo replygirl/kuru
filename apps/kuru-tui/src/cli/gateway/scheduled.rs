@@ -11,7 +11,7 @@ use crate::cli::session::DeliveryInput;
 use anyhow::Result;
 use kuru_connectors::images::Attachments;
 use kuru_gateway::{
-    SendOutcome,
+    Channel, SendOutcome,
     checkins::{Block, Outcome},
 };
 use kuru_runtime::control::channel::Reply;
@@ -39,7 +39,15 @@ impl Runner<'_> {
             tokio::select! {
                 biased;
                 ()=self.service.stop.cancelled()=>break,
-                changed=status.changed()=>if changed.is_err(){break},
+                changed = status.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    if self.service.channel == Channel::Discord && *status.borrow_and_update() {
+                        // Recheck due plans once when the outage ends.
+                        next = Instant::now();
+                    }
+                },
                 ()=tokio::time::sleep_until(next), if *status.borrow() => {
                     next=Instant::now()+Duration::from_secs(60);
                     if self.due(&status).await.is_err() {

@@ -7,7 +7,10 @@ use crate::{
 use reqwest::{Client, Method, RequestBuilder, header};
 use serde_json::Value;
 use std::{net::SocketAddr, sync::Arc, time::Duration};
-use tokio::{sync::mpsc, task::JoinHandle};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinHandle,
+};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -49,12 +52,14 @@ pub struct DiscordInbox {
     connection: Discord,
     receiver: mpsc::Receiver<Result<Delivery>>,
     pending: Option<(u64, Value)>,
+    recovery: Option<watch::Receiver<bool>>,
     worker: JoinHandle<()>,
 }
 
 enum Delivery {
     Addressed(Box<Incoming>),
     Private(u64, Value),
+    Outage(watch::Receiver<bool>),
 }
 
 impl Discord {
@@ -104,6 +109,7 @@ impl Discord {
             connection: connection.clone(),
             receiver,
             pending: None,
+            recovery: None,
             worker,
         };
         Ok((connection, inbox))
@@ -231,9 +237,39 @@ impl DiscordInbox {
     /// message. Only a verified one-to-one room can be treated as direct.
     pub async fn next(&mut self) -> Result<Incoming> {
         loop {
+            if let Some(message) = self.poll().await? {
+                return Ok(message);
+            }
+        }
+    }
+
+    pub(super) fn replaying(&self) -> bool {
+        self.recovery.is_some()
+    }
+
+    pub(super) async fn poll(&mut self) -> Result<Option<Incoming>> {
+        loop {
             if self.pending.is_none() {
-                match self.receiver.recv().await.ok_or(Issue::Unavailable)?? {
-                    Delivery::Addressed(message) => return Ok(*message),
+                let row = if let Some(resumed) = &mut self.recovery {
+                    // RESUMED follows the replay on the wire. Drain every
+                    // queued event (including stops) before announcing it.
+                    if *resumed.borrow() && self.receiver.is_empty() && !self.receiver.is_closed() {
+                        self.recovery = None;
+                        return Ok(None);
+                    }
+                    tokio::select! {
+                        row = self.receiver.recv() => row,
+                        Ok(()) = resumed.changed() => continue,
+                    }
+                } else {
+                    self.receiver.recv().await
+                };
+                match row.ok_or(Issue::Unavailable)?? {
+                    Delivery::Outage(resumed) => {
+                        self.recovery = Some(resumed);
+                        return Err(Issue::Unavailable);
+                    }
+                    Delivery::Addressed(message) => return Ok(Some(*message)),
                     Delivery::Private(room, event) => self.pending = Some((room, event)),
                 }
             }
@@ -246,7 +282,7 @@ impl DiscordInbox {
                     verified.and_then(|channel| self.connection.decode(event, Some(&channel)));
                 self.pending = None;
                 if let Some(message) = message? {
-                    return Ok(message);
+                    return Ok(Some(message));
                 }
             }
         }
