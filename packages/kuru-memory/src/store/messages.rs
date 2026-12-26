@@ -447,7 +447,10 @@ impl MessagePage {
             serialized_bytes: encoded_bytes(self)?,
             ..SessionSourceBudget::new(limit)
         };
-        let cursor = self.next.as_mut().expect("continuation prepared");
+        let cursor = self
+            .next
+            .as_mut()
+            .context("message page lacks a continuation")?;
         let scope = &cursor.scope;
         let namespace = scope.namespace.location(pool, &cursor.revision).await?;
         let (mut compare, order, edge) = match cursor.direction {
