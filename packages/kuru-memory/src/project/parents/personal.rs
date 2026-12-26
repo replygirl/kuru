@@ -70,6 +70,11 @@ impl PersonalAccess {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    pub async fn fixture_disconnect(&self) -> Result<()> {
+        self.store.fixture_disconnect().await
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn fixture_pause_next_service_reply(
         &self,
         barrier: &crate::test_support::ReplyBarrier,
