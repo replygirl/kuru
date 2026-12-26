@@ -671,8 +671,9 @@ A busy driver, stale cursor or unavailable session operation gets `-32004`.
   missed events. A blocked write times out after ten seconds and affects
   only that client. Up to 16 clients may be attached.
 - Send `session.detach` with no parameters to leave and get your `unsent`
-  IDs. Closing stdin also detaches and withdraws waiting prompts. After
-  a lost connection, check the session before resending a draft whose
+  IDs. Closing stdin also detaches and withdraws waiting prompts.
+  `kuru control attach` exits with an error if the host leaves before it
+  has answered every message you sent. After a lost connection, check the session before resending a draft whose
   outcome is unknown. The host keeps an admitted turn through settlement and
   exits after the last client and last turn finish. A new host starts a
   new generation.

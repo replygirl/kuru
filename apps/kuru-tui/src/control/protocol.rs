@@ -1,6 +1,6 @@
 //! Session control JSON-RPC. Version negotiation is independent of memory,
 //! MCP, A2A, and any model's declared capabilities.
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use kuru_memory::service::is_peer_closed;
 use kuru_runtime::control::{
     Client, Host, Observation,
@@ -296,6 +296,15 @@ pub(super) async fn relay(local_in: Input, local_out: Output) -> Result<()> {
     forward(super::io::stdio()?, (local_in, local_out)).await
 }
 
+/// The host has gone. Only its answers show that it handled each request.
+fn settled(owed: usize) -> Result<()> {
+    ensure!(
+        owed == 0,
+        "session host left without answering {owed} request(s)"
+    );
+    Ok(())
+}
+
 async fn forward(
     (mut stdin, mut stdout): (Input, Output),
     (mut local_in, mut local_out): (Input, Output),
@@ -304,8 +313,10 @@ async fn forward(
     // earlier replies through a private detach request and hide its response.
     // The host may already have answered the client's own detach or close and
     // gone. The private request then fails to send, or resets the connection
-    // because it was never read. Like EOF, both only end the replies.
+    // because it was never read. Like EOF, both only end the replies. The host
+    // answers each line once, so an owed answer is then lost.
     let mut sent = false;
+    let mut owed = 0_usize;
     let mut closing = None;
     loop {
         tokio::select! {
@@ -313,6 +324,7 @@ async fn forward(
                 if let Some(bytes)=request? {
                     local_out.write(bytes).await?;
                     sent=true;
+                    owed+=1;
                 } else if sent {
                     let id = json!(uuid::Uuid::new_v4());
                     let detach = json!({"jsonrpc":"2.0","method":"session.detach","id":id});
@@ -327,14 +339,19 @@ async fn forward(
             response=local_in.read()=> {
                 let bytes = match response {
                     Ok(Some(bytes)) => bytes,
-                    Ok(None) => return Ok(()),
-                    Err(error) if closing.is_some() && is_peer_closed(&error) => return Ok(()),
+                    Ok(None) => return settled(owed),
+                    Err(error) if closing.is_some() && is_peer_closed(&error) => return settled(owed),
                     Err(error) => return Err(error),
                 };
                 let value: Value=serde_json::from_slice(&bytes)
                     .map_err(|_| anyhow::anyhow!("invalid control frame"))?;
                 if closing.as_ref().is_some_and(|id| value.get("id")==Some(id)) {
-                    return Ok(());
+                    return settled(owed);
+                }
+                // Notices have a method and no ID. An answer to a line that
+                // could not be read has a null ID.
+                if value.get("id").is_some() {
+                    owed=owed.saturating_sub(1);
                 }
                 stdout.write(bytes).await?;
             }
@@ -345,7 +362,6 @@ async fn forward(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use anyhow::ensure;
     use tokio::{
         io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
         net::UnixStream,
@@ -354,10 +370,12 @@ mod tests {
 
     type Typed = mpsc::Sender<std::io::Result<Vec<u8>>>;
 
-    /// Relay one request to a host that answers it. `leave` then ends the
-    /// client's input and the host's connection in the order a case needs.
-    /// The answer must arrive and the relay must end without an error.
-    async fn answered(leave: impl AsyncFnOnce(Typed, UnixStream) -> Result<()>) -> Result<()> {
+    /// Relay one request. `host` has read it, and ends the client's input and
+    /// its own connection in the order a case needs. Returns how the relay
+    /// ended and what the client was shown.
+    async fn relayed(
+        host: impl AsyncFnOnce(Typed, UnixStream) -> Result<()>,
+    ) -> Result<(Result<()>, Vec<Value>)> {
         let (local, remote) = UnixStream::pair()?;
         let (typed, stdin) = mpsc::channel(1);
         let (stdout, mut written) = mpsc::channel(1);
@@ -371,8 +389,7 @@ mod tests {
             let mut request = String::new();
             remote.read_line(&mut request).await?;
             ensure!(request == "{\"id\":1}\n", "{request}");
-            remote.write_all(b"{\"id\":1,\"result\":{}}\n").await?;
-            leave(typed, remote.into_inner()).await
+            host(typed, remote.into_inner()).await
         };
         let client = async {
             let mut replies = Vec::new();
@@ -380,13 +397,54 @@ mod tests {
                 let _: Result<_, _> = done.send(Ok(()));
                 replies.push(serde_json::from_slice::<Value>(&bytes)?);
             }
-            ensure!(replies == [json!({"id":1,"result":{}})], "{replies:?}");
-            Ok(())
+            Ok::<_, anyhow::Error>(replies)
         };
         let (relayed, hosted, shown) = tokio::join!(relay, host, client);
-        relayed?;
         hosted?;
-        shown
+        Ok((relayed, shown?))
+    }
+
+    /// The host answers before `leave`. The answer must arrive and the relay
+    /// must end without an error.
+    async fn answered(leave: impl AsyncFnOnce(Typed, UnixStream) -> Result<()>) -> Result<()> {
+        let (relayed, replies) = relayed(async |typed, mut remote| {
+            remote.write_all(b"{\"id\":1,\"result\":{}}\n").await?;
+            leave(typed, remote).await
+        })
+        .await?;
+        relayed?;
+        ensure!(replies == [json!({"id":1,"result":{}})], "{replies:?}");
+        Ok(())
+    }
+
+    /// A notice is not an answer, and neither is part of one.
+    #[tokio::test]
+    async fn control_relay_reports_a_request_that_the_host_never_answered() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            let notice = b"{\"method\":\"control.event\",\"params\":{}}\n";
+            for input_ended in [false, true] {
+                for last in [&b""[..], notice, b"{\"id\":1,\"res"] {
+                    let (relayed, replies) = relayed(async |typed, mut remote| {
+                        remote.write_all(last).await?;
+                        if input_ended {
+                            // Leave after the relay has asked to detach.
+                            drop(typed);
+                            remote.readable().await?;
+                            drop(remote);
+                        } else {
+                            drop(remote);
+                            typed.closed().await;
+                        }
+                        Ok(())
+                    })
+                    .await?;
+                    ensure!(relayed.is_err(), "{input_ended} {last:?}");
+                    ensure!(replies.len() == usize::from(last == notice), "{replies:?}");
+                }
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// Both ends are over before the relay runs again. It takes either first,
