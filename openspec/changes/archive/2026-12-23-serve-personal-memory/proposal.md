@@ -25,7 +25,7 @@ None.
 
 - Changes `packages/kuru-memory` admission, owner startup, storage, private service protocol and behavior tests.
 - Documents physical placement and isolation in memory and architecture documentation.
-- Adds a compatible private protocol minor. No SQL migration, change to existing project paths, interactive command, provider request or prompt change.
+- Reuses private protocol 2.16 without a wire change. No SQL migration, change to existing project paths, interactive command, provider request or prompt change.
 
 ## Surfaces
 

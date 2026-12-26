@@ -219,7 +219,11 @@ async fn project_only(harness: &mut Harness, provider: &Recorder, reader: &str) 
 /// A review can lose its reply after the store accepted it. The harness keeps
 /// that attachment, and a dream which never opens the profile still has to
 /// settle it before it asks any part.
-async fn settles_before_dreaming(harness: &mut Harness, provider: &Recorder) -> Result<()> {
+async fn settles_before_dreaming(
+    harness: &mut Harness,
+    provider: &Recorder,
+    replace: Option<&OpenOptions>,
+) -> Result<()> {
     let reader = &harness.profile.roles.seeds()[1].id;
     say(provider, arguments("PERSONAL-UNSETTLED"));
     asks(harness, provider, reader, "suggest once more").await?;
@@ -243,6 +247,13 @@ async fn settles_before_dreaming(harness: &mut Harness, provider: &Recorder) -> 
             anyhow::bail!("confirmation escaped the reply barrier: {early:?}"),
     }
     barrier.release();
+    if let Some(options) = replace {
+        // Reproduce the two checks done by a failed tool call and then
+        // turn cleanup. Only the replacement owner can prove this write.
+        active.access.fixture_disconnect().await?;
+        test_support::await_managed_quiescence(options).await?;
+        assert_eq!(active.access.reconcile_append().await?, Some(true));
+    }
     let held = Arc::downgrade(&active);
     drop(active);
     assert!(held.upgrade().is_some(), "an unsettled write was given up");
@@ -420,6 +431,51 @@ async fn read_after_correction(
     Ok(())
 }
 
+async fn cancel_open(
+    harness: &mut Harness,
+    provider: &Recorder,
+    options: &OpenOptions,
+) -> Result<()> {
+    test_support::await_managed_quiescence(options).await?;
+    let owner = test_support::hold_owner_lock(options)?;
+    let reader = harness.profile.roles.seeds()[1].id.clone();
+    let stop = crate::CancellationToken::new();
+    let before = provider.approval_checks.load(Ordering::Relaxed);
+    let result = {
+        let mut turn = Box::pin(harness.run_controlled(
+            "cancel at personal admission",
+            Some(&reader),
+            "cancel-personal",
+            &stop,
+        ));
+        // The final approval check returns synchronously. Stop on the
+        // first pending poll of the checked open, keeping the owner held.
+        std::future::poll_fn(|cx| {
+            use std::{future::Future, task::Poll};
+            match turn.as_mut().poll(cx) {
+                Poll::Ready(_) => panic!("turn finished before personal admission"),
+                Poll::Pending if provider.approval_checks.load(Ordering::Relaxed) != before => {
+                    Poll::Ready(())
+                }
+                Poll::Pending => Poll::Pending,
+            }
+        })
+        .await;
+        stop.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(5), turn).await
+    };
+    owner.release()?;
+    let error = result
+        .context("cancellation waited for personal startup")?
+        .err()
+        .context("cancelled turn succeeded")?;
+    assert!(crate::turn_was_cancelled(&error), "{error:#}");
+    assert!(harness.active_personal().is_none());
+    let requests = asks(harness, provider, &reader, "after cancelled admission").await?;
+    assert!(!requests.is_empty());
+    Ok(())
+}
+
 /// Revoking the reader's access is the last step for this harness.
 async fn withdrawn(harness: &mut Harness, provider: &Recorder) -> Result<()> {
     let reader = &harness.profile.roles.seeds()[1].id;
@@ -522,7 +578,14 @@ async fn profile_uses_independent_project_consent_mode_grants_and_human_review()
                 withheld(&dreams);
                 assert!(dreams.iter().all(|request| !offered(request)));
                 Box::pin(proposals(&mut other, &provider, seq)).await?;
-                Box::pin(settles_before_dreaming(&mut other, &provider)).await?;
+                Box::pin(settles_before_dreaming(&mut other, &provider, None)).await?;
+                Box::pin(settles_before_dreaming(
+                    &mut other,
+                    &provider,
+                    Some(&person),
+                ))
+                .await?;
+                Box::pin(cancel_open(&mut other, &provider, &person)).await?;
                 Box::pin(withdrawn(&mut other, &provider)).await?;
                 other.shutdown(false).await?;
                 project.close().await?;
