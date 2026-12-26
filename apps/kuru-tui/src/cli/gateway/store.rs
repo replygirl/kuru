@@ -4,10 +4,9 @@
 use super::*;
 use crate::trust::{check_state_directory, check_state_path, lock, private_child, publish};
 use kuru_gateway::{Book, DeliveryWindow, Gateway, MAX_RECORD_BYTES};
-use kuru_platform::fs::regular_file_info;
+use kuru_platform::fs::{FileLock, regular_file_info};
 use std::{
     ffi::OsStr,
-    fs::File,
     io::{ErrorKind, Read},
 };
 
@@ -81,7 +80,7 @@ impl Store {
         Ok(output)
     }
 
-    pub(super) fn service(&self) -> Result<File> {
+    pub(super) fn service(&self) -> Result<FileLock> {
         lock(&self.directory, OsStr::new(SERVICE)).context(
             "stop the running gateway before changing its credentials or starting a second receiver",
         )
@@ -139,7 +138,7 @@ impl Store {
         publish(&self.directory, OsStr::new(name), bytes)
     }
 
-    fn operation(&self) -> Result<File> {
+    fn operation(&self) -> Result<FileLock> {
         lock(&self.directory, OsStr::new(OPERATION))
             .context("gateway state is busy or inaccessible, retry the operation")
     }
@@ -168,7 +167,7 @@ impl Store {
         let result = apply(&mut book)?;
         let after = book.encode()?;
         if after != before {
-            self.directory.verify(OsStr::new(OPERATION), &guard)?;
+            self.directory.verify(OsStr::new(OPERATION), guard.file())?;
             // Publish the empty receipt window before first access. Missing
             // history for an active account must never be reset during setup.
             // A broken window cannot block revocation.
@@ -216,7 +215,7 @@ impl Store {
             window.reserve(&book, target, id, sent, now()?)? == fresh,
             "delivery changed during launch"
         );
-        self.directory.verify(OsStr::new(OPERATION), &guard)?;
+        self.directory.verify(OsStr::new(OPERATION), guard.file())?;
         if fresh {
             self.write(WINDOW, &window.encode()?)?;
         }
@@ -295,8 +294,8 @@ impl State {
 /// Keep a distinct receiver lock so a short credential update never
 /// makes an old status file appear live. Release it before the service lock.
 pub(super) struct Receiver {
-    live: File,
-    exclusive: File,
+    live: FileLock,
+    exclusive: FileLock,
     operation: std::sync::Mutex<()>,
     pub store: Store,
 }
@@ -324,10 +323,10 @@ impl Receiver {
         self.store.directory.revalidate()?;
         self.store
             .directory
-            .verify(OsStr::new(SERVICE), &self.exclusive)?;
+            .verify(OsStr::new(SERVICE), self.exclusive.file())?;
         self.store
             .directory
-            .verify(OsStr::new(RECEIVER), &self.live)?;
+            .verify(OsStr::new(RECEIVER), self.live.file())?;
         Ok(())
     }
 
