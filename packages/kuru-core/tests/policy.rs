@@ -210,7 +210,11 @@ fn reference_decisions_cover_peering_flow_facing_visibility_and_memory() {
         assert_eq!(plan.participants, ids);
         assert_eq!(
             plan.max_proposals_per_part,
-            if mode == Mode::Transactional { 0 } else { 2 }
+            if matches!(mode, Mode::Polyvagal | Mode::Transactional) {
+                0
+            } else {
+                2
+            }
         );
     }
 }

@@ -1417,7 +1417,7 @@ fn dream_schemas_offer_only_operations_permitted_by_the_roster_and_trigger() {
         ] {
             assert!(dream_tool(roster, trigger, 0).is_none());
             let tool = dream_tool(roster, trigger, plan.max_proposals_per_part);
-            if mode == Mode::Transactional {
+            if matches!(mode, Mode::Polyvagal | Mode::Transactional) {
                 assert!(tool.is_none());
                 assert!(dream_tool(roster, trigger, 2).is_none());
                 assert!(plan.prompt.contains("No membership suggestions"));
