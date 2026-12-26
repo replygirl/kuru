@@ -2432,6 +2432,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                             | tokio::sync::broadcast::error::TryRecvError::Closed) => break,
                         };
                         let report = match event {
+                            Event::LanguageServer { detail, .. } => Some(detail),
                             Event::Hook { observation, .. }
                                 if observation.event == "post_turn" =>
                             {
@@ -2837,6 +2838,7 @@ pub(crate) fn all_claim_categories() -> std::collections::BTreeSet<AuthorityClai
         Category::WorkspaceWrite,
         Category::Shell,
         Category::McpStdio,
+        Category::LanguageServer,
         Category::McpHttp,
         Category::MemoryDoltBinary,
         Category::MemoryCacheDir,
@@ -2885,6 +2887,7 @@ fn command_claim_categories(
             Category::Shell,
             Category::ToolPermissions,
             Category::McpStdio,
+            Category::LanguageServer,
             Category::McpHttp,
         ],
         Some(Command::Mcp {
@@ -2896,6 +2899,7 @@ fn command_claim_categories(
             Category::Shell,
             Category::ToolPermissions,
             Category::McpStdio,
+            Category::LanguageServer,
             Category::McpHttp,
             Category::MemoryDoltBinary,
             Category::MemoryCacheDir,
@@ -2916,6 +2920,7 @@ fn command_claim_categories(
             Category::Shell,
             Category::ToolPermissions,
             Category::McpStdio,
+            Category::LanguageServer,
             Category::McpHttp,
             Category::MemoryDoltBinary,
             Category::MemoryCacheDir,

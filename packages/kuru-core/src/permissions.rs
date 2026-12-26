@@ -31,6 +31,7 @@ impl PermissionAction {
 #[serde(rename_all = "snake_case")]
 pub enum NativeTool {
     FileRead,
+    Lsp,
     FileList,
     Grep,
     Glob,
@@ -354,9 +355,16 @@ pub fn decide(
     {
         return PermissionAction::Deny;
     }
+    // A language query reads its input. An explicit file_read denial
+    // cannot be prompted away by a language-specific ask or allow.
+    let needs_read = *selector == PermissionSelector::native(NativeTool::Lsp);
     let matched = rules
         .iter()
-        .filter(|rule| rule.matches(selector, target))
+        .filter(|rule| {
+            rule.matches(selector, target)
+                || (needs_read
+                    && rule.matches(&PermissionSelector::native(NativeTool::FileRead), target))
+        })
         .map(|rule| rule.action)
         .max_by_key(|action| action.priority());
     matched.unwrap_or(match selector {

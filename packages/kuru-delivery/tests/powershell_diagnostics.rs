@@ -356,6 +356,7 @@ fn coverage_tasks_run_the_rust_orchestrator_without_shell_metacharacters() {
         );
     }
     let bundle = [
+        toml::Value::from("//packages/kuru-connectors:setup:test-server"),
         toml::Value::from("//packages/kuru-memory:bundle:prepare"),
         toml::Value::from("//packages/kuru-memory:bundle:test-fixtures"),
     ];

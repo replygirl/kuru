@@ -104,7 +104,7 @@ impl Admission {
         Ok(())
     }
 
-    fn close_admission(&self) {
+    pub(crate) fn close_admission(&self) {
         self.closed.store(true, Ordering::Release);
     }
 
