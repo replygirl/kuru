@@ -252,3 +252,57 @@ async fn authored_file_edit_respects_dream_standing_and_undo_retains_new_text() 
     })
     .await
 }
+
+/// Undo restores standing from before the dream. It must not forget which
+/// parts the file has supplied or paused since then.
+#[tokio::test]
+async fn undo_keeps_a_part_that_a_later_file_edit_can_restore() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let project = tempfile::tempdir()?;
+        let (memory, _, _data) = open_memory(project.path()).await;
+        let result = Box::pin(undo_between_edits(&memory, project.path())).await;
+        memory.close().await?;
+        result
+    })
+    .await
+}
+
+async fn undo_between_edits(memory: &MemoryStore, path: &Path) -> Result<()> {
+    const TESTER: &str = "workshop.tester";
+    let added = EXAMPLE.replace(
+        "[statements]",
+        "[[parts]]\nid = \"tester\"\nname = \"Tester\"\nrole = \"tester\"\ninstruction = \"Try the idea.\"\n\n[statements]",
+    );
+    let small = capture(path, EXAMPLE)?;
+    let (mut before, _) = open(memory, path, small.clone(), None).await?;
+    let report = before
+        .apply_dream(vec![DreamProposal::Add {
+            name: "Reviser".into(),
+            role: "builder".into(),
+            instruction: "Offer another draft.".into(),
+        }])
+        .await?;
+    ensure!(report.accepted.len() == 1, "{report:?}");
+    let reviser = before.resolve("Reviser")?;
+    before.shutdown(false).await?;
+    let large = capture(path, &added)?;
+    let (mut wide, _) = open(memory, path, large.clone(), None).await?;
+    ensure!(part(&wide, TESTER)?.active && part(&wide, &reviser)?.active);
+    wide.shutdown(false).await?;
+    let (mut narrow, _) = open(memory, path, small, None).await?;
+    ensure!(!part(&narrow, TESTER)?.active);
+    narrow.undo_dream().await?;
+    ensure!(!part(&narrow, &reviser)?.active && !part(&narrow, TESTER)?.active);
+    narrow.shutdown(false).await?;
+    let (mut again, provider) = open(memory, path, large, None).await?;
+    ensure!(part(&again, TESTER)?.active && !part(&again, &reviser)?.active);
+    again.run("Check the idea").await?;
+    ensure!(
+        provider
+            .requests()
+            .iter()
+            .any(|request| request.actor.ends_with(TESTER))
+    );
+    again.shutdown(false).await?;
+    Ok(())
+}

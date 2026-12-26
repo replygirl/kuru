@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use anyhow::{Context, Result, ensure};
 use futures::future::join_all;
 use kuru_core::{ActorPhase, Config, Mode, Part, ToolSpec, screen_dream_addition};
@@ -1095,6 +1097,11 @@ async fn resume_mode(
 }
 
 fn restore_topology(mut previous: Topology, current: &Topology, dream: Option<Uuid>) -> Topology {
+    // Each part keeps the pause that belongs to the standing it takes here.
+    let mut suspended = previous
+        .file
+        .as_ref()
+        .map_or_else(Default::default, |file| file.suspended.clone());
     // Keep newly created identities archived so their memories remain inspectable.
     for part in &current.parts {
         if let Some(change) = current.changes.get(&part.id)
@@ -1105,6 +1112,7 @@ fn restore_topology(mut previous: Topology, current: &Topology, dream: Option<Uu
                 .is_none_or(|old| old.revision != change.revision)
         {
             // This identity was created or revised by a later live command.
+            take_pause(&mut suspended, current, &part.id);
             previous.changes.insert(part.id.clone(), change.clone());
             if let Some(old) = previous.parts.iter_mut().find(|p| p.id == part.id) {
                 old.clone_from(part);
@@ -1116,6 +1124,7 @@ fn restore_topology(mut previous: Topology, current: &Topology, dream: Option<Uu
             old.instruction.clone_from(&part.instruction);
         } else {
             let mut retained = part.clone();
+            take_pause(&mut suspended, current, &part.id);
             // A file may have added a seed after the dream. Only an addition
             // belonging to the dream itself should retire on undo.
             if !current
@@ -1136,7 +1145,27 @@ fn restore_topology(mut previous: Topology, current: &Topology, dream: Option<Uu
             previous.relationships.push(relation.clone());
         }
     }
+    if let Some(now) = &current.file {
+        // Later launches may have edited the file. Undo keeps what they
+        // supplied, then reconciles against the reviewed file.
+        let file = previous.file.get_or_insert_with(Default::default);
+        file.supplied.extend(now.supplied.iter().cloned());
+        file.suspended = suspended;
+        file.generation.clear();
+    }
     previous
+}
+
+fn take_pause(suspended: &mut BTreeSet<String>, current: &Topology, id: &str) {
+    if current
+        .file
+        .as_ref()
+        .is_some_and(|file| file.suspended.contains(id))
+    {
+        suspended.insert(id.to_owned());
+    } else {
+        suspended.remove(id);
+    }
 }
 
 fn dream_tool() -> ToolSpec {

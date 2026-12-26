@@ -399,6 +399,10 @@ The memory owner MUST reconcile file membership by stable identity, preserve ret
 - **WHEN** a file edits wording, adds or restores an identity or removes one after a dream
 - **THEN** current file text follows that identity, archived histories survive, dream changes remain unless undone and undo never restores older file wording.
 
+#### Scenario: Undo between file edits
+- **WHEN** a dream is undone after later launches have added and withdrawn an identity
+- **THEN** the pool keeps what each launch supplied and paused, and a later file that restores the identity makes it active again.
+
 #### Scenario: Concurrent sessions
 - **WHEN** another launch reconciles different instructions for the same identity
 - **THEN** the earlier session detects the mismatch before running with any replacement instruction.

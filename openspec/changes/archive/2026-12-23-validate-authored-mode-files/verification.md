@@ -20,6 +20,7 @@
 - [x] 3.1 @runtime (agent) edit, remove, restore, retire, dream, undo and resume isolated parts across opens -> Managed Dolt and new-process CLI checks covered moves, removal and restoration, new identifiers, stable private notes, retirement, a dream peer, changed wording and undo. A declared optional role also survived a later edit and undo.
 - [x] 3.2 @integration (agent) run simultaneous sessions against distinct snapshots -> Two captured configurations shared the project. The earlier driver stopped before provider dispatch on incompatible membership and the new session used the revised text. The independent wording case also passed.
 - [x] 3.3 @regression (agent) verify formatting, static and documentation checks and record native CI boundaries -> Formatting, core and affected host Clippy, memory/runtime/app Windows-target Clippy, app typecheck, repository checks and local docs checks passed. Core has no separate Windows lint task and was checked through consumers. Native Windows and Linux runs and combined coverage remain for CI. No publication or live account test.
+- [x] 3.4 @regression (agent) undo a dream between two file edits that add and withdraw a part -> The undo restored the file record from before the dream, so a later file could not bring the part back. The new managed-store case left it archived. Undo now keeps what every launch supplied, takes each pause with the standing it restores and reconciles against the reviewed file. The returned part answered a turn.
 
 ## 4. Wire compatibility [critical]
 
