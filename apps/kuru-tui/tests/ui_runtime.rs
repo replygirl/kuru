@@ -1,26 +1,74 @@
 use std::sync::Arc;
 
 use kuru::ui::{View, draw, project_initial_view, project_runtime_snapshot};
-use kuru_connectors::DemoProvider;
-use kuru_core::{Config, Mode, RelationshipKind};
+use kuru_connectors::{DemoProvider, Provider, ProviderEvent, ProviderSink};
+use kuru_core::{
+    Completion, CompletionRequest, Config, Mode, ModeProfile, ModelInfo, Relationship,
+    RelationshipKind, ToolCall,
+};
 use kuru_memory::MemoryStore;
 use kuru_runtime::{Event, Harness, PeerMessage};
 use ratatui::{Terminal, backend::TestBackend};
 
+/// An alliance speaks only when each member offers the same words in its own
+/// draft. Everything else keeps the demo replies.
+struct Allies(Vec<String>);
+
+#[async_trait::async_trait]
+impl Provider for Allies {
+    async fn models(&self) -> anyhow::Result<Vec<ModelInfo>> {
+        DemoProvider.models().await
+    }
+
+    async fn stream(
+        &self,
+        request: CompletionRequest,
+        sink: &mut dyn ProviderSink,
+    ) -> anyhow::Result<()> {
+        if !request.tools.iter().any(|tool| tool.name == "joint_bid") {
+            return DemoProvider.stream(request, sink).await;
+        }
+        let alliance = Relationship::new(RelationshipKind::Alliance, self.0.clone())?;
+        let bid = ToolCall {
+            id: "bid".into(),
+            name: "joint_bid".into(),
+            arguments: serde_json::json!({
+                "relationship": alliance.id,
+                "statement": "Keep one shared design",
+                "level": 0.9
+            }),
+        };
+        sink.emit(ProviderEvent::Completed(Completion::from_legacy(
+            "Offering a shared reply",
+            vec![bid],
+            7,
+            3,
+        )))
+        .await
+    }
+}
+
 async fn fixture() -> (tempfile::TempDir, Harness) {
     let project = tempfile::tempdir().unwrap();
+    let members = ModeProfile::builtin(Mode::Freudian)
+        .roles
+        .authored_order()
+        .into_iter()
+        .take(2)
+        .collect();
     let harness = Harness::new(
         Config {
             provider: "demo".into(),
             model: "demo".into(),
             mode: Mode::Freudian,
+            max_rounds: 1,
             dream_every: 0,
             dream_on_exit: false,
             ..Config::default()
         },
         project.path(),
         MemoryStore::temporary().await.unwrap(),
-        Arc::new(DemoProvider),
+        Arc::new(Allies(members)),
         None,
     )
     .await

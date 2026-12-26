@@ -3,7 +3,10 @@ use kuru_core::{CompletionRequest, declaration::ModeDeclaration};
 use kuru_memory::Writer;
 
 #[derive(Default)]
-struct Recorder(Mutex<Vec<CompletionRequest>>);
+struct Recorder {
+    requests: Mutex<Vec<CompletionRequest>>,
+    alliance: std::sync::OnceLock<kuru_core::Relationship>,
+}
 
 #[async_trait::async_trait]
 impl Provider for Recorder {
@@ -24,11 +27,11 @@ impl Provider for Recorder {
 
     async fn complete(&self, request: CompletionRequest) -> Result<Completion> {
         let id = request.actor.rsplit('/').next().unwrap();
-        let mut requests = self.0.lock().unwrap();
+        let mut requests = self.requests.lock().unwrap();
         let tools = if request.tools.iter().any(|tool| tool.name == "remember")
             && !requests.iter().any(|r| r.actor == request.actor)
         {
-            vec![
+            let mut calls = vec![
                 ToolCall {
                     id: format!("remember-{id}"),
                     name: "remember".into(),
@@ -39,7 +42,11 @@ impl Provider for Recorder {
                     name: "state_report".into(),
                     arguments: json!({"activation":0.4, "note":"steady"}),
                 },
-            ]
+            ];
+            // A relationship has no independent draft in this profile.
+            // Let its members earn the dispatch whose writer we inspect.
+            calls.extend(crate::tests::joint_offer(&request, self.alliance.get()));
+            calls
         } else {
             vec![]
         };
@@ -162,6 +169,7 @@ async fn notes_and_dreams_keep_the_dispatched_identity_and_distinguish_runtime_m
                     vec![first.id.clone(), added.clone()],
                 )
                 .await?;
+            provider.alliance.set(relation.clone()).unwrap();
             let access = harness
                 .actor_memory(harness.memory(), &first.id, ActorPhase::Speak)
                 .await?;
@@ -179,6 +187,7 @@ async fn notes_and_dreams_keep_the_dispatched_identity_and_distinguish_runtime_m
                     &CancellationToken::new(),
                 )
                 .await?;
+            assert_eq!(answer.speaker, relation.id);
             let settled = memory.revision_record(&memory.revision().await?, false).await?;
             let writes = settled.writes.context("missing answer writer")?;
             ensure!(
@@ -189,7 +198,7 @@ async fn notes_and_dreams_keep_the_dispatched_identity_and_distinguish_runtime_m
             ensure!(writes.state_writer(&session) == &Writer::Runtime);
             ensure!(writes.state_writer(&journal) == &Writer::Runtime);
             let expected_relationship_digest = {
-                let requests = provider.0.lock().unwrap();
+                let requests = provider.requests.lock().unwrap();
                 let request = requests
                     .iter()
                     .find(|r| r.actor.ends_with(&relation.id))

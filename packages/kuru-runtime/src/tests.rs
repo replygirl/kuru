@@ -235,7 +235,7 @@ impl Provider for Fake {
     }
 }
 /// A member opts in on its own draft. Never simulate an alliance
-/// request by addressing the whole group under the current IFS policy.
+/// request by addressing the whole group under a joint voice policy.
 pub(crate) fn joint_offer(
     request: &CompletionRequest,
     relation: Option<&kuru_core::Relationship>,
@@ -788,7 +788,16 @@ async fn peer_messages_route_directly_with_a2a_provenance_and_tool_receipts() {
 #[tokio::test]
 async fn relationships_preserve_their_own_history_without_access_to_part_notes() {
     kuru_memory::test_support::closing(async {
-        let fake = Fake::new(|_| answer("Shared voice"));
+        let alliance = Arc::new(std::sync::OnceLock::new());
+        let shared = alliance.clone();
+        let fake = Fake::new(move |request| {
+            let calls = if fixture_mode::current(request) == "Use the relationship" {
+                joint_offer(request, shared.get()).into_iter().collect()
+            } else {
+                vec![]
+            };
+            answer("Shared voice").with_calls(calls)
+        });
         let (_dir, mut harness) = fixture(Mode::Freudian, fake.clone()).await;
         let members = harness.topology.parts[..2]
             .iter()
@@ -816,6 +825,7 @@ async fn relationships_preserve_their_own_history_without_access_to_part_notes()
             )
             .await
             .unwrap();
+        alliance.set(relation.clone()).unwrap();
         let output = harness.run("Use the relationship").await.unwrap();
         assert_eq!(output.speaker, relation.id);
         assert_eq!(output.relationship.unwrap().members.len(), 2);

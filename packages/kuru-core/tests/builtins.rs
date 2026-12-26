@@ -86,12 +86,6 @@ fn approved(mode: Mode, pin: &str) -> Result<()> {
         })
     );
     assert!(
-        profile
-            .flow
-            .opening()
-            .is_some_and(|opening| opening.direct_address)
-    );
-    assert!(
         declaration
             .claims
             .values()
@@ -157,6 +151,7 @@ fn polyvagal_uses_current_task_signals_across_three_equal_tendencies() -> Result
         assert!(profile.roles.registers()[id].contains(tone));
     }
     let opening = profile.flow.opening().unwrap();
+    assert!(opening.direct_address);
     assert_eq!(opening.first, ids[..2]);
     let list = opening.invite("List the current directory!", false, true);
     assert!(list.direct);
@@ -216,5 +211,153 @@ fn polyvagal_uses_current_task_signals_across_three_equal_tendencies() -> Result
     approved(
         Mode::Polyvagal,
         "ce8db23984062c15989cf35b393d3ee582b799aac17b200fa7976184496bda12",
+    )
+}
+
+#[test]
+fn freudian_decisions_keep_competing_demands_until_a_compromise() -> Result<()> {
+    approved(
+        Mode::Freudian,
+        "3b89784b09547f9562c7e04aa21bd299f4295e829fab7ea61744ecdb0fae2268",
+    )?;
+    let profile = ModeProfile::builtin(Mode::Freudian);
+    let parts = profile.roles.seeds();
+    assert_eq!(
+        parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        ["Desire", "Reality", "Standards"]
+    );
+    assert_eq!(profile.roles.required_roles().len(), 3);
+    assert_eq!(profile.roles.registers().len(), 3);
+    assert!(profile.flow.participation().is_none());
+    assert!(!profile.flow.opening().unwrap().direct_address);
+    assert!(
+        !profile
+            .flow
+            .opening()
+            .unwrap()
+            .invite("Choose a plan", false, true)
+            .direct
+    );
+    let edges = profile.peering.edges();
+    for kind in [
+        RelationshipKind::Protection,
+        RelationshipKind::Polarization,
+        RelationshipKind::Alliance,
+    ] {
+        let rule = edges.rule(kind)?;
+        assert_eq!(rule.direction, Direction::Both);
+        assert_eq!(
+            rule.public_voice,
+            if kind == RelationshipKind::Alliance {
+                PublicVoice::Joint
+            } else {
+                PublicVoice::MembersOnly
+            }
+        );
+        if kind == RelationshipKind::Polarization {
+            let conflict = rule.conflict.as_ref().unwrap();
+            assert!(conflict.single_exchange);
+            assert_eq!(conflict.terms, Some(TermsKind::Compromise));
+            assert_eq!(conflict.scope, kuru_core::condition::Scope::Session);
+            assert_eq!(
+                conflict.endings,
+                [kuru_core::interaction::Ending::Agreement].into()
+            );
+        } else {
+            assert!(rule.conflict.is_none());
+        }
+    }
+    let source = &profile.inspection.declaration.claims["roles.seeds"];
+    assert!(source.sources[0].contains("gutenberg.org/"));
+    assert!(
+        source
+            .disputed_because
+            .as_ref()
+            .unwrap()
+            .contains("hidden motives")
+    );
+    assert_eq!(
+        source.departure.as_ref().unwrap().rule,
+        "runtime.equal_peers"
+    );
+    Ok(())
+}
+
+#[test]
+fn jungian_counterposition_needs_a_check_to_settle_a_third_option() -> Result<()> {
+    use kuru_core::{
+        edges::Signal,
+        participation::{Joins, ReturnRule, Scope, Shape},
+    };
+
+    let profile = ModeProfile::builtin(Mode::Jungian);
+    let ids = profile.roles.authored_order();
+    let parts = profile.roles.seeds();
+    assert_eq!(
+        parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        ["Continuity", "Interface", "Shadow", "Bridge", "Collective"]
+    );
+    assert_eq!(profile.roles.required_roles().len(), 5);
+    for (id, cue) in ids.iter().zip([
+        "present account",
+        "audience",
+        "counterexample",
+        "third option",
+        "source",
+    ]) {
+        assert!(profile.roles.registers()[id].contains(cue));
+    }
+    let opening = profile.flow.opening().unwrap();
+    assert_eq!(opening.first, [ids[0].clone(), ids[2].clone()]);
+    assert!(opening.invite("Your view?", true, false).direct);
+    assert_eq!(
+        profile.flow.participation().unwrap().shape,
+        Shape::Shortlist {
+            k: 2.try_into().unwrap(),
+            scope: Scope::Initial,
+            returns: ReturnRule::After(1.try_into().unwrap()),
+            joins: Joins::Both
+        }
+    );
+    let edges = profile.peering.edges();
+    let pair = edges.rule(RelationshipKind::Polarization)?;
+    assert_eq!(pair.public_voice, PublicVoice::MembersOnly);
+    assert_eq!(
+        pair.activate,
+        [Signal::Report {
+            at_least: 0.5,
+            side: None
+        }]
+    );
+    let conflict = pair.conflict.as_ref().unwrap();
+    assert_eq!(conflict.scope, kuru_core::condition::Scope::Session);
+    assert_eq!(conflict.terms, Some(TermsKind::TestedAlternative));
+    assert_eq!(
+        conflict.endings,
+        [kuru_core::interaction::Ending::Agreement].into()
+    );
+    assert_eq!(
+        edges.rule(RelationshipKind::Alliance)?.public_voice,
+        PublicVoice::Joint
+    );
+    let claims = &profile.inspection.declaration.claims;
+    assert_eq!(claims["roles.seeds"].sources.len(), 3);
+    for (key, rule) in [
+        ("roles.seeds", "runtime.identity"),
+        ("memory.personal", "runtime.isolation"),
+    ] {
+        let claim = &claims[key];
+        assert!(
+            claim
+                .sources
+                .iter()
+                .all(|url| url.starts_with("https://iaap.org/"))
+        );
+        assert!(claim.disputed_because.is_some());
+        assert_eq!(claim.departure.as_ref().unwrap().rule, rule);
+    }
+    approved(
+        Mode::Jungian,
+        "121b8dbd1bf425b3b50b62579182e4021601097408cd02788e8da0f33604608b",
     )
 }

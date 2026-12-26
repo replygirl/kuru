@@ -9,6 +9,8 @@ use anyhow::Context;
 use kuru_core::{Framework, declaration::ModeDeclaration, interaction::Terms};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod freudian;
+mod jungian;
 mod polyvagal;
 
 const REPAIR: &str = "The migration failed halfway through. I promised the team we’d ship today. Help me decide whether to roll back.";
@@ -426,9 +428,15 @@ async fn reopened(
     assert_eq!(h.notes_for(owner, 3).await?.notes[0].content, PRIVATE);
     h.run_for("Check what you saved", Some(owner)).await?;
     let requests = take(&fake);
-    assert_eq!(requests.len(), 1);
-    assert!(requests[0].instructions.contains(register));
-    assert!(serde_json::to_string(&requests[0])?.contains(PRIVATE));
+    let draft = !h.profile.flow.opening().unwrap().direct_address;
+    assert_eq!(requests.len(), 1 + usize::from(draft));
+    assert_eq!(drafting(&requests[0]), draft);
+    let owner = h.resolve(owner)?;
+    for request in requests {
+        assert_eq!(actor(&request), owner);
+        assert!(request.instructions.contains(register));
+        assert!(serde_json::to_string(&request)?.contains(PRIVATE));
+    }
     Ok((root, h))
 }
 

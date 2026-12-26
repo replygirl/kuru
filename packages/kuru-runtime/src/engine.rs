@@ -5132,7 +5132,7 @@ impl Harness {
         let mut standing = None;
         if let Some(rule) = &rule.conflict {
             let key = self.conflict_key(&relation.id, rule);
-            standing = Some(match self.memory.get_versioned(&key).await? {
+            let state = match self.memory.get_versioned(&key).await? {
                 Some(row) => conflict::checked(row.value, &relation, rule)?,
                 None => {
                     let first = topology.first_member(&relation, topology.focus.as_ref());
@@ -5141,7 +5141,8 @@ impl Harness {
                     conditions.push((key, StateExpectation::Absent));
                     state
                 }
-            });
+            };
+            standing = Some((state, rule.single_exchange));
         }
         if changed || assigned || !conditions.is_empty() {
             self.persist_checked_membership(
@@ -5164,8 +5165,8 @@ impl Harness {
             .await?;
         }
         self.activation.edge = edges::Change::Unchanged;
-        if let Some(state) = standing {
-            self.record_conflict(state, &relation.id, None);
+        if let Some((state, single_exchange)) = standing {
+            self.record_conflict(state, &relation.id, None, single_exchange);
         }
         Ok(relation)
     }
@@ -7198,7 +7199,12 @@ impl Harness {
                     {
                         return Ok(result);
                     }
-                } else {
+                }
+                if speaking {
+                    let charges = self.activation.exchange_charges(sender, &recipient)?;
+                    self.activation.charge_exchange(charges);
+                }
+                if hold.is_none() {
                     self.emit_event(Event::Peer {
                         actor: sender.into(),
                         envelope: envelope.rpc(),
