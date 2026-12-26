@@ -269,7 +269,8 @@ the original author and names you as editor. Forget removes a current
 entry or discards a suggestion. Earlier versions can survive in history,
 exports and backups.
 
-In [IFS](./frameworks#ifs) and [Polyvagal](./frameworks#polyvagal),
+In [IFS](./frameworks#ifs), [Polyvagal](./frameworks#polyvagal),
+[Freudian](./frameworks#freudian) and [Jungian](./frameworks#jungian),
 each active part can use entries you've confirmed and suggest additions
 or corrections. Each project needs its own sharing choice and an approved
 recipient. You decide what to publish in these modes. Pending suggestions

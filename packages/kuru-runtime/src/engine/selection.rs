@@ -11,6 +11,8 @@ pub(super) struct TurnActivation {
     pub(super) matter: Option<(String, kuru_core::attention::Priority)>,
     pub(super) grants: interaction::Grants,
     pub(super) conflicts: BTreeMap<String, kuru_core::interaction::Conflict>,
+    /// Only open matters with a declared single exchange have an entry.
+    pub(super) exchange_spent: BTreeMap<String, bool>,
     pub(super) condition: Option<Box<conditions::Snapshot>>,
     pub(super) public_voice: Option<Box<ExpressionNotice>>,
     pub(super) received_input: bool,

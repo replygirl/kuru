@@ -437,3 +437,74 @@ The Polyvagal mode SHALL start an ordinary discussion with up to two eligible pe
 - **WHEN** a part reports a claimed success or a new request follows a previous task cue
 - **THEN** the claim or prior cue alone cannot stand in for a fresh observed check
 - **AND** a request to reduce work does not lower authorization or verification requirements
+
+### Requirement: Admit an evidence request only once
+
+For a conflict with a single exchange, the runtime SHALL admit at most one peer-work request or speaking consultation between its members during a turn while the matter is open. The first admission counts for the whole relationship in either direction. It MUST NOT carry into another turn.
+
+#### Scenario: Further requests after the first admission
+
+- **WHEN** either member tries again during a handoff, a continuation, a change of speaker or the revision of an open proposal
+- **THEN** the attempt is refused before another job, recipient request or delivery notice
+- **AND** no private request body or hidden relationship detail appears in the refusal
+
+#### Scenario: A request cannot be admitted
+
+- **WHEN** a route, permission, input, capacity check or other open matter prevents admission
+- **THEN** none of the affected allowances is consumed
+- **AND** neither a held message nor an ordinary one-way contribution requests a consultation
+
+#### Scenario: An unrelated contribution
+
+- **WHEN** a member checks the workspace, asks an unrelated peer, votes or acts on a later turn
+- **THEN** the spent allowance does not interfere
+- **AND** all ordinary authority, participation and budget checks continue to apply
+
+### Requirement: An explicit Freudian compromise
+
+The Freudian built-in SHALL ask the eligible roster on an ordinary decision. A current bid can carry any individual voice. The members of a polarization MUST have only one evidence request between them per turn while the conflict remains open. Only agreement on a preserved aim, a respected limit and what remains unresolved can close it.
+
+#### Scenario: Pressure to finish
+
+- **WHEN** a promised release and an uncertain rollback pull in opposite directions
+- **THEN** the peers can test a constraint under ordinary authority
+- **AND** a different offer or no remaining time leaves the matter open and unaccepted terms private
+
+#### Scenario: Fresh evidence changes the decision
+
+- **WHEN** every participating member accepts the same compromise
+- **THEN** the relationship records the terms in this session
+- **AND** the terms do not select a speaker, grant a veto or expose the private sources
+
+#### Scenario: One individual is addressed
+
+- **WHEN** the person asks a live part directly
+- **THEN** it can check evidence in its own draft before speaking
+- **AND** the request does not automatically ask every other part to draft
+
+#### Scenario: An earlier directed answer
+
+- **WHEN** an existing project reopens and replays an earlier group-directed answer
+- **THEN** its session, identities, speaker and private notes survive
+- **AND** a new unsupported group address is refused before any provider call
+
+### Requirement: Jungian alternatives need a received observation
+
+The runtime SHALL apply the Jungian declaration's two-part opening, permitted later invitations and current bids. A session polarization MUST stay open until matching offers and a confirming member's successful check support the same alternative.
+
+#### Scenario: An analogy suggests a third option
+
+- **WHEN** Continuity and Shadow take opposite positions and a peer offers an alternative or an incident with a source
+- **THEN** a failed or absent check leaves the matter open even when the alternative appeals to both peers
+- **AND** the presentation of the result gives no listener a right to see private notes or peer work
+
+#### Scenario: Evidence changes
+
+- **WHEN** the same proposed test succeeds, reaches a member and leads to its renewed endorsement of matching terms
+- **THEN** the relationship can retain the agreement and its confirming observation
+- **AND** the strongest eligible current bidder can speak without a previous winner's priority
+
+#### Scenario: Original identities
+
+- **WHEN** a project from the preceding declaration reopens, replays a completed answer and switches away and back
+- **THEN** the original speaker and owner-scoped note survive and the current declaration applies to fresh requests

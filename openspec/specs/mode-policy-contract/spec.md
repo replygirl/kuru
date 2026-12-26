@@ -614,3 +614,50 @@ The Polyvagal declaration SHALL retain three equal voiced identities and describ
 - **WHEN** the earlier declaration has a session and an actor's private note
 - **THEN** the same identities and role coverage remain available under the new declaration
 - **AND** a completed turn retains its answer while current requests can use the new registers
+
+### Requirement: A single exchange on an open matter
+
+A declared relationship conflict MAY set `single_exchange` to true. The option SHALL be available to every mode. An omitted or false value MUST preserve the ordinary limits. An existing declaration that omits the option MUST keep its mode generation.
+
+#### Scenario: A mode limits exchanges
+
+- **WHEN** a relationship declares the option and the mode is serialized and inspected
+- **THEN** the effective rule keeps the selected value
+- **AND** the policy changes no permission to contact a peer, act on the workspace or settle the matter
+
+#### Scenario: An incompatible value
+
+- **WHEN** the statement uses an unknown field or a non-boolean choice
+- **THEN** the declaration is rejected at that statement before any turn
+
+### Requirement: Freudian peers test a consequential choice
+
+The Freudian built-in SHALL use the approved equal triangle of Desire, Reality and Standards. It MUST preserve the three identities, seed wording and order, use distinct versioned guidance, and identify its historical source, disputed model and limits on authority in inspection.
+
+#### Scenario: A decision has competing demands
+
+- **WHEN** the mode resolves at the required roster size
+- **THEN** each live part has an independent voice, ordinary work rights and private memory for its own aim, evidence or commitment
+- **AND** the current public speaker has no exclusive role, veto, authority to read someone else's history or presumed knowledge of motives
+
+#### Scenario: Relevant memory
+
+- **WHEN** changed evidence or a settled decision can trigger a candidate digest
+- **THEN** the actor retains its sources and their original access
+- **AND** the shared profile admits confirmed preferences and attributed suggestions by eligible peers only with applicable consent
+
+### Requirement: Jungian peers keep a project interpretation grounded
+
+The Jungian built-in SHALL preserve the five established identities and their order. It MUST identify the interpretive basis and disputed limits of the mapping, grant no authority to infer hidden traits, and give each role its own versioned working register.
+
+#### Scenario: Seeing the competing accounts
+
+- **WHEN** the person inspects the current declaration
+- **THEN** Continuity can state the working assumption and Shadow can offer a neglected possibility
+- **AND** Interface can communicate a permitted result, Bridge can offer a non-gendered alternative and Collective can suggest a pattern tied to a project source
+
+#### Scenario: A private association
+
+- **WHEN** a member finds a recurring pattern or a possible shared preference
+- **THEN** its private source and any later digest retain their original audience
+- **AND** a role gives no additional cross-project access or direct profile write, and shared suggestions require human confirmation

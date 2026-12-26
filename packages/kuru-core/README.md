@@ -9,8 +9,10 @@ is scoped to the project in v1.
 
 `ModeDeclaration::builtin` resolves the shipped choices on all axes.
 `ModeDeclaration::reference` keeps the explicit original choices for
-compatibility checks. The [IFS](../../apps/kuru-docs/concepts/frameworks.md#ifs)
-and [Polyvagal](../../apps/kuru-docs/concepts/frameworks.md#polyvagal)
+compatibility checks. The [IFS](../../apps/kuru-docs/concepts/frameworks.md#ifs),
+[Polyvagal](../../apps/kuru-docs/concepts/frameworks.md#polyvagal),
+[Freudian](../../apps/kuru-docs/concepts/frameworks.md#freudian) and
+[Jungian](../../apps/kuru-docs/concepts/frameworks.md#jungian)
 mappings preserve their seed bytes. Registers, invitations and interactions
 join the running version. A golden for each pins its approved seeds, claims
 and differences from reference choices independently of unrelated defaults.
@@ -35,6 +37,28 @@ correction to a confirmed preference. The person retains the decision.
 The overlap between coordination and action leaves no fixed ladder or
 standing speaker. Protection and polarization keep individual voices.
 An alliance needs matching proposals in the current turn.
+
+Freudian retains complete deliberation because an ordinary choice needs
+the aim, the facts and the commitment considered together. All three can
+act, ask for work or speak. An explicit address keeps that peer's own
+check before the answer.
+A polarization in the session permits one request for work or advice among
+its members per turn. Each member must accept the same `compromise` terms
+for agreement. The original roles retain independent notes and the same
+candidate digest and confirmed profile rules as IFS. A private concern
+can affect an individual's current bid without entering the public reply.
+Protection and polarization leave speech to the members. Current matching
+contributions alone can support an alliance voice.
+
+Jungian asks Continuity and Shadow first. Its initial shortlist permits
+later mail, work and relationship invitations. A polarization links
+opposing accounts. A member's fresh bid of 0.5 or more can activate it.
+Closing needs matching `tested_alternative` terms and one member's
+confirmed observation. Bridge can suggest a test and Collective can
+return a concrete, project-sourced analogy. No role can compel a result.
+Keep the same equal work, checked sharing, current alliance support,
+digest and confirmed preference rules as IFS because a shared finding
+can be reported without giving Interface another part's private context.
 
 Part UUIDs are deterministic from versioned mode, role, and name seeds.
 Relationship UUIDs include the relationship kind and a sorted, length-prefixed
@@ -68,7 +92,7 @@ and omission accounting. A `visibility.withhold` rule with source
 summaries also withholds this cross-session source.
 
 `memory.profile` grants access to the [personal profile](../../docs/memory.md#personal-profile).
-The IFS and Polyvagal setting `{"readers":"active","writers":[],"proposals":true,"confirmed_only":true}`
+The built-in setting `{"readers":"active","writers":[],"proposals":true,"confirmed_only":true}`
 gives active enduring parts equal access to confirmed entries. They can
 suggest additions or corrections for human review. Alternatively, list
 exact seed IDs in `readers`. The separate `writers` list grants named
@@ -854,6 +878,18 @@ stay fixed for this matter across focus changes. With `end_conflict`,
 `agreement` needs every member, `confrontation` needs the first side and
 at least one responder, `limit` needs one member and `third_position`
 requires the relationship voice. An empty `endings` holds the matter open.
+
+To keep an open dispute from generating repeated checks, set
+`single_exchange` to `true` inside `conflict`. While the matter is open, its
+members share one `peer_work` assignment or speaking consultation per turn
+in either direction. A new round, handoff or changed offer does not renew it.
+A request made earlier in the turn, before the matter opened, does not count.
+A job counts when admitted, even if its recipient cannot complete it. Each
+applicable conflict and all ordinary gates must allow a request.
+
+A one-way contribution during deliberation, a held message, a request for
+consent and a member's own workspace check use their usual limits. Omitting
+`single_exchange` or setting it to `false` keeps ordinary turn limits alone.
 
 To require agreement on specific words, set `endings` to `["agreement"]`
 and add `terms` to that conflict. Every member submits the same terms

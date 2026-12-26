@@ -18,6 +18,42 @@ struct Position {
     terms: Option<Terms>,
 }
 
+impl selection::TurnActivation {
+    fn track_conflict(&mut self, state: Conflict, single_exchange: bool) {
+        let id = state.relationship.id.clone();
+        if single_exchange {
+            if state.ending().is_none() {
+                // A vote or a refocus must not replenish this turn's allowance.
+                self.exchange_spent.entry(id.clone()).or_default();
+            } else {
+                self.exchange_spent.remove(&id);
+            }
+        }
+        self.conflicts.insert(id, state);
+    }
+
+    /// Validate every overlapping limit before joining a new participant or
+    /// spending any allowance. The empty default path needs no allocation.
+    pub(super) fn exchange_charges(&self, sender: &str, recipient: &str) -> Result<Vec<String>> {
+        let mut charges = Vec::new();
+        for (id, spent) in &self.exchange_spent {
+            let state = self.conflicts.get(id).context("missing active matter")?;
+            let member = |name: &str| state.relationship.members.iter().any(|id| id == name);
+            if member(sender) && member(recipient) {
+                ensure!(!spent, "mode denied another peer request this turn");
+                charges.push(id.clone());
+            }
+        }
+        Ok(charges)
+    }
+
+    pub(super) fn charge_exchange(&mut self, ids: Vec<String>) {
+        for id in ids {
+            self.exchange_spent.insert(id, true);
+        }
+    }
+}
+
 impl Harness {
     pub(super) fn conflict_key(&self, id: &str, rule: &ConflictRule) -> String {
         let scope = match rule.scope {
@@ -74,7 +110,13 @@ impl Harness {
             && !self.activation.conflicts.contains_key(id)
         {
             let state = state.clone();
-            self.record_conflict(state, id, None);
+            let single_exchange = self
+                .profile
+                .peering
+                .edges()
+                .rule(state.relationship.kind)
+                .is_ok_and(|rule| rule.conflict.as_ref().is_some_and(|c| c.single_exchange));
+            self.record_conflict(state, id, None, single_exchange);
         }
     }
 
@@ -118,7 +160,7 @@ impl Harness {
                     self.interaction(&edge.id, status(&state, None));
                 }
                 if state.ending().is_none() || state.settlement().is_some() {
-                    self.activation.conflicts.insert(edge.id.clone(), state);
+                    self.activation.track_conflict(state, rule.single_exchange);
                 }
             }
         }
@@ -150,6 +192,9 @@ impl Harness {
                 "first":state.first, "members":relation.members, "ended":state.ending(),
                 "allowed":conflict.endings,
             });
+            if let Some(spent) = self.activation.exchange_spent.get(&relation.id) {
+                summary["single_exchange"] = json!(if *spent { "spent" } else { "available" });
+            }
             if let Some(kind) = conflict.terms {
                 summary["terms"] = json!(kind);
                 if let Some(final_record) = state.settlement() {
@@ -189,12 +234,11 @@ impl Harness {
         state: Conflict,
         actor: &str,
         proposal: Option<Ending>,
+        single_exchange: bool,
     ) {
         self.interaction(actor, status(&state, proposal));
         if self.active_turn.load(Ordering::Acquire) {
-            self.activation
-                .conflicts
-                .insert(state.relationship.id.clone(), state);
+            self.activation.track_conflict(state, single_exchange);
         }
     }
 
@@ -241,6 +285,7 @@ impl Harness {
             .conflict
             .as_ref()
             .context("no conflict rule")?;
+        let single_exchange = rule.single_exchange;
         let mut next = state.clone();
         if let Some(terms) = &terms {
             ensure!(ending == Ending::Agreement, "terms apply only to agreement");
@@ -325,7 +370,7 @@ impl Harness {
                 );
             }
         }
-        self.record_conflict(next, sender, Some(ending));
+        self.record_conflict(next, sender, Some(ending), single_exchange);
         Ok(result.to_string())
     }
 }

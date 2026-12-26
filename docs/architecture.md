@@ -435,6 +435,40 @@ joint voice by the same current support rule as IFS. For a fresh directed
 request address a member. Existing completed relationship answers still
 replay under their original IDs.
 
+The approved Freudian mapping keeps complete deliberation on an ordinary
+choice. Desire, Reality and Standards can each address the others. They
+work from the requested outcome, observable constraints and a stated
+commitment respectively. Each can test a claim and keep its own evidence.
+An individual request keeps the addressed part's own draft so it can check
+evidence before it speaks. Other peers need no preliminary draft.
+
+A Freudian polarization opens a session matter. One request for work
+or advice among its members can test the contradiction this turn.
+Agreement requires each member to accept the same aim, limit and open
+question. Expiry of a turn does not close the matter. A current bid or a
+jointly supported alliance can determine the public voice under the same
+rules as IFS. Neither a relationship nor the speaker acquires power over
+another part. The mode keeps source-linked digests and the same confirmed
+preference boundary because a commitment can be private. Historical views
+about unconscious demands confer no right to infer the person's motives.
+
+The approved Jungian mapping opens with the existing position and a
+neglected alternative. Continuity and Shadow get the first two places
+without preempting an address or an active focus. Later openings favor
+parts that have waited. Without an individual focus, a bid at or above
+0.5 can activate a polarization and invite its eligible partner.
+Bridge may propose a third option and Collective may offer an analogy
+with a source from the project.
+
+A session polarization needs matching `tested_alternative` terms and
+confirmation by a member who received a fresh check after offering them.
+An analogy or the passage of time cannot close it. Interface can present
+an explicitly shared result. The original accounts and private associations
+keep their own audience. The same independent work, confirmed preferences,
+candidate digests and current alliance support as IFS let a neglected
+position contribute on equal terms. The historical interpretation grants
+no inherited traits or implied cross-project access.
+
 The remaining ties and turns without reports use authored order.
 The first eligible authored identity is Self for IFS, Connection for polyvagal,
 Desire for Freudian and Continuity for Jungian, with missing or ineligible
@@ -517,6 +551,14 @@ compares the roster and conflict versions before publication. Agreement needs
 all members, confrontation needs both sides, a limit needs one participant,
 and the relationship voice alone may offer an independent third position.
 Only declared endings can close the matter. Exact retries read the journal.
+
+For an open conflict with `single_exchange`, the runtime tracks the first
+admitted job or speaking consultation between members by relationship ID.
+A request made earlier in the turn, before the matter opened, does not count.
+It checks every applicable allowance before dispatch, including nested work
+and the reverse route. A change in terms keeps this turn's spending intact.
+The next turn loads the live standing again. The counter stays out of the
+stored conflict and does not change any permission.
 
 A new proposal or explicit focus takes effect at its usual checkpoint.
 A framework can also engage or end an existing edge on a literal cue in the

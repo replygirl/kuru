@@ -202,7 +202,9 @@ fn test_declaration(mode: Mode, example: Example) -> ModeDeclaration {
         }
         return declaration;
     }
-    let mut declaration = ModeDeclaration::builtin(mode);
+    // Supply our own vocabulary without inheriting a shipped role’s
+    // guidance to propose a polarization that this fixture does not offer.
+    let mut declaration = ModeDeclaration::reference(mode);
     let parts = kuru_core::ModeProfile::builtin(mode).roles.seeds();
     declaration.statements.insert(
         "attention.order".into(),

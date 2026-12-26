@@ -7,6 +7,8 @@ use kuru_core::{
     interaction::{Check, Ending, Terms},
 };
 
+mod exchanges;
+
 fn edge() -> Result<Relationship> {
     Relationship::new(RelationshipKind::Polarization, vec!["a".into(), "b".into()])
 }

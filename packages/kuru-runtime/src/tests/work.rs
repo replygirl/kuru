@@ -162,8 +162,15 @@ async fn every_builtin_allows_work_before_facing_and_retains_the_actor_on_retry(
         let project = tempfile::tempdir()?;
         let memory = MemoryStore::temporary().await?;
         for mode in Mode::ALL {
-            let ids = ModeProfile::builtin(mode).roles.authored_order();
-            let writer = ids[1].clone();
+            let profile = ModeProfile::builtin(mode);
+            let ids = profile.roles.authored_order();
+            let writer = profile
+                .flow
+                .opening()
+                .and_then(|opening| opening.first.get(1))
+                .unwrap_or(&ids[1])
+                .clone();
+            assert_ne!(writer, ids[0]);
             let provider = Fake::new({
                 let writer = writer.clone();
                 move |req| {

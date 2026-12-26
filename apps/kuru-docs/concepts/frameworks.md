@@ -176,6 +176,11 @@ proposes a group. Kuru asks the recipient about the step alone. A refusal,
 no answer or a withdrawal blocks delivery. The mode can let the sender ask
 again or require it to wait until the next turn.
 
+A mode can limit an open disagreement to one request for work or advice
+between its members per turn. If one asks for a check, the other can still
+contribute a finding or inspect a file independently. The limit applies in
+both directions and lasts through a handoff.
+
 A mode can also let a part perceive its own idea as coming from another.
 Activity and the completed reply identify the true author and the apparent
 source. The other part receives no message or additional history.
@@ -188,13 +193,11 @@ who may send messages or choose when another relationship takes over.
 
 ## Who speaks
 
-An explicit target takes priority. In IFS and Polyvagal, each part can
+An explicit target takes priority. In each built-in mode, a part can
 report how relevant it is to this request and why. The highest current
 bid wins after any task weighting. Active focus breaks a tie at the top.
 New evidence can change the speaker until the answer starts.
 
-Freudian and Jungian currently give an active focus priority. They use
-current reports next and favor the previous speaker in a tie at the top.
 A reported zero counts. A silent peer has no score in any framework.
 
 When nobody reports, or a tie remains, Kuru follows authored order among
@@ -374,7 +377,8 @@ and draws no conclusions about your nervous system from your writing.
 kuru --mode freudian
 ```
 
-An open triangle represents three perspectives that can negotiate rather than collapse into a single viewpoint.
+An open triangle represents competing demands. Any corner can speak, ask a
+question of either other corner or check a claim directly.
 
 | Part      | Role     | Tendency                                                              |
 | --------- | -------- | --------------------------------------------------------------------- |
@@ -382,7 +386,44 @@ An open triangle represents three perspectives that can negotiate rather than co
 | Reality   | ego      | Test proposals against evidence and practical constraints             |
 | Standards | superego | Make values, commitments, and quality expectations explicit           |
 
-Reality participates as a peer; it is not a manager of Desire and Standards.
+### How the three parties reach a compromise
+
+Imagine a migration has failed halfway through. You've promised to ship
+today. Desire asks which part of the release you can still deliver.
+Reality asks what a rollback would overwrite. Standards asks who would
+bear the cost of losing new writes.
+
+Kuru asks all three on an ordinary decision. Address a particular part
+and it can check its own evidence before it answers. On an open question,
+the strongest current bid can change as evidence comes in. Reality can
+negotiate, and Standards can warn of a broken commitment. Both have the
+same permissions as Desire.
+
+When two parts take opposing positions, a polarization can keep the
+disagreement open in this session. Its members share one request for work
+or advice between them per turn. Every part can still check a file itself,
+subject to the usual permissions. One member finding a copy of the data
+doesn't settle the decision for the other.
+
+A recorded compromise needs the same three terms from each member.
+
+| Term             | Example                                                 |
+| ---------------- | ------------------------------------------------------- |
+| Aim to preserve  | Ship the read-only part today.                          |
+| Limit to respect | Leave the new writes intact until the copy is verified. |
+| Open question    | Who will check the restored records?                    |
+
+A different proposal leaves the disagreement open. Revisit it when new
+evidence matters. Each part keeps its own notes about the wish, fact or
+commitment that shaped its bid. Private evidence can prompt a question
+without being shared. To hear an alliance speak, focus it and let the
+members propose a common reply. A compromise alone gives no public voice.
+
+[Freud's _The Ego and the Id_](https://www.gutenberg.org/files/79682/79682-h/79682-h.htm)
+inspired this distinction between impulses, external conditions and
+internal demands. Its account of unconscious conflict is a disputed
+historical theory. Kuru cannot infer your motives. You decide which
+commitments apply.
 
 ## Jungian {#jungian}
 
@@ -390,7 +431,8 @@ Reality participates as a peer; it is not a manager of Desire and Standards.
 kuru --mode jungian
 ```
 
-A rosette accompanies recurring patterns, contrasting perspectives, and continuity across work.
+The rosette brings two contrasting views together. A proposal that
+combines them still needs a practical test.
 
 | Part       | Role                   | Tendency                                                            |
 | ---------- | ---------------------- | ------------------------------------------------------------------- |
@@ -400,7 +442,42 @@ A rosette accompanies recurring patterns, contrasting perspectives, and continui
 | Bridge     | anima_animus           | Connect contrasting perspectives without assigning traits by gender |
 | Collective | collective_unconscious | Work with recurring motifs and available project knowledge          |
 
-Collective's durable memory is scoped to the project in this version. It does not have implicit access to other projects or a universal shared memory.
+### Testing a third option
+
+Imagine a migration has stalled. Continuity starts with the promise to ship
+today. Shadow asks whether rolling back would destroy new writes. These
+two take the first turn together. Address one part directly to hear it
+alone. Focus and time spent waiting help decide which two go first next
+time. The strongest current bid can change the speaker as the facts change.
+
+Bridge can offer another option. Could you release the unaffected path
+behind an existing flag? Collective can look for a similar incident in
+the project and name its source. Either can join through a permitted
+request. When no individual has focus, a fresh bid of 0.5 or more by a
+member of a polarization can bring the other side back into the discussion.
+
+An analogy can suggest the question. Check the current flag before relying
+on the answer. To settle a polarization in this session, its members need
+to agree on the same proposal and how to test it. One member has to propose
+the test, check a permitted file or run a permitted command, receive a
+successful result and confirm the proposal. If the check fails, the
+disagreement remains open. A successful read shows that the file was
+read. Someone still needs to judge what it proves.
+
+Interface can explain a shared finding to the team while the underlying
+notes stay private. Each part keeps its own account. A dream may suggest
+a recurring pattern as a hypothesis. A current alliance can speak when
+its members separately support the same contribution. Neither an image
+nor a role grants access to another part's history or another project.
+
+The International Association for Analytical Psychology describes
+[persona](https://iaap.org/jung-analytical-psychology/short-articles-on-analytical-psychology/persona-2/),
+[shadow](https://iaap.org/jung-analytical-psychology/short-articles-on-analytical-psychology/the-shadow/)
+and [symbol formation](https://iaap.org/jung-analytical-psychology/short-articles-on-analytical-psychology/symbol-2/).
+A universal collective unconscious and sex-linked archetypes are disputed.
+Kuru treats Bridge as a non-gendered role and limits Collective to
+attributable material it can access in the project. It cannot infer an
+inherited trait or tell you what you've repressed.
 
 ## What changes over time
 

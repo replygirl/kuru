@@ -1740,16 +1740,21 @@ async fn part_models_ui() -> Result<()> {
     use kuru_connectors::{Provider, ProviderEvent, ProviderSink};
     use kuru_core::{
         Completion, CompletionRequest, InvocationOutcome, InvocationStart, ModelInfo,
-        ModelMetadata, PriceBasis, PriceSchedule, SourceCitation, Usage, UsagePhase,
+        ModelMetadata, PriceBasis, PriceSchedule, SourceCitation, ToolCall, Usage, UsagePhase,
     };
     use kuru_runtime::Harness;
 
-    struct Metered(Vec<ModelInfo>);
+    /// Focus alone selects nobody in this mode. Reality bids in its draft so
+    /// that the reply uses the project model rather than Desire's own.
+    struct Metered {
+        models: Vec<ModelInfo>,
+        reality: String,
+    }
 
     #[async_trait::async_trait]
     impl Provider for Metered {
         async fn models(&self) -> Result<Vec<ModelInfo>> {
-            Ok(self.0.clone())
+            Ok(self.models.clone())
         }
 
         async fn stream(
@@ -1757,14 +1762,24 @@ async fn part_models_ui() -> Result<()> {
             request: CompletionRequest,
             sink: &mut dyn ProviderSink,
         ) -> Result<()> {
+            let mut calls = vec![];
             let answer = if request.instructions.contains("Phase: speak") {
                 ensure!(request.model == "base");
                 "VISIBLE_COST_REPLY"
             } else {
                 ensure!(request.model == "rapid");
+                if request.actor.ends_with(&self.reality) {
+                    calls.push(ToolCall {
+                        id: "bid".into(),
+                        name: "state_report".into(),
+                        arguments: serde_json::json!({
+                            "activation": 0.8, "note": "The costs need a check"
+                        }),
+                    });
+                }
                 "PRIVATE_COST_DRAFT"
             };
-            let mut response = Completion::from_legacy(answer, vec![], 100, 100);
+            let mut response = Completion::from_legacy(answer, calls, 100, 100);
             response.usage = Usage {
                 input_tokens: Some(100),
                 output_tokens: Some(100),
@@ -1793,6 +1808,13 @@ async fn part_models_ui() -> Result<()> {
         &preferences,
         SelectionOverrides::default(),
     )?;
+    let reality = ModeProfile::builtin(Mode::Freudian)
+        .roles
+        .seeds()
+        .into_iter()
+        .find(|part| part.name == "Reality")
+        .context("the mode has no Reality")?
+        .id;
     let models = [("base", "2"), ("rapid", "1")]
         .into_iter()
         .map(|(model, price)| ModelInfo {
@@ -1824,7 +1846,10 @@ async fn part_models_ui() -> Result<()> {
         config,
         &project,
         memory.clone(),
-        Arc::new(Metered(models.clone())),
+        Arc::new(Metered {
+            models: models.clone(),
+            reality,
+        }),
         None,
     )
     .await?;
@@ -1857,7 +1882,7 @@ fn real_pty_codex_part_choices_survive_pickers_clear_and_relaunch() -> Result<()
     std::fs::create_dir(sandbox.project.join(".kuru"))?;
     std::fs::write(
         sandbox.project.join(".kuru/config.toml"),
-        "provider='codex'\nmode='freudian'\nmodel='base'\ndream_on_exit=false\ndream_every=0\n[codex_deliberation]\nmodel='rapid'\neffort='low'\n[codex_parts.freudian.Desire]\nmodel='rapid'\neffort='withdrawn'",
+        "provider='codex'\nmode='freudian'\nmodel='base'\nmax_rounds=1\ndream_on_exit=false\ndream_every=0\n[codex_deliberation]\nmodel='rapid'\neffort='low'\n[codex_parts.freudian.Desire]\nmodel='rapid'\neffort='withdrawn'",
     )?;
     for step in 0..3 {
         let mut command = Command::new(std::env::current_exe()?);
