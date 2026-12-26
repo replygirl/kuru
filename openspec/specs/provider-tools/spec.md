@@ -170,18 +170,7 @@ Filesystem tools MUST enforce canonical workspace containment and protect instru
 
 ### Requirement: Standard protocol adapters
 
-The application SHALL initialize and call MCP tools using stdio or Streamable
-HTTP, namespace tool names, and communicate with peers over a documented A2A
-JSON-RPC subset.
-
-#### Scenario: Use a protocol-backed connection
-- **WHEN** Kuru exchanges messages through an external protocol adapter
-- **THEN** Effective automatic-ancestor MCP transport and external-agent
-  configuration MUST receive matching workspace approval before discovery,
-  process creation, connection, advertisement or invocation.
-- **AND** An MCP RPC close that
-  confirms cleanup MUST close command admission before publishing that result, and
-  later close calls MUST observe the same authoritative confirmed completion.
+Kuru SHALL negotiate and call namespaced MCP tools over stdio and Streamable HTTP and communicate over the documented A2A JSON-RPC subset. Automatic ancestor MCP and external-agent configuration MUST receive matching workspace approval before discovery, process creation, connection, advertisement or invocation. MCP close MUST end command admission before publishing confirmed cleanup and return the same confirmed completion on later closes.
 
 #### Scenario: Unresponsive protocol peer
 - **WHEN** a protocol peer fails to respond
@@ -1066,11 +1055,11 @@ An admitted shell call MAY expose a separately bounded partial preview consistin
 
 ### Requirement: Request-scoped MCP event stream recovery
 
-Kuru SHALL accept empty priming events and resume an interrupted Streamable HTTP response by GET to the same endpoint with the latest committed `Last-Event-ID`, authorization, static, session and version headers. Kuru MUST NOT follow redirects, repeat the originating POST or increase the response byte limit across reconnects. Retry waits MUST honor server milliseconds, remain cancellable and stop after three consecutive GETs without cursor progress.
+For handshake revisions Kuru SHALL accept empty priming events and resume an interrupted Streamable HTTP response by GET to the same endpoint with the latest committed `Last-Event-ID`, authorization, static, session and version headers. Kuru MUST NOT follow redirects, repeat the originating POST or increase the response byte limit across reconnects. Retry waits MUST honor server milliseconds, remain cancellable and stop after three consecutive GETs without cursor progress.
 
 #### Scenario: Primed tool response disconnects
 
-- **WHEN** a server disconnects after a completed event ID and before the matching response
+- **WHEN** a handshake server disconnects after a completed event ID and before the matching response
 - **THEN** Kuru waits only the requested retry interval, resumes with the committed cursor, answers server requests as before, and returns the matching result after exactly one tool POST
 
 #### Scenario: Cursor cannot advance
@@ -1368,7 +1357,7 @@ Kuru SHALL authorize an exact configured alias and listed URI or prompt before f
 
 ### Requirement: Answer MCP questions on the originating tool call
 
-Kuru SHALL support bounded MCP elicitation on the originating tool call, in form mode from 2025-06-18 and URL mode from 2025-11-25. The client MUST validate answers, MUST NOT infer them from server defaults or model output, and SHALL cancel without waiting when no human is available. Sampling and unrelated or unsupported requests MUST remain refused.
+For handshake revisions Kuru SHALL support bounded MCP elicitation on the originating tool call, in form mode from 2025-06-18 and URL mode from 2025-11-25. The client MUST validate answers, MUST NOT infer them from server defaults or model output, and SHALL cancel without waiting when no human is available. Sampling and unrelated or unsupported requests MUST remain refused.
 
 #### Scenario: Answer the right server
 
@@ -1389,3 +1378,72 @@ Kuru SHALL support bounded MCP elicitation on the originating tool call, in form
 
 - **WHEN** a server sends malformed fields, an unsafe URL, an elicitation outside a call or a request incompatible with the negotiated version
 - **THEN** Kuru withholds private input and launches no external process.
+
+### Requirement: Recognize and call stateless MCP servers
+
+Kuru SHALL select the revision per admitted server without a configuration switch. A stateless client MUST carry its protocol version, identity and capabilities on every request, omit initialization, roots, sampling and session state and check the result type. Cancellation MUST close the HTTP response or signal the in-flight stdio request ID. A lost response MUST NOT replay a call or falsely settle an effect.
+
+#### Scenario: A dual-era or modern peer answers discovery
+
+- **WHEN** a server advertises support for 2026-07-28
+- **THEN** the client uses per-request metadata, no handshake, no session and no unsolicited GET or DELETE, including on repeated listing and tool use.
+
+#### Scenario: A handshake peer receives a probe
+
+- **WHEN** stdio returns an unrecognized error, exits or falls silent, or an HTTP client error other than 401 or 403 lacks a recognized modern refusal
+- **THEN** the client uses the existing handshake. It recognizes all four earlier revisions, keeps the choice for the active peer and can check it again when no longer valid. Silence follows the ordinary inactivity rule. After an exit, Kuru confirms cleanup and starts the same command only once more, without a probe.
+
+#### Scenario: Incompatible versions
+
+- **WHEN** discovery or a recognized unsupported-version refusal offers no compatible revision, including no handshake revision that Kuru supports
+- **THEN** Kuru reports the incompatibility and safe offered versions on that alias, without treating a modern error as permission to initialize.
+
+#### Scenario: A response ends before confirmation
+
+- **WHEN** a stateless HTTP response breaks before the tool result, even after an SSE identifier
+- **THEN** Kuru reports the outcome as unknown without resuming or resubmitting. A later explicit listing can start afresh.
+
+#### Scenario: A caller stops work
+
+- **WHEN** a stateless operation is cancelled
+- **THEN** a waiting HTTP body is dropped or the owned stdio worker sends the matching cancellation notice and retains cleanup. An unconfirmed external effect remains uncertain.
+
+### Requirement: Resume stateless MCP calls after private input
+
+The client SHALL offer form and link elicitation on eligible foreground tool, prompt and resource requests. It MAY resume an input-required result only on the admitted operation after all requested inputs are confirmed. Each continuation MUST have a fresh ID and preserve original parameters and any current opaque state exactly. Answers and state MUST stay out of actor context, logs and history.
+
+#### Scenario: Request another response
+
+- **WHEN** a stateless tool returns a form followed by another question
+- **THEN** each accepted answer goes to that alias over the same transport with the exact request and matching state. An omitted state is absent from that continuation, as are any earlier answers.
+
+#### Scenario: Stop a question without retrying
+
+- **WHEN** any question is dismissed or declined, input is unsupported or exceeds the call budget, or foreground ownership is missing or lost
+- **THEN** no answer or repeated operation is sent and other work cannot inherit its state.
+- **AND** the unfinished call is reported as unconfirmed input, not as an unknown outcome, and the server stays available.
+
+#### Scenario: An answer has an uncertain result
+
+- **WHEN** a response breaks after the client sends an accepted answer
+- **THEN** Kuru does not resend it and preserves the unknown outcome.
+
+### Requirement: Listen for stateless MCP list changes
+
+Kuru SHALL use subscriptions/listen for advertised stateless list changes on stdio and Streamable HTTP. A signal MUST match the subscription ID and a requested, acknowledged filter. Subscription traffic MUST NOT grant authority, expose client context, renew a tool's progress or trigger replay. Shutdown SHALL cancel the subscription on its own transport.
+
+#### Scenario: Acknowledgment and delivery
+
+- **WHEN** a server accepts a subset of requested tool, prompt and resource list changes
+- **THEN** only matching acknowledged notifications mark that alias for refresh, including during calls, and no individual resource subscription is requested
+
+#### Scenario: Shared stdio
+
+- **WHEN** notifications and an active operation share a stdio pipe
+- **THEN** the worker keeps request identities distinct, services the active request and sends cancellation for the still-live subscription when the worker closes
+
+#### Scenario: Independent HTTP stream
+
+- **WHEN** the active alias uses stateless HTTP
+- **THEN** the client listens with a dedicated POST and ends that response on shutdown or replacement
+- **AND** a lost stream can reconnect with pacing and a fresh ID without a GET, a reused cursor or another tool dispatch

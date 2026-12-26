@@ -1635,13 +1635,13 @@ impl Harness {
         &self,
         input: kuru_connectors::McpInput<'_>,
         cancellation: &CancellationToken,
-        approval: &ApprovalSender,
+        reviews: kuru_connectors::ToolReviews<'_>,
     ) -> Result<Option<String>> {
         let driver = self.driver_work(cancellation)?;
         self.tools
             .fetch_mcp_input(
                 input,
-                Some(approval),
+                reviews,
                 Some(driver.hold.clone()),
                 cancellation.cancelled(),
             )

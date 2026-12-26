@@ -23,7 +23,7 @@ async fn stdio_and_http_questions_are_negotiated_bound_and_human_only() {
         let listing = json!({"tools":[tool("choose")]});
         let answer = json!({"content":[{"type":"text","text":"ok"}]});
         let sampling = json!({"jsonrpc":"2.0","id":8,"method":"sampling/createMessage"});
-        let stdio = StdioFixture::new([
+        let stdio = StdioFixture::legacy_mcp([
             Step::Read,
             Step::Write(json!({"jsonrpc":"2.0","id":1,"result":init})),
             Step::Read,
@@ -55,7 +55,7 @@ async fn stdio_and_http_questions_are_negotiated_bound_and_human_only() {
         let ack = || Reply::json(json!({}));
         let mut ready = Reply::rpc(init);
         ready.session = true;
-        let http = HttpFixture::new(vec![
+        let http = HttpFixture::legacy_mcp(vec![
             ready,
             ack(),
             Reply::rpc(listing),
@@ -245,7 +245,7 @@ async fn a_call_refused_until_a_link_is_opened_offers_it_and_keeps_the_session()
         Step::Write(json!({"jsonrpc":"2.0","id":refusals.len() + 3,"result":answer})),
         Step::Eof,
     ]);
-    let stdio = StdioFixture::new(steps);
+    let stdio = StdioFixture::legacy_mcp(steps);
 
     let mut ready = Reply::rpc(init);
     ready.session = true;
@@ -260,7 +260,7 @@ async fn a_call_refused_until_a_link_is_opened_offers_it_and_keeps_the_session()
     }));
     replies.extend([Reply::rpc(answer), Reply::json(json!({}))]);
     let count = replies.len();
-    let http = HttpFixture::new(replies).await;
+    let http = HttpFixture::legacy_mcp(replies).await;
     let mut config = http_config(&http.url);
     config.insert(
         "pipe".into(),

@@ -1,7 +1,7 @@
 //! Per-request client messages shared by the pipe and HTTP transports.
 
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicU8, Ordering},
 };
 
@@ -11,20 +11,24 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 use url::Url;
 
-use super::elicitation::LinkRequired;
-use crate::{
-    McpProgress, ToolProgress,
-    http::{RpcRejection, rpc_result},
-};
+use super::{elicitation::LinkRequired, stateless::Era};
+use crate::{McpProgress, ToolProgress, http::RpcRejection};
 
 /// Readers only signal changes. Discovery remains under the alias lock.
 #[derive(Clone, Default)]
-pub(crate) struct Changes(Arc<AtomicU8>);
+pub(crate) struct Changes(Arc<Signal>);
+
+#[derive(Default)]
+struct Signal {
+    flags: AtomicU8,
+    recheck: Mutex<Option<Instant>>,
+}
 
 impl Changes {
     const DIRTY: u8 = 1;
     const RETIRED: u8 = 2;
     const EXPIRED: u8 = 4;
+    const TIMED: u8 = 8;
 
     pub(crate) fn observe(&self, message: &Value) {
         if matches!(
@@ -42,38 +46,58 @@ impl Changes {
                 .is_none_or(|version| version == "2.0")
             && message.get("params").is_none_or(Value::is_object)
         {
-            self.0.fetch_or(Self::DIRTY, Ordering::Release);
+            self.0.flags.fetch_or(Self::DIRTY, Ordering::Release);
         }
     }
 
     pub(super) fn pending(&self) -> bool {
-        self.0.load(Ordering::Acquire) & Self::DIRTY != 0
+        let flags = self.0.flags.load(Ordering::Acquire);
+        flags & Self::DIRTY != 0
+            || (flags & Self::TIMED != 0 && self.recheck().is_some_and(|at| Instant::now() >= at))
+    }
+
+    fn recheck(&self) -> std::sync::MutexGuard<'_, Option<Instant>> {
+        self.0
+            .recheck
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Check the earliest page lifetime only at an offer boundary. Untimed
+    /// listings keep the single atomic check. No task polls an idle server.
+    pub(super) fn recheck_at(&self, at: Option<Instant>) {
+        if at.is_some() {
+            *self.recheck() = at;
+            self.0.flags.fetch_or(Self::TIMED, Ordering::Release);
+        }
     }
 
     /// Ask for a listing at the next offer boundary, as a server notice would.
     pub(super) fn mark(&self) {
-        self.0.fetch_or(Self::DIRTY, Ordering::Release);
+        self.0.flags.fetch_or(Self::DIRTY, Ordering::Release);
     }
 
     pub(super) fn begin_listing(&self) {
-        self.0.fetch_and(!Self::DIRTY, Ordering::AcqRel);
+        self.0
+            .flags
+            .fetch_and(!(Self::DIRTY | Self::TIMED), Ordering::AcqRel);
     }
 
-    pub(super) fn retire(&self, expired: bool) {
+    pub(crate) fn retire(&self, expired: bool) {
         let flags = Self::DIRTY | Self::RETIRED | if expired { Self::EXPIRED } else { 0 };
-        self.0.fetch_or(flags, Ordering::Release);
+        self.0.flags.fetch_or(flags, Ordering::Release);
     }
 
     pub(super) fn retired(&self) -> bool {
-        self.0.load(Ordering::Acquire) & Self::RETIRED != 0
+        self.0.flags.load(Ordering::Acquire) & Self::RETIRED != 0
     }
 
     pub(super) fn expired(&self) -> bool {
-        self.0.load(Ordering::Acquire) & Self::EXPIRED != 0
+        self.0.flags.load(Ordering::Acquire) & Self::EXPIRED != 0
     }
 
     pub(super) fn reset(&self) {
-        self.0.store(0, Ordering::Release);
+        self.0.flags.store(0, Ordering::Release);
     }
 }
 
@@ -95,6 +119,8 @@ impl Workspace {
 }
 
 pub(crate) struct Request {
+    pub(crate) era: Era,
+    pub(super) headers: Option<Box<reqwest::header::HeaderMap>>,
     questions: Option<super::elicitation::Call>,
     method: &'static str,
     params: Value,
@@ -106,12 +132,21 @@ pub(crate) struct Request {
 impl Request {
     pub(crate) fn new(method: &'static str, params: Value) -> Self {
         Self {
+            era: Era::Handshake,
+            headers: None,
             questions: None,
             method,
             params,
             preview: None,
             workspace: None,
             changes: None,
+        }
+    }
+
+    pub(crate) fn probe() -> Self {
+        Self {
+            era: Era::Probe,
+            ..Self::new("server/discover", json!({}))
         }
     }
 
@@ -125,6 +160,25 @@ impl Request {
     pub(super) fn with_questions(mut self, questions: Option<super::elicitation::Call>) -> Self {
         self.questions = questions;
         self
+    }
+
+    /// Rebuild each round from the immutable original. No state or answers
+    /// from a previous round can carry forward by omission.
+    pub(super) fn interactive(&self, input: Option<(Value, Option<Value>)>) -> Self {
+        let mut params = self.params.clone();
+        if let Some((responses, state)) = input {
+            params["inputResponses"] = responses;
+            if let Some(state) = state {
+                params["requestState"] = state;
+            }
+        }
+        Self {
+            era: Era::Interactive,
+            headers: self.headers.clone(),
+            preview: self.preview.clone(),
+            changes: self.changes.clone(),
+            ..Self::new(self.method, params)
+        }
     }
 
     pub(super) fn with_workspace(
@@ -159,6 +213,7 @@ impl Request {
     }
 
     pub(crate) fn frame(mut self, id: &Value) -> (Value, Notifications) {
+        self.era.annotate(&mut self.params);
         // Request IDs are unique within the transport that consumes this token.
         let token = (self.method == "tools/call").then(|| {
             self.params["_meta"]["progressToken"] = id.clone();
@@ -168,6 +223,7 @@ impl Request {
         (
             frame,
             Notifications {
+                era: self.era,
                 token,
                 questions: self.questions,
                 preview: self.preview,
@@ -187,6 +243,7 @@ pub(crate) fn keeps_session(refusable: bool, error: &anyhow::Error) -> bool {
 
 #[derive(Default)]
 pub(crate) struct Notifications {
+    pub(crate) era: Era,
     questions: Option<super::elicitation::Call>,
     workspace: Option<Workspace>,
     token: Option<Value>,
@@ -200,7 +257,7 @@ impl Notifications {
     /// Read this request's own reply.
     pub(crate) fn settle(self, mut reply: Value, id: &Value) -> Result<Value> {
         let links = self.questions.and_then(|call| call.refused(&mut reply));
-        rpc_result(reply, id).map_err(|error| match links {
+        self.era.result(reply, id).map_err(|error| match links {
             Some(links) if error.is::<RpcRejection>() => links.into(),
             _ => error,
         })
@@ -209,7 +266,9 @@ impl Notifications {
     /// True only for evidence that this operation has advanced. Never forward
     /// free-form status text or notification metadata to a card or a result.
     pub(crate) fn receive(&mut self, message: &Value) -> Result<bool> {
-        if let Some(changes) = &self.changes {
+        if self.era == Era::Handshake
+            && let Some(changes) = &self.changes
+        {
             changes.observe(message);
         }
         let Some(token) = &self.token else {
@@ -218,6 +277,10 @@ impl Notifications {
         let params = &message["params"];
         let reported = message.get("id").is_none()
             && message["method"] == "notifications/progress"
+            && (!self.era.stateless()
+                || params["_meta"]
+                    .get(super::stateless::subscription::ID)
+                    .is_none())
             && token == &params["progressToken"];
         let Some(progress) = params["progress"].as_f64().filter(|_| reported) else {
             // Progress is optional. Logs, pings and requests say nothing about

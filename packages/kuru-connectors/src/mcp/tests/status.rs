@@ -51,7 +51,7 @@ async fn a_failed_listing_names_its_cause_without_the_endpoint_or_server_text() 
         ),
         (
             vec![initialize(PRIVATE)],
-            "MCP server chose an unsupported protocol version",
+            "No compatible MCP protocol version. No valid versions advertised.",
         ),
         (
             listing(Reply::json(json!({"jsonrpc":"2.0","id":"$ID",
@@ -68,7 +68,7 @@ async fn a_failed_listing_names_its_cause_without_the_endpoint_or_server_text() 
             "MCP listing is unavailable",
         ),
     ] {
-        let peer = HttpFixture::new(replies).await;
+        let peer = HttpFixture::legacy_mcp(replies).await;
         assert_eq!(cause(private_endpoint(&peer.url)).await, expected);
     }
 }

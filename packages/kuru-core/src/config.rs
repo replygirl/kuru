@@ -325,6 +325,25 @@ pub struct McpOAuthConfig {
 }
 
 impl McpConfig {
+    /// The client alone owns transport and schema-derived request headers.
+    pub fn validate_static_header(header: &str) -> Result<()> {
+        validate_header_name(
+            header,
+            "MCP",
+            &[
+                "mcp-protocol-version",
+                "mcp-session-id",
+                "mcp-method",
+                "mcp-name",
+            ],
+        )?;
+        ensure!(
+            !header.to_ascii_lowercase().starts_with("mcp-param-"),
+            "MCP static header name is reserved for protocol ownership"
+        );
+        Ok(())
+    }
+
     /// Apply deny-first original MCP tool-name filtering. This is catalog
     /// admission only; it is never an execution grant.
     pub fn admits_tool(&self, name: &str) -> bool {
@@ -2326,7 +2345,7 @@ impl Config {
                 "stdio MCP servers cannot specify HTTP headers"
             );
             for (header, environment) in &mcp.header_env {
-                validate_header_name(header, "MCP", &["mcp-protocol-version", "mcp-session-id"])?;
+                McpConfig::validate_static_header(header)?;
                 environment_name("MCP header environment reference", environment)?;
             }
             if let Some(oauth) = &mcp.oauth {

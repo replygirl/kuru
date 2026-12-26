@@ -75,7 +75,7 @@ async fn a_long_form_shows_the_field_being_edited() {
         let mut view = fixture();
         view.busy = true;
         let mut channel = Channel::default();
-        let sender = channel.start();
+        let sender = channel.start(None);
         let mut answer = ask(&sender, &mut channel, &mut view, "Details", long_form()).await;
         let (rows, _) = draw(&mut view, 80, 24);
         assert!(rows.iter().any(|row| row.contains("› field-1 ")));
@@ -121,7 +121,7 @@ async fn jumping_to_a_field_never_skips_an_unread_page() {
         let mut view = fixture();
         view.busy = true;
         let mut channel = Channel::default();
-        let sender = channel.start();
+        let sender = channel.start(None);
         let mut answer = ask(&sender, &mut channel, &mut view, "Details", long_form()).await;
         draw(&mut view, 80, 16);
         let screen = enter(&mut channel, &mut view, KeyCode::BackTab, 16);
@@ -156,7 +156,7 @@ async fn a_slow_browser_launcher_never_holds_up_the_terminal() {
             let mut view = fixture();
             view.busy = true;
             let mut channel = Channel::default();
-            let sender = channel.start();
+            let sender = channel.start(None);
             let mut answer = ask(
                 &sender,
                 &mut channel,
@@ -202,7 +202,7 @@ async fn message_lines_are_drawn_as_the_server_wrote_them() {
         let mut view = fixture();
         view.busy = true;
         let mut channel = Channel::default();
-        let sender = channel.start();
+        let sender = channel.start(None);
         let message = "Deploy to production?\n\n- service: api\r\n\t- region: eu";
         let _answer = ask(&sender, &mut channel, &mut view, message, link()).await;
         let (rows, _) = draw(&mut view, 80, 24);

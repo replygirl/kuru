@@ -5675,6 +5675,9 @@ struct MixedCatalogState {
 
 fn mcp_response(alias: &str, request: &Value, state: &MixedCatalogState) -> Value {
     let result = match request["method"].as_str() {
+        Some("server/discover") => {
+            return json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32601,"message":"Initialize first"}});
+        }
         Some("initialize") => json!({
             "protocolVersion":"2025-11-25",
             "capabilities":{"tools":{}}
@@ -5828,6 +5831,7 @@ async fn real_pty_and_cli_show_content_without_offering_or_invoking_an_mcp_tool(
         let sandbox = Sandbox::warmed().await?;
         let catalog = CatalogStdioPeer::new()?;
         catalog.plan(concat!(
+            "legacy-probe\n",
             "read\n",
             "write {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"resources\":{},\"prompts\":{}}}}\n",
             "read\n",
@@ -5878,6 +5882,7 @@ async fn real_pty_mcp_catalog_parity_and_mixed_call_batch_are_fail_closed() -> R
         kuru_platform::fs::Directory::ensure_private(&sandbox.data)?;
         let stale = CatalogStdioPeer::new()?;
         stale.plan(concat!(
+            "legacy-probe\n",
             "read\n",
             "write {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}}}}\n",
             "read\n",
@@ -5887,6 +5892,7 @@ async fn real_pty_mcp_catalog_parity_and_mixed_call_batch_are_fail_closed() -> R
         ))?;
         let degraded = CatalogStdioPeer::new()?;
         degraded.plan(concat!(
+            "legacy-probe\n",
             "read\n",
             "write {\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"degraded fixture\"}}\n",
             "eof\n",
@@ -5990,6 +5996,7 @@ async fn real_pty_mcp_catalog_parity_and_mixed_call_batch_are_fail_closed() -> R
             String::from_utf8_lossy(&seed.stderr)
         );
         stale.plan(concat!(
+            "legacy-probe\n",
             "read\n",
             "write {\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"stale fixture offline\"}}\n",
             "eof\n",

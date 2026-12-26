@@ -434,11 +434,17 @@ the same URL and headers for task recovery and cancellation. See
 
 MCP servers have exactly one transport: `command` or `url`. Stdio entries may have `args` and `env`; HTTP entries may not. HTTP `header_env` maps validated header names to environment-variable names, never literal values, and excludes protocol-owned headers. Resolved values are limited to 16 KiB each and 64 KiB across one server. Servers default enabled. A disabled alias performs no header resolution, spawn, connection, cache read, or route construction. `allow_tools` and `deny_tools` use bounded `*`/`?` patterns against original server names; deny wins and a nonempty allow list is selective. At most 64 MCP servers and 64 external agent endpoints are accepted. Endpoint URLs reject embedded credentials and fragments.
 
+Kuru [detects the MCP revision](./mcp#supported-operations) automatically.
+Leave `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*`, `MCP-Protocol-Version` and
+`Mcp-Session-Id` out of `header_env`. On `2026-07-28` Kuru sends per-request
+metadata and builds any parameter headers from the live tool schema.
+
 Kuru requests [tool progress](./mcp#tool-progress) automatically on both
-transports. A trusted server can request the [workspace root](./mcp#workspace-root)
+transports. On handshake revisions a trusted server can request the [workspace root](./mcp#workspace-root)
 during a call. A separate [request for input](./mcp#requests-for-input)
-requires your explicit response even if the tool is allowed. Sampling
-requests are always refused.
+requires your explicit response even if the tool is allowed. On
+`2026-07-28` you can also receive a question during a resource read or
+prompt fetch. Sampling requests are always refused.
 
 An enabled OAuth table requires an HTTPS HTTP transport. Choose one configured
 `client_id`, one HTTPS `client_metadata_url` with a non-root document path, or an authorization server that
@@ -452,7 +458,7 @@ store and never in TOML, the workspace, catalog cache, status output, or a
 plaintext fallback. Use `kuru mcp login|status|logout ALIAS`; see [MCP](./mcp)
 for browser, device, refresh, and revocation behavior.
 
-When a server reports [catalog changes](./mcp#catalog-changes), Kuru refreshes that alias before the next model request. If a live server rejects a refresh, its previous tools remain callable only on the same session with matching credentials, workspace and routes. Live discovery stores only bounded, versioned metadata in Kuru's owner-private data directory. A context-matching entry can be shown as stale after an offline restart, but stale metadata creates no route or permission. The binding includes the exact workspace authority, alias, endpoint, filters, header references, and resolved header context. A healthy server can replace malformed or mismatched records.
+When a server reports [catalog changes](./mcp#catalog-changes), Kuru refreshes that alias before the next model request. The stateless revision uses subscriptions and checks explicit list lifetimes at each offer. If a live server rejects a refresh, its previous tools remain callable only on the same session with matching credentials, workspace and routes. Live discovery stores only bounded, versioned metadata in Kuru's owner-private data directory. A context-matching entry can be shown as stale after an offline restart, but stale metadata creates no route or permission. The binding includes the exact workspace authority, alias, endpoint, filters, header references, and resolved header context. A healthy server can replace malformed or mismatched records.
 
 The example endpoints are placeholders. Choose trusted services and keep secrets out of shared configuration. [MCP](./mcp) and [A2A](./a2a) describe supported behavior and limitations.
 
