@@ -11,6 +11,46 @@ async fn native_mise_github_backend_installs_and_activates_real_offline_kuru() {
     acceptance::run(&binary).await.unwrap();
 }
 
+#[test]
+fn native_mise_cleanup_rechecks_a_sharing_violation_after_purge() -> anyhow::Result<()> {
+    use std::{fs, os::windows::fs::OpenOptionsExt, time::Duration};
+
+    for released in [true, false] {
+        let root = tempfile::tempdir()?;
+        let path = root.path().to_owned();
+        let mut hold = Some(
+            fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .share_mode(0)
+                .open(path.join("held"))?,
+        );
+        let budget = if released {
+            Duration::from_secs(2)
+        } else {
+            Duration::ZERO
+        };
+        let result = acceptance::remove_retired_root(root, budget, |_| drop(hold.take()));
+        if released {
+            result?;
+            assert!(hold.is_none());
+            assert!(!path.try_exists()?);
+        } else {
+            let error = result.unwrap_err();
+            drop(hold);
+            assert!(path.join("held").try_exists()?);
+            fs::remove_dir_all(&path)?;
+            assert_eq!(
+                error
+                    .downcast_ref::<std::io::Error>()
+                    .and_then(std::io::Error::raw_os_error),
+                Some(32)
+            );
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "requires an exact staged Windows release candidate"]
 async fn native_mise_installs_and_activates_exact_staged_windows_archive() {
