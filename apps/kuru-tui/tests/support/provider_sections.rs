@@ -318,7 +318,7 @@ fn an_undefined_provider_is_refused_with_the_available_choices() {
         let output = invoke(&sandbox, &args);
         assert!(!output.status.success(), "{args:?}");
         let error = text(&output.stderr);
-        for choice in ["codex", "responses", "demo", "configured name"] {
+        for choice in ["codex", "responses", "anthropic", "demo", "configured name"] {
             assert!(error.contains(choice), "{args:?} missing {choice}: {error}");
         }
     }
