@@ -10,7 +10,7 @@ use kuru_memory::{ComposerHistory, ComposerPrompt};
 use unicode_segmentation::UnicodeSegmentation;
 use uuid::Uuid;
 
-use super::{SavedDraft, View, composer};
+use super::{KeyAction, KeyContext, SavedDraft, View, composer};
 
 pub(super) type Loaded = (Uuid, Result<ComposerHistory>);
 
@@ -140,52 +140,58 @@ impl View {
     }
 
     pub(super) fn handle_recall_key(&mut self, key: KeyEvent) -> bool {
-        let reverse = key.code == KeyCode::Char('r') && key.modifiers == KeyModifiers::CONTROL;
         let Some(mut recall) = self.recall.take() else {
             if self.transcript_search.is_some() || self.saved_input.is_some() {
                 return false;
             }
-            if key.modifiers.is_empty()
-                && matches!(key.code, KeyCode::Up | KeyCode::Down)
-                && let Some(target) = self.vertical_motion(key.code == KeyCode::Up)
+            let direction = self.keys.lookup(KeyContext::Edit, key);
+            if matches!(direction, KeyAction::MoveUp | KeyAction::MoveDown)
+                && let Some(target) = self.vertical_motion(direction == KeyAction::MoveUp)
             {
                 self.move_caret(target, false);
                 return true;
             }
-            if !self.busy && (reverse || key.code == KeyCode::Up && key.modifiers.is_empty()) {
+            let reverse = self.keys.matches(KeyAction::History, key);
+            if !self.busy && (reverse || direction == KeyAction::MoveUp) {
                 self.transcript_navigation.end_selection();
                 self.recall = Some(Recall::new(self, reverse));
                 return true;
             }
             return false;
         };
-        match key.code {
-            KeyCode::Esc => {
+        let action = self.keys.lookup(KeyContext::Recall, key);
+        match action {
+            KeyAction::RecallClose => {
                 (self.input, self.cursor, self.paste_chips) = recall.saved;
                 return true;
             }
-            KeyCode::Down if !recall.searching() && recall.selected == 0 => {
+            KeyAction::RecallNext if !recall.searching() && recall.selected == 0 => {
                 (self.input, self.cursor, self.paste_chips) = recall.saved;
                 return true;
             }
-            KeyCode::Down => recall.step(false),
-            KeyCode::Up => recall.step(true),
-            _ if reverse && recall.searching() => recall.step(true),
-            _ if reverse => {
+            KeyAction::RecallNext => recall.step(false),
+            KeyAction::RecallPrevious => recall.step(true),
+            KeyAction::RecallReverse if recall.searching() => recall.step(true),
+            KeyAction::RecallReverse => {
                 recall.query = Some(String::new());
                 recall.filter();
             }
-            KeyCode::Enter if recall.searching() => {
+            KeyAction::RecallAccept if recall.searching() => {
                 self.recall = Some(recall);
                 self.accept_recall();
                 return true;
             }
-            KeyCode::PageUp | KeyCode::PageDown | KeyCode::F(_) => {
+            _ if !matches!(
+                self.keys.lookup(KeyContext::Navigation, key),
+                KeyAction::Unbound | KeyAction::Find
+            ) || self.keys.matches(KeyAction::Queue, key) =>
+            {
                 self.recall = Some(recall);
                 return false;
             }
             _ if !recall.searching() => {
-                let pending_enter = recall.page.is_none() && key.code == KeyCode::Enter;
+                let pending_enter =
+                    recall.page.is_none() && self.keys.matches(KeyAction::Send, key);
                 self.recall = Some(recall);
                 self.accept_recall();
                 return pending_enter;
@@ -193,7 +199,7 @@ impl View {
             _ => {
                 let query = recall.query.as_mut().expect("search mode");
                 match key.code {
-                    KeyCode::Backspace => {
+                    _ if action == KeyAction::RecallErase => {
                         query.truncate(composer::previous_grapheme(query, query.len()))
                     }
                     KeyCode::Char(c)
@@ -231,23 +237,24 @@ impl View {
         } else {
             "history".to_owned()
         };
+        let close = self.keys.hint(KeyAction::RecallClose, "Esc");
         let Some(page) = &recall.page else {
-            return Some(format!("{label} · loading · Esc draft"));
+            return Some(format!("{label} · loading · {close} draft"));
         };
         let limit = if page.limited { " · limited" } else { "" };
         let Some(entry) = recall.current() else {
-            return Some(format!("{label} · 0/0 · No match{limit} · Esc draft"));
+            return Some(format!("{label} · 0/0 · No match{limit} · {close} draft"));
         };
         let session = entry.session_id.chars().take(8).collect::<String>();
         let index = recall.selected + 1;
         let total = recall.matches.len();
         let controls = if recall.searching() {
-            "↑↓ · ↵ use"
+            legend!(self.keys,"",RecallPrevious/RecallNext => "↑↓", " · ", RecallAccept => "↵"," use")
         } else {
-            "↑ older ↓ newer"
+            legend!(self.keys,"",RecallPrevious => "↑", " older ", RecallNext => "↓"," newer")
         };
         Some(format!(
-            "{label} {index}/{total} · {session}{limit} · {controls} · Esc draft"
+            "{label} {index}/{total} · {session}{limit} · {controls} · {close} draft"
         ))
     }
 }

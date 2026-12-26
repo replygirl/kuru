@@ -69,6 +69,24 @@
     "dream_on_exit": { "type": "boolean", "default": true },
     "max_parts": { "type": "integer", "minimum": 1, "maximum": 128, "default": 16 },
     "allow_shell": { "type": "boolean", "default": false },
+    "shell": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "profile": {
+          "type": "string",
+          "enum": ["read-only", "workspace-write", "unrestricted"],
+          "default": "unrestricted"
+        },
+        "network": { "type": "boolean", "default": false },
+        "writable_directories": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1, "maxLength": 4096 }
+        }
+      }
+    },
     "allow_write": { "type": "boolean", "default": false },
     "permissions": {
       "type": "array",

@@ -694,6 +694,7 @@ impl PreparedRead {
                         false,
                         ToolInvocationOrigin::Actor(self.context, None),
                         None,
+                        None,
                         &mut instructions,
                         None,
                         None,

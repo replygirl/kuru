@@ -96,21 +96,30 @@ pub(super) async fn open(
 }
 
 impl Page {
-    pub(super) fn help(&self) -> String {
+    pub(super) fn help(&self, keys: &crate::ui::Keys) -> String {
         if self.source.is_some() {
-            return "← results · PgUp/PgDn scroll · Esc close".into();
+            return legend!(keys, "", ReviewBack => "←", " results · ", ReviewPageUp/ReviewPageDown => "PgUp/PgDn", " scroll · ", ReviewClose => "Esc", " close").into();
         }
         let back = if self.previous.is_empty() {
-            ""
+            "".into()
         } else {
-            "← previous · "
+            legend!(keys, "", ReviewBack => "←", " previous · ")
         };
         let more = if self.next.is_some() {
-            "→ next · "
+            legend!(keys, "", ReviewNextPage => "→", " next · ")
         } else {
-            ""
+            "".into()
         };
-        format!("↑↓ select · Enter open · {back}{more}Esc close")
+        format!(
+            "{} select · {} open · {back}{more}{} close",
+            keys.pair(
+                crate::ui::KeyAction::ReviewPrevious,
+                crate::ui::KeyAction::ReviewNext,
+                "↑↓"
+            ),
+            keys.hint(crate::ui::KeyAction::ReviewInspect, "Enter"),
+            keys.hint(crate::ui::KeyAction::ReviewClose, "Esc")
+        )
     }
 
     pub(super) fn select(

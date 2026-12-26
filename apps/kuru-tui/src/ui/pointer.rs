@@ -13,6 +13,9 @@ pub(super) struct Targets {
     pub(super) overlay: Rect,
     pub(super) scroll: usize,
     pub(super) account_review: bool,
+    /// Approval keys are live only for a completed frame of that question.
+    pub(super) decision: Option<super::KeyContext>,
+    pub(super) confirmation: Option<super::KeyAction>,
     /// A new prompt or edit invalidates the previous frame. A visible
     /// intermediate page permits paging but never acceptance.
     pub(super) question: Option<bool>,
@@ -29,6 +32,8 @@ impl Targets {
         self.overlay = Rect::default();
         self.scroll = 0;
         self.account_review = false;
+        self.decision = None;
+        self.confirmation = None;
         self.question = None;
         self.question_page = 0;
         self.personal_recipient = false;

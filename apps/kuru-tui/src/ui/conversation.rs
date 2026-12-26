@@ -42,7 +42,7 @@ pub(super) async fn exercise(harness: &mut Harness, args: &str) -> Result<Dispat
             )
         }));
         if harness.session.running_exercise().is_some() {
-            lines.push("Leave with Ctrl+Q or /exercise exit".into());
+            lines.push("Leave with /exercise exit".into());
         }
         return Ok(DispatchOutcome::Report {
             text: lines.join("\n"),
@@ -75,7 +75,7 @@ pub(super) async fn procedure(harness: &mut Harness, args: &str) -> Result<Dispa
         if harness.session.running_exercise().is_some() {
             text.push_str("\nPaused during this exercise · /procedure stop");
         } else {
-            text.push_str("\nShared across sessions · Ctrl+Q or /procedure stop");
+            text.push_str("\nShared across sessions · /procedure stop");
         }
     }
     Ok(DispatchOutcome::Report { text, usage: None })

@@ -884,8 +884,9 @@ session grants live only in the running session, and once decisions remain
 bound to one invocation. No approval channel is inherited by background work.
 
 File tools retain root containment and protected-path checks regardless of
-grants. Shell execution is ordinary process authority. A working directory is
-not a security sandbox. MCP servers and configured external endpoints can have
+grants. The [shell profile](configuration.md#shell-profiles) defaults to
+ordinary process authority. Changing the working directory offers no
+confinement. MCP servers and configured external endpoints can have
 their own authority beyond Kuru's built-in file tools. See
 [tool permissions](configuration.md#tool-permissions) for rule precedence and
 approval scopes.

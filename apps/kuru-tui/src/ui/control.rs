@@ -169,6 +169,7 @@ impl Surface {
                 view.notification_pending = !view.focused;
                 view.dismiss_theme_preview();
                 view.close_busy_roster();
+                view.targets.decision = None;
                 match scope {
                     Scope::Tool {
                         label,

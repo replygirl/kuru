@@ -90,6 +90,136 @@ async fn operate(
 }
 
 #[tokio::test]
+async fn shell_profile_refuses_before_start_and_binds_one_unrestricted_attempt() -> Result<()> {
+    use crate::{ApprovalAnswer, ApprovalSender, ToolReviews};
+    use kuru_core::ShellProfile;
+
+    crate::shell_warmup::warm_up_stock_powershell_engine().await?;
+    let root = tempfile::tempdir()?;
+    let marker = root.path().join("started");
+    let mut config = Config {
+        allow_shell: true,
+        ..Default::default()
+    };
+    config.shell.profile = ShellProfile::WorkspaceWrite;
+    // This profile remains impossible even on a host with a native backend.
+    let missing = root.path().join("absent");
+    config.shell.writable_directories.push(missing.clone());
+    let host = ToolHost::new(root.path(), &config)?;
+    let permissions = host.permission_service();
+    let jobs = host.session_jobs("active");
+    let command = if cfg!(windows) {
+        "[IO.File]::AppendAllText((Join-Path $PWD 'started'), 'RUN')"
+    } else {
+        "echo RUN >> started"
+    };
+    let args = json!({"command":command});
+    for tool in ["shell", "shell_start"] {
+        let catalog = host.specs().await?;
+        let spec = catalog.iter().find(|spec| spec.name == tool).unwrap();
+        assert!(spec.description.contains("workspace-write · network off"));
+        assert!(spec.description.contains("refused"));
+        let denied = call(&host, "north", scope(), tool, args.clone(), Arc::new(()))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            denied.contains("workspace-write") && denied.contains("never started"),
+            "{denied}"
+        );
+        let mut forged = args.clone();
+        forged["profile"] = json!("unrestricted");
+        assert!(
+            call(&host, "north", scope(), tool, forged, Arc::new(()))
+                .await
+                .is_err()
+        );
+    }
+    assert!(jobs.list().is_empty() && !marker.exists() && !missing.exists());
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let sender = ApprovalSender::new(tx);
+    for partial in [
+        json!({"command": format!("echo {}", "x".repeat(512))}),
+        json!({"command": "echo openai_api_key=sk-abcdefghijklmnopqrst"}),
+    ] {
+        tokio::select! {
+            result = host.execute_with_approval("shell", partial, Some(&sender)) => {
+                assert!(result.unwrap_err().to_string().contains("never started"));
+            },
+            Some(_) = rx.recv() => anyhow::bail!("offered an incomplete command for unrestricted execution"),
+        }
+    }
+    for (answer, stale) in [
+        (ApprovalAnswer::Deny, false),
+        (ApprovalAnswer::Always, false),
+        (ApprovalAnswer::Session, false),
+        (ApprovalAnswer::Once, true),
+    ] {
+        let run = host.execute_with_approval("shell", args.clone(), Some(&sender));
+        tokio::pin!(run);
+        let offer = tokio::select! {
+            biased;
+            result=&mut run => anyhow::bail!("missing review {result:?}"),
+            Some(offer)=rx.recv() => offer,
+        };
+        assert!(!offer.display.rememberable && offer.display.label.contains("never started"));
+        assert!(offer.display.preview.contains(command));
+        if stale {
+            permissions.set_shell_profile(ShellProfile::Unrestricted)?;
+            permissions.set_shell_profile(ShellProfile::WorkspaceWrite)?;
+        }
+        offer.reply.send(answer).unwrap();
+        assert!(run.await.is_err());
+        assert!(!marker.exists());
+    }
+    rx.close();
+    assert!(
+        host.execute_with_approval("shell", args.clone(), Some(&sender))
+            .await
+            .is_err()
+    );
+    assert!(permissions.inspect()?.session.is_empty() && !marker.exists());
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let sender = ApprovalSender::new(tx);
+    let actor = origin("north");
+    let start = host.execute_for_actor_observed(
+        "shell_start",
+        args.clone(),
+        ToolReviews {
+            permission: Some(&sender),
+            ..Default::default()
+        },
+        &actor,
+        None,
+        Some(Arc::new(())),
+        None,
+        Some(Box::new(scope())),
+    );
+    tokio::pin!(start);
+    let offer = tokio::select! {
+        biased;
+        result=&mut start => anyhow::bail!("missing one-off job review {:?}", result.result),
+        Some(offer)=rx.recv() => offer,
+    };
+    assert!(offer.display.label.contains("Unrestricted once"));
+    offer.reply.send(ApprovalAnswer::Once).unwrap();
+    let info: Value = serde_json::from_str(&start.await.result?)?;
+    assert_eq!(info["kuru_shell"], "unrestricted once");
+    timeout(crate::IO_TIMEOUT, async {
+        while !matches!(jobs.list()[0].status, JobStatus::Exited { .. }) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .context("one-off shell job did not exit")?;
+    assert_eq!(jobs.list()[0].kuru_shell, Some("unrestricted once"));
+    assert!(host.execute("shell", args).await.is_err());
+    assert!(permissions.inspect()?.session.is_empty());
+    assert_eq!(std::fs::read_to_string(marker)?.matches("RUN").count(), 1);
+    host.shutdown().await
+}
+
+#[tokio::test]
 async fn direct_refusals_never_launch_and_live_commands_require_session_proof() -> Result<()> {
     let root = tempfile::tempdir()?;
     let command = json!({"command":"echo refused > started"});
@@ -345,7 +475,7 @@ async fn polls_follow_one_live_stream_without_disclosing_split_credentials() -> 
 fn output_lag_and_occupancy_never_replace_a_running_owner() -> Result<()> {
     let jobs = Jobs::default();
     let context = origin("north");
-    let job = jobs.reserve(&context, scope().version)?;
+    let job = jobs.reserve(&context, scope().version, None)?;
     let mut stream = crate::redaction::StreamingProjection::new(4096);
     stream.push("ππ".as_bytes())?;
     stream.push(&[0xf0, 0x9f])?;
@@ -365,11 +495,11 @@ fn output_lag_and_occupancy_never_replace_a_running_owner() -> Result<()> {
         late.skipped_bytes + 8
     );
     for _ in 1..JOBS {
-        jobs.reserve(&context, scope().version)?;
+        jobs.reserve(&context, scope().version, None)?;
     }
-    assert!(jobs.reserve(&context, scope().version).is_err());
+    assert!(jobs.reserve(&context, scope().version, None).is_err());
     job.settle(Err(anyhow::anyhow!("simulated failure")));
-    let replacement = jobs.reserve(&context, scope().version)?;
+    let replacement = jobs.reserve(&context, scope().version, None)?;
     assert_ne!(job.handle, replacement.handle);
     assert!(jobs.find(&context.session_id, &job.handle).is_err());
     Ok(())
@@ -551,6 +681,7 @@ async fn abandoning_an_unadopted_start_fences_worker_registration() -> Result<()
             &context,
             scope(),
             "echo BAD > started".into(),
+            None,
             directory,
             root.path().to_owned(),
             lease,
@@ -571,7 +702,7 @@ async fn abandoning_an_unadopted_start_fences_worker_registration() -> Result<()
 async fn stop_before_registration_retains_the_job_until_its_runner_settles() -> Result<()> {
     let jobs = Jobs::default();
     let context = origin("north");
-    let job = jobs.reserve(&context, scope().version)?;
+    let job = jobs.reserve(&context, scope().version, None)?;
     let runner = Runner(job.clone());
     let start = tokio::time::Instant::now();
     assert_eq!(job.stop().await.status, JobStatus::CleanupUnconfirmed);

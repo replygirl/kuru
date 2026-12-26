@@ -297,6 +297,27 @@ fn failed_or_oversized_clipboard_cut_leaves_the_full_span_selected() {
 }
 
 #[test]
+fn find_while_browsing_history_accepts_the_recalled_draft() {
+    let mut view = fixture();
+    press(&mut view, Up, Mod::NONE);
+    let request = view.history_request().unwrap();
+    view.accept_history(
+        request,
+        Ok(ComposerHistory {
+            prompts: vec![ComposerPrompt {
+                session_id: "previous".into(),
+                text: "recalled prompt".into(),
+            }],
+            limited: false,
+        }),
+    );
+    ctrl(&mut view, 'f');
+    assert_eq!(view.input, "recalled prompt");
+    assert!(view.recall.is_none());
+    assert!(view.transcript_search.is_some());
+}
+
+#[test]
 fn history_matches_are_highlighted_in_monochrome_and_cancel_reinstates_selection() {
     for width in [80, 120] {
         let mut view = fixture();

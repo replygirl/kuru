@@ -14,8 +14,8 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::{
-    Picker, View, counted, editor_height, editor_layout, pointer::Targets, scene, theme,
-    transcript::Origin,
+    KeyAction, KeyContext, Keys, Picker, View, counted, editor_height, editor_layout,
+    pointer::Targets, scene, theme, transcript::Origin,
 };
 use theme::{Role, Theme};
 
@@ -240,12 +240,21 @@ fn spinner(view: &View) -> &'static str {
     }
 }
 
+// The separator and the editable line must keep their space even when
+// the user's labels force the chips onto another row.
+fn chip_widths(view: &View) -> (u16, u16) {
+    let extra = |action| view.keys.hint(action, "F1").len().saturating_sub(2) as u16;
+    let pair = 34 + extra(KeyAction::Effort) + extra(KeyAction::Mode);
+    (34 + pair + extra(KeyAction::Model), pair)
+}
+
 fn dock_control_rows(view: &View, width: u16) -> u16 {
     // Model, effort and mode wrap with width. Meters and permissions
     // always have a row each. Waiting input uses one row when present.
-    let chips = if width >= 72 {
+    let (all, pair) = chip_widths(view);
+    let chips = if width >= all + 4 {
         1
-    } else if width >= 38 {
+    } else if width >= pair + 4 {
         2
     } else {
         3
@@ -270,7 +279,7 @@ pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mu
         return;
     }
     if let Some(prompt) = &view.question {
-        if let Some((page, complete)) = question::draw(frame, theme, prompt, area) {
+        if let Some((page, complete)) = question::draw(frame, theme, &view.keys, prompt, area) {
             targets.question = Some(complete);
             targets.question_page = page;
         }
@@ -348,7 +357,7 @@ pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mu
     } else {
         rows[3].y.max(rows[4].y.min(area.y + 1))
     };
-    if let Some(text) = view.account.text() {
+    if let Some(text) = view.account.text(&view.keys) {
         draw_account(frame, view, rows[1], targets, &text);
         if view.account.reviewing {
             return;
@@ -376,9 +385,11 @@ pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mu
         rows[3].bottom().saturating_sub(rows[1].y),
     );
     if view.instruction_prompt.is_some() {
-        draw_instruction_prompt(frame, view, overlay);
+        targets.decision =
+            draw_instruction_prompt(frame, view, overlay).then_some(KeyContext::Instruction);
     } else if view.permission_prompt.is_some() {
-        draw_permission_prompt(frame, view, overlay);
+        targets.decision =
+            draw_permission_prompt(frame, view, overlay).then_some(KeyContext::Approval);
     } else if view.permission_rows.is_some() {
         draw_permission_inspector(frame, view, overlay);
     }
@@ -405,7 +416,7 @@ fn draw_account(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &mut Ta
     if view.account.reviewing {
         targets.account_review = question > 0 && question + 2 <= usize::from(area.height);
         if !targets.account_review {
-            lines = vec!["Enlarge window to review sharing. Esc declines.".into()];
+            lines = vec![legend!(view.keys, "Enlarge window to review sharing. ", DeclineAccount => "Esc", " declines.").into()];
         }
     }
     let height = area
@@ -769,14 +780,18 @@ fn draw_program(
     program: super::conversation::Program,
 ) {
     let width = usize::from(area.width);
-    let exit = if width >= 40 {
-        format!("  Ctrl+Q or {}  ", program.exit())
+    let hotkey = view.keys.hint(KeyAction::ExitProgram, "Ctrl+Q");
+    let exit = if width >= 34 + hotkey.width() {
+        format!("  {hotkey} or {}  ", program.exit())
     } else {
-        " Ctrl+Q ".to_owned()
+        legend!(view.keys, " ", ExitProgram => "Ctrl+Q", " ").into_owned()
     };
     let status = format!("  {}", program.indicator(view));
     let line = if width < 18 {
-        Line::from(Span::styled("Ctrl+Q exit", bold(&view.theme, AMBER)))
+        Line::from(Span::styled(
+            legend!(view.keys, "", ExitProgram => "Ctrl+Q", " exit"),
+            bold(&view.theme, AMBER),
+        ))
     } else {
         Line::from(vec![
             Span::styled(
@@ -940,9 +955,11 @@ fn draw_conversation(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &m
     let history_hint = view.scroll > 0 && area.width > 28 && view.transcript_search.is_none();
     if let Some(search) = &view.transcript_search {
         let label = format!(
-            " Find: {} · {} · ↵ next · Esc return ",
+            " Find: {} · {} · {} next · {} return ",
             super::tool_cards::safe(&search.query),
-            search.status
+            search.status,
+            view.keys.hint(KeyAction::NextMatch, "↵"),
+            view.keys.hint(KeyAction::CloseSearch, "Esc")
         );
         frame.render_widget(
             Paragraph::new(clipped(&label, usize::from(area.width))).style(bg(
@@ -954,9 +971,12 @@ fn draw_conversation(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &m
         );
     } else if view.transcript.omitted_records() > 0 || view.transcript.local_omitted > 0 {
         let label = format!(
-            " {} public records outside this window · {} local notices omitted · PgUp/PgDn · Ctrl-F find ",
+            " {} public records outside this window · {} local notices omitted · {} · {} find ",
             view.transcript.omitted_records(),
-            view.transcript.local_omitted
+            view.transcript.local_omitted,
+            view.keys
+                .pair(KeyAction::Older, KeyAction::Newer, "PgUp/PgDn"),
+            view.keys.hint(KeyAction::Find, "Ctrl-F")
         );
         let width = if history_hint {
             area.width - 29
@@ -974,11 +994,8 @@ fn draw_conversation(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &m
     }
     if history_hint {
         frame.render_widget(
-            Paragraph::new("↑ history · PgDn to return").style(bg(
-                theme,
-                style(theme, AMBER),
-                SURFACE,
-            )),
+            Paragraph::new(legend!(view.keys, "↑ history · ", Newer => "PgDn", " to return"))
+                .style(bg(theme, style(theme, AMBER), SURFACE)),
             Rect::new(area.right() - 28, area.y, 28, 1),
         );
     }
@@ -1144,7 +1161,7 @@ fn layout_with_cards<'a>(
             return (flow, remembered, body_end);
         }
         flow.literal(Line::from(Span::styled(
-            "Tool cards · F6 next · Shift+F6 previous · F7 toggle · F8 stop read",
+            legend!(view.keys, "Tool cards · ", NextTool => "F6", " next · ", PreviousTool => "Shift+F6", " previous · ", ToggleTool => "F7", " toggle · ", CancelRead => "F8", " stop read"),
             style(theme, MUTED),
         )));
     }
@@ -1426,12 +1443,12 @@ fn dock_controls(view: &View, width: u16) -> Vec<Line<'static>> {
     let theme = &view.theme;
     if view.naming_fork.is_some() {
         let hint = if width >= 58 {
-            "Fork name · ↵ create · leave blank for default · Esc cancel"
+            legend!(view.keys, "Fork name · ", Send => "↵", " create · leave blank for default · ", Cancel => "Esc", " cancel")
         } else {
-            "Fork name · ↵ create · Esc cancel"
+            legend!(view.keys, "Fork name · ", Send => "↵", " create · ", Cancel => "Esc", " cancel")
         };
         return vec![Line::from(Span::styled(
-            clipped(hint, usize::from(width)),
+            clipped(&hint, usize::from(width)),
             style(theme, MINT),
         ))];
     }
@@ -1443,35 +1460,53 @@ fn dock_controls(view: &View, width: u16) -> Vec<Line<'static>> {
             Span::styled(format!(" {key}  "), style(theme, MUTED)),
         ]
     };
-    let effort_budget = if width >= 68 {
+    let keys = &view.keys;
+    let select_model = keys.hint(KeyAction::Model, "F2");
+    let select_effort = keys.hint(KeyAction::Effort, "F3");
+    let select_mode = keys.hint(KeyAction::Mode, "F4");
+    let extra = |key: &str| key.width().saturating_sub(2) as u16;
+    let (together, pair) = chip_widths(view);
+    let effort_budget = if width >= together {
         (width / 4).min(18)
-    } else if width >= 34 {
-        width.saturating_sub(identity.title.width() as u16 + 14)
+    } else if width >= pair {
+        width.saturating_sub(
+            identity.title.width() as u16 + 14 + extra(select_effort) + extra(select_mode),
+        )
     } else {
-        width.saturating_sub(7)
+        width.saturating_sub(7 + extra(select_effort))
     };
     let effort_value = clipped(&view.effort, usize::from(effort_budget));
-    let model_budget = if width >= 68 {
-        width.saturating_sub(effort_value.width() as u16 + identity.title.width() as u16 + 21)
+    let model_budget = if width >= together {
+        width.saturating_sub(
+            effort_value.width() as u16
+                + identity.title.width() as u16
+                + 21
+                + extra(select_model)
+                + extra(select_effort)
+                + extra(select_mode),
+        )
     } else {
-        width.saturating_sub(7)
+        width.saturating_sub(7 + extra(select_model))
     };
     let model = chip(
         "◇",
         clipped(&view.model, usize::from(model_budget)),
-        "F2",
+        select_model,
         BLUE,
     );
-    let effort = chip("~", effort_value, "F3", AMBER);
+    let effort = chip("~", effort_value, select_effort, AMBER);
     let mode = chip(
         identity.symbol,
-        clipped(identity.title, usize::from(width.saturating_sub(7))),
-        "F4",
+        clipped(
+            identity.title,
+            usize::from(width.saturating_sub(7 + extra(select_mode))),
+        ),
+        select_mode,
         identity.accent,
     );
-    let mut rows = if width >= 68 {
+    let mut rows = if width >= together {
         vec![Line::from([model, effort, mode].concat())]
-    } else if width >= 34 {
+    } else if width >= pair {
         vec![Line::from(model), Line::from([effort, mode].concat())]
     } else {
         vec![Line::from(model), Line::from(effort), Line::from(mode)]
@@ -1486,8 +1521,10 @@ fn dock_controls(view: &View, width: u16) -> Vec<Line<'static>> {
     rows.push(Line::from(Span::styled(
         clipped(
             &format!(
-                "◈ Permissions · {} session · {} always  F5",
-                view.permission_counts.0, view.permission_counts.1
+                "◈ Permissions · {} session · {} always  {}",
+                view.permission_counts.0,
+                view.permission_counts.1,
+                keys.hint(KeyAction::Permissions, "F5")
             ),
             usize::from(width),
         ),
@@ -1574,27 +1611,113 @@ fn dock_meters(view: &View, width: u16) -> String {
     }
 }
 
-fn draw_permission_prompt(frame: &mut Frame<'_>, view: &View, area: Rect) {
+/// Keep each answer and its keys together. A clipped line cannot serve as
+/// evidence of the choices displayed on this frame.
+fn decision_rows(width: u16, labels: &[String]) -> Option<Vec<Line<'static>>> {
+    joined_rows(width, labels.iter().map(String::as_str), " · ")
+}
+
+fn joined_rows<'a>(
+    width: u16,
+    labels: impl IntoIterator<Item = &'a str>,
+    separator: &str,
+) -> Option<Vec<Line<'static>>> {
+    let width = usize::from(width);
+    let mut rows = Vec::new();
+    let mut line = String::new();
+    for label in labels {
+        if label.width() > width || label.is_empty() {
+            return None;
+        }
+        if !line.is_empty() {
+            if line.width() + separator.width() + label.width() <= width {
+                line.push_str(separator);
+            } else {
+                rows.push(Line::from(std::mem::take(&mut line)));
+            }
+        }
+        line.push_str(label);
+    }
+    rows.push(Line::from(line));
+    Some(rows)
+}
+
+/// A confirmation is actionable only after all its aliases fit. Ordinary
+/// navigation can still use a clipped, wrapped footer on very small screens.
+fn draw_inspection_help(
+    frame: &mut Frame<'_>,
+    view: &View,
+    help: &str,
+    area: Rect,
+    color: Role,
+    targets: &mut Targets,
+) {
+    let text = if let Some(action) = view.confirmation() {
+        if let Some(lines) = joined_rows(area.width, help.split_whitespace(), " ")
+            .filter(|lines| lines.len() <= usize::from(area.height))
+        {
+            targets.confirmation = Some(action);
+            Paragraph::new(lines)
+        } else {
+            Paragraph::new("Enlarge to confirm").wrap(Wrap { trim: false })
+        }
+    } else {
+        Paragraph::new(help).wrap(Wrap { trim: false })
+    };
+    frame.render_widget(text.style(style(&view.theme, color)), area);
+}
+
+fn draw_permission_prompt(frame: &mut Frame<'_>, view: &View, area: Rect) -> bool {
     let theme = &view.theme;
     let Some(prompt) = &view.permission_prompt else {
-        return;
+        return false;
     };
     if area.width < 8 || area.height < 5 {
-        return;
+        return false;
     }
     frame.render_widget(Clear, area);
+    let keys = &view.keys;
     let title = if prompt.display.rememberable {
-        "Permission request · ↑↓ scope"
+        legend!(keys, "Permission request · ", ScopeUp/ScopeDown => "↑↓", " scope")
     } else {
-        "Permission request · Once only"
+        "Permission request · Once only".into()
     };
-    let inner = panel(theme, title, AMBER).inner(area);
-    frame.render_widget(panel(theme, title, AMBER), area);
-    if inner.height < 3 {
-        return;
+    let border = panel(theme, title, AMBER);
+    let inner = border.inner(area);
+    frame.render_widget(border, area);
+    let mut labels = if keys.changed(KeyContext::Approval) {
+        let mut labels = vec![keys.option(KeyAction::ApproveOnce, "once")];
+        if prompt.display.rememberable {
+            labels.push(keys.option(KeyAction::ApproveSession, "session"));
+            labels.push(keys.option(KeyAction::ApproveAlways, "always"));
+        }
+        labels.push(keys.option(KeyAction::Deny, "deny"));
+        labels
+    } else if prompt.display.rememberable {
+        vec![
+            "1 once".into(),
+            "2 session".into(),
+            "3 always".into(),
+            "4 deny".into(),
+            "(also Alt+digit)".into(),
+        ]
+    } else {
+        vec!["1 once".into(), "4 deny".into(), "(also Alt+digit)".into()]
+    };
+    if !prompt.display.rememberable {
+        labels.push("Session/Always unavailable".into());
     }
-    let choices_height = if inner.width >= 62 { 1 } else { 2 };
     let reason_height = u16::from(!prompt.display.rememberable);
+    let Some(choices) = decision_rows(inner.width, &labels)
+        .filter(|rows| rows.len() + usize::from(reason_height) < usize::from(inner.height))
+    else {
+        frame.render_widget(
+            Paragraph::new("Enlarge to decide · Ctrl+C cancels").wrap(Wrap { trim: false }),
+            inner,
+        );
+        return false;
+    };
+    let choices_height = choices.len() as u16;
     let body_height = inner.height.saturating_sub(choices_height + reason_height);
     let body = Rect::new(inner.x, inner.y, inner.width, body_height);
     let scope_kind = if prompt.whole_tool {
@@ -1623,17 +1746,6 @@ fn draw_permission_prompt(frame: &mut Frame<'_>, view: &View, area: Rect) {
             Rect::new(inner.x, body.bottom(), inner.width, reason_height),
         );
     }
-    let choices = if prompt.display.rememberable {
-        if inner.width >= 62 {
-            "1 once · 2 session · 3 always · 4 deny  (also Alt+digit)"
-        } else {
-            "1 once · 2 session  (Alt+digit)\n3 always · 4 deny"
-        }
-    } else if inner.width >= 62 {
-        "1 once · 2/3 unavailable · 4 deny  (also Alt+digit)"
-    } else {
-        "1 once · 4 deny  (Alt+digit)\nSession/Always unavailable"
-    };
     frame.render_widget(
         Paragraph::new(choices).style(bold(theme, AMBER)),
         Rect::new(
@@ -1643,24 +1755,41 @@ fn draw_permission_prompt(frame: &mut Frame<'_>, view: &View, area: Rect) {
             choices_height,
         ),
     );
+    true
 }
 
-fn draw_instruction_prompt(frame: &mut Frame<'_>, view: &View, area: Rect) {
+fn draw_instruction_prompt(frame: &mut Frame<'_>, view: &View, area: Rect) -> bool {
     let theme = &view.theme;
     let Some(prompt) = &view.instruction_prompt else {
-        return;
+        return false;
     };
     if area.width < 8 || area.height < 5 {
-        return;
+        return false;
     }
     frame.render_widget(Clear, area);
-    let title = "Workspace instruction review · ↑↓ claims";
-    let inner = panel(theme, title, AMBER).inner(area);
-    frame.render_widget(panel(theme, title, AMBER), area);
-    if inner.height < 2 {
-        return;
+    let keys = &view.keys;
+    let title =
+        legend!(keys, "Workspace instruction review · ", TrustUp/TrustDown => "↑↓", " claims");
+    let border = panel(theme, title, AMBER);
+    let inner = border.inner(area);
+    frame.render_widget(border, area);
+    let mut labels = vec![keys.option(KeyAction::TrustOnce, "continue once")];
+    if prompt.persistent_allowed {
+        labels.push(keys.option(KeyAction::TrustPersist, "approve complete manifest"));
+    } else {
+        labels.push(keys.option(KeyAction::TrustPersist, "persistent unavailable"));
     }
-    let choices_height = if inner.width >= 48 { 1 } else { 2 };
+    labels.push(keys.option(KeyAction::TrustDeny, "deny"));
+    let Some(choices) =
+        decision_rows(inner.width, &labels).filter(|rows| rows.len() < usize::from(inner.height))
+    else {
+        frame.render_widget(
+            Paragraph::new("Enlarge to decide · Ctrl+C cancels").wrap(Wrap { trim: false }),
+            inner,
+        );
+        return false;
+    };
+    let choices_height = choices.len() as u16;
     let body = Rect::new(
         inner.x,
         inner.y,
@@ -1673,15 +1802,6 @@ fn draw_instruction_prompt(frame: &mut Frame<'_>, view: &View, area: Rect) {
             .scroll((prompt.scroll, 0)),
         body,
     );
-    let choices = if !prompt.persistent_allowed && choices_height == 1 {
-        "1 once · 2 persistent unavailable · 3 deny"
-    } else if !prompt.persistent_allowed {
-        "1 continue once · 3 deny\nPersistent approval unavailable"
-    } else if choices_height == 1 {
-        "1 continue once · 2 approve complete manifest · 3 deny"
-    } else {
-        "1 continue once · 2 approve complete manifest\n3 deny"
-    };
     frame.render_widget(
         Paragraph::new(choices).style(bold(theme, AMBER)),
         Rect::new(
@@ -1691,6 +1811,7 @@ fn draw_instruction_prompt(frame: &mut Frame<'_>, view: &View, area: Rect) {
             choices_height,
         ),
     );
+    true
 }
 
 fn draw_permission_inspector(frame: &mut Frame<'_>, view: &View, area: Rect) {
@@ -1702,9 +1823,10 @@ fn draw_permission_inspector(frame: &mut Frame<'_>, view: &View, area: Rect) {
         return;
     }
     frame.render_widget(Clear, area);
-    let title = "Permissions · ↑↓ select · PgUp/PgDn detail · Delete revoke · Esc close";
-    let inner = panel(theme, title, MINT).inner(area);
-    frame.render_widget(panel(theme, title, MINT), area);
+    let title = legend!(view.keys, "Permissions · ", GrantPrevious/GrantNext => "↑↓", " select · ", GrantPageUp/GrantPageDown => "PgUp/PgDn", " detail · ", Revoke => "Delete", " revoke · ", GrantClose => "Esc", " close");
+    let border = panel(theme, title, MINT);
+    let inner = border.inner(area);
+    frame.render_widget(border, area);
     if inner.height == 0 {
         return;
     }
@@ -1737,7 +1859,12 @@ fn draw_permission_inspector(frame: &mut Frame<'_>, view: &View, area: Rect) {
     );
     if let Some(row) = rows.get(view.permission_selected) {
         let detail = format!(
-            "Selected exact scope · PgUp/PgDn to inspect all:\n{}",
+            "Selected exact scope · {} to inspect all:\n{}",
+            view.keys.pair(
+                KeyAction::GrantPageUp,
+                KeyAction::GrantPageDown,
+                "PgUp/PgDn"
+            ),
             row.label
         );
         frame.render_widget(
@@ -1911,9 +2038,15 @@ fn draw_mentions(
     let toggle = if picker.ignored { "on" } else { "off" };
     let status = picker.status();
     let mut heading = if area.width >= 30 {
-        format!(" @ Files · F10 ignored {toggle}")
+        format!(
+            " @ Files · {} ignored {toggle}",
+            view.keys.hint(KeyAction::ShowIgnored, "F10")
+        )
     } else {
-        format!("@ F10 {toggle}")
+        format!(
+            "@ {} {toggle}",
+            view.keys.hint(KeyAction::ShowIgnored, "F10")
+        )
     };
     let mut lines = Vec::new();
     let few_rows = available <= 1 + usize::from(picker.count() > 0);
@@ -2133,9 +2266,9 @@ fn draw_footer(frame: &mut Frame<'_>, view: &View, mut area: Rect) {
     let theme = &view.theme;
     if view.mouse_released {
         let hint = if area.width >= 56 {
-            "Mouse released · F12 retake  "
+            legend!(view.keys, "Mouse released · ", Mouse => "F12", " retake  ")
         } else {
-            "F12 retake  "
+            legend!(view.keys, "", Mouse => "F12", " retake  ")
         };
         let width = (hint.width() as u16).min(area.width);
         frame.render_widget(
@@ -2150,11 +2283,11 @@ fn draw_footer(frame: &mut Frame<'_>, view: &View, mut area: Rect) {
         && view.instruction_prompt.is_none()
     {
         let keys = if area.width >= 52 {
-            " ↑↓ select · ↵/Tab insert · Esc close · F10 ignored"
+            legend!(view.keys, " ", MentionPrevious/MentionNext => "↑↓", " select · ", MentionInsert => "↵/Tab", " insert · ", MentionClose => "Esc", " close · ", ShowIgnored => "F10", " ignored")
         } else if area.width >= 30 {
-            " ↑↓ ↵/Tab Esc · F10 ignored"
+            legend!(view.keys, " ", MentionPrevious/MentionNext => "↑↓", " ", MentionInsert => "↵/Tab", " ", MentionClose => "Esc", " · ", ShowIgnored => "F10", " ignored")
         } else {
-            " ↑↓ ↵ Esc F10"
+            legend!(view.keys, " ", MentionPrevious/MentionNext => "↑↓", " ", MentionInsert => "↵", " ", MentionClose => "Esc", " ", ShowIgnored => "F10", "")
         };
         frame.render_widget(Paragraph::new(keys).style(style(theme, MUTED)), area);
         return;
@@ -2162,11 +2295,11 @@ fn draw_footer(frame: &mut Frame<'_>, view: &View, mut area: Rect) {
     if let Some(list) = view.palette().filter(|list| !list.hits.is_empty()) {
         let current = list.selected.map_or(0, |i| i + 1);
         let keys = if area.width >= 56 {
-            "↑↓ select · Tab fill · ↵ accept · Esc close"
+            legend!(view.keys, "", PalettePrevious/PaletteNext => "↑↓", " select · ", Fill => "Tab", " fill · ", PaletteAccept => "↵", " accept · ", PaletteClose => "Esc", " close")
         } else if area.width >= 34 {
-            "↑↓ · Tab fill · Esc close"
+            legend!(view.keys, "", PalettePrevious/PaletteNext => "↑↓", " · ", Fill => "Tab", " fill · ", PaletteClose => "Esc", " close")
         } else {
-            "↑↓ Tab Esc"
+            legend!(view.keys, "", PalettePrevious/PaletteNext => "↑↓", " ", Fill => "Tab", " ", PaletteClose => "Esc", "")
         };
         let hint = format!(" {current}/{}  {keys}", list.hits.len());
         frame.render_widget(Paragraph::new(hint).style(style(theme, MUTED)), area);
@@ -2174,9 +2307,9 @@ fn draw_footer(frame: &mut Frame<'_>, view: &View, mut area: Rect) {
     }
     if view.draft_selection().is_some() && !view.transcript_navigation.selection.keyboard {
         let hint = if area.width >= 56 {
-            "  Selection · Alt+Y copy · Ctrl+X cut · Esc clear"
+            legend!(view.keys, "  Selection · ", Copy => "Alt+Y", " copy · ", Cut => "Ctrl+X", " cut · ", Cancel => "Esc", " clear")
         } else {
-            "  Alt+Y copy · Ctrl+X cut · Esc clear"
+            legend!(view.keys, "  ", Copy => "Alt+Y", " copy · ", Cut => "Ctrl+X", " cut · ", Cancel => "Esc", " clear")
         };
         frame.render_widget(Paragraph::new(hint).style(bold(theme, MINT)), area);
         return;
@@ -2184,9 +2317,9 @@ fn draw_footer(frame: &mut Frame<'_>, view: &View, mut area: Rect) {
     let selection = &view.transcript_navigation.selection;
     if selection.keyboard || selection.message.is_some() {
         let hint = if selection.keyboard {
-            "  Copy · ↑↓ select · ↵ copy · Esc clear"
+            legend!(view.keys, "  Copy · ", SelectionPrevious/SelectionNext => "↑↓", " select · ", CopySelected => "↵", " copy · ", ClearSelection => "Esc", " clear")
         } else {
-            "  Selected · Alt+Y copy · F11 browse · Esc clear"
+            legend!(view.keys, "  Selected · ", Copy => "Alt+Y", " copy · ", CopyMode => "F11", " browse · ", ClearSelection => "Esc", " clear")
         };
         frame.render_widget(Paragraph::new(hint).style(bold(theme, MINT)), area);
         return;
@@ -2199,15 +2332,18 @@ fn draw_footer(frame: &mut Frame<'_>, view: &View, mut area: Rect) {
         && let Some(last) = view.images.group.items().last()
     {
         let send = if view.busy {
-            "wait"
+            "wait".into()
         } else if cfg!(windows) {
-            "F9 send"
+            legend!(view.keys, "", Queue => "F9", " send")
         } else {
-            "↵ send"
+            legend!(view.keys, "", Send => "↵", " send")
         };
         let count = view.images.group.items().len();
         let size = super::attachments::size(last);
-        let hint = format!("  Images {count} · {size} · Alt+I manage · {send}");
+        let hint = format!(
+            "  Images {count} · {size} · {} manage · {send}",
+            view.keys.hint(KeyAction::Images, "Alt+I")
+        );
         frame.render_widget(Paragraph::new(hint).style(bold(theme, MINT)), area);
         return;
     }
@@ -2215,7 +2351,7 @@ fn draw_footer(frame: &mut Frame<'_>, view: &View, mut area: Rect) {
     let mcp = view.saved_input.is_none() && super::mcp_input::selected(&view.input);
     if !shell && !mcp && view.paste_chips.get_at(&view.input, view.cursor).is_some() {
         frame.render_widget(
-            Paragraph::new("  paste · Ctrl+G expand/compact · Ctrl+X remove")
+            Paragraph::new(legend!(view.keys, "  paste · ", TogglePaste => "Ctrl+G", " expand/compact · ", Cut => "Ctrl+X", " remove"))
                 .style(style(theme, MUTED)),
             area,
         );
@@ -2223,51 +2359,61 @@ fn draw_footer(frame: &mut Frame<'_>, view: &View, mut area: Rect) {
     }
     let hint = if mcp {
         if view.busy {
-            "  MCP draft kept  ·  esc cancel"
+            legend!(view.keys, "  MCP draft kept  ·  ", Cancel => "esc", " cancel")
         } else if cfg!(windows) {
-            "  F9 fetch MCP content  ·  ↵ newline"
+            legend!(view.keys, "  ", Queue => "F9", " fetch MCP content  ·  ", Send => "↵", " newline")
         } else {
-            "  ↵ fetch MCP content  ·  alt+↵ newline"
+            legend!(view.keys, "  ", Send => "↵", " fetch MCP content  ·  ", Newline => "alt+↵", " newline")
         }
     } else if shell {
         if view.busy {
-            "  shell draft kept  ·  esc cancel"
+            legend!(view.keys, "  shell draft kept  ·  ", Cancel => "esc", " cancel")
         } else if cfg!(windows) {
-            "  F9 run shell  ·  ↵ newline"
+            legend!(view.keys, "  ", Queue => "F9", " run shell  ·  ", Send => "↵", " newline")
         } else {
-            "  ↵ run shell  ·  alt+↵ newline"
+            legend!(view.keys, "  ", Send => "↵", " run shell  ·  ", Newline => "alt+↵", " newline")
         }
     } else if view.queue.joining() {
         if area.width < 61 {
-            "  ↵ join · F9 queue · esc cancel"
+            legend!(view.keys, "  ", Send => "↵", " join · ", Queue => "F9", " queue · ", Cancel => "esc", " cancel")
         } else if view.queue.len() == 0 {
-            "  ↵ join  ·  F9 queue  ·  esc cancel  ·  alt+↵ newline"
+            legend!(view.keys, "  ", Send => "↵", " join  ·  ", Queue => "F9", " queue  ·  ", Cancel => "esc", " cancel  ·  ", Newline => "alt+↵", " newline")
         } else if area.width >= 77 {
-            "  ↵ join · F9 queue · Alt+J/K select · Alt+D discard · Alt+E edit · esc cancel"
+            legend!(view.keys, "  ", Send => "↵", " join · ", Queue => "F9", " queue · ", QueueNext/QueuePrevious => "Alt+J/K", " select · ", QueueDiscard => "Alt+D", " discard · ", QueueEdit => "Alt+E", " edit · ", Cancel => "esc", " cancel")
         } else {
-            "  ↵ join · F9 queue · esc cancel · Alt+E edit · Alt+D discard"
+            legend!(view.keys, "  ", Send => "↵", " join · ", Queue => "F9", " queue · ", Cancel => "esc", " cancel · ", QueueEdit => "Alt+E", " edit · ", QueueDiscard => "Alt+D", " discard")
         }
     } else if view.queue.len() > 0 {
-        "  esc cancel  ·  Alt+J/K select  ·  Alt+D discard  ·  Alt+E edit"
+        legend!(view.keys, "  ", Cancel => "esc", " cancel  ·  ", QueueNext/QueuePrevious => "Alt+J/K", " select  ·  ", QueueDiscard => "Alt+D", " discard  ·  ", QueueEdit => "Alt+E", " edit")
     } else if view.busy {
-        "  esc cancel  ·  F9 queue  ·  alt+↵ newline"
+        legend!(view.keys, "  ", Cancel => "esc", " cancel  ·  ", Queue => "F9", " queue  ·  ", Newline => "alt+↵", " newline")
     } else {
-        "  ↵ send  ·  alt+↵ newline"
+        legend!(view.keys, "  ", Send => "↵", " send  ·  ", Newline => "alt+↵", " newline")
     };
-    let mut spans = vec![Span::styled(hint, style(theme, MUTED))];
+    let mut spans = vec![Span::styled(hint.as_ref(), style(theme, MUTED))];
     // Leave room for the history or character-count label when it fits.
-    let right = area.width >= 90 && usize::from(area.width) >= hint.width() + 20;
-    let remaining = usize::from(area.width).saturating_sub(if right { 20 } else { 0 });
+    let history = legend!(view.keys, "", Older/Newer => "PgUp/PgDn", " history  ");
+    let reserve = history.width().max(20);
+    let right = area.width >= 90 && usize::from(area.width) >= hint.width() + reserve;
+    let remaining = usize::from(area.width).saturating_sub(if right { reserve } else { 0 });
     if area.width >= 65 && remaining >= hint.width() + 10 {
         spans.push(Span::styled("  ·  /help", style(theme, MUTED)));
-        if remaining >= hint.width() + 29 && !view.busy && !shell && !mcp && view.queue.len() == 0 {
-            spans.push(Span::styled("  ·  Alt+I images", style(theme, MUTED)));
+        if remaining >= hint.width() + 24 + view.keys.hint(KeyAction::Images, "Alt+I").width()
+            && !view.busy
+            && !shell
+            && !mcp
+            && view.queue.len() == 0
+        {
+            spans.push(Span::styled(
+                legend!(view.keys, "  ·  ", Images => "Alt+I", " images"),
+                style(theme, MUTED),
+            ));
         }
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
     if right {
         let label = if view.input.is_empty() {
-            "PgUp/PgDn history  ".into()
+            history.into_owned()
         } else {
             format!("{} chars  ", view.input.chars().count())
         };
@@ -2307,10 +2453,18 @@ fn draw_images(frame: &mut Frame<'_>, view: &View, form: &super::attachments::Pa
             .style(bold(theme, TEXT)),
         path,
     );
-    let submit = if cfg!(windows) { "F9" } else { "↵" };
+    let submit = view.keys.hint(
+        KeyAction::AttachFile,
+        if cfg!(windows) { "F9" } else { "↵" },
+    );
     frame.render_widget(
         Paragraph::new(format!(
-            "{submit} attach · F2 paste image · Esc done · ↑↓ select · Delete remove"
+            "{submit} attach · {} paste image · {} done · {} select · {} remove",
+            view.keys.hint(KeyAction::Clipboard, "F2"),
+            view.keys.hint(KeyAction::ImageClose, "Esc"),
+            view.keys
+                .pair(KeyAction::ImagePrevious, KeyAction::ImageNext, "↑↓"),
+            view.keys.hint(KeyAction::ImageRemove, "Delete")
         ))
         .style(style(theme, MINT)),
         keys,
@@ -2318,6 +2472,7 @@ fn draw_images(frame: &mut Frame<'_>, view: &View, form: &super::attachments::Pa
     frame.render_widget(
         Paragraph::new(
             form.hint
+                .as_deref()
                 .unwrap_or("PNG, JPEG, WebP or still GIF · Pixels are not redacted"),
         )
         .style(style(theme, AMBER)),
@@ -2361,19 +2516,23 @@ fn draw_notes(
         Action::Read if selected.is_some_and(|n| n.role == "transfer") => (
             "Notes",
             MINT,
-            "↑↓ select · f forget · PgUp/PgDn read · Esc close",
+            legend!(view.keys, "", NotePrevious/NoteNext => "↑↓", " select · ", NoteForget => "f", " forget · ", NotePageUp/NotePageDown => "PgUp/PgDn", " read · ", NoteClose => "Esc", " close"),
         ),
         Action::Read => (
             "Notes",
             MINT,
-            "↑↓ select · e edit · f forget · PgUp/PgDn read · Esc close",
+            legend!(view.keys, "", NotePrevious/NoteNext => "↑↓", " select · ", NoteEdit => "e", " edit · ", NoteForget => "f", " forget · ", NotePageUp/NotePageDown => "PgUp/PgDn", " read · ", NoteClose => "Esc", " close"),
         ),
         Action::Edit { .. } => (
             "Edit note",
             BLUE,
-            "F2 save · Ctrl+U clear · Enter newline · Esc cancel",
+            legend!(view.keys, "", NoteConfirm => "F2", " save · ", NoteClear => "Ctrl+U", " clear · ", NoteNewline => "Enter", " newline · ", NoteClose => "Esc", " cancel"),
         ),
-        Action::Forget => ("Forget note", ROSE, "F2 forget · Esc cancel"),
+        Action::Forget => (
+            "Forget note",
+            ROSE,
+            legend!(view.keys, "", NoteConfirm => "F2", " forget · ", NoteClose => "Esc", " cancel"),
+        ),
     };
     let width = area.width.min(92);
     let area = Rect::new(
@@ -2400,9 +2559,9 @@ fn draw_notes(
     let height =
         |text: &str| (text.width().div_ceil(width) + 1).min(usize::from(inner.height) / 2) as u16;
     let help = if notes.data.notes.is_empty() && notes.warning.is_some() {
-        "PgUp/PgDn read · Esc close"
+        legend!(view.keys, "", NotePageUp/NotePageDown => "PgUp/PgDn", " read · ", NoteClose => "Esc", " close")
     } else if notes.data.notes.is_empty() {
-        "Esc close"
+        legend!(view.keys, "", NoteClose => "Esc", " close")
     } else {
         help
     };
@@ -2414,7 +2573,7 @@ fn draw_notes(
         } else {
             height(&notes.status)
         }),
-        Constraint::Length(height(help)),
+        Constraint::Length(height(&help)),
     ])
     .split(inner);
     let label = selected.map_or_else(
@@ -2454,12 +2613,7 @@ fn draw_notes(
             .style(style(theme, color)),
         rows[2],
     );
-    frame.render_widget(
-        Paragraph::new(help)
-            .wrap(Wrap { trim: false })
-            .style(style(theme, MUTED)),
-        rows[3],
-    );
+    draw_inspection_help(frame, view, &help, rows[3], MUTED, targets);
     if selected.is_none() && notes.warning.is_none() {
         return;
     }
@@ -2602,20 +2756,23 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
     );
     frame.render_widget(Clear, popup);
     let (title, color) = match view.picker {
-        Some(Picker::Models) => ("Models", BLUE),
-        Some(Picker::Efforts) => ("Efforts", AMBER),
-        Some(Picker::Modes) => ("Modes", LILAC),
-        Some(Picker::Themes) => ("Themes · live preview", MINT),
-        Some(Picker::NoteOwners) => ("Notes · choose an identity", MINT),
+        Some(Picker::Models) => ("Models".into(), BLUE),
+        Some(Picker::Efforts) => ("Efforts".into(), AMBER),
+        Some(Picker::Modes) => ("Modes".into(), LILAC),
+        Some(Picker::Themes) => ("Themes · live preview".into(), MINT),
+        Some(Picker::NoteOwners) => ("Notes · choose an identity".into(), MINT),
         Some(Picker::SessionBoundaries) => (
             if view.session_boundaries_next.is_some() {
-                "Settled boundaries · ↵ name fork · PageDown older"
+                legend!(view.keys, "Settled boundaries · ", PickerAccept => "↵", " name fork · ", PickerOlder => "PageDown", " older")
             } else {
-                "Settled boundaries · ↵ name fork"
+                legend!(view.keys, "Settled boundaries · ", PickerAccept => "↵", " name fork")
             },
             MINT,
         ),
-        Some(Picker::Sessions) => ("Sessions · ↵ resume · Ctrl+F fork", MINT),
+        Some(Picker::Sessions) => (
+            legend!(view.keys, "Sessions · ", PickerAccept => "↵", " resume · ", Fork => "Ctrl+F", " fork"),
+            MINT,
+        ),
         None => unreachable!("picker rendering requires an active picker"),
     };
     let title = if let Some(part) = &view.model_target {
@@ -2697,7 +2854,10 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
         .collect::<Vec<_>>();
     if items.is_empty() {
         frame.render_widget(
-            Paragraph::new(" No matches. Backspace to edit.").style(style(theme, MUTED)),
+            Paragraph::new(
+                legend!(view.keys, " No matches. ", PickerErase => "Backspace", " to edit."),
+            )
+            .style(style(theme, MUTED)),
             columns[0],
         );
     } else {
@@ -2776,17 +2936,17 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
         }
     }
     let guide = if view.picker == Some(Picker::Themes) && rows[2].width >= 42 {
-        " ↑↓ preview · ↵ apply for run · Esc back"
+        legend!(view.keys, " ", PickerPrevious/PickerNext => "↑↓", " preview · ", PickerAccept => "↵", " apply for run · ", PickerCancel => "Esc", " back")
     } else if view.picker == Some(Picker::Sessions) {
         if rows[2].width >= 53 {
-            " Del remove · Ctrl+R restore · Ctrl+L rename · Esc back"
+            legend!(view.keys, " ", Remove => "Del", " remove · ", Restore => "Ctrl+R", " restore · ", Rename => "Ctrl+L", " rename · ", PickerCancel => "Esc", " back")
         } else {
-            " Del remove · ^R restore\n ^L rename · Esc back"
+            legend!(view.keys, " ", Remove => "Del", " remove · ", Restore => "^R", " restore\n ", Rename => "^L", " rename · ", PickerCancel => "Esc", " back")
         }
     } else if rows[2].width >= 54 && view.picker != Some(Picker::NoteOwners) {
-        " ↑↓ move · ↵ selects · Esc back · saved for project"
+        legend!(view.keys, " ", PickerPrevious/PickerNext => "↑↓", " move · ", PickerAccept => "↵", " selects · ", PickerCancel => "Esc", " back · saved for project")
     } else {
-        " ↵ selects · Esc back"
+        legend!(view.keys, " ", PickerAccept => "↵", " selects · ", PickerCancel => "Esc", " back")
     };
     let mut footer = ratatui::text::Text::from(guide);
     if modes

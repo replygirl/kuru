@@ -3,6 +3,8 @@ pub use edit::{ChoiceEdit, ChoiceTarget, ConfigChoice};
 mod user;
 pub use user::{UserPrompts, instruction_heading};
 mod references;
+mod shell;
+pub use shell::{ShellConfig, ShellProfile};
 pub(crate) mod selection;
 use references::References;
 pub use references::UnavailableAliases;
@@ -451,6 +453,7 @@ pub struct InvocationOverrides {
     pub effort: Option<String>,
     pub allow_write: bool,
     pub allow_shell: bool,
+    pub shell_profile: Option<ShellProfile>,
     pub no_dream: bool,
 }
 
@@ -894,6 +897,7 @@ pub struct Config {
     pub dream_on_exit: bool,
     pub max_parts: usize,
     pub allow_shell: bool,
+    pub shell: ShellConfig,
     pub allow_write: bool,
     pub permissions: Vec<PermissionRule>,
     pub hooks: LifecycleHooks,
@@ -934,6 +938,7 @@ impl Default for Config {
             dream_on_exit: true,
             max_parts: 16,
             allow_shell: false,
+            shell: ShellConfig::default(),
             allow_write: false,
             permissions: Vec::new(),
             hooks: LifecycleHooks::default(),
@@ -2142,6 +2147,7 @@ impl ConfigSnapshot {
             || self.overrides.effort.is_some()
             || self.overrides.allow_write
             || self.overrides.allow_shell
+            || self.overrides.shell_profile.is_some()
             || self.overrides.no_dream
         {
             layers.push("command-line overrides".into());
@@ -2202,6 +2208,10 @@ impl ConfigSnapshot {
             server.command_source = self.lsp_commands.get(alias).cloned();
         }
         config.ui.themes = self.themes.clone();
+        config.shell.locked = self
+            .constraints
+            .iter()
+            .any(|(key, _)| key == &["shell", "profile"]);
         config
             .validate()
             .map_err(|_| config_error("validation", self.workspace()))?;
@@ -2451,6 +2461,7 @@ impl Config {
     pub fn validate(&self) -> Result<()> {
         self.memory.validate()?;
         self.ui.validate()?;
+        self.shell.validate()?;
         permissions::validate_rules(&self.permissions)?;
         self.hooks.validate(&self.mcp, &self.unavailable)?;
         for rule in &self.permissions {
@@ -3193,6 +3204,15 @@ fn apply_overrides(
         table.insert("allow_shell".into(), true.into());
         origins.insert("allow_shell".into(), cli());
     }
+    if let Some(profile) = overrides.shell_profile
+        && let Some(shell) = table
+            .entry("shell")
+            .or_insert_with(empty_table)
+            .as_table_mut()
+    {
+        shell.insert("profile".into(), profile.name().into());
+        origins.insert("shell.profile".into(), cli());
+    }
     if overrides.no_dream {
         table.insert("dream_every".into(), 0.into());
         table.insert("dream_on_exit".into(), false.into());
@@ -3321,8 +3341,30 @@ fn derive_manifest(
             "workspace write enabled",
         )?;
     }
-    let shell_origins = automatic_origins(origins, "allow_shell");
-    if config.allow_shell && !shell_origins.is_empty() {
+    let mut shell_origins = automatic_origins(origins, "allow_shell");
+    let profile_origins = automatic_origins(origins, "shell");
+    if !profile_origins.is_empty()
+        || (config.allow_shell
+            && !shell_origins.is_empty()
+            && config.shell != ShellConfig::default())
+    {
+        shell_origins.extend(profile_origins);
+        push_claim(
+            &mut claims,
+            AuthorityClaimCategory::Shell,
+            (config.allow_shell, &config.shell),
+            &shell_origins,
+            format!(
+                "shell {} · {}",
+                if config.allow_shell {
+                    "enabled"
+                } else {
+                    "policy"
+                },
+                config.shell.review(config.shell.profile),
+            ),
+        )?;
+    } else if config.allow_shell && !shell_origins.is_empty() {
         push_claim(
             &mut claims,
             AuthorityClaimCategory::Shell,
