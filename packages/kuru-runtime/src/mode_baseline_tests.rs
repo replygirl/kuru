@@ -163,7 +163,11 @@ async fn all_four_reference_modes_allow_one_hop_speaking_consultation_with_a_rel
                 .filter(|request| request.instructions.contains("Phase: peer consultation"))
                 .collect::<Vec<_>>();
             assert_eq!(consulted.len(), 1);
-            assert!(consulted[0].actor.ends_with(&relation.id));
+            assert!(
+                consulted[0]
+                    .actor
+                    .ends_with(&format!("{}#consult", relation.id))
+            );
             assert!(consulted[0].tools.is_empty());
             harness.shutdown(false).await.unwrap();
             crate::tests::close_stores([harness.memory.clone()]).await;

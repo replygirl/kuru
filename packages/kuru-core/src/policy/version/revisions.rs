@@ -2,16 +2,20 @@
 //! silently assign a new policy revision to every other mode.
 use super::{REVISIONS, digest};
 use crate::{
-    ActorPhase, FacingInput, FacingPolicy, Handoffs, Mode, ModeProfile, PriorActivation,
-    RelationshipKind, RelationshipOrigin, WorkPolicy, canonical_peer_instruction,
+    ActorPhase, FacingInput, FacingPolicy, Handoffs, Mode, ModeProfile, Part, PriorActivation,
+    Relationship, RelationshipKind, RelationshipOrigin, WorkPolicy,
+    arrangement::{Arrangement, Progress},
+    canonical_peer_instruction,
+    condition::Scope,
     declaration::{ModeDeclaration, Statement},
     development::{self, Observations},
-    edges::Signal,
+    edges::{EdgeRule, Edges, Signal},
+    interaction::{Conflict, ConflictRule, Ending},
     participation::Selection,
 };
 use anyhow::Result;
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn fixture() -> Result<ModeProfile> {
     let mut declaration = ModeDeclaration::empty(Mode::Ifs);
@@ -158,6 +162,7 @@ fn decisions(p: &ModeProfile) -> Result<Vec<(&'static str, String)>> {
         (
             "edges",
             digest((
+                named(&seeds)?,
                 edge.identity(&relation, "b", &[&seeds[0], &seeds[1]])?,
                 edge.allows(&relation, "b", "b", "a"),
                 edge.triggered(
@@ -250,6 +255,8 @@ fn decisions(p: &ModeProfile) -> Result<Vec<(&'static str, String)>> {
             )),
         ),
         ("development", digest((develop(0)?.0, develop(1)?.0))),
+        ("arrangement", arrangement()?),
+        ("conflict", conflict(&relation)?),
         ("condition", {
             let rule = &p.conditions.pace["a"];
             let first = rule.tick(None, Some(1.0), false, 0);
@@ -353,6 +360,105 @@ fn decisions(p: &ModeProfile) -> Result<Vec<(&'static str, String)>> {
             ))
         }),
     ])
+}
+
+/// A named kind, with the combination its exact members speak in.
+fn named(seeds: &[Part]) -> Result<String> {
+    let kind = RelationshipKind::try_from("chorus".to_owned())?;
+    let relation = Relationship::new(kind, vec!["b".into(), "a".into()])?;
+    let rule: EdgeRule = serde_json::from_value(json!({
+        "instruction":"Answer in turn.",
+        "sides":{"first":"opening","others":"response"},
+        "direction":"first_to_others",
+        "blends":[{"name":"pair","members":{
+            "a":{"degree":0.25,"expression":"Respond."},
+            "b":{"degree":0.75,"expression":"Open."}
+        }}]
+    }))?;
+    let rules = Edges(BTreeMap::from([(kind, rule)]));
+    rules.validate()?;
+    let rule = rules.rule(kind)?;
+    Ok(digest((
+        rule.identity(&relation, "b", &[&seeds[0], &seeds[1]])?,
+        rule.blend(&relation),
+        rule.side("a", "b"),
+        rule.allows(&relation, "b", "b", "a"),
+        rule.allows(&relation, "b", "a", "b"),
+    )))
+}
+
+fn arrangement() -> Result<String> {
+    let layout: Arrangement = serde_json::from_value(json!({
+        "order":{"tiers":[{"unit":"a"},{"unit":"b"}],"return_after":3},
+        "regions":{},
+        "links":[
+            {"from":{"unit":"a"},"to":{"unit":"b"},"strength":0.25,
+                "effect":{"reach":{"distance":0.5}},"on_report":{"at_least":0.5,"by":0.25}},
+            {"from":{"unit":"a"},"to":{"unit":"b"},"strength":0.5,"effect":"suppress"},
+            {"from":{"unit":"a"},"to":{"unit":"b"},"strength":0.5,"effect":"release"},
+            {"from":{"unit":"a"},"to":{"unit":"b"},"strength":0.5,"effect":"raise"},
+            {"from":{"unit":"a"},"to":{"unit":"b"},"strength":0.5,"effect":"charge"}
+        ],
+        "outside":[{"party":"person","unit":"b","on_input":0.5,"after_reply":0.25}]
+    }))?;
+    let peers =
+        |ids: &[&str]| -> BTreeSet<String> { ids.iter().map(|id| (*id).to_owned()).collect() };
+    let start = Progress::default();
+    let reports = BTreeMap::from([("a".to_owned(), 0.75)]);
+    let (rest, settled) = layout.settle(&start, Some(1), &reports, Some("b"));
+    let coupled = [&start, &rest].map(|progress| {
+        let mut levels = BTreeMap::from([("a".to_owned(), 0.75), ("b".to_owned(), 0.5)]);
+        let events = layout.influence(progress, &peers(&["b"]), &mut levels, true);
+        (levels, events)
+    });
+    Ok(digest((
+        layout.tier("other"),
+        [
+            layout.opportunity(&start, &peers(&["a", "b", "other"]), None),
+            layout.opportunity(&start, &peers(&["b", "other"]), Some(0)),
+            layout.opportunity(&rest, &peers(&["a", "b", "other"]), None),
+            layout.opportunity(&rest, &peers(&["a", "other"]), Some(1)),
+            layout.opportunity(&rest, &peers(&["a"]), Some(1)),
+            layout.opportunity(&start, &peers(&["a"]), Some(1)),
+        ],
+        [&start, &rest].map(|progress| layout.blocked(progress, "a", "b")),
+        coupled,
+        &rest,
+        settled,
+        layout.settle(&rest, Some(0), &reports, None),
+    )))
+}
+
+/// Each ending with the actions that settle it, and one that cannot count.
+fn conflict(relation: &Relationship) -> Result<String> {
+    let mut records = Vec::new();
+    for (ending, actors) in [
+        (Ending::Agreement, vec!["b", "a"]),
+        (Ending::Confrontation, vec!["a", "b"]),
+        (Ending::Limit, vec!["a"]),
+        (Ending::ThirdPosition, vec![relation.id.as_str()]),
+    ] {
+        let rule = ConflictRule {
+            matter: "speed".into(),
+            scope: Scope::Session,
+            endings: [ending].into(),
+            terms: None,
+            single_exchange: false,
+        };
+        let mut state = Conflict::open(&rule, relation, "b")?;
+        let refused = if ending == Ending::ThirdPosition {
+            "a"
+        } else {
+            relation.id.as_str()
+        };
+        assert!(state.act(&rule, refused, ending).is_err());
+        for actor in actors {
+            state.act(&rule, actor, ending)?;
+            records.push(state.clone());
+        }
+        assert_eq!(state.ending(), Some(ending));
+    }
+    Ok(digest(records))
 }
 
 #[test]

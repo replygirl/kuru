@@ -1,5 +1,6 @@
 use super::{fixture_mode::*, *};
 use crate::{Consent, Event, InteractionNotice, ToolOutcome, WorkMovement};
+use anyhow::Context;
 use kuru_core::{
     ModeProfile, Relationship,
     edges::Direction,
@@ -324,6 +325,293 @@ async fn racing_sessions_cannot_both_close_the_same_shared_matter() -> Result<()
         other.shutdown(false).await?;
         memory.close().await
     }))
+    .await
+}
+
+/// Holds the draft that records an ending until another session has changed
+/// the roster this turn started with.
+struct EndingHeld {
+    relation: String,
+    ready: tokio::sync::Notify,
+    archived: tokio::sync::Notify,
+}
+
+#[async_trait]
+impl Provider for EndingHeld {
+    async fn models(&self) -> Result<Vec<ModelInfo>> {
+        Ok(vec![])
+    }
+    async fn stream(
+        &self,
+        request: CompletionRequest,
+        sink: &mut dyn kuru_connectors::ProviderSink,
+    ) -> Result<()> {
+        let mut reply = answer(actor(&request));
+        if drafting(&request) && actor(&request) == "a" && current(&request) == "settle" {
+            self.ready.notify_one();
+            tokio::time::timeout(turn_admission_deadline(), self.archived.notified())
+                .await
+                .map_err(|_| anyhow::anyhow!("the other session never changed the roster"))?;
+            reply = reply.with_calls(vec![end(&self.relation, Ending::Limit)]);
+        }
+        sink.emit(kuru_connectors::ProviderEvent::Completed(reply))
+            .await
+    }
+}
+
+#[tokio::test]
+async fn recording_an_ending_keeps_the_roster_the_turn_started_with() -> Result<()> {
+    kuru_memory::test_support::closing(Box::pin(async {
+        let root = tempfile::tempdir()?;
+        let memory = MemoryStore::temporary().await?;
+        // Without reports the authored order decides, so c has to answer.
+        let mode = profile(&[
+            ("roles.order", json!(["c", "a", "b"])),
+            (
+                "peering.relationships",
+                json!({"alliance":{"conflict":{
+                    "matter":"speed","scope":"shared","endings":["limit"]
+                }}}),
+            ),
+        ])?;
+        let kind = RelationshipKind::Alliance;
+        let relation = Relationship::new(kind, vec!["a".into(), "b".into()])?;
+        let provider = Arc::new(EndingHeld {
+            relation: relation.id.clone(),
+            ready: tokio::sync::Notify::new(),
+            archived: tokio::sync::Notify::new(),
+        });
+        let mut one = open(&root, &memory, mode.clone(), provider.clone(), None).await?;
+        one.relate(kind, relation.members.clone()).await?;
+        one.focus(None).await?;
+        let mut other = open(&root, &memory, mode, provider.clone(), None).await?;
+        let (settled, archived) = tokio::join!(one.run("settle"), async {
+            tokio::time::timeout(turn_admission_deadline(), provider.ready.notified())
+                .await
+                .map_err(|_| anyhow::anyhow!("the ending was never proposed"))?;
+            let archived = other.archive_unit("c").await;
+            provider.archived.notify_one();
+            archived
+        });
+        assert_eq!(archived?, ["c"]);
+        let settled = settled?;
+        assert_eq!(
+            (settled.speaker.as_str(), settled.text.as_str()),
+            ("c", "c")
+        );
+        assert_eq!(
+            one.conflict(&relation.id).await?.unwrap().ending(),
+            Some(Ending::Limit)
+        );
+        assert_ne!(one.run("after").await?.speaker, "c");
+        one.shutdown(false).await?;
+        other.shutdown(false).await?;
+        memory.close().await
+    }))
+    .await
+}
+
+/// A peer with outstanding tool results is asked for consent before it
+/// receives them. `holder` sorts before or after the peer that asks.
+fn consulted(holder: &'static str, asker: &'static str) -> impl Fn(&str, &str) -> Option<ToolCall> {
+    move |id, phase| {
+        if phase != "first draft" {
+            None
+        } else if id == asker {
+            Some(call(
+                "ask_consent",
+                json!({"to":holder,"step":Step::Contact}),
+            ))
+        } else if id == holder {
+            Some(ToolCall {
+                id: "holder-read".into(),
+                name: "file_read".into(),
+                arguments: json!({"path":"note"}),
+            })
+        } else {
+            None
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_consulted_peer_receives_each_waiting_result_once() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let memory = MemoryStore::temporary().await?;
+        for (holder, asker) in [("a", "b"), ("b", "a")] {
+            let root = tempfile::tempdir()?;
+            std::fs::write(root.path().join("note"), "checked words")?;
+            let script = consulted(holder, asker);
+            let provider = Fake::new(move |r| {
+                if consultation(r) {
+                    return answer("accept");
+                }
+                let phase = if drafting(r) && current(r) == "begin" {
+                    "first draft"
+                } else {
+                    "later"
+                };
+                answer("ready").with_calls(script(actor(r), phase).into_iter().collect())
+            });
+            let mut h = open(
+                &root,
+                &memory,
+                profile(&[agreement()])?,
+                provider.clone(),
+                None,
+            )
+            .await?;
+            let output = h.run("begin").await?;
+            assert!(
+                notices(&output.events)
+                    .iter()
+                    .any(|(id, event)| *id == asker
+                        && matches!(
+                            event,
+                            InteractionNotice::Consent {
+                                decision: Consent::Accepted,
+                                ..
+                            }
+                        ))
+            );
+            let requests = take(&provider);
+            assert_eq!(requests.iter().filter(|r| consultation(r)).count(), 1);
+            let resumed = requests
+                .iter()
+                .filter(|r| {
+                    actor(r) == holder && drafting(r) && current(r).contains("checked words")
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(resumed.len(), 1, "{holder}");
+            let results = resumed[0]
+                .messages
+                .iter()
+                .flat_map(|m| &m.blocks)
+                .filter(|block| matches!(block, ContentBlock::ToolResult { .. }))
+                .count();
+            assert_eq!(results, 1, "{holder}");
+            h.shutdown(false).await?;
+        }
+        memory.close().await
+    })
+    .await
+}
+
+/// The Responses transport holds a peer's native output until its results
+/// return. No in-process provider has that state.
+#[tokio::test]
+async fn a_consulted_peer_keeps_its_native_continuation() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        use axum::{Json, Router, response::IntoResponse, routing::post};
+        let memory = MemoryStore::temporary().await?;
+        for (holder, asker) in [("a", "b"), ("b", "a")] {
+            let root = tempfile::tempdir()?;
+            std::fs::write(root.path().join("note"), "checked words")?;
+            let bodies = Arc::new(Mutex::new(Vec::<Value>::new()));
+            let seen = bodies.clone();
+            let script = Arc::new(consulted(holder, asker));
+            let app = Router::new().route(
+                "/responses",
+                post(move |Json(body): Json<Value>| {
+                    let (seen, script) = (seen.clone(), script.clone());
+                    async move {
+                        let instructions = body["instructions"].as_str().unwrap().to_owned();
+                        let id = ["a", "b", "c"]
+                            .into_iter()
+                            .find(|id| instructions.contains(&format!("You are {id} (")))
+                            .unwrap();
+                        let consent = instructions.contains("Phase: peer consultation:");
+                        let first = !seen.lock().unwrap().iter().any(|b| {
+                            b["instructions"]
+                                .as_str()
+                                .unwrap()
+                                .contains(&format!("You are {id} ("))
+                        });
+                        seen.lock().unwrap().push(body);
+                        let phase = if first && !consent {
+                            "first draft"
+                        } else {
+                            "later"
+                        };
+                        let mut output = match script(id, phase) {
+                            Some(call) => vec![
+                                json!({"type":"reasoning","id":format!("thought-{id}"),
+                                    "summary":[],"encrypted_content":format!("sealed-{id}")}),
+                                json!({"type":"function_call","call_id":call.id,"name":call.name,
+                                    "arguments":call.arguments.to_string()}),
+                            ],
+                            None => vec![],
+                        };
+                        let text = if consent { "accept" } else { "ready" };
+                        output.push(json!({"type":"message","role":"assistant",
+                            "content":[{"type":"output_text","text":text}]}));
+                        let done = json!({"type":"response.completed","response":{
+                            "id":"fixture","status":"completed","output":output}});
+                        (
+                            [("content-type", "text/event-stream")],
+                            format!("data: {done}\n\n"),
+                        )
+                            .into_response()
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let endpoint = format!("http://{}", listener.local_addr()?);
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let provider = Arc::new(kuru_connectors::ResponsesProvider::new(&endpoint, "")?);
+            let mut h = open(&root, &memory, profile(&[agreement()])?, provider, None).await?;
+            let output = h.run("begin").await?;
+            assert!(
+                notices(&output.events)
+                    .iter()
+                    .any(|(id, event)| *id == asker
+                        && matches!(
+                            event,
+                            InteractionNotice::Consent {
+                                decision: Consent::Accepted,
+                                ..
+                            }
+                        ))
+            );
+            h.shutdown(false).await?;
+            server.abort();
+            let _ = server.await;
+            let bodies = std::mem::take(&mut *bodies.lock().unwrap());
+            let resumed = bodies
+                .iter()
+                .filter(|body| body["input"].to_string().contains("checked words"))
+                .find(|body| {
+                    let text = body["instructions"].as_str().unwrap();
+                    text.contains(&format!("You are {holder} ("))
+                        && text.contains("Phase: deliberate")
+                })
+                .context("the holder never received its result")?;
+            let input = resumed["input"].as_array().unwrap();
+            let kinds = |kind: &str| {
+                input
+                    .iter()
+                    .filter(|item| item["type"] == kind)
+                    .collect::<Vec<_>>()
+            };
+            let results = kinds("function_call_output");
+            assert_eq!(results.len(), 1, "{holder}: {input:?}");
+            assert_eq!(results[0]["call_id"], "holder-read");
+            assert_eq!(kinds("function_call").len(), 1, "{holder}: {input:?}");
+            assert_eq!(
+                kinds("reasoning")[0]["encrypted_content"],
+                format!("sealed-{holder}")
+            );
+            assert_eq!(
+                resumed["input"]
+                    .to_string()
+                    .matches("checked words")
+                    .count(),
+                1,
+                "{holder}: {input:?}"
+            );
+        }
+        memory.close().await
+    })
     .await
 }
 

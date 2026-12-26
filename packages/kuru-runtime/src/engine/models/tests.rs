@@ -163,6 +163,7 @@ async fn actor_pairs_set_the_wire_window_output_compaction_and_frozen_price_for_
         let primary_namespace = harness.namespace(primary);
         let peer_namespace = harness.namespace(peer);
         let compact = format!("{primary}#compact");
+        let consulted = format!("{peer_namespace}#consult");
         for phase in [
             "deliberate",
             "speak and act:",
@@ -178,6 +179,7 @@ async fn actor_pairs_set_the_wire_window_output_compaction_and_frozen_price_for_
             );
         }
         assert!(captured.iter().any(|r| r.actor == compact));
+        assert!(captured.iter().any(|r| r.actor == consulted));
         let usage = harness.usage_breakdown().await?;
         assert_eq!(usage.session, harness.session_usage().await?);
         assert_eq!(usage.session.invocation_count, captured.len() as u64);
@@ -191,7 +193,7 @@ async fn actor_pairs_set_the_wire_window_output_compaction_and_frozen_price_for_
                     budget.output_reserve_tokens,
                     if request.actor == compact { 1024 } else { 4096 }
                 );
-            } else if request.actor == peer_namespace {
+            } else if request.actor == peer_namespace || request.actor == consulted {
                 assert_eq!(request.model, "small");
                 assert_eq!(request.effort.as_deref(), Some("next-effort"));
                 assert_eq!(budget.window.value, 32_000);

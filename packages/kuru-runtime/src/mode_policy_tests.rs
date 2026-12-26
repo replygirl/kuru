@@ -613,7 +613,8 @@ async fn denied_direct_edge_and_suppressed_consultation_have_no_delivery() {
             provider
                 .requests()
                 .iter()
-                .all(|request| !request.actor.ends_with(&ids[1]))
+                .all(|request| !request.actor.ends_with(&ids[1])
+                    && !request.instructions.contains("Phase: peer consultation"))
         );
         assert!(harness.memory_for(&ids[1]).await.unwrap().is_empty());
         harness.shutdown(false).await.unwrap();
@@ -646,7 +647,8 @@ async fn denied_direct_edge_and_suppressed_consultation_have_no_delivery() {
             provider
                 .requests()
                 .iter()
-                .all(|request| !request.actor.ends_with(&ids[1]))
+                .all(|request| !request.actor.ends_with(&ids[1])
+                    && !request.instructions.contains("Phase: peer consultation"))
         );
         assert!(harness.memory_for(&ids[1]).await.unwrap().is_empty());
         harness.shutdown(false).await.unwrap();

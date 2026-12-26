@@ -39,10 +39,11 @@ profile. Neither enters a model request or a part's serialized identity.
   including dream wording, and the revisions of compiled policies. It hashes
   a tagged JSON value with sorted object keys. Ordered lists keep their order.
 - `prompts_sha256` covers the common peer wording and the templates Kuru uses
-  for identity, deliberation, speaking, consultation, peer work, notes and
-  compaction. The runtime renders these with fixed placeholders. Project
-  instructions, skills, conversation content and local provider choices
-  stay outside both values. Workspace trust separately identifies project text.
+  for identity, deliberation, speaking, consultation, consent, public
+  exchanges, observation, peer work, notes and compaction. The runtime
+  renders these with fixed placeholders. Project instructions, skills,
+  conversation content and local provider choices stay outside both values.
+  Workspace trust separately identifies project text.
 
 The canonical peer wrapper appears in the shared templates and in authored
 seed instructions. Changing it can change both digests. A digest checks

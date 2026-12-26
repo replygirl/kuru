@@ -96,6 +96,93 @@ async fn only_the_failed_tier_falls_back_then_the_first_returns_after_resume() -
     }).await
 }
 
+/// Fails the drafts of the named peers, so a tier can break after it took over.
+#[derive(Default)]
+struct FailNamed {
+    failing: Mutex<BTreeSet<String>>,
+    drafts: Mutex<Vec<String>>,
+}
+
+impl FailNamed {
+    fn fail(&self, ids: &[&str]) {
+        *self.failing.lock().unwrap() = ids.iter().map(|id| (*id).to_owned()).collect();
+    }
+
+    fn drafts(&self) -> Vec<String> {
+        std::mem::take(&mut self.drafts.lock().unwrap())
+    }
+}
+
+#[async_trait]
+impl Provider for FailNamed {
+    async fn models(&self) -> Result<Vec<ModelInfo>> {
+        Ok(vec![])
+    }
+    async fn stream(&self, request: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()> {
+        if drafting(&request) {
+            let id = actor(&request).to_owned();
+            self.drafts.lock().unwrap().push(id.clone());
+            if self.failing.lock().unwrap().contains(&id) {
+                anyhow::bail!("{id} is unavailable");
+            }
+        }
+        sink.emit(ProviderEvent::Completed(answer("done"))).await
+    }
+}
+
+#[tokio::test]
+async fn a_failed_recovery_tier_returns_to_the_healthy_first_tier() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let root = tempfile::tempdir()?;
+        let memory = MemoryStore::temporary().await?;
+        let provider = Arc::new(FailNamed::default());
+        let policy = profile(&[
+            ("facing.eligible", json!({"only":[{"id":"a"},{"id":"b"}]})),
+            (
+                "layout.order",
+                json!({"tiers":[{"unit":"a"},{"unit":"b"}],"return_after":3}),
+            ),
+        ])?;
+        let mut h = open(&root, &memory, policy, provider.clone(), None).await?;
+        provider.fail(&["a"]);
+        assert_eq!(h.run("a breaks").await?.speaker, "b");
+        assert_eq!(provider.drafts(), ["a", "b"]);
+
+        provider.fail(&["b"]);
+        let back = h.run("b breaks").await?;
+        assert_eq!(back.speaker, "a");
+        assert_eq!(provider.drafts(), ["b", "a"]);
+        assert_eq!(
+            notices(&back.events),
+            [
+                Observation::Tier {
+                    tier: 1,
+                    reason: Reason::Recovering
+                },
+                Observation::Tier {
+                    tier: 0,
+                    reason: Reason::Failed
+                }
+            ]
+        );
+
+        // The first tier answered, so the next turn opens with it.
+        provider.fail(&[]);
+        let next = h.run("both work").await?;
+        assert_eq!(next.speaker, "a");
+        assert_eq!(provider.drafts(), ["a"]);
+
+        // With both broken, each is asked once and the turn still ends.
+        provider.fail(&["a", "b"]);
+        assert!(h.run("neither works").await.is_err());
+        assert_eq!(provider.drafts(), ["a", "b"]);
+        h.shutdown(false).await?;
+        memory.close().await?;
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test]
 async fn lower_tiers_cannot_buy_extra_rounds_or_drafts() -> Result<()> {
     kuru_memory::test_support::closing(async {
@@ -359,6 +446,50 @@ async fn reciprocal_charges_apply_once_with_no_private_exchange_or_extra_dispatc
         let silent = h.run("no current reports").await?;
         assert!(notices(&silent.events).is_empty());
         assert_eq!(selection(&silent.events), [("a", None)]);
+        h.shutdown(false).await?;
+        memory.close().await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_part_that_may_not_speak_still_moves_the_part_it_is_linked_to() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let root = tempfile::tempdir()?;
+        let memory = MemoryStore::temporary().await?;
+        let policy = profile(&[
+            ("facing.eligible", json!({"only":[{"id":"b"},{"id":"c"}]})),
+            ("facing.history", json!({"turns":2,"weight":0.5})),
+            (
+                "layout.links",
+                json!([{"from":{"unit":"a"},"to":{"unit":"b"},"strength":0.5,"effect":"charge"}]),
+            ),
+        ])?;
+        let provider = Fake::new(|r| {
+            if drafting(r) && current(r) == "report" {
+                let value = match actor(r) {
+                    "a" => 1.0,
+                    "b" => 0.25,
+                    _ => 0.5,
+                };
+                return answer("ready").with_calls(vec![level(value)]);
+            }
+            answer("done")
+        });
+        let mut h = open(&root, &memory, policy, provider, None).await?;
+        let out = h.run("report").await?;
+        assert_eq!(selection(&out.events), [("b", Some(0.75))]);
+        assert_eq!(
+            notices(&out.events),
+            [Observation::Coupled {
+                link: 0,
+                effect: Effect::Charge,
+                affected: 1
+            }]
+        );
+        // The saved level is the one the choice used.
+        assert_eq!(h.session.activation_history["b"].value, 0.75);
         h.shutdown(false).await?;
         memory.close().await?;
         Ok(())

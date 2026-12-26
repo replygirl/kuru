@@ -312,7 +312,7 @@ async fn scope_limits_late_mail_and_jobs_but_consultation_uses_the_shared_allowa
                 .filter(|r| r.instructions.contains("Phase: peer consultation"))
                 .collect::<Vec<_>>();
             assert_eq!(consulted.len(), 1);
-            assert_eq!(actor(consulted[0]), ids[1]);
+            assert_eq!(actor(consulted[0]), format!("{}#consult", ids[1]));
             assert_eq!(output.input_tokens, 7 * requests.len() as u64);
             assert_eq!(output.output_tokens, 3 * requests.len() as u64);
             assert_eq!(plan(&output).0, shape);

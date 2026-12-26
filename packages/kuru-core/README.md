@@ -566,9 +566,12 @@ Each `expression.voices` value has an `as` field. Choose `whole`,
 `group` with 2–16 distinct `members` including the speaker, or `exchange`
 with `with`. Use voiced part IDs throughout. Representing another part
 requires an available peer and an authorized, attributed route. In an
-exchange, both routes must pass. The second participant needs a place
-within the turn’s limit and receives the attributed public answer for
-one reply without tools. Selection and participation remain authoritative.
+exchange, both routes must pass. The second participant must be an
+eligible speaker and needs a place within the turn’s limit. Without a
+route or a place, the turn stops before either speaks. It then receives the
+attributed public answer for one reply without tools. If that request
+fails, the first answer stands and its label says who did not reply.
+Selection and participation remain authoritative.
 
 A face declares a short `name`, an initial setting `off`, `worn` or
 `identified`, and two numbers from zero to one. The speaker receives
@@ -744,9 +747,10 @@ A tier can name a single unit or a region. List two to 128 disjoint tiers of
 eligible speakers. Unlisted peers form the final reserve. Automatic selection
 offers the first available tier the ordinary participation budget. If no
 draft succeeds, another tier can try within the remaining rounds and
-shortlist places. An explicit target still takes precedence, as does an active
-focus unless `facing.precedence` is `target_then_bids`. Focus then only breaks
-a tie within the open tier. A relationship has no tier of its own. A joint
+shortlist places. The tiers after it go first. While a lower tier keeps its
+opportunity, the tiers before it can then try as well. An explicit target
+still takes precedence, as does an active focus unless `facing.precedence` is
+`target_then_bids`. Focus then only breaks a tie within the open tier. A relationship has no tier of its own. A joint
 voice competes when the open tier has all of its members. So does the
 `activation` score of a newly engaged relationship under `target_then_bids`.
 A designated voice and an order cannot be combined. A lower tier keeps its
@@ -762,7 +766,8 @@ completed turn, clamped to [0, 1]. A resumed session uses the saved strength.
 Changing the layout invalidates incompatible progress.
 
 For coupling, use the highest available current activation in the source
-region. Write `s` for this signal and `g` for strength, both in [0, 1].
+region. A part that may not speak still counts as a source. Write `s` for
+this signal and `g` for strength, both in [0, 1].
 When a source signal exists, the four choices affect admitted targets as
 follows.
 

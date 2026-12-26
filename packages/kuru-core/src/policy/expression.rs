@@ -1,7 +1,7 @@
 //! Public forms of expression are independent of who may speak. In
 //! particular, an influence is a label on an existing silent effect. It
 //! cannot create an additional speaker, message or activation adjustment.
-use super::{Part, units::Units, visibility::identifier};
+use super::{Part, facing::SpeakerEligibility, units::Units, visibility::identifier};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -204,6 +204,23 @@ impl Expression {
                 voice.checked_for(speaker, |id| peers.iter().any(|p| p.id == id)),
                 "voice for {speaker} requires distinct known voiced participants and a group includes its speaker"
             );
+        }
+        Ok(())
+    }
+
+    /// Eligibility is declared separately from the voices, so this follows both.
+    pub(super) fn check_exchanges(
+        &self,
+        peers: &[Part],
+        eligible: &SpeakerEligibility,
+    ) -> Result<()> {
+        for (speaker, voice) in &self.voices {
+            if let Voice::Exchange { with } = voice {
+                ensure!(
+                    eligible.allows(with, peers),
+                    "voice for {speaker} requires a second speaker who may speak"
+                );
+            }
         }
         Ok(())
     }

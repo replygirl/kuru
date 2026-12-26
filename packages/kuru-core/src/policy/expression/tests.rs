@@ -97,6 +97,28 @@ fn refusing_a_hidden_driver_names_the_statement_and_runtime_rule() {
 }
 
 #[test]
+fn an_exchange_needs_a_second_speaker_who_may_speak() {
+    let (mut mode, ids) = declared(json!({"kind":"pressure"}), json!({"as":"whole"}));
+    mode.statements.insert(
+        "facing.eligible".into(),
+        Statement::Value(json!({"only":[{"id":ids[0]}]})),
+    );
+    assert!(mode.resolve(16).is_ok());
+    mode.statements.insert(
+        "expression.voices".into(),
+        Statement::Value(json!({(ids[0].clone()):{"as":"exchange","with":ids[1]}})),
+    );
+    let problems = mode.resolve(16).err().unwrap();
+    assert!(
+        problems
+            .0
+            .iter()
+            .any(|e| e.statement == "expression.voices" && e.rule == "runtime.public_drivers"),
+        "{problems:?}"
+    );
+}
+
+#[test]
 fn invalid_expression_never_converts_a_silent_unit_into_a_voice() {
     let (mode, ids) = declared(json!({"kind":"pressure"}), json!({"as":"whole"}));
     for (name, value) in [

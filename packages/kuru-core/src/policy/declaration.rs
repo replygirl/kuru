@@ -1047,6 +1047,13 @@ impl ModeDeclaration {
                 ));
             }
         }
+        if let Err(error) = expression.check_exchanges(&peers, &eligible) {
+            reader.errors.push(Refusal::new(
+                "expression.voices",
+                "runtime.public_drivers",
+                &error.to_string(),
+            ));
+        }
         let attention = attention::Rules {
             order: reader.choice("attention.order", "no_matter_order", None, Some(None)),
             procedure: reader.choice("attention.procedure", "no_procedure", None, Some(None)),

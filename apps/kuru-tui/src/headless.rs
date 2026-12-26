@@ -827,6 +827,7 @@ mod tests {
                         voice,
                         showing: None,
                         reported: Some(0.8125),
+                        unanswered: false,
                     }),
                 });
             }
