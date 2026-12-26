@@ -15,6 +15,7 @@ pub(super) enum Admission {
     Driver(Box<Ready>),
     Hosted(Box<(PermissionBinding, Attachments)>),
     UnsupportedImage,
+    Denied,
 }
 
 impl Service {
@@ -98,6 +99,9 @@ impl Service {
             };
             let preferences = Harness::load_preferences(&memory, project.workspace()).await?;
             let config = snapshot.finalize(&preferences)?;
+            if input.delivery.source.scheduled && config.check_scheduled_delivery().is_err() {
+                return Ok(Admission::Denied);
+            }
             // Only the subscription provider accepts typed images. Leave an
             // existing delivery to the journal, even after a route change.
             if input.fresh && !images.items().is_empty() && config.provider != "codex" {

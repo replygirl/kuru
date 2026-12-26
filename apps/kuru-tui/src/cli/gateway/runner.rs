@@ -217,14 +217,26 @@ impl Service {
                 source,
                 interrupted: None,
             };
-            Box::pin(
-                Runner {
-                    service: self,
-                    bot: &bot,
-                }
-                .listen(&mut inbox, &mut delay),
-            )
-            .await?;
+            let runner = Runner {
+                service: self,
+                bot: &bot,
+            };
+            // Telegram supplies a backlog on startup. Wait for its first
+            // empty page so a held stop is handled before any due contact.
+            let (ready, status) = tokio::sync::watch::channel(self.channel != Channel::Telegram);
+            let (result, ()) = tokio::join!(
+                async {
+                    let result = runner.listen(&mut inbox, &mut delay, ready).await;
+                    if result.is_err() {
+                        // Let an active scheduled turn wind down before we
+                        // propagate the receiver failure to the other tasks.
+                        self.stop.cancel();
+                    }
+                    result
+                },
+                Box::pin(runner.periodic(status))
+            );
+            result?;
         }
         Ok(true)
     }
@@ -306,7 +318,12 @@ pub(super) enum Recipient<'a> {
 }
 
 impl Runner<'_> {
-    async fn listen(&self, inbox: &mut Inbox, delay: &mut Backoff) -> Result<()> {
+    async fn listen(
+        &self,
+        inbox: &mut Inbox,
+        delay: &mut Backoff,
+        ready: tokio::sync::watch::Sender<bool>,
+    ) -> Result<()> {
         loop {
             let step = if let Some(issue) = inbox.interrupted.take() {
                 Err(issue)
@@ -320,6 +337,7 @@ impl Runner<'_> {
             let progress = match step {
                 Ok(progress) => progress,
                 Err(issue) => {
+                    ready.send_replace(false);
                     self.service.recover(issue, delay).await?;
                     if inbox.source.disconnected() {
                         return Ok(());
@@ -336,11 +354,13 @@ impl Runner<'_> {
                     // Every earlier row has settled, so this was an empty
                     // page. The service already held it for the long poll.
                     self.service.receiver.access(|_| Ok(())).await?;
+                    ready.send_if_modified(|state| !std::mem::replace(state, true));
                 }
                 Poll::Blocked => {
                     bail!("gateway cannot advance while a delivery is unsettled")
                 }
                 Poll::Update(row) => {
+                    ready.send_replace(self.service.channel != Channel::Telegram);
                     match row.message {
                         Ok(Some(event)) => {
                             let off = super::review::off(&event.body).is_some();
@@ -491,6 +511,7 @@ impl Runner<'_> {
             fresh,
         };
         let result = match admission {
+            Ok(Admission::Denied) => bail!("delivery refused by local settings"),
             Ok(Admission::UnsupportedImage) => {
                 if self
                     .send(
@@ -505,10 +526,10 @@ impl Runner<'_> {
                 return Ok(());
             }
             Ok(Admission::Hosted(input)) => {
-                Box::pin(self.attached(&target, work, *input, inbox)).await
+                Box::pin(self.attached(&target, work, *input, Some(inbox))).await
             }
             Ok(Admission::Driver(ready)) => {
-                Box::pin(self.dispatch(ready, &mut target, work, inbox)).await
+                Box::pin(self.dispatch(ready, &mut target, work, Some(inbox))).await
             }
             Err(error) => Err(error),
         };

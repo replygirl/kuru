@@ -7,6 +7,9 @@ use kuru_platform::{fs::Publication, scheduler::Wakeup};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+mod dispatch;
+pub(in crate::cli::gateway) use dispatch::Scheduled;
+
 const STATE: &str = "checkins.json";
 const WAKEUP: &str = "wakeup.json";
 const DISPATCH: &str = "checkin-dispatch.lock";
