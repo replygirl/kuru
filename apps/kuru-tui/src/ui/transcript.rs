@@ -393,28 +393,57 @@ impl Transcript {
         }
     }
 
+    /// Retain a confirmed stop locally until its public page arrives. Reuse
+    /// the stored terminal slot so the next page replaces this exact row.
+    pub(super) fn append_interruption(&mut self, page: &PublicTranscriptPage, turn: &str) -> bool {
+        let Some(record) = page
+            .pending
+            .as_ref()
+            .or_else(|| match page.records.first()? {
+                PublicTranscriptEntry::Turn { record } => Some(record),
+                PublicTranscriptEntry::Legacy { .. } => None,
+            })
+        else {
+            return false;
+        };
+        if record.origin_session_id != page.session_id || record.turn_id != turn {
+            return false;
+        }
+        let Some(slot) = record.terminal_entries.iter().position(|message| {
+            message.role == INTERRUPTION_ROLE && message.plain_text() == Some(INTERRUPTION_TEXT)
+        }) else {
+            return false;
+        };
+        let id = ItemId::Turn {
+            node: record.node_id.clone(),
+            slot: MessageSlot::Terminal(slot),
+        };
+        if self.items.iter().any(|item| item.id == id)
+            || !self.push_item(("kuru".into(), INTERRUPTION_TEXT.into()), None)
+        {
+            return false;
+        }
+        if let Some(item) = self.items.last_mut() {
+            item.id = id;
+            item.turn_key = Some(turn_key(&page.session_id, turn, &page.view));
+        }
+        true
+    }
+
     pub(super) fn bind_answer(&mut self, session: &str, turn: &str, view: &str) {
         let Ok(node) = kuru_memory::public_turn_node_id(session, turn) else {
             return;
         };
-        let opened = ItemId::Turn {
+        let first = ItemId::Turn {
             node: node.clone(),
-            slot: MessageSlot::User,
+            slot: MessageSlot::Terminal(0),
         };
         // An interrupted turn keeps its marker ahead of the answer that a
         // retry gives it. A turn is marked at most once.
         let interrupted = self
             .items
             .iter()
-            .position(|item| item.id == opened)
-            .is_some_and(|start| {
-                self.items[start..]
-                    .iter()
-                    .zip(&self.text[start..])
-                    .any(|(item, (_, body))| {
-                        item.origin == Origin::Notice && body == INTERRUPTION_TEXT
-                    })
-            });
+            .any(|item| item.id == first && item.origin == Origin::Notice);
         if let Some(item) = self.items.last_mut() {
             item.id = ItemId::Turn {
                 node,
@@ -612,7 +641,17 @@ impl Transcript {
         let mut placed = BTreeSet::new();
         let mut front = 0usize;
         for (text, item) in locals {
-            if self.items.iter().any(|retained| retained.id == item.id) {
+            if let Some((retained, incoming)) = self
+                .items
+                .iter_mut()
+                .zip(&self.text)
+                .find(|(retained, _)| retained.id == item.id)
+            {
+                // An unchanged pending row is still local. Preserve its
+                // projection so plain output doesn't announce it again.
+                if retained.local && retained.origin == item.origin && incoming == &text {
+                    retained.projection = item.projection;
+                }
                 continue;
             }
             let position = |id: &ItemId| self.items.iter().position(|retained| &retained.id == id);
@@ -1002,6 +1041,89 @@ mod tests {
 
     fn texts(transcript: &Transcript) -> Vec<&str> {
         transcript.iter().map(|(_, text)| text.as_str()).collect()
+    }
+
+    fn stop(turn: usize) -> PublicTranscriptPage {
+        let mut source = page(turn, None, true);
+        let PublicTranscriptEntry::Turn { record } = &mut source.records[0] else {
+            unreachable!()
+        };
+        record.settlement = PublicTurnSettlement::Interrupted;
+        record.speaker_id = Some(INTERRUPTION_ROLE.into());
+        record.terminal_entries = vec![Message::text(INTERRUPTION_ROLE, INTERRUPTION_TEXT)];
+        source
+    }
+
+    #[test]
+    fn each_interruption_keeps_its_turn_and_never_matches_a_speaker_by_text() {
+        let mut source = page(1, None, true);
+        let PublicTranscriptEntry::Turn { record } = &mut source.records[0] else {
+            unreachable!()
+        };
+        record.terminal_entries[0] = Message::text("assistant", INTERRUPTION_TEXT);
+        let mut transcript = Transcript::default();
+        assert!(!transcript.append_interruption(&source, "1"));
+        transcript.install_newest(source.clone(), &|_| "kuru".into());
+        for turn in [2, 3] {
+            let stop = stop(turn);
+            let id = turn.to_string();
+            transcript.push(("user".into(), format!("question-{turn}")));
+            transcript.bind_user("session", &id, "main");
+            assert!(!transcript.append_interruption(&stop, "other"));
+            assert!(transcript.append_interruption(&stop, &id));
+            assert!(!transcript.append_interruption(&stop, &id));
+            source.records.splice(0..0, stop.records);
+            transcript.install_newest(source.clone(), &|_| "kuru".into());
+        }
+        assert_eq!(
+            texts(&transcript),
+            [
+                "question-1",
+                INTERRUPTION_TEXT,
+                "question-2",
+                INTERRUPTION_TEXT,
+                "question-3",
+                INTERRUPTION_TEXT
+            ]
+        );
+        assert_eq!(transcript.items[1].origin, Origin::Reply);
+        assert_eq!(transcript.items[3].origin, Origin::Notice);
+        assert_eq!(transcript.items[5].origin, Origin::Notice);
+        assert_ne!(transcript.items[3].id, transcript.items[5].id);
+    }
+
+    #[test]
+    fn pending_interruption_survives_refresh_and_precedes_the_retry_answer() {
+        let mut source = stop(1);
+        let PublicTranscriptEntry::Turn { mut record } = source.records.remove(0) else {
+            unreachable!()
+        };
+        record.settlement = PublicTurnSettlement::Pending;
+        source.pending = Some(record);
+        let mut transcript = Transcript::default();
+        transcript.push(("user".into(), "question-1".into()));
+        transcript.bind_user("session", "1", "main");
+        assert!(transcript.append_interruption(&source, "1"));
+        let projection = transcript.items[1].projection;
+        transcript.install_newest(source.clone(), &same);
+        assert_eq!(transcript.items[1].projection, projection);
+        assert!(!transcript.append_interruption(&source, "1"));
+        transcript.push_speaker(("speaker".into(), "answer-1".into()), "speaker");
+        transcript.bind_answer("session", "1", "main");
+        let answer = transcript.items[2].id.clone();
+        let mut record = source.pending.take().unwrap();
+        record.settlement = PublicTurnSettlement::Completed;
+        record.speaker_id = Some("speaker".into());
+        record
+            .terminal_entries
+            .push(Message::text("assistant", "answer-1"));
+        source.records.push(PublicTranscriptEntry::Turn { record });
+        transcript.install_newest(source, &same);
+        assert_eq!(
+            texts(&transcript),
+            ["question-1", INTERRUPTION_TEXT, "answer-1"]
+        );
+        assert_eq!(transcript.items[2].id, answer);
     }
 
     #[test]
