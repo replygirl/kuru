@@ -174,8 +174,27 @@ async fn repeated_experience_changes_actual_speaking_without_new_peers_or_replay
         assert_eq!(h.run("probe").await?.speaker, "b");
         h.apply_dream(vec![]).await?;
         h.resume_session(&session).await?;
+        let before_undo = kuru_memory::RevisionTarget::main(memory.revision().await?);
         h.undo_dream().await?;
         assert_eq!(value(&h, &memory).await?, 500);
+        let diff = memory
+            .compare_revisions(
+                before_undo,
+                kuru_memory::RevisionTarget::main(memory.revision().await?),
+                None,
+                10,
+            )
+            .await?;
+        assert_eq!(diff.total, 1, "{diff:?}");
+        let group = &diff.groups[0];
+        assert_eq!(group.owner.as_deref(), Some("a"));
+        assert_eq!(group.changes[0].action, kuru_memory::RecordAction::Changed);
+        assert_eq!(
+            group.changes[0].record,
+            kuru_memory::RecordKey::LearnedValue {
+                parameter: "threshold".into()
+            }
+        );
         // The more recent saturated observation stays consumed.
         h.apply_dream(vec![]).await?;
         assert_eq!(value(&h, &memory).await?, 500);
