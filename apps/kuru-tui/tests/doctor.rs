@@ -109,7 +109,7 @@ fn doctor_reports_fixed_local_states_without_creating_data_or_leaking_values() -
         3,
         &[
             "ChatGPT subscription: Problem — no Kuru sign-in is stored",
-            "Run `kuru login`",
+            "Run `kuru login --data-dir` followed by the same data directory",
         ],
     )?;
     ensure!(!data.exists(), "human doctor created absent data state");
