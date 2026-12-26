@@ -19,21 +19,24 @@
   "properties": {
     "mode": { "$ref": "#/$defs/mode" },
     "provider": {
-      "description": "Choose codex, responses, demo or a configured name. Selection is checked after merging the layers.",
+      "description": "Choose codex, responses, anthropic, demo or a configured name. Selection is checked after merging the layers.",
       "type": "string",
       "pattern": "^[A-Za-z0-9_-]{1,64}$",
-      "not": { "const": "anthropic" },
       "default": "codex"
     },
     "providers": {
-      "description": "Named connections. Layers may set individual fields. A merged connection needs protocol and api_base. The key variable is optional for chat-completions and required for named responses connections. The built-in responses section can use its existing defaults and shares fields with the top-level spelling.",
+      "description": "Named connections. Layers may set individual fields. A merged connection needs protocol and api_base. The key variable is optional for chat-completions and required for named responses and messages connections. Built-in responses and anthropic have defaults and fixed protocols. Only responses shares its connection fields with the top-level spelling.",
       "type": "object",
       "maxProperties": 64,
       "propertyNames": {
         "pattern": "^[A-Za-z0-9_-]{1,64}$",
-        "not": { "enum": ["codex", "demo", "anthropic"] }
+        "not": { "enum": ["codex", "demo"] }
       },
       "properties": {
+        "anthropic": {
+          "$ref": "#/$defs/provider",
+          "properties": { "protocol": { "const": "messages" } }
+        },
         "responses": {
           "$ref": "#/$defs/provider",
           "properties": { "protocol": { "const": "responses" } }
@@ -317,7 +320,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "protocol": { "enum": ["responses", "chat-completions"] },
+        "protocol": { "enum": ["responses", "chat-completions", "messages"] },
         "api_base": {
           "type": "string",
           "$ref": "#/$defs/referenceUrl",

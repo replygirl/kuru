@@ -357,6 +357,39 @@ The `demo` provider is deterministic and requires no network or credentials.
 It is useful for installation, rendering and pool tests. A successful demo
 conversation is not evidence of live OpenAI authentication or inference.
 
+## Anthropic Messages
+
+Select `anthropic` or a [named Messages connection](configuration.md#named-providers).
+Kuru uses the configured API prefix for `GET /models` and streaming
+`POST /messages`. Requests carry `x-api-key` and `anthropic-version: 2026-10-21`.
+See [API versioning](https://platform.claude.com/docs/en/api/versioning)
+and [model discovery](https://platform.claude.com/docs/en/api/models/list).
+Model selection requires a supplied or saved ID. The connector estimates
+request size locally and reserves the configured output allowance. It
+keeps unrecognized models and advertised effort levels.
+
+Kuru sends text, tools, and typed tool results. It requests strict input
+only for supported simple object schemas on models advertising support.
+Output schema instructions still go through local answer validation.
+When a model advertises adaptive thinking, Kuru requests a summary. The
+summary belongs to that part. Opaque signatures and redacted blocks stay
+in the actor's pending exchange, outside transcripts, memory and diagnostics.
+Results for one call batch travel together in call order. Changed instructions,
+tools, effort or answer constraints drop the previous thinking blocks.
+A mismatched session, operation, model or key cannot reuse the exchange.
+
+Kuru marks the shared system prefix and growing conversation for
+[prompt caching](https://platform.claude.com/docs/en/docs/build-with-claude/prompt-caching).
+Input totals add uncached input, cache reads and cache creation. The
+latter two remain visible as subsets. Missing usage stays unknown.
+No OpenAI model prices or tokenizer assumptions apply to this route.
+
+Before streaming, a rate limit, server error or overload can consume a
+bounded same-route retry unless the service forbids it. Spending limits,
+authentication failures, refusals, truncated output and broken streams do
+not trigger automatic replay. A tool call becomes actionable only after
+the entire reply completes.
+
 ## Chat Completions
 
 To use a local or third-party text model, add a

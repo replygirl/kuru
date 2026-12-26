@@ -1175,6 +1175,15 @@ pub async fn select_model(
     config: &mut Config,
     provider: &Arc<dyn Provider>,
 ) -> Result<Vec<ModelInfo>> {
+    ensure!(
+        config.model != "auto"
+            || !matches!(
+                config.provider_route()?,
+                kuru_core::ProviderRoute::Messages { .. }
+            ),
+        "Messages needs an explicit model. Select --model MODEL_ID from kuru --provider {} models",
+        config.provider
+    );
     let models = provider.models().await?;
     apply_model_catalog(config, &models)?;
     Ok(models)

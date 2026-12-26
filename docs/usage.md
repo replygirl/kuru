@@ -600,9 +600,10 @@ again. If a path would exceed the shared 128 KiB limit, the draft stays intact.
 ## Usage and context
 
 `/cost` includes inference for deliberation, speaking, peer consultation and
-dreaming, plus manual and automatic compaction. It includes reported usage from failed or interrupted work. Cached input
-and reasoning output are subsets of the input and output totals. They are not
-added a second time. A completed `/retry` does not make a new provider call or add
+dreaming, plus manual and automatic compaction. It includes reported usage from failed or interrupted work. Cache reads and writes are included in total input. Reasoning
+output is included in total output. On [Messages](protocols.md#anthropic-messages),
+`/cost` reports known cache writes separately and marks any missing
+write price as incomplete. A completed `/retry` does not make a new provider call or add
 usage.
 
 Below the session totals, `/cost` shows the current selection for each part and
