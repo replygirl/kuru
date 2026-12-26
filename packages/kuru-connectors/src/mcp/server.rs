@@ -57,6 +57,10 @@ impl Input {
 
 #[async_trait]
 pub trait Pool: Sync {
+    /// The host may diagnose failures locally. The client gets only the
+    /// public tool name, never the cause or arguments.
+    fn report_failure(&self, _tool: ServedTool, _error: &anyhow::Error) {}
+
     /// A completed read may be discarded. Always close owned resources before
     /// returning, including after cancellation or transport loss.
     async fn pool_state(&self, cancelled: watch::Receiver<bool>) -> Result<PublicPool>;
@@ -119,7 +123,8 @@ async fn call(
         };
         Ok::<_, anyhow::Error>(tool_result(id, modern, &value, false))
     };
-    operation.await.unwrap_or_else(|_| {
+    operation.await.unwrap_or_else(|error| {
+        pool.report_failure(name, &error);
         tool_result(
             id,
             modern,
@@ -140,6 +145,26 @@ async fn settle(active: &mut Option<Active<'_>>) -> Value {
         Some(call) => call.work.as_mut().await,
         None => pending().await,
     }
+}
+
+/// A slow reader must not freeze work already admitted. Keep the completed
+/// result for the next iteration so only one frame is ever being written.
+async fn send_reply(
+    output: &stdio::Output,
+    reply: Value,
+    active: &mut Option<Active<'_>>,
+) -> Result<()> {
+    let writing = stdio::send(output, reply);
+    tokio::pin!(writing);
+    if let Some(call) = active {
+        tokio::select! {
+            result = &mut writing => return result,
+            response = call.work.as_mut() => {
+                call.work = Box::pin(std::future::ready(response));
+            }
+        }
+    }
+    writing.await
 }
 
 /// Run once for the lifetime of the process. Do not share stdin or stdout
@@ -207,7 +232,7 @@ async fn run(
         tokio::select! {
             biased;
             result = &mut shutdown => break result,
-            written = stdio::send(&output,reply) => if let Err(error)=written {break Err(error)},
+            written = send_reply(&output,reply,&mut active) => if let Err(error)=written {break Err(error)},
         }
     };
     if let Some(call) = active {

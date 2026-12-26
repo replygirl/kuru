@@ -76,6 +76,10 @@ pub(super) async fn spawn_program(
 ) -> Result<(Worker, Input, Output)> {
     let root = env.root.path();
     let environment = isolated_environment(env);
+    let stderr = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(root.join("rpc.stderr"))?;
     #[cfg(unix)]
     let (child, input, output) = {
         let mut cmd = std::process::Command::new(program);
@@ -83,7 +87,7 @@ pub(super) async fn spawn_program(
             .args(&args)
             .env_clear()
             .envs(environment);
-        let mut child = kuru_platform::unix::spawn_piped(cmd)?;
+        let mut child = kuru_platform::unix::spawn_piped_with_stderr(cmd, Some(stderr))?;
         let input = tokio::process::ChildStdin::from_std(child.stdin.take().context("RPC stdin")?)?;
         let output =
             tokio::process::ChildStdout::from_std(child.stdout.take().context("RPC stdout")?)?;
@@ -98,6 +102,7 @@ pub(super) async fn spawn_program(
         spec.environment = environment;
         spec.stdin = Stdio::Pipe;
         spec.stdout = Stdio::Pipe;
+        spec.stderr = Stdio::Handle(stderr.into());
         let mut child = spec.spawn().await?;
         let input = child.take_stdin().context("RPC stdin")?;
         let output = child.take_stdout().context("RPC stdout")?;
