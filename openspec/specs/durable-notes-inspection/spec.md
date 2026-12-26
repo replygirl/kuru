@@ -180,3 +180,27 @@ Kuru SHALL preview every proposed change to one retained part's project notes ag
 - **THEN** Kuru refuses without partial effects.
 - **WHEN** the reply is lost
 - **THEN** a committed outcome requires the exact existing receipt and the operation is never blindly retried.
+
+### Requirement: Human inspection of held notes
+
+The existing human note reader SHALL preserve private note wording and stable sequence regardless of the item's current standing or influence. It SHALL distinguish marked items by origin and kind without requiring a model request. The terminal MUST keep edit and forget controls usable.
+
+#### Scenario: Barred or weak note
+
+- **WHEN** the person inspects a marked note excluded from an actor's prompt
+- **THEN** the identity, sequence, kind and original wording remain available in the existing bounded view.
+
+#### Scenario: A plain earlier note
+
+- **WHEN** the person opens a note with no declared item
+- **THEN** no inferred origin or awareness rule changes its text, markers or identity.
+
+### Requirement: Human inspection of transfers and separate accounts
+
+The person SHALL be able to identify a tied note, a current or released carrier and the source of expressly shared wording. A transfer MAY be forgotten explicitly. Kuru MUST refuse to edit a contribution into a different message and keep activity, replay and trace records free of transfer wording.
+
+#### Scenario: Read and forget
+
+- **WHEN** a person inspects a transfer
+- **THEN** its source and state are visible on that owner's record while public activity only describes the operation
+- **AND** forgetting the active record preserves earlier revision evidence and unrelated notes

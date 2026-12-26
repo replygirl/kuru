@@ -91,7 +91,7 @@ struct Membership {
     relationships: Vec<Relationship>,
 }
 
-async fn read_layout(
+pub(super) async fn read_layout(
     tx: &mut Transaction<'_, MySql>,
     scope: &str,
     mode: Mode,
@@ -144,12 +144,33 @@ pub(crate) fn private_owner(namespace: &str) -> Option<(&str, Mode, &str)> {
     })
 }
 
-pub(super) async fn check_forget(tx: &mut Transaction<'_, MySql>, namespace: &str) -> Result<()> {
+pub(super) async fn check_transfer(
+    tx: &mut Transaction<'_, MySql>,
+    scope: &str,
+    mode: Mode,
+    from: &str,
+    to: &str,
+) -> Result<kuru_core::ActorLocations> {
+    let live = membership(tx, scope, mode, false).await?;
+    ensure!(
+        from != to
+            && [from, to]
+                .into_iter()
+                .all(|id| live.parts.iter().any(|p| p.active && p.id == id)),
+        "a transfer needs two active project peers"
+    );
+    read_layout(tx, scope, mode)
+        .await?
+        .layout
+        .resolve(scope, mode, to)
+}
+
+pub(super) async fn check_notes(tx: &mut Transaction<'_, MySql>, namespace: &str) -> Result<()> {
     if let Some((scope, mode, actor)) = private_owner(namespace) {
         let layout = read_layout(tx, scope, mode).await?;
         ensure!(
             layout.layout.resolve(scope, mode, actor)?.notes == namespace,
-            "selected deletion requires an active notes namespace"
+            "operation requires an active notes namespace"
         );
     }
     Ok(())
@@ -229,6 +250,21 @@ fn identity<'a>(prefix: &str, namespace: &'a str) -> Result<(&'a str, &'a str)> 
     Ok((kind, owner))
 }
 
+/// Reports are addressed by a hash of their identity and the dream log by its
+/// mode. Neither has an owner to look up or a location for a layout to change.
+fn outside_layout(prefix: &str, namespace: &str) -> bool {
+    let Some(tail) = namespace.strip_prefix(prefix) else {
+        return false;
+    };
+    tail == "dream-log"
+        || tail
+            .strip_prefix("state/")
+            .and_then(|report| report.strip_suffix("/timeline"))
+            .is_some_and(|hash| {
+                hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
+}
+
 async fn check_inventory(
     tx: &mut Transaction<'_, MySql>,
     prefix: &str,
@@ -244,6 +280,9 @@ async fn check_inventory(
     .fetch(Observed(tx));
     while let Some(raw) = rows.try_next().await? {
         let namespace = std::str::from_utf8(&raw)?;
+        if outside_layout(prefix, namespace) {
+            continue;
+        }
         let (kind, owner) = identity(prefix, namespace)?;
         let retained = match kind {
             "stores" => {

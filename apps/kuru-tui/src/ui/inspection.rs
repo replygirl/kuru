@@ -16,6 +16,8 @@ pub(super) enum Request {
     Dream(dreams::Action),
     Versions(Box<versions::Action>),
     Activity(String, Option<Arc<OlderActivity>>),
+    Timeline(String, Option<MessageCursor>),
+    BackToIdentity(String),
     Rows(String, RelationshipStream, Option<MessageCursor>),
 }
 
@@ -25,6 +27,10 @@ enum Screen {
     Versions(Box<versions::Page>),
     Dreams(dreams::Page),
     Parts,
+    Timeline {
+        parent: &'static str,
+        identity: String,
+    },
     Relationships,
     Relationship(String),
     Unavailable,
@@ -58,6 +64,27 @@ pub(crate) struct Panel {
     pub(super) notice: String,
     pub(super) request: Option<Request>,
     older: Option<Request>,
+}
+
+fn reported_at(milliseconds: u64) -> String {
+    let seconds = milliseconds / 1000;
+    let today = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        / 86400;
+    let day = match today.checked_sub(seconds / 86400) {
+        Some(0) => "Today".into(),
+        Some(1) => "Yesterday".into(),
+        Some(days) => format!("{days} days ago"),
+        None => "Future date".into(),
+    };
+    format!(
+        "{day} {:02}:{:02}:{:02} UTC",
+        (seconds / 3600) % 24,
+        (seconds / 60) % 60,
+        seconds % 60
+    )
 }
 
 fn report(state: Option<&StateReport>) -> String {
@@ -120,6 +147,44 @@ impl Panel {
             Some(Request::Dream(action)) => action.run(harness, cancellation).await,
             None if matches!(command.id, CommandId::Dreams | CommandId::UndoDream) => {
                 dreams::Action::open(harness, command, cancellation).await
+            }
+            Some(Request::Timeline(id, cursor)) => {
+                let page = harness.state_timeline(&id, cursor, PAGE).await?;
+                let parent = if command.id == CommandId::Parts {
+                    "/parts"
+                } else {
+                    "/relationships"
+                };
+                let mut panel = Self::new(
+                    Screen::Timeline {
+                        parent,
+                        identity: id.clone(),
+                    },
+                    "State timeline",
+                    id.clone(),
+                );
+                panel.older = page.next.map(|cursor| Request::Timeline(id, Some(cursor)));
+                if page.snapshot.historical {
+                    panel.notice = "Showing an earlier revision".into();
+                } else if page.rows.is_empty() {
+                    panel.notice = "No recorded state reports".into();
+                }
+                for entry in page.rows {
+                    let row = entry.record;
+                    let source = match row.source {
+                        kuru_memory::ReportSource::Turn(id) => format!("Turn {id}"),
+                        kuru_memory::ReportSource::Operation(id) => format!("Operation {id}"),
+                    };
+                    let time = reported_at(row.recorded_at_unix_ms);
+                    panel.rows.push(Row::new(
+                        format!("{:.0}% · {time}", row.report.activation * 100.0),
+                        format!(
+                            "Modeled state · {:.2}\n{time} · #{}\nSession {}\n{source}\n\n{}",
+                            row.report.activation, entry.sequence, row.session_id, row.report.note
+                        ),
+                    ));
+                }
+                Ok(panel)
             }
             Some(Request::Activity(id, cursor)) => {
                 let page = match cursor {
@@ -197,7 +262,11 @@ impl Panel {
                 }
                 Ok(panel)
             }
-            None => {
+            None | Some(Request::BackToIdentity(_)) => {
+                let selected = match &request {
+                    Some(Request::BackToIdentity(id)) => Some(id.as_str()),
+                    _ => (!command.args.is_empty()).then_some(command.args),
+                };
                 let pool = harness.pool_review().await?;
                 let context = format!("{} · session {}", pool.mode, pool.session);
                 if command.id == CommandId::Parts {
@@ -213,7 +282,7 @@ impl Panel {
                         };
                         let roster = if peer.active { "Active" } else { "Archived" };
                         let focus = selected_text(peer.focused);
-                        panel.rows.push(Row::new(
+                        let mut row = Row::new(
                             format!("{} · {roster}", peer.name),
                             format!(
                                 "Role · {}\nActivity · {activity}{focus}\nID {}\n\n{}",
@@ -221,9 +290,11 @@ impl Panel {
                                 peer.id,
                                 report(peer.report.as_ref())
                             ),
-                        ));
+                        );
+                        row.id = Some(peer.id);
+                        panel.rows.push(row);
                     }
-                    return Ok(panel);
+                    return panel.with_selection(selected);
                 }
                 let mut panel = Self::new(Screen::Relationships, "Relationships", context);
                 for link in pool.relationships {
@@ -253,16 +324,20 @@ impl Panel {
                     row.id = Some(relation.id);
                     panel.rows.push(row);
                 }
-                if !command.args.is_empty() {
-                    panel.selected = panel
-                        .rows
-                        .iter()
-                        .position(|row| row.id.as_deref() == Some(command.args))
-                        .context("unknown relationship")?;
-                }
-                Ok(panel)
+                panel.with_selection(selected)
             }
         }
+    }
+
+    fn with_selection(mut self, selected: Option<&str>) -> Result<Self> {
+        if let Some(id) = selected {
+            self.selected = self
+                .rows
+                .iter()
+                .position(|row| row.id.as_deref() == Some(id))
+                .context("unknown identity")?;
+        }
+        Ok(self)
     }
 
     pub(super) fn help(&self) -> String {
@@ -270,9 +345,12 @@ impl Panel {
             Screen::Live | Screen::Unavailable => "",
             Screen::Versions(ref page) => return page.help(self.selected),
             Screen::Dreams(ref page) => return page.help(self),
-            Screen::Parts => "Tab relationships · d dreams · ",
+            Screen::Parts => "Tab relationships · t states · d dreams · ",
+            Screen::Timeline { .. } => "← list · ",
             Screen::Relationships if self.rows.is_empty() => "Tab parts · d dreams · ",
-            Screen::Relationships => "Tab parts · a activity · h history · n notes · d dreams · ",
+            Screen::Relationships => {
+                "Tab parts  t states  a activity  h history  n notes  d dreams · "
+            }
             Screen::Relationship(_) => "← list · a activity · h history · n notes · ",
         };
         let older = if self.older.is_some() {
@@ -331,6 +409,23 @@ impl Panel {
                 }
             }
         }
+        if let Screen::Timeline {
+            parent,
+            ref identity,
+        } = self.screen
+        {
+            match key.code {
+                KeyCode::Left | KeyCode::Tab => {
+                    self.request = Some(Request::BackToIdentity(identity.clone()));
+                    return Some(parent.into());
+                }
+                KeyCode::Right => {
+                    self.request = self.older.take();
+                    return self.request.as_ref().map(|_| parent.into());
+                }
+                _ => {}
+            }
+        }
         let id = match &self.screen {
             Screen::Relationships => self.rows.get(self.selected).and_then(|row| row.id.clone()),
             Screen::Relationship(id) => Some(id.clone()),
@@ -348,6 +443,18 @@ impl Panel {
             }
             KeyCode::Char('d') if matches!(self.screen, Screen::Parts | Screen::Relationships) => {
                 return Some("/dreams".into());
+            }
+            KeyCode::Char('t') if matches!(self.screen, Screen::Parts | Screen::Relationships) => {
+                let identity = self.rows.get(self.selected)?.id.clone()?;
+                self.request = Some(Request::Timeline(identity, None));
+                return Some(
+                    if matches!(self.screen, Screen::Parts) {
+                        "/parts"
+                    } else {
+                        "/relationships"
+                    }
+                    .into(),
+                );
             }
             KeyCode::Tab if matches!(self.screen, Screen::Relationships) => {
                 return Some("/parts".into());

@@ -105,6 +105,7 @@ impl ModeProfile {
                 self.memory.notify_on_correction(),
                 self.memory.declared_stores(),
                 self.memory.personal(),
+                self.memory.timeline_readers(),
                 self.memory.development(),
                 self.memory.consolidation_plan(&ids),
             ),

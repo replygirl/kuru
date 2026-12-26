@@ -31,6 +31,7 @@ pub enum Flow {
 pub enum Source {
     History {},
     Notes {},
+    Timeline {},
     Transcript {},
     CrossSessionSummaries {},
     Read { store: String },
@@ -91,6 +92,17 @@ pub(super) fn store_names<'a>(
     Ok(stores)
 }
 
+pub(super) fn validate_timeline(readers: &[String], actors: &BTreeSet<&str>) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    ensure!(
+        readers
+            .iter()
+            .all(|id| actors.contains(id.as_str()) && seen.insert(id)),
+        "state timelines need distinct named readers of this mode"
+    );
+    Ok(())
+}
+
 pub(super) fn validate_rules(
     declared: &[VisibilityRule],
     stores: &BTreeSet<&str>,
@@ -120,6 +132,7 @@ pub(super) fn validate_rules(
             ),
             Source::History {}
             | Source::Notes {}
+            | Source::Timeline {}
             | Source::Transcript {}
             | Source::CrossSessionSummaries {} => {}
         }
@@ -129,6 +142,7 @@ pub(super) fn validate_rules(
 
 impl ModeProfile {
     pub(super) fn validate_visibility(&self, actors: &BTreeSet<&str>) -> Result<()> {
+        validate_timeline(self.memory.timeline_readers(), actors)?;
         if let Some(policy) = self.memory.note_revision() {
             ensure!(
                 !policy.parts.is_empty()
@@ -218,6 +232,10 @@ pub struct NamespaceGrant {
     mode: Mode,
     notes_namespace: String,
     personal_notes: bool,
+    items: Option<Box<super::items::Selector>>,
+    offers: Vec<super::items::Carried>,
+    holds: Vec<super::items::Hold>,
+    hold_checks: Vec<bool>,
     revision: bool,
     notify_on_correction: bool,
     scope: String,
@@ -229,6 +247,7 @@ pub struct NamespaceGrant {
     namespace: String,
     sources: Vec<ContextSource>,
     cross_session: bool,
+    timeline: bool,
     can_compact: bool,
     stores: Vec<StoreGrant>,
     withheld: Vec<(&'static str, String)>,
@@ -246,6 +265,34 @@ struct StoreGrant {
 impl ModeProfile {
     pub fn grant(&self, request: Request<'_>) -> Result<NamespaceGrant> {
         self.grant_at(request, &super::development::Stages::default())
+    }
+
+    /// Only the issuer can attach a recall selector to this actor's own
+    /// grant. Supplying a state never expands the granted sources.
+    pub fn grant_in(
+        &self,
+        request: Request<'_>,
+        stages: &super::development::Stages,
+        state: super::items::State,
+    ) -> Result<NamespaceGrant> {
+        let mut grant = self.grant_at(request, stages)?;
+        if !grant.personal_notes() {
+            grant.hold_checks = grant
+                .holds
+                .iter()
+                .map(|rule| rule.until.open(&state, stages))
+                .collect();
+            grant.items = super::items::Selector::for_actor(
+                self.memory.as_ref(),
+                request.actor,
+                request.session,
+                state,
+                stages,
+                self.knowledge(request.actor, request.completed_turns),
+            )
+            .map(Box::new);
+        }
+        Ok(grant)
     }
 
     pub fn grant_at(
@@ -317,6 +364,11 @@ impl ModeProfile {
                 sources.retain(|s| s != &source);
             }
         }
+        let timeline = self.memory.timeline_readers().iter().any(|id| id == actor)
+            && allowed(
+                "timeline",
+                knowledge.withheld(|s| s == &Source::Timeline {}),
+            );
         let cross_session = sources
             .iter()
             .any(|s| matches!(s, ContextSource::OwnHistory(_)))
@@ -377,6 +429,22 @@ impl ModeProfile {
             mode: self.mode,
             notes_namespace: locations.notes,
             personal_notes: self.personal_notes(actor),
+            items: None,
+            offers: self
+                .memory
+                .carried()
+                .iter()
+                .filter(|slot| slot.author == actor)
+                .cloned()
+                .collect(),
+            hold_checks: Vec::new(),
+            holds: self
+                .peering
+                .holds()
+                .iter()
+                .filter(|gate| gate.sender == actor)
+                .cloned()
+                .collect(),
             notify_on_correction: self.memory.notify_on_correction(),
             revision: matches!(phase, ActorPhase::Deliberate | ActorPhase::Speak)
                 && view == "main"
@@ -392,6 +460,7 @@ impl ModeProfile {
             namespace: locations.history,
             sources,
             cross_session,
+            timeline,
             can_compact,
             stores,
             withheld,
@@ -425,6 +494,23 @@ impl NamespaceGrant {
     pub fn mode(&self) -> Mode {
         self.mode
     }
+    pub fn items(&self) -> Option<&super::items::Selector> {
+        self.items.as_deref()
+    }
+
+    pub fn offers(&self) -> &[super::items::Carried] {
+        &self.offers
+    }
+    pub fn holds(&self) -> &[super::items::Hold] {
+        &self.holds
+    }
+
+    /// Only a request with current item state can accept or release a hold.
+    pub fn gate_open(&self, name: &str) -> Option<bool> {
+        let i = self.holds.iter().position(|rule| rule.name == name)?;
+        self.hold_checks.get(i).copied()
+    }
+
     pub fn notes_namespace(&self) -> &str {
         &self.notes_namespace
     }
@@ -457,6 +543,10 @@ impl NamespaceGrant {
         self.sources
             .iter()
             .any(|s| matches!(s, ContextSource::OwnNotes(_)))
+    }
+
+    pub fn timeline(&self) -> bool {
+        self.timeline && self.cross_session
     }
     pub fn transcript(&self) -> bool {
         self.sources.contains(&ContextSource::PublicTranscript)

@@ -215,33 +215,19 @@ fn render_markdown_record(writer: &mut impl Write, record: &StorageRecord) -> Re
     match record {
         StorageRecord::Message {
             sequence,
-            namespace,
-            session_id,
-            role,
             content_format,
             content,
+            ..
         } => {
             writeln!(writer, "\n### Message {sequence}\n")?;
             writeln!(writer, "- Content format: `{content_format}`\n")?;
             writeln!(writer, "```json")?;
-            let content = if content_format == "typed-v1" {
-                serde_json::from_str::<serde_json::Value>(content)
-                    .context("typed export record has invalid JSON")?
-            } else {
-                serde_json::Value::String(content.clone())
-            };
-            serde_json::to_writer(
-                &mut *writer,
-                &serde_json::json!({
-                    "kind": "message",
-                    "sequence": sequence,
-                    "namespace": namespace,
-                    "session_id": session_id,
-                    "role": role,
-                    "content_format": content_format,
-                    "content": content,
-                }),
-            )?;
+            let mut message = serde_json::to_value(record)?;
+            if content_format == "typed-v1" {
+                message["content"] = serde_json::from_str(content)
+                    .context("typed export record has invalid JSON")?;
+            }
+            serde_json::to_writer(&mut *writer, &message)?;
             writeln!(writer, "\n```")?;
         }
         StorageRecord::State { .. }
@@ -549,9 +535,33 @@ mod render_tests {
     }
 
     #[test]
+    fn markdown_retains_the_origin_in_the_note_envelope() {
+        let record = StorageRecord::Message {
+            sequence: 7,
+            namespace: "scope/ifs/identity/a/notes".into(),
+            session_id: Some("session".into()),
+            role: "note".into(),
+            content_format: "text-v1".into(),
+            content: "unchanged wording".into(),
+            item_origin: Some(Box::new(kuru_core::items::Origin {
+                owner: "a".into(),
+                kind: "example".into(),
+                tie: None,
+                transfer: None,
+                state: Default::default(),
+            })),
+        };
+        let mut rendered = Vec::new();
+        render_markdown_record(&mut rendered, &record).unwrap();
+        let rendered = String::from_utf8(rendered).unwrap();
+        assert!(rendered.contains(&serde_json::to_value(record).unwrap().to_string()));
+    }
+
+    #[test]
     fn markdown_keeps_typed_content_structured_and_bumps_the_outer_format() {
         let record = StorageRecord::Message {
             sequence: 7,
+            item_origin: None,
             namespace: "project/transcript/session".into(),
             session_id: Some("session".into()),
             role: "assistant".into(),
@@ -562,6 +572,7 @@ mod render_tests {
         render_markdown_record(&mut rendered, &record).unwrap();
         let rendered = String::from_utf8(rendered).unwrap();
         assert!(rendered.contains("Content format: `typed-v1`"));
+        assert!(!rendered.contains("item_origin"));
         assert!(rendered.contains("\"call_id\":\"c1\""));
         assert!(rendered.contains("\"output\":{\"ok\":true}"));
         assert_eq!(

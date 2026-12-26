@@ -1,5 +1,5 @@
 mod interaction;
-pub use interaction::{Consent, InteractionNotice};
+pub use interaction::{Consent, InteractionNotice, TransferStatus};
 
 use std::time::Duration;
 
@@ -20,11 +20,7 @@ const MAX_EVENT_PAYLOAD_BYTES: usize = 8 * 1024;
 /// plus its enclosing quotes.
 const MAX_TOOL_RESULT_SERIALIZED_BYTES: u64 = (MAX_TOOL_ARGUMENT_BYTES as u64 * 6) + 2;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StateReport {
-    pub activation: f64,
-    pub note: String,
-}
+pub use kuru_memory::StateReport;
 
 /// Public actor recovery metadata. Never carry the lost work, a panic payload
 /// or an arbitrary provider diagnostic into a lifecycle notice.
@@ -495,6 +491,10 @@ pub enum Event {
         actor: String,
         notice: InteractionNotice,
     },
+    Item {
+        actor: String,
+        notice: kuru_core::items::Decision,
+    },
     Condition {
         actor: String,
         notice: crate::ConditionNotice,
@@ -632,6 +632,7 @@ impl Event {
     pub fn kind(&self) -> &str {
         match self {
             Self::Expression { .. } => "expression",
+            Self::Item { .. } => "item",
             Self::Condition { .. } => "condition",
             Self::Interaction { .. } => "interaction",
             Self::Arrangement { .. } => "arrangement",
@@ -668,6 +669,7 @@ impl Event {
         match self {
             Self::Expression { actor, .. }
             | Self::Condition { actor, .. }
+            | Self::Item { actor, .. }
             | Self::UnitChanged { actor, .. }
             | Self::Conversation { actor, .. }
             | Self::Interaction { actor, .. }
@@ -707,6 +709,7 @@ impl Event {
             } => wire_json(&(cause, standing)),
             Self::Conversation { notice, .. } => wire_json(notice),
             Self::Expression { notice, .. } => wire_json(notice),
+            Self::Item { notice, .. } => wire_json(notice),
             Self::Condition { notice, .. } => wire_json(notice),
             Self::Interaction { notice, .. } => wire_json(notice),
             Self::Arrangement { notice, .. } => wire_json(notice),
@@ -768,6 +771,15 @@ impl Event {
             }
             Self::Expression { .. } => Self::Withheld {
                 kind: "expression".into(),
+                actor,
+            },
+            Self::Item { notice, .. }
+                if kuru_core::visibility::identifier(&actor) && notice.valid() =>
+            {
+                Self::Item { actor, notice }
+            }
+            Self::Item { .. } => Self::Withheld {
+                kind: "item".into(),
                 actor,
             },
             Self::Condition { notice, .. } if notice.valid(&actor) => {
@@ -1047,8 +1059,8 @@ impl Event {
                     standing,
                 })
                 .unwrap_or_else(|_| Self::Withheld { kind, actor }),
-            "expression" | "interaction" | "arrangement" | "condition" | "conversation"
-            | "participation"
+            "expression" | "item" | "interaction" | "arrangement" | "condition"
+            | "conversation" | "participation"
                 if detail.len() > MAX_EVENT_PAYLOAD_BYTES =>
             {
                 Self::Withheld { kind, actor }
@@ -1061,6 +1073,12 @@ impl Event {
                 .unwrap_or_else(|_| Self::Withheld { kind, actor }),
             "expression" => serde_json::from_str(&detail)
                 .map(|notice| Self::Expression {
+                    actor: actor.clone(),
+                    notice,
+                })
+                .unwrap_or_else(|_| Self::Withheld { kind, actor }),
+            "item" => serde_json::from_str(&detail)
+                .map(|notice| Self::Item {
                     actor: actor.clone(),
                     notice,
                 })
@@ -1272,7 +1290,15 @@ fn projected_arguments(name: &str, arguments: Value) -> Value {
     // notes or selected handoffs into broadcasts or durable replay.
     if matches!(
         name,
-        "peer_work" | "remember" | "ask_consent" | "withdraw_consent" | "end_conflict"
+        "peer_work"
+            | "peer_send"
+            | "pass_carried"
+            | "release_carried"
+            | "remember"
+            | "revise_note"
+            | "ask_consent"
+            | "withdraw_consent"
+            | "end_conflict"
     ) {
         Value::Null
     } else {
@@ -1372,14 +1398,29 @@ mod tests {
 
     #[test]
     fn note_activity_withholds_arguments_at_capture_and_replay() {
-        for arguments in [
-            json!({"text":"private"}),
-            json!({"text":"private","share_for":"event"}),
-            json!({"text":"private","store":"selected"}),
+        for (name, arguments) in [
+            ("remember", json!({"text":"private"})),
+            ("remember", json!({"text":"private","share_for":"event"})),
+            ("remember", json!({"text":"private","store":"selected"})),
+            ("remember", json!({"text":"private","item":"kind"})),
+            (
+                "remember",
+                json!({"text":"private","carry":"token","to":"b"}),
+            ),
+            ("peer_send", json!({"message":"private","to":"b"})),
+            (
+                "pass_carried",
+                json!({"slot":"private","sequence":7,"to":"b"}),
+            ),
+            ("release_carried", json!({"slot":"private","sequence":7})),
+            (
+                "revise_note",
+                json!({"text":"private","reference":"private"}),
+            ),
         ] {
             let mut observation = ToolObservation::projected(
                 "id",
-                "remember",
+                name,
                 arguments.clone(),
                 ToolOutcome::Denied,
                 None,

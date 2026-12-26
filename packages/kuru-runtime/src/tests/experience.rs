@@ -410,7 +410,6 @@ async fn bounded_capacity_and_gated_observations_never_overrule_turn_conditions(
     kuru_memory::test_support::closing(Box::pin(async {
         use crate::ConditionInput;
         use kuru_core::condition::Sample;
-
         let mode = profile(&[
             (
                 "memory.experience",

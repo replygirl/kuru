@@ -105,6 +105,7 @@ async fn notes_view_is_provider_free_and_separate_from_conversation() {
                     sequence: view.notes[0].sequence,
                     role: "note".into(),
                     content: "NOTE-MARKER".into(),
+                    origin: None,
                 }],
                 requested_limit: 100,
                 truncated: false,

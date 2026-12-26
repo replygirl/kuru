@@ -36,6 +36,7 @@ impl Harness {
     pub(super) fn interaction_tools(&self) -> Vec<ToolSpec> {
         let edges = self.profile.peering.edges();
         let mut tools = cognition_tools(edges);
+        self.carrier_tools(&mut tools);
         if edges.0.is_empty() {
             tools.retain(|tool| tool.name != "relate");
         }

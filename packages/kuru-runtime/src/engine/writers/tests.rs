@@ -203,7 +203,7 @@ async fn notes_and_dreams_keep_the_dispatched_identity_and_distinguish_runtime_m
             };
             let mut notes = BTreeSet::new();
             let mut markers = 0;
-            let mut reports = 0;
+            let mut reports = BTreeSet::new();
             for item in memory.revisions(96).await? {
                 if item.hash == start {
                     break;
@@ -246,8 +246,10 @@ async fn notes_and_dreams_keep_the_dispatched_identity_and_distinguish_runtime_m
                 if item.message.starts_with("message [") {
                     notes.insert(id.clone());
                 }
-                if item.message.starts_with("state [") {
-                    reports += 1;
+                // A report commits its sample and state together. Tool
+                // checkpoints also carry a runtime-owned marker.
+                if item.message.starts_with("session checkpoint [") && writes.writers().nth(1).is_none() {
+                    ensure!(reports.insert(id.clone()), "multiple reports by {id}");
                 }
                 for (key, marker) in writes.writers().skip(1) {
                     ensure!(key.is_some() && marker == &Writer::Runtime);
@@ -258,9 +260,21 @@ async fn notes_and_dreams_keep_the_dispatched_identity_and_distinguish_runtime_m
                 ensure!(notes.contains(id), "missing note by {id}");
             }
             ensure!(
-                markers >= notes.len() && reports == notes.len(),
-                "observed {markers} tool markers and {reports} reports for {notes:?}"
+                markers >= notes.len() && reports == notes,
+                "observed {markers} tool markers and reports by {reports:?} for {notes:?}"
             );
+            for id in &reports {
+                let samples = harness.state_timeline(id, None, 2).await?;
+                let [sample] = samples.rows.as_slice() else {
+                    bail!("expected one timeline sample for {id}");
+                };
+                let record = &sample.record;
+                assert_eq!(record.identity, *id);
+                assert_eq!(record.session_id, harness.session.id);
+                assert_eq!(record.mode, version.mode);
+                assert_eq!(record.source, kuru_memory::ReportSource::Turn("admitted-turn".into()));
+                assert_eq!(record.report.note, "steady");
+            }
             let before = memory.revision().await?;
             ensure!(harness.dream().await?.summaries > 0);
             let mut promoted = vec![];

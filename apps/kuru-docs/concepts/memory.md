@@ -24,6 +24,22 @@ notes plus its requested limit and `truncated` flag, so it does not imply a full
 export. The human user can inspect private memory; the separation governs what
 the actors receive.
 
+## State timelines
+
+Select a part in `/parts` or a relationship in `/relationships` and press **t**.
+Each row shows the state that identity reported about itself, when it was
+recorded and the session and turn or operation it came from. Use → for older
+rows, ← to return and Esc to close. These records stay in this project.
+They never appear in the public conversation or activity feed.
+
+`kuru memory timeline ID --limit 10` lists the newest reports first. Pass
+the returned `next` value to `--cursor` for the next page from the same
+revision. To remove a report, use `kuru memory forget ID --report SEQUENCE`
+with its sequence number. Removing the latest restores the preceding state
+or clears the current state when no report remains. Earlier revisions still
+contain the original. Older installations can have a last known state with
+no timeline entries until that identity reports again.
+
 ## Relationships
 
 Open `/relationships` or press Tab from `/parts`. Each entry lists its
@@ -111,8 +127,8 @@ The mode decides which durable notes and named stores follow you. The
 four built-in modes currently keep their notes and stores in each project.
 Enabling personal memory leaves existing records where they are. A part
 can read up to 16 recent personal records per location it has permission
-to use. A part must select personal memory explicitly when it asks to
-remember something.
+to use. Each personal write must explicitly select personal memory. Kuru
+omits note arguments from tool calls in that actor’s project history.
 
 A part with personal notes keeps its dream summaries there too. When
 personal memory is off, Kuru skips those summaries. A dream that changes
@@ -361,6 +377,32 @@ See the [review controls](../reference/commands) before confirming.
 ### Note changes
 
 Notes output includes a stable sequence and stored role for each current row.
+When a mode classifies a project note, the terminal also shows its kind and
+owner. The command line includes `origin` with any creation facts the mode
+uses. The built-in modes continue to use ordinary notes.
+
+A mode can change which notes their owner recalls and how much weight each
+gets. For example, a mode might recall a note when the same condition returns.
+You can still read the original even when the owner cannot. Editing retains
+the classification. Forgetting removes the current note and origin together.
+
+A mode can link different accounts of one event or person without sharing
+private notes. The panel shows only the selected owner's account. A peer
+can also deliberately offer wording for another peer to carry. The original
+author remains visible through a handoff. If required, both holder and
+author need current consent from the recipient. Releasing ends recall and leaves
+the holder active.
+
+When a mode asks a message to wait, delivery requires both the recorded
+condition and current permissions. It happens on an eligible request by
+the recipient. No extra model call runs to check for mail. A `transfer`
+row shows the status and shared wording. Its wording cannot be edited.
+`queued` means ordinary dispatch when the route is open. `delivered`
+confirms that a waiting message reached the recipient’s history.
+Forgetting a waiting copy cancels delivery. A message already received
+stays in that conversation.
+Elapsed time alone never removes a note.
+
 Use `kuru memory edit ID --note SEQUENCE --text TEXT` to correct one note.
 The receipt identifies the mode, owner and sequence. Earlier wording stays
 in history, and summaries, other dream notes and conversations remain
@@ -406,7 +448,9 @@ From the CLI, copy full hashes from `kuru memory history`. Run
 `kuru memory diff FROM TO`, then `kuru memory blame ID --note N` to
 identify a source. Preview with `kuru memory revert ID --to HASH`. Repeat
 with `--apply TOKEN` from that preview and your choices for individual
-sequences, using `--keep N`, `--forget N` or `--restore N`.
+sequences, using `--keep N`, `--forget N` or `--restore N`. Restoring a
+classified project note brings back its original kind and creation facts.
+Its owner still needs the mode’s permission to recall it.
 
 ### Stable message IDs
 
@@ -597,7 +641,7 @@ last time, records the ones it accepted, then reopens the upgraded store. Until
 that writable open, a read-only command reports
 `memory schema version 7 requires writable upgrade to 8` and changes nothing,
 just as it does for any pending schema step. Projects created after the update
-start at schema 11.
+start at schema 12.
 
 Schema 9 adds a version to each project state row. Existing values keep their
 exact bytes and start at version zero; every overwrite advances the version,
@@ -624,6 +668,10 @@ Schema 11 lets each new session record its starting directory and workspace
 identity. A fork records its own destination. Existing sessions keep their
 earlier records and history. Exports and backups can include directory names.
 Workspace records grant no permission to run tools.
+
+Schema 12 adds optional origin data for classified notes and transfers. Existing
+notes keep their sequence and wording. A full memory export preserves the
+origin alongside each classified message.
 
 Use `kuru memory backup PATH` to capture a restorable native image while other
 sessions continue writing, and `kuru memory verify PATH` to check it through an

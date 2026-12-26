@@ -24,9 +24,11 @@ kuru memory candidates --limit 16
 kuru memory candidate-status BRANCH
 kuru memory candidate-abandon BRANCH --base BASE --head HEAD
 kuru memory notes ID --limit 100
+kuru memory timeline ID --limit 50 [--cursor NEXT]
 kuru memory edit ID --note SEQUENCE --text "Correct wording"
 kuru memory edits ID --note SEQUENCE --limit 20
 kuru memory forget ID --note SEQUENCE
+kuru memory forget ID --report SEQUENCE
 kuru memory purge --yes
 kuru memory export --format json --output committed-memory.json
 kuru memory backup /private/backups/project
@@ -258,17 +260,79 @@ stays absent until you explicitly restore it.
 
 Kuru adds one revision and reports the previous, requested and resulting
 hashes, each decision and individual forget receipts. Other parts and
-later unrelated work stay intact. Conversations, compactions, state,
+later unrelated work stay intact. So do transfers held by this part: the
+preview leaves them out, and a revert neither moves nor restores them. Conversations, compactions, state,
 development, membership and relationships can still reflect the prior
 wording. Candidate revisions are available for inspection only.
 
 Both revisions must contain the same part. Kuru refuses stale or
 incomplete previews, mismatched choices and empty changes. A preview
 covers at most 1000 records, 128 KiB of serialized preview and 16 MiB
-of source and current note content combined. If the change exceeds a
+of earlier and current wording and item origins combined. If the change exceeds a
 limit, inspect a closer revision. If another session writes, request and
 review a fresh preview. After a lost reply, inspect history before
 making any further change.
+
+### Recall of a classified note
+
+A mode may offer an optional `item` kind when an actor uses `remember`
+for its own project notes. The built-in modes keep ordinary notes. For a
+classified note, `/notes ID` shows the kind and owner. `kuru memory notes ID`
+also includes `origin` with the creation facts needed by the mode. A full
+memory export keeps this information as `item_origin` on the message.
+
+Changing what the owner recalls leaves the original readable here. For
+example, a mode might bring a note back when the same condition returns,
+or after a stage reaches promotion. Undoing that promotion restores the
+previous rule outcome. A note never fades because time passed.
+
+The owner's notes grant comes first. A mode using item rules considers
+metadata for up to 256 recent notes. Up to 16 eligible notes enter ordinary
+context, ranked by influence and then recency. A barred note contributes no
+text or hidden count. An implicit item can raise the weight of an eligible
+kind held by the same owner. It supplies no text. With no item rules, an
+owner receives ordinary notes by recency. Previously classified notes stay
+private when their declaration is absent.
+
+Editing keeps the classification, sequence and creation facts. Forgetting
+removes the current note and its origin together. Restoring a selected
+note from history restores its origin, so the same access checks apply.
+Kuru refuses to replace a note across conflicting origins. Earlier
+revisions and independently authored summaries can still contain prior
+wording. These rules apply only to project notes.
+
+### Accounts and transfers
+
+A mode may tie different accounts of an event or person. The notes panel
+shows the selected owner's account as lived, known or contradicted. An
+absent account creates no record. The tie itself grants no access to
+another owner's notes. A silent state can affect which items come to mind
+without having a mailbox.
+
+A `transfer` row contains wording a peer explicitly shared. For a carried
+contribution the panel identifies the original author, its current holder
+and whether it is borrowed or unexamined. A pass moves the same sequence
+to the next holder. If the mode requires consent, the recipient must allow
+contact from both the current holder and the author on this turn.
+A release ends automatic recall and keeps the holder
+active. Another contribution can then occupy that slot.
+
+A waiting message stays with its sender until the mode's condition is met.
+The runtime checks the route, source visibility, contact consent and
+current permissions when the recipient next has eligible work. It never
+asks a model just to deliver mail. Delivery appends the message to the
+recipient's conversation and closes the hold in one transaction. The
+marker and activity notice contain no message text. A competing offer
+cannot replace an occupied slot. If the route is already open, `queued`
+means the message entered ordinary dispatch. `delivered` confirms that a
+previously waiting message reached the recipient’s history.
+
+Use `/notes ID` or `kuru memory notes ID` to inspect the current copy.
+The command line includes `origin.transfer` with the status. Transfers
+retain the exact shared wording, so editing and selective restoration
+are unavailable. Forgetting a waiting copy cancels delivery. Forgetting
+a delivered copy leaves the recipient's existing conversation and prior
+history intact. No built-in mode currently requests transfers.
 
 ### Correct or forget a note
 
@@ -355,6 +419,27 @@ the service owner, attached clients and read-only inspection handles.
 and last modeled report for each identity. Worker availability reflects
 this runtime. Archived parts and relationships with inactive members remain
 inspectable. Missing reports stay empty.
+
+Press **t** on either list to review the selected identity's state timeline.
+Each row shows the modeled activation, note, recording time, session and turn
+or operation. These are the part's or relationship's reports about itself.
+Use → for older rows and ← to return. Reports stay in that project, outside
+the public transcript, activity feed, personal memory and directory cascade.
+
+`kuru memory timeline ID` reads newest first. Its `rows` include stable
+sequence numbers for that identity, with recording times in Unix milliseconds.
+Set `--limit` to 1 through 1024 (default 50). Pass the opaque `next` value
+as `--cursor` for the next page of the same revision. A historical page
+can still show a removed report. Reopen without a cursor for current records.
+
+`kuru memory forget ID --report SEQUENCE` removes only that report from
+active memory. Removing the latest makes the preceding report current,
+or clears current state if none remain. The receipt names the sequence
+and confirms that earlier revisions remain. Reports do not expire.
+The current value in an older database stays readable. Kuru starts its
+timeline with newly recorded reports and never guesses missing timestamps.
+Project export and backup include the timeline, and project purge removes
+the store and its revision history.
 
 `relationship_activity` starts a bounded read of one relationship's
 formation and subsequent activations. Continue with `OlderActivity::read`
@@ -718,10 +803,12 @@ points to `kuru memory --help`. The TUI instead shows the status-line indicator
 `Memory ready · kept until removed · /status · "DIRECTORY"` until the first key
 or paste; it is never a conversation entry, and `/status` always repeats the
 directory. `kuru memory --help` lists `kuru memory notes ID`,
+`kuru memory timeline ID`,
 `kuru memory edit ID --note SEQUENCE --text TEXT`,
 `kuru memory edits ID --note SEQUENCE`,
 `kuru memory export --format json --output PATH`,
-`kuru memory forget ID --note SEQUENCE`, and `kuru memory purge --help`. The
+`kuru memory forget ID --note SEQUENCE`,
+`kuru memory forget ID --report SEQUENCE`, and `kuru memory purge --help`. The
 notice records only that this project/version was displayed, after stderr is
 flushed or the TUI frame containing the indicator is complete. It is not sent to
 a provider or added to a peer conversation. Memory and chat do not expire automatically; forgetting a
@@ -793,7 +880,9 @@ existing records. A mode selecting personal notes or stores can read up
 to 16 recent records per permitted location. Each personal write requires
 an explicit `personal` scope when the actor calls `remember`. A withheld
 location stays inaccessible, including for writes. Parent project reads
-and personal reads have independent controls.
+and personal reads have independent controls. When an actor can use
+personal memory, project history keeps the tool call ID and name but
+omits arguments for writing or revising notes.
 
 If a choice or recipient changes during a turn, Kuru checks it again
 before sending more personal context, including a retry. It cannot
@@ -1051,6 +1140,12 @@ leaves earlier sessions and their revision history intact, with no inferred
 directory identity. Export and backup may include local directory names.
 These records grant no access to files or tools.
 
+Schema 12 adds an optional `item_origin` to each message. Classified
+project notes and deliberate transfers carry it. All existing rows keep their exact content and
+sequence with no origin assigned. Pre-upgrade history remains readable.
+The first writable open applies the change through the same checked
+publication process. Older writers refuse the newer schema.
+
 Complete topology reads use one captured committed revision. Small reads use a
 bounded versioned batch; larger inventories use bounded pages from an immutable
 read cut. Updates between pages cannot mix revisions, and closing a cut releases
@@ -1143,8 +1238,8 @@ happens, a read-only command on the project, such as inspection or export,
 fails with `memory schema version 7 requires writable upgrade to 8`.
 This is the same refusal every pending schema step produces, and it changes
 nothing. Projects created from the store template after the update start at
-schema 11 with publication records, state versions, split topology storage and
-support for session workspace identities.
+schema 12 with publication records, state versions, split topology storage,
+workspace identities and support for classified notes.
 
 The SQL schema version is independent from the format-1 `ready.json` activation
 record, the database identity record, and the supervisor protocol. An old dream
@@ -1236,7 +1331,7 @@ template format, the pinned engine version and this platform's engine digest,
 the schema versions and every schema step, the format of the migration
 publication records, and the statements and settings that create a store. A
 release that changes any of them uses a new key and builds a new template once;
-old templates stay, as old engine versions do. After the update to schema 11,
+old templates stay, as old engine versions do. After the update to schema 12,
 the first new project builds the template once, running every schema step once.
 Nothing removes a template or its lock file during ordinary use.
 

@@ -1,5 +1,5 @@
-//! Selection is local to this turn. Project reports remain available as
-//! modeled state, but are never the input to a fresh speaking decision.
+//! Only fresh signals can establish activation. A mode that explicitly
+//! requests recent reports can weight current evidence from that same actor.
 use super::*;
 use kuru_core::{Contribution, FacingDecision, PriorActivation, SilentChoice, SpeakerInputs};
 
@@ -16,6 +16,7 @@ pub(super) struct TurnActivation {
     pub(super) edge: edges::Change,
     pub(super) direct: bool,
     pub(super) reports: BTreeMap<String, f64>,
+    prior_reports: BTreeMap<String, Vec<f64>>,
     /// An unavailable draft is different from a deliberate choice not to ask.
     pub(super) failed_drafts: BTreeSet<String>,
     pub(super) changed: bool,
@@ -30,6 +31,26 @@ pub(super) struct Choice {
 }
 
 impl Harness {
+    /// A prior level can only accompany a fresh report. Read once per actor
+    /// on the first report in this turn, before accepting the current write.
+    pub(super) async fn prepare_prior_reports(&mut self, identity: &str) -> Result<()> {
+        let kuru_core::ActivationSource::ReportWithRecent { window, .. } =
+            self.profile.activation.source
+        else {
+            return Ok(());
+        };
+        if self.session.turns > 0 && !self.activation.prior_reports.contains_key(identity) {
+            let recent = self
+                .memory
+                .recent_activation(self.profile.mode, identity, &self.session.id, window)
+                .await?;
+            self.activation
+                .prior_reports
+                .insert(identity.into(), recent);
+        }
+        Ok(())
+    }
+
     fn current_activation(&self, id: &str, drafted: bool) -> Option<f64> {
         let input = self.raw_activation(id, drafted);
         if let Some(level) = self.paced_level(id, input, false) {
@@ -101,6 +122,11 @@ impl Harness {
         let drafted = !self.activation.direct;
         let mut activation = self.activation_levels(&candidates, true);
         for (id, current) in &mut activation {
+            if let Some(recent) = self.activation.prior_reports.get(id)
+                && self.activation.reports.contains_key(id)
+            {
+                *current = policy.with_recent(*current, recent);
+            }
             let prior = self.session.activation_history.get(id).copied();
             *current = policy.score(*current, prior, self.session.turns);
         }

@@ -258,6 +258,64 @@ fn message_reads() -> [MessageRead; 2] {
     ]
 }
 
+fn item_selector() -> kuru_core::items::Selector {
+    use kuru_core::items::{
+        Account, Carried, Disposition, Kind, Link, Rule, Standing, State, Subject, Tie, When,
+    };
+    let mut profile = kuru_core::ModeProfile::builtin(Mode::Ifs);
+    profile.memory = std::sync::Arc::new(kuru_core::DeclaredMemory {
+        items: vec![Kind {
+            name: "moment".into(),
+            owner: "part".into(),
+            standing: Standing::Barred,
+            influence: 600,
+            emphasize: None,
+            rules: vec![Rule {
+                name: "recognize".into(),
+                when: When::SameZone {},
+                standing: Some(Standing::Aware),
+                influence: None,
+            }],
+        }],
+        ties: vec![Tie {
+            name: "occasion".into(),
+            subject: Subject::Event,
+            accounts: vec![Link {
+                owner: "part".into(),
+                item: Some("moment".into()),
+                account: Account::Lived,
+            }],
+        }],
+        carried: vec![Carried {
+            name: "request".into(),
+            author: "peer".into(),
+            holders: vec!["part".into()],
+            disposition: Disposition::Borrowed,
+        }],
+        ..Default::default()
+    });
+    profile
+        .grant_in(
+            kuru_core::visibility::Request {
+                scope: "project/example",
+                actor: "part",
+                session: "session",
+                view: "main",
+                phase: kuru_core::ActorPhase::Speak,
+                completed_turns: 0,
+            },
+            &Default::default(),
+            State {
+                zone: Some("open".into()),
+                ..State::default()
+            },
+        )
+        .unwrap()
+        .items()
+        .unwrap()
+        .clone()
+}
+
 /// One sample per `ViewOperation` variant, every optional field populated so
 /// the wire pin sees each field name.
 pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
@@ -446,9 +504,35 @@ pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
             namespace: "actor".into(),
             limit: 1,
         },
+        ViewOperation::RecallNotes {
+            namespace: "notes".into(),
+            selector: Some(Box::new(item_selector())),
+            limit: 16,
+        },
+        ViewOperation::WriteItem {
+            write: Box::new(crate::store::items::Write {
+                namespace: "notes".into(),
+                session: "session".into(),
+                origin: item_selector().origin("moment").unwrap(),
+                action: crate::store::items::transfer::Action::Remember {
+                    text: "wording".into(),
+                },
+            }),
+        },
         ViewOperation::ForgetNote {
             namespace: "actor".into(),
             sequence: 1,
+        },
+        ViewOperation::ForgetReport {
+            mode: Mode::Ifs,
+            identity: "actor".into(),
+            sequence: 1,
+        },
+        ViewOperation::RecentActivation {
+            mode: Mode::Ifs,
+            identity: "actor".into(),
+            session: "session".into(),
+            window: 2,
         },
         ViewOperation::MoveActorLayout {
             change: crate::store::layout::LayoutChange {
@@ -472,6 +556,7 @@ pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
                 actor: "part".into(),
                 namespace: "notes".into(),
                 editor: crate::store::layout::Editor::Part {
+                    selector: None,
                     session: "session".into(),
                     reference: "reference".into(),
                 },
@@ -899,7 +984,11 @@ const CLASSIFICATION: &[(&str, bool, Option<&str>)] = &[
     ("view.context_summary_cursor", false, None),
     ("view.context_summary_window", false, None),
     ("view.notes", false, None),
+    ("view.recall_notes", false, None),
+    ("view.write_item", true, Some("view.write_item")),
     ("view.forget_note", true, Some("view.forget_note")),
+    ("view.forget_report", true, Some("view.forget_report")),
+    ("view.recent_activation", false, None),
     (
         "view.move_actor_layout",
         true,
@@ -1196,6 +1285,37 @@ fn wire_enums() -> Result<Vec<(&'static str, Vec<String>)>> {
         (
             "revert_outcome",
             serde_variants::<crate::RevertOutcome>("RevertOutcome", unknown_unit())?,
+        ),
+        (
+            "item_write_action",
+            serde_variants::<crate::store::items::transfer::Action>(
+                "Action",
+                unknown_tag("action"),
+            )?,
+        ),
+        (
+            "item_transfer_step",
+            serde_variants::<crate::store::items::transfer::Step>("Step", unknown_tag("step"))?,
+        ),
+        (
+            "item_transfer",
+            serde_variants::<kuru_core::items::Transfer>("Transfer", unknown_tag("kind"))?,
+        ),
+        (
+            "item_gate",
+            serde_variants::<kuru_core::items::Gate>("Gate", unknown_tag("kind"))?,
+        ),
+        (
+            "item_subject",
+            serde_variants::<kuru_core::items::Subject>("Subject", unknown_unit())?,
+        ),
+        (
+            "item_account",
+            serde_variants::<kuru_core::items::Account>("Account", unknown_unit())?,
+        ),
+        (
+            "item_disposition",
+            serde_variants::<kuru_core::items::Disposition>("Disposition", unknown_unit())?,
         ),
         (
             "note_revision_editor",
@@ -1585,6 +1705,8 @@ fn sampled(
 }
 
 fn wire_surface() -> Result<String> {
+    use crate::store::items::transfer::{Action, Step};
+    use kuru_core::items::{Disposition, Gate, Transfer};
     let enums = wire_enums()?;
     let variants = |name: &str| -> Result<&[String]> {
         enums
@@ -1700,10 +1822,85 @@ fn wire_surface() -> Result<String> {
             )?,
         ),
         (
+            "item_write_action",
+            internal(
+                &[
+                    Action::Remember {
+                        text: "note".into(),
+                    },
+                    Action::Offer {
+                        text: "offer".into(),
+                    },
+                    Action::Advance {
+                        sequence: 1,
+                        version: 1,
+                        step: Step::Pass {
+                            holder: "part".into(),
+                        },
+                    },
+                ],
+                "action",
+            )?,
+        ),
+        (
+            "item_transfer_step",
+            internal(
+                &[
+                    Step::Pass {
+                        holder: "part".into(),
+                    },
+                    Step::Release {},
+                    Step::Deliver {},
+                ],
+                "step",
+            )?,
+        ),
+        (
+            "item_transfer",
+            internal(
+                &[
+                    Transfer::Carried {
+                        session: "session".into(),
+                        holder: "part".into(),
+                        disposition: Disposition::Unexamined,
+                        released: false,
+                    },
+                    Transfer::Held {
+                        session: "session".into(),
+                        recipient: "part".into(),
+                        until: Gate::Frame {
+                            name: "open".into(),
+                        },
+                        delivered: false,
+                    },
+                ],
+                "kind",
+            )?,
+        ),
+        (
+            "item_gate",
+            internal(
+                &[
+                    Gate::Stage {
+                        track: "track".into(),
+                        at_least: 1,
+                    },
+                    Gate::Zone {
+                        name: "calm".into(),
+                    },
+                    Gate::Frame {
+                        name: "open".into(),
+                    },
+                ],
+                "kind",
+            )?,
+        ),
+        (
             "note_revision_editor",
             internal(
                 &[
                     crate::store::layout::Editor::Part {
+                        selector: None,
                         session: "s".into(),
                         reference: "reference".into(),
                     },
@@ -1816,6 +2013,75 @@ fn wire_surface() -> Result<String> {
         shape(&serde_json::to_value(ServiceValue::MessagePage(Box::new(
             page
         )))?)
+    ));
+    let selector = item_selector();
+    let origin = selector.origin("moment").unwrap();
+    let decisions = vec![selector.decide(&origin).unwrap()];
+    lines.push(format!(
+        "reply item_export {}",
+        shape(&serde_json::to_value(ServiceValue::ExportPage(
+            ExportPage {
+                records: vec![crate::StorageRecord::Message {
+                    sequence: 14,
+                    namespace: "scope/ifs/identity/a/notes".into(),
+                    session_id: Some("session".into()),
+                    role: "note".into(),
+                    content_format: "text-v1".into(),
+                    content: "wording".into(),
+                    item_origin: Some(Box::new(origin.clone())),
+                }],
+                next: None
+            }
+        ))?)
+    ));
+    let notes = vec![
+        crate::StoredNote {
+            sequence: 14,
+            role: "note".into(),
+            content: "wording".into(),
+            origin: Some(origin),
+        },
+        crate::StoredNote {
+            sequence: 15,
+            role: "transfer".into(),
+            content: "offered".into(),
+            origin: Some(kuru_core::items::Origin {
+                owner: "peer".into(),
+                kind: "request".into(),
+                state: Default::default(),
+                tie: None,
+                transfer: Some(Box::new(Transfer::Carried {
+                    session: "session".into(),
+                    holder: "part".into(),
+                    disposition: Disposition::Borrowed,
+                    released: false,
+                })),
+            }),
+        },
+    ];
+    lines.push(format!(
+        "reply notes {}",
+        shape(&serde_json::to_value(ServiceValue::Notes(notes))?)
+    ));
+    lines.push(format!(
+        "reply recalled {}",
+        shape(&serde_json::to_value(ServiceValue::Recalled(
+            crate::store::items::Window {
+                notes: vec![crate::store::items::Recalled {
+                    sequence: 14,
+                    annotation: Some("event visit · lived".into()),
+                    message: kuru_core::Message::text("note", "wording")
+                }],
+                decisions,
+                total_rows: 1,
+            }
+        ))?)
+    ));
+    lines.push(format!(
+        "reply activation_levels {}",
+        shape(&serde_json::to_value(ServiceValue::ActivationLevels(
+            vec![0.5]
+        ))?)
     ));
     lines.push(format!(
         "reply note_edits {}",
@@ -2002,7 +2268,7 @@ fn wire_surface() -> Result<String> {
         "projection backup_result {}",
         shape(&serde_json::to_value(crate::BackupResult {
             dataset_root: "a".repeat(32),
-            schema_version: 11,
+            schema_version: 12,
             refs: 1,
         })?)
     ));

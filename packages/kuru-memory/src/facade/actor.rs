@@ -1,6 +1,9 @@
 //! One actor's restricted view of an already checked live or candidate store.
 //! Keep privileged inspection and service operations on MemoryStore.
 
+mod transfer;
+pub use transfer::ActiveTransfer;
+
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -28,6 +31,19 @@ pub fn pre_turn_rewrite_key(scope: &str, primary_node_id: &str) -> String {
 
 pub fn addition_rewrite_key(scope: &str, node_id: &str, index: usize) -> String {
     format!("{}/addition/{index}", pre_turn_rewrite_key(scope, node_id))
+}
+
+/// Content already admitted to the actor's own note context. The runtime
+/// may keep the address for its private projection without adding it to text.
+pub struct ItemNote {
+    pub id: crate::MessageId,
+    pub message: Message,
+}
+
+pub struct ItemNotes {
+    pub rows: Vec<ItemNote>,
+    pub total_rows: u64,
+    pub decisions: Vec<kuru_core::items::Decision>,
 }
 
 pub struct ActorMemory {
@@ -257,6 +273,38 @@ impl ActorMemory {
             .await
     }
 
+    pub async fn note_item(&self, kind: &str, text: &str) -> Result<()> {
+        let origin = self
+            .grant
+            .items()
+            .filter(|_| self.grant.notes() && !self.grant.personal_notes())
+            .and_then(|s| s.origin(kind))
+            .context("private item kind unavailable")?;
+        let write = store::items::Write {
+            namespace: self.grant.notes_namespace().into(),
+            session: self.grant.request().session.into(),
+            origin,
+            action: store::items::transfer::Action::Remember { text: text.into() },
+        };
+        self.write_item(write).await
+    }
+
+    async fn write_item(&self, write: store::items::Write) -> Result<()> {
+        match &self.store.backend {
+            Backend::Local(store) => store.write_item(write).await,
+            Backend::Remote(remote) => {
+                remote.ensure_writable()?;
+                unit(
+                    remote
+                        .call(ViewOperation::WriteItem {
+                            write: Box::new(write),
+                        })
+                        .await?,
+                )
+            }
+        }
+    }
+
     pub async fn dream_receipt(&self, text: &str) -> Result<()> {
         ensure!(
             self.grant.request().phase == kuru_core::ActorPhase::Dream,
@@ -279,23 +327,82 @@ impl ActorMemory {
             .await
     }
 
+    pub async fn own_reports(&self) -> Result<(Vec<crate::TimedReport>, u64)> {
+        ensure!(self.grant.timeline(), "state timeline withheld");
+        let request = self.grant.request();
+        let mode = self.grant.mode();
+        let namespace =
+            kuru_core::StateKeys::for_mode(request.scope, mode).report_timeline(request.actor);
+        let page = self
+            .store
+            .history_window(&namespace, usize::from(kuru_core::MAX_RECENT_REPORTS))
+            .await?;
+        let omitted = page.total_rows.saturating_sub(page.messages.len() as u64);
+        let rows = page
+            .messages
+            .iter()
+            .map(|message| crate::TimedReport::decode(message, mode, request.actor))
+            .collect::<Result<_>>()?;
+        Ok((rows, omitted))
+    }
+
     pub async fn notes(&self, limit: usize) -> Result<HistoryWindow> {
+        let recalled = self.recall(limit).await?;
+        Ok(HistoryWindow {
+            messages: recalled.notes.into_iter().map(|n| n.message).collect(),
+            total_rows: recalled.total_rows,
+        })
+    }
+
+    pub async fn item_notes(&self, limit: usize) -> Result<ItemNotes> {
+        let recalled = self.recall(limit).await?;
+        let namespace = store::items::address(self.grant.notes_namespace())?;
+        let rows = recalled
+            .notes
+            .into_iter()
+            .map(|n| ItemNote {
+                id: crate::MessageId {
+                    namespace: namespace.clone(),
+                    sequence: n.sequence,
+                },
+                message: n.message,
+            })
+            .collect();
+        Ok(ItemNotes {
+            rows,
+            total_rows: recalled.total_rows,
+            decisions: recalled.decisions,
+        })
+    }
+
+    async fn recall(&self, limit: usize) -> Result<store::items::Window> {
         ensure!(
             self.grant.notes() && !self.grant.personal_notes(),
             "actor project notes withheld"
         );
-        if self.grant.can_revise_notes() || self.grant.notify_on_correction() {
-            let namespace = self.grant.notes_namespace();
-            let notes = self.store.notes(namespace, limit).await?;
-            let total_rows = if notes.len() == limit {
-                self.store.history_window(namespace, 0).await?.total_rows
-            } else {
-                notes.len() as u64
-            };
+        let namespace = self.grant.notes_namespace();
+        let selector = self.grant.items();
+        let mut window = match &self.store.backend {
+            Backend::Local(store) => store.recall(namespace, selector, limit).await?,
+            Backend::Remote(remote) => match remote
+                .call(ViewOperation::RecallNotes {
+                    namespace: namespace.into(),
+                    selector: selector.cloned().map(Box::new),
+                    limit,
+                })
+                .await?
+            {
+                ServiceValue::Recalled(window) => window,
+                _ => bail!("memory service returned the wrong private recall response"),
+            },
+        };
+        if selector.is_some() || self.grant.can_revise_notes() || self.grant.notify_on_correction()
+        {
             let mut markers = Vec::new();
             if self.grant.notify_on_correction() {
                 let actor = self.grant.request();
-                let keys = notes
+                let keys = window
+                    .notes
                     .iter()
                     .map(|note| {
                         correction_key(actor.scope, self.grant.mode(), actor.actor, note.sequence)
@@ -305,30 +412,41 @@ impl ActorMemory {
                     markers.extend(self.store.get_many(batch).await?);
                 }
             }
-            let mut messages = Vec::with_capacity(notes.len());
             let mut markers = markers.into_iter();
-            for note in notes {
+            for note in &mut window.notes {
+                let marker = markers.next();
+                let Some(content) = note.message.plain_text() else {
+                    continue;
+                };
                 let mut text = String::new();
-                if let Some((key, value)) = markers.next()
-                    && corrected(&key, value, &note)?
+                if let Some((key, value)) = marker
+                    && corrected(&key, value, note.sequence, content)?
                 {
                     text.push_str("[Corrected by the user] ");
                 }
-                if self.grant.can_revise_notes() && note.role == "note" {
-                    let reference = note_reference(namespace, note.sequence, &note.content);
+                if self.grant.can_revise_notes() && note.message.role == "note" {
+                    let reference = note_reference(namespace, note.sequence, content);
                     text.push_str(&format!("[note {reference}] "));
                 }
-                text.push_str(&note.content);
-                messages.push(Message::text(note.role, text));
+                if let Some(annotation) = note.annotation.take() {
+                    if note.message.role == "transfer" {
+                        text.push_str(&format!("[{annotation} #{}] ", note.sequence));
+                    } else {
+                        text.push_str(&format!("[{annotation}] "));
+                    }
+                }
+                if !text.is_empty() {
+                    text.push_str(content);
+                    let role = if note.message.role == "transfer" {
+                        "note".into()
+                    } else {
+                        std::mem::take(&mut note.message.role)
+                    };
+                    note.message = Message::text(role, text);
+                }
             }
-            return Ok(HistoryWindow {
-                messages,
-                total_rows,
-            });
         }
-        self.store
-            .history_window(self.grant.notes_namespace(), limit)
-            .await
+        Ok(window)
     }
 
     fn personal_location<'a>(
@@ -450,6 +568,12 @@ impl ActorMemory {
             actor: actor.actor.into(),
             namespace: self.grant.notes_namespace().into(),
             editor: Editor::Part {
+                selector: self
+                    .grant
+                    .items()
+                    .filter(|_| self.grant.notes())
+                    .cloned()
+                    .map(Box::new),
                 session: actor.session.into(),
                 reference: reference.into(),
             },

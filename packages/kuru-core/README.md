@@ -32,6 +32,12 @@ to revise their own visible notes and the `after_turns` threshold, defaulting
 to zero. Leaving this field out disables revisions. `notify_on_correction`
 defaults to false.
 
+`memory.timeline` takes a list of distinct actor IDs. Each receives up
+to 16 of its own recent project reports, subject to the context budget
+and omission accounting. A `visibility.withhold` rule with source
+`{"kind":"timeline"}` narrows this permission. Withholding cross-session
+summaries also withholds this cross-session source.
+
 ## Who can speak
 
 Use the stable roster ID or the exact declared role in a voice reference.
@@ -42,6 +48,14 @@ then ID. A retired or unavailable voice and a requested draft that failed
 require the declared fallback. With none, the turn fails and identifies the
 missing voice. Direct admission can skip the draft entirely. The
 `facing.fallback` statement only controls ties without a usable signal.
+
+With `facing.source` set to `report_with_recent`, the runtime considers
+the latest `window` reports (1–16) for that identity in this session.
+Only reports from completed turns contribute to the mean. Given a fresh
+report and that earlier evidence, the mean receives `weight` (strictly
+between zero and one) and the current signal receives the remainder.
+Without a fresh report there is no blend. Neither this rule nor
+`facing.history` grants access to the text of earlier reports.
 
 A continuity margin between zero and one allows the previous completed
 speaker to continue when its positive current score falls within that
@@ -156,7 +170,7 @@ The label accompanies the two digests even if the author reuses a label.
 | `work.background_results`, `work.background_takeover` | `initiator_only` by default, or `active_peers` | Initiator only |
 | `facing.eligible` | `all` by default, or `{"only":[{"id":"…"},{"role":"…"}]}` from this roster | Required |
 | `facing.dynamic` | `peers` by default, `{"continuity":{"margin":0.1}}`, or `{"designated":{"speaker":{"role":"…"},"fallback":{"id":"…"}}}` | Peer choice |
-| `facing.source` | `report` by default or `{"report_or_draft": 0.25}` with an authored level in the unit interval | Required |
+| `facing.source` | `report` by default, `{"report_or_draft": 0.25}` with an authored level in the unit interval, or `{"report_with_recent":{"window":4,"weight":0.3}}` | Required |
 | `facing.history` | Optional prior weight strictly between zero and one and a positive number of completed turns, for example `{"weight": 0.3, "turns": 3}` | No carryover, also the default |
 | `facing.precedence` | `target_then_focus` by default, `focus_then_target` or `activation_then_target_then_focus` | Required |
 | `facing.fallback` | `authored_order` by default or `stable_id` | Stable identity order |
@@ -164,9 +178,11 @@ The label accompanies the two digests even if the author reuses a label.
 | `visibility.history`, `visibility.notes`, `visibility.transcript` | Independent switches for own history, own notes and the public transcript, each on by default | Omit that optional source |
 | `visibility.withhold` | Ordered source or attribution restrictions by actor and completed-turn interval, default empty | No additional restrictions |
 | `memory.stores` | Named shared stores with explicit readers and writers, default empty | Keep stores private |
+| `memory.timeline` | Identities allowed to read their own project state timeline, default empty | No timeline readers |
 | `memory.personal` | Personal durable notes for named seed `parts`, canonical `relationships`, and named `stores` with their existing grants | Keep durable notes and stores in the project |
 | `memory.consolidation` | Plan with participants, prompt, phase and proposal limit, default own history | Use the reference consolidation plan |
 | `memory.proposals` | Maximum suggestions per participant, zero to two. Defaults to the selected plan's limit or two. An explicit limit must agree with the plan and bound each stage. | Consolidate without membership suggestions |
+| `memory.items` | Per-holder kinds, initial standings, influence and ordered recall rules, default empty | Ordinary notes only |
 | `memory.development` | Named tracks, conditions, optional plans and ordered membership effects, default empty | No stage changes |
 | `memory.experience` | Parameter bounds and finding increments, default `fixed_values` | No learned adjustments |
 
@@ -384,6 +400,131 @@ can coexist with a higher reported activation. Neither changes the other.
 `expression.observer` admits `process` or `public`. Only an explicit
 request from the person invokes the observer. It has no authority to
 send messages, act, select speakers or write into peer history.
+
+### Awareness and influence of private notes
+
+A `memory.items` statement value can classify project notes within a
+holder's existing notes grant. Use the stable ID from `roles.seeds` as the
+owner. For example, a mode with a `quiet` zone could declare two kinds.
+
+```json
+[
+  {
+    "owner": "peer-a", "name": "observation", "standing": "aware", "influence": 400,
+    "rules": [
+      {"name": "pause", "when": {"kind": "zone", "name": "quiet"}, "influence": 0}
+    ]
+  },
+  {
+    "owner": "peer-a", "name": "reminder", "standing": "implicit",
+    "emphasize": "observation", "influence": 200
+  }
+]
+```
+
+An authorized holder may call `remember` with `text` and `item` alone,
+such as `{"item":"observation","text":"Check the premise."}`. The
+runtime attaches the origin. A holder cannot name another source, supply
+an origin, disguise content, share a classified item through `store` or
+select a successor with `share_for`. A plain note needs no `item`.
+The owner needs project notes. Declaring its notes under `memory.personal`
+while giving it a project item kind is refused.
+
+Use up to 64 kinds and 256 rules overall. Identify each kind uniquely
+within its owner and each rule within its kind. Names and owner IDs use up
+to 64 ASCII letters, digits, underscores or hyphens. The first matching rule overrides
+the declared `standing`, `influence` or both. The next request evaluates
+the baseline again against recorded facts. There is no elapsed-time rule.
+
+- `aware` puts the text in contention. `unattended` leaves the note
+  available outside automatic recall. `barred` and `too_weak` keep it out.
+- `implicit` adds weight to an already eligible kind held by that same
+  owner. Set `emphasize` to its name only on a kind that can be implicit.
+  Only the strongest such boost applies. Neither the implicit note nor a
+  hidden-row count reaches the holder's request.
+- Influence runs from 0 through 1000. Zero makes a non-barred item too weak
+  to register. Plain notes weigh 500. After any boost the score caps at 1000.
+  The highest scores among up to 256 recent rows enter the 16-note window.
+  Newer rows win ties. With no matching kind, a classified note stays hidden.
+- `zone` and `frame` match a declared `name`. `same_zone`, `same_level` and
+  `same_frame` compare the present value with the stored one. `same_active`
+  compares the active status of every declared unit in `units`, including
+  silent states. Choose from 1 to 16
+  distinct IDs per rule and up to 64 across a kind. IDs here use the same
+  syntax as rule names.
+- `after_signal` matches a newer supplied revision of the named signal in
+  its declared scope. `stage` requires a known `track` and a positive
+  `at_least` step. Candidate reads use the candidate's stages. A promotion
+  or undo changes ordinary recall without rewriting the original.
+
+The person's decision events identify the holder, kind, standing, score
+and matching rule, including the track and step for a stage match. The note
+stays readable by the person. A private correction retains its origin.
+Explicit forgetting removes the active row together with that origin.
+
+### Ties, carried contributions and waiting messages
+
+These independent statement values use three synthetic peers. Wrap each
+value in `{"standing":"value","value":…}`. Each statement also supports
+explicit none. The built-in modes leave all three empty.
+
+```json
+{
+  "memory.items": [
+    {"name":"meal","owner":"a","standing":"aware","influence":500},
+    {"name":"report","owner":"b","standing":"aware","influence":500}
+  ],
+  "memory.ties": [
+    {"name":"lunch","subject":"event","accounts":[
+      {"owner":"a","item":"meal","account":"lived"},
+      {"owner":"b","item":"report","account":"contradicted"},
+      {"owner":"c","account":"absent"}
+    ]}
+  ],
+  "memory.carried": [
+    {"name":"question","author":"a","holders":["b","c"],"disposition":"borrowed"}
+  ],
+  "condition.frames": {
+    "initial":"wait","choices":{"wait":"Reflect.","open":"Discuss."},
+    "revisable":true,"disclosed":false
+  },
+  "peering.holds": [
+    {"name":"reply","sender":"b","recipient":"a","until":{"kind":"frame","name":"open"}}
+  ]
+}
+```
+
+A tie names one `event` or `person`. Each account is `lived`, `known`,
+`contradicted` or `absent`. Only `absent` omits the owner's item kind.
+At least two distinct voiced owners participate and at least one has an
+item. Each kind belongs to at most one tie, with 128 accounts overall.
+The runtime records only the owner's account on that owner's note.
+
+With `memory.carried`, the author may call `remember` with just `carry`,
+`to` and `text`. In this example, A can deliberately offer up to 8192
+UTF-8 bytes to B. B sees the original author and `borrowed` or `unexamined`
+alongside the sequence. B can use `pass_carried` with `slot`, `sequence`
+and `to` to move it to C. The current holder can use `release_carried`
+with `slot` and `sequence` to end recall. Passing preserves the original
+author and wording. If contact requires consent, C must have accepted
+both A and B on the current turn. An offer never accepts a private note reference.
+
+A `peering.holds` route gates `peer_send`. Set `until` to a named `frame`
+or `zone`, or use `{"kind":"stage","track":"practice","at_least":1}`
+for a declared track. A closed route keeps one explicit message. Once
+open, delivery waits for an eligible, independently scheduled request.
+Contact consent must hold for that turn. The recipient must be able to
+read its own history and see the sender's identity. Neither consultation
+nor a dream triggers delivery. A message sent through an already open
+route reports `queued` at dispatch. `delivered` is reserved for a
+previously held message committed to the recipient's conversation.
+
+Use up to 16 carried slots and 16 directed holds with unique names.
+Each carried slot accepts up to 16 distinct holders. Use one hold per
+directed pair. Transfers require voiced peers with project notes, the
+current routing and visibility permissions and the applicable tool
+grants. A second offer to an occupied slot in that session is refused.
+Only the person can forget a waiting or released copy.
 
 ### Standing arrangements
 

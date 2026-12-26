@@ -67,6 +67,14 @@ pub(super) fn format_column(side: &str, version: i32) -> String {
     }
 }
 
+pub(super) fn origin_column(side: &str, version: i32) -> String {
+    if version >= migrations::ITEM_VERSION {
+        format!("{side}item_origin")
+    } else {
+        "NULL".to_owned()
+    }
+}
+
 pub(super) async fn messages(
     pool: &MemoryPool,
     from: &Snapshot<'_>,
@@ -83,13 +91,17 @@ pub(super) async fn messages(
     };
     let sql = format!(
         "SELECT COALESCE(from_sequence, to_sequence) AS seq, from_namespace, to_namespace,
+         CAST((COALESCE(from_role, to_role) = 'transfer'
+              AND COALESCE(to_role, from_role) = 'transfer') AS SIGNED) AS transfer,
          CAST((BINARY from_role = BINARY to_role AND BINARY from_content = BINARY to_content
-              AND {} = {} AND ({} <=> {})) AS SIGNED) AS unchanged
+              AND {} = {} AND ({} <=> {}) AND (BINARY {} <=> BINARY {})) AS SIGNED) AS unchanged
          FROM DOLT_DIFF('{}','{}','messages') ORDER BY seq",
         format_column("from_", from.cut.version),
         format_column("to_", to.cut.version),
         session("from", from.cut.version),
         session("to", to.cut.version),
+        origin_column("from_", from.cut.version),
+        origin_column("to_", to.cut.version),
         from.cut.hash,
         to.cut.hash
     );
@@ -97,6 +109,12 @@ pub(super) async fn messages(
         let mut rows = sqlx::query(sqlx::AssertSqlSafe(sql)).fetch(pool);
         while let Some(row) = rows.try_next().await? {
             crate::pool::advanced();
+            // Shared wording has its own holder, source and delivery state. It
+            // is never a note to restore, even when it changed hands between
+            // the two revisions.
+            if result.notes_only && row.try_get::<i64, _>("transfer")? != 0 {
+                continue;
+            }
             let seq = row.try_get("seq")?;
             let (old, new): (Option<Vec<u8>>, Option<Vec<u8>>) =
                 (row.try_get("from_namespace")?, row.try_get("to_namespace")?);

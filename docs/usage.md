@@ -91,8 +91,9 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/quit` | End the session |
 
 Ctrl+P preserves an idle draft. Tab switches between the parts and
-relationship lists. Select with ↑ or ↓, then press **a** for activity,
-**h** for history or **n** for notes. Use PgUp/PgDn within a record, →
+relationship lists. Select with ↑ or ↓ and press **t** for that
+identity's state timeline. On the relationship list, press **a** for
+activity, **h** for history or **n** for notes. Use PgUp/PgDn within a record, →
 to load an older page, ← to return to the list and Esc to close.
 See [inspection and privacy](memory.md#inspecting-parts-and-relationships).
 During a turn `/parts` shows the active roster immediately.
@@ -307,7 +308,11 @@ Malformed or oversized entries are omitted with a bounded notice. See
 
 `/notes` returns the selected identity's newest 100 durable notes with the
 selected mode, canonical identity, requested limit, and `truncated` metadata.
-It does not show that identity's conversation; use `/memory` for that history.
+A classified note shows its kind and holder even when the mode keeps the
+note out of the holder's request. The panel also identifies any linked
+account and the source and status of a [shared contribution](memory.md#accounts-and-transfers).
+Use `f` and F2 to forget a transfer. Forgetting a waiting message cancels
+its delivery. Use `/memory` for that identity's history.
 
 ## Choose how to talk
 
@@ -732,6 +737,11 @@ notes view as `/notes`: `mode`, canonical `identity`, chronological `notes`,
 `requested_limit`, and `truncated`. Limits are 1 through 1000 and default to
 100. An exact retained part or relationship ID remains readable after it is no
 longer active; names and roles resolve only among active identities.
+Classified notes include an optional `origin` with the owner, kind and
+[recorded conditions for recall](memory.md#recall-of-a-classified-note).
+Editing preserves that origin. Forgetting removes it with the active note.
+Rows with role `transfer` include `origin.transfer`. You can forget this
+copy but cannot edit the wording or recall a delivered message.
 
 `memory diff FROM TO` compares two named revisions in the project. Supply
 `--owner ID` for one identity in the selected mode. See

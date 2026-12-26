@@ -25,9 +25,11 @@ pub(crate) mod backup_validation;
 mod candidate_reconciliation;
 pub(crate) mod composer;
 pub(crate) mod history;
+pub(crate) mod items;
 pub(crate) mod layout;
 pub(crate) mod messages;
 pub(crate) mod provenance;
+pub(crate) mod reports;
 pub use provenance::{Revision, RevisionRecord, RevisionSource, WriteProvenance, Writer};
 mod public_transcript_proof;
 mod session_claims;
@@ -544,6 +546,8 @@ pub struct StoredNote {
     pub sequence: i64,
     pub role: String,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<kuru_core::items::Origin>,
 }
 
 /// A bounded suffix of one retained namespace together with its exact durable
@@ -3810,7 +3814,9 @@ impl MemoryStore {
         identifier("namespace", namespace, 1024)?;
         let version = self.schema_version().await?;
         let limit = i64::try_from(limit).context("notes limit exceeds integer range")?;
-        let query = if version >= 3 {
+        let query = if version >= migrations::ITEM_VERSION {
+            "SELECT sequence, role, content_format, content, item_origin FROM (SELECT sequence, role, content_format, content, item_origin FROM messages WHERE namespace = ? ORDER BY sequence DESC LIMIT ?) AS recent ORDER BY sequence"
+        } else if version >= 3 {
             "SELECT sequence, role, content_format, content FROM (SELECT sequence, role, content_format, content FROM messages WHERE namespace = ? ORDER BY sequence DESC LIMIT ?) AS recent ORDER BY sequence"
         } else {
             "SELECT sequence, role, content FROM (SELECT sequence, role, content FROM messages WHERE namespace = ? ORDER BY sequence DESC LIMIT ?) AS recent ORDER BY sequence"
@@ -3825,28 +3831,7 @@ impl MemoryStore {
         .await
         .context("memory read deadline exceeded")??;
         rows.into_iter()
-            .map(|row| {
-                let sequence: i64 = row.try_get("sequence")?;
-                let role = String::from_utf8(row.try_get::<Vec<u8>, _>("role")?)?;
-                let content: String = row.try_get("content")?;
-                let format: String = if version >= 3 {
-                    row.try_get("content_format")?
-                } else {
-                    TEXT_FORMAT.into()
-                };
-                let message = decode_message(role, &format, &content).with_context(|| {
-                    format!("invalid stored note sequence {sequence} on {}", self.branch)
-                })?;
-                let content = message
-                    .plain_text()
-                    .context("stored note contains structured content")?
-                    .to_owned();
-                Ok(StoredNote {
-                    sequence,
-                    role: message.role,
-                    content,
-                })
-            })
+            .map(|row| items::decode(namespace, row, version))
             .collect()
     }
     /// Remove exactly one current row from an already-authorized notes namespace.
@@ -5185,6 +5170,8 @@ enum Mutation {
     MoveActorLayout(layout::LayoutChange),
     ReviseNote(layout::RevisionRequest),
     RevertNotes(history::Prepared),
+    ForgetReport(reports::Removal),
+    WriteItem(Box<items::Write>),
     ForgetNote {
         namespace: String,
         sequence: i64,
@@ -5293,6 +5280,7 @@ async fn forget_selected(
     namespace: &str,
     sequence: i64,
 ) -> Result<()> {
+    items::transfer::clear_selected(tx, namespace, sequence).await?;
     let deleted = sqlx::query("DELETE FROM messages WHERE namespace = ? AND sequence = ?")
         .bind(namespace.as_bytes())
         .bind(sequence)
@@ -5321,6 +5309,7 @@ async fn apply(
         .fetch_one(Observed(&mut transaction))
         .await?;
     match mutation {
+        Mutation::WriteItem(write) => Box::pin(write.apply(&mut transaction)).await?,
         Mutation::Append {
             namespace,
             session_id,
@@ -5462,11 +5451,12 @@ async fn apply(
             Box::pin(layout::revise(&mut transaction, request)).await?
         }
         Mutation::RevertNotes(plan) => Box::pin(plan.apply(&mut transaction)).await?,
+        Mutation::ForgetReport(change) => change.apply(&mut transaction).await?,
         Mutation::ForgetNote {
             namespace,
             sequence,
         } => {
-            layout::check_forget(&mut transaction, &namespace).await?;
+            layout::check_notes(&mut transaction, &namespace).await?;
             forget_selected(&mut transaction, &namespace, sequence).await?;
         }
         Mutation::ContextSummary {
@@ -12522,7 +12512,7 @@ mod tests {
                 (Some(6), false) => "attempt newer than its schema",
                 (Some(7), false) => "attempt newer than its schema",
                 (Some(8), false) => "attempt newer than its schema",
-                (None, true) => "project memory schema version 12",
+                (None, true) => "project memory schema version 13",
                 _ => unreachable!(),
             };
             assert!(rendered.contains(expected), "{case}: {rendered}");
@@ -13230,6 +13220,7 @@ mod tests {
                 sequence: -7,
                 role: "dream".into(),
                 content: "signed legacy note".into(),
+                origin: None,
             }]
         );
         store.forget_note(namespace, -7).await.unwrap();

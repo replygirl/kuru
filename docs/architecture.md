@@ -362,6 +362,14 @@ It excludes report notes. Older plain reasons and measured choices replay
 with the dynamic unrecorded. Completed turns retain these events, and the
 session remembers only the final completed speaker for future selection.
 
+The actor's state report and current value commit together. Only a declared
+timeline reader can receive its own prior reports as prompt context.
+Historical tool calls retain their ID and name but omit report arguments,
+including during compaction of older databases. An optional activation
+rule reads only numeric evidence from completed turns in this session.
+Neither grant implies the other. See the [mode declarations](../packages/kuru-core/README.md)
+and [timeline controls](memory.md#inspecting-parts-and-relationships).
+
 `DeclaredMemory` can specify the participant order, prompt, descriptive phase
 and proposal ceiling. Static validation comes before candidate creation. The
 runtime then checks the effective plan against the active parts on that

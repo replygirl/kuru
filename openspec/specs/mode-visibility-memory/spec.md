@@ -287,3 +287,56 @@ A mode MAY place the durable notes of named seeded parts or canonical relationsh
 
 - **WHEN** a live roster uses a personal owner's identifier for a different part or a relationship with different members
 - **THEN** that principal has no access to the selected personal location.
+
+### Requirement: Effective note standing inside an actor grant
+
+Within a checked private note grant the runtime SHALL evaluate declared item standing and influence before selecting prompt material. It SHALL give an unaware unit no hidden content, placeholder, count or revision reference. An implicit item MAY adjust the weight of a visible item of the same holder. The person's evidence MUST name the kind, matched rule and any decisive stage without recording private wording.
+
+#### Scenario: Influence can return
+
+- **WHEN** recorded state lowers an item's influence below inclusion and a later state restores it
+- **THEN** actual requests lose and regain the same original content, and the person retains the stored note throughout.
+
+#### Scenario: A stage opens a barred item
+
+- **WHEN** an authorized dream reaches a declared stage, then an undo compensates that stage
+- **THEN** the authorized unit sees the item only during the open stage, and the evidence identifies the transition.
+- **AND** the previous revision handle grants no right to edit a now-hidden note.
+
+#### Scenario: Same question under different states
+
+- **WHEN** the person repeats a question under different captured conditions, levels or active combinations
+- **THEN** the admitted prompt reflects the corresponding memories, and an exact turn retry retains the recorded decision without contacting a provider.
+
+#### Scenario: Source denied
+
+- **WHEN** the notes source is withheld for this request
+- **THEN** no item policy opens that source, reveals a matching row or confers a new correction or sharing right.
+
+### Requirement: Separate accounts and authorized handoff
+
+Tying accounts SHALL grant no access to any other holder's wording. A transfer MUST originate as an explicit share. Passing or releasing it cannot edit private notes or change who the units are. The runtime SHALL enforce current voice, visibility, project scope, ability and consent before a handoff.
+
+#### Scenario: Different accounts
+
+- **WHEN** two owners independently record the same subject as lived, known, contradicted or absent
+- **THEN** only an eligible record reaches its own holder, showing that holder's account without disclosing another participant
+- **AND** an absent account conveys no record or new grant
+
+#### Scenario: Borrow and release
+
+- **WHEN** a holder passes an expressly shared item and the new holder releases it
+- **THEN** only the current holder can receive its wording, with the real author and borrowed or unexamined status
+- **AND** release leaves the unit active
+
+#### Scenario: A holder cannot grant another author's contact
+
+- **WHEN** the recipient granted contact from a carrier but the mode requires contact and the named author lacks consent
+- **THEN** passing the contribution is refused and leaves the current holder unchanged
+
+#### Scenario: Delivery waits
+
+- **WHEN** a directed message has a closed gate
+- **THEN** it cannot reach another actor until its recorded gate opens and a recipient already scheduled for work has current authority
+- **AND** no extra speaker or provider request is scheduled to release it
+- **AND** an already open route reports only queueing, reserving confirmed delivery for a held message committed to the recipient's history

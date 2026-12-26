@@ -2239,7 +2239,13 @@ fn draw_notes(
 ) {
     use super::notes::Action;
     let theme = &view.theme;
+    let selected = notes.data.notes.get(notes.index);
     let (title, color, help) = match notes.action {
+        Action::Read if selected.is_some_and(|n| n.role == "transfer") => (
+            "Notes",
+            MINT,
+            "↑↓ select · f forget · PgUp/PgDn read · Esc close",
+        ),
         Action::Read => (
             "Notes",
             MINT,
@@ -2292,12 +2298,11 @@ fn draw_notes(
         Constraint::Length(height(help)),
     ])
     .split(inner);
-    let selected = notes.data.notes.get(notes.index);
     let label = selected.map_or_else(
         || "No notes to show".to_string(),
         |note| {
             format!(
-                "Note #{} · {} · {} of {}{}",
+                "Note #{} · {} · {} of {}{}{}",
                 note.sequence,
                 safe_preview_line(&note.role),
                 notes.index + 1,
@@ -2306,7 +2311,12 @@ fn draw_notes(
                     " · older notes omitted"
                 } else {
                     ""
-                }
+                },
+                note.origin
+                    .as_ref()
+                    .filter(|origin| origin.transfer.is_none())
+                    .map(|origin| format!(" · kind {}", safe_preview_line(&origin.kind)))
+                    .unwrap_or_default()
             )
         },
     );
@@ -2327,6 +2337,34 @@ fn draw_notes(
     let mut body = rows[1];
     if body.is_empty() {
         return;
+    }
+    if body.height > 1
+        && let Some(label) = note.origin.as_ref().and_then(|origin| {
+            origin.annotation_with(|id| {
+                if view.parts.iter().any(|(part, _)| part == id) {
+                    view.actor_name(id)
+                } else {
+                    id.into()
+                }
+            })
+        })
+    {
+        let label = safe_preview_line(&label);
+        let lines = if label.width() <= width {
+            1
+        } else {
+            height(&label)
+        }
+        .min(body.height - 1);
+        let stamp = Rect::new(body.x, body.y, body.width, lines);
+        frame.render_widget(
+            Paragraph::new(label)
+                .wrap(Wrap { trim: false })
+                .style(style(theme, BLUE)),
+            stamp,
+        );
+        body.y += lines;
+        body.height -= lines;
     }
     // Keep neighboring choices in view without laying out every note body.
     let count = notes.data.notes.len();

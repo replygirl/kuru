@@ -9,6 +9,7 @@ pub enum Editor {
     Part {
         session: String,
         reference: String,
+        selector: Option<Box<kuru_core::items::Selector>>,
     },
     Person {
         sequence: i64,
@@ -74,11 +75,16 @@ pub(crate) fn correction_key(scope: &str, mode: Mode, actor: &str, sequence: i64
     format!("note-edit/{}", note_reference(&owner, sequence, ""))
 }
 
-pub(crate) fn corrected(key: &str, value: Option<Value>, note: &StoredNote) -> Result<bool> {
+pub(crate) fn corrected(
+    key: &str,
+    value: Option<Value>,
+    sequence: i64,
+    content: &str,
+) -> Result<bool> {
     let Some(value) = value else { return Ok(false) };
     let proof: EditProof = serde_json::from_value(value)?;
     Ok(proof.editor == NoteEditor::Person
-        && proof.reference == note_reference(key, note.sequence, &note.content))
+        && proof.reference == note_reference(key, sequence, content))
 }
 
 impl Editor {
@@ -106,7 +112,9 @@ impl MemoryStore {
         session_identity("note owner", &request.actor, 1024)?;
         let sequence = request.editor.sequence()?;
         let label = match &request.editor {
-            Editor::Part { session, reference } => {
+            Editor::Part {
+                session, reference, ..
+            } => {
                 session_identity("note revision session", session, 128)?;
                 identifier("note reference", reference, 96)?;
                 format!("revise private note by part {} #{sequence}", request.actor)
@@ -201,30 +209,49 @@ pub(in crate::store) async fn revise(
     let sequence = editor.sequence()?;
     let members = membership(tx, &scope, mode, matches!(editor, Editor::Person { .. })).await?;
     let part = members.parts.iter().find(|part| part.id == actor);
-    let (author, expected) = match editor {
-        Editor::Part { reference, .. } => {
+    let (author, expected, selector) = match editor {
+        Editor::Part {
+            reference,
+            selector,
+            ..
+        } => {
             ensure!(
                 part.is_some_and(|part| part.active),
                 "note owner is inactive"
             );
-            (NoteEditor::Part, Some(reference))
+            (NoteEditor::Part, Some(reference), selector)
         }
         Editor::Person { expected, .. } => {
             ensure!(
                 part.is_some() || members.relationships.iter().any(|peer| peer.id == actor),
                 "note owner is no longer retained"
             );
-            (NoteEditor::Person, expected)
+            (NoteEditor::Person, expected, None)
         }
     };
-    let row = sqlx::query("SELECT role, content_format, content FROM messages WHERE namespace = ? AND sequence = ? FOR UPDATE")
+    let row = sqlx::query("SELECT role, content_format, content, item_origin FROM messages WHERE namespace = ? AND sequence = ? FOR UPDATE")
         .bind(namespace.as_bytes()).bind(sequence).fetch_optional(Observed(tx)).await?
         .context("current private note is unavailable")?;
     let role = String::from_utf8(row.try_get("role")?)?;
     ensure!(
+        role != "transfer",
+        "shared wording cannot be edited. You can forget the transfer"
+    );
+    ensure!(
         author == NoteEditor::Person || role == "note",
         "only personal notes can be revised by a part"
     );
+    if let Some(origin) = items::origin(&namespace, row.try_get("item_origin")?)? {
+        ensure!(
+            origin.owner == actor
+                && (author == NoteEditor::Person
+                    || selector
+                        .as_ref()
+                        .and_then(|s| s.decide(&origin))
+                        .is_some_and(|d| d.standing == kuru_core::items::Standing::Aware)),
+            "current private note is unavailable"
+        );
+    }
     let previous = decode_message(
         role,
         &row.try_get::<String, _>("content_format")?,

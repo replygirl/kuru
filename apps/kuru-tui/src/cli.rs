@@ -638,6 +638,10 @@ Personal notes use an exact owner ID or store/NAME. Use --mode before memory (de
   kuru memory history --limit 5                    List the five latest revisions
 
   kuru memory notes ID                             Read one peer or relationship's notes
+  kuru memory diff FROM TO                         Compare revisions
+  kuru memory blame ID --note SEQUENCE             Trace a note to its writer
+  kuru memory revert ID --to HASH                  Preview a return to earlier notes
+  kuru memory timeline ID                          Review one identity's modeled state reports
   kuru memory parents                              Inspect parent directories
   kuru memory parents stop                         Stop discovery above this directory
   kuru memory parents allow                        Allow discovery above this directory
@@ -645,6 +649,7 @@ Personal notes use an exact owner ID or store/NAME. Use --mode before memory (de
   kuru memory edit ID --note SEQUENCE --text TEXT  Correct one note and retain the original
   kuru memory edits ID --note SEQUENCE             Inspect prior wording and authors
   kuru memory forget ID --note SEQUENCE            Remove one active note and retain history
+  kuru memory forget ID --report SEQUENCE          Remove one active report and retain history
   kuru memory purge --help                         Review whole-project removal";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -813,6 +818,17 @@ pub enum MemoryCommand {
         #[arg(long, default_value_t = 100)]
         limit: usize,
     },
+    /// Read modeled state reports for one part or relationship, newest first.
+    Timeline {
+        /// Part or relationship ID, or an unambiguous name.
+        identity: String,
+        /// Maximum reports to show in this page.
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        /// The next cursor returned by the previous page.
+        #[arg(long)]
+        cursor: Option<String>,
+    },
     /// Correct a note in place. Earlier wording remains in project history.
     Edit {
         /// Peer or relationship ID used with `kuru memory notes`.
@@ -835,13 +851,21 @@ pub enum MemoryCommand {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
-    /// Remove one selected current note while retaining prior Dolt revisions.
+    /// Remove one note or state report while retaining prior Dolt revisions.
     Forget {
-        /// Peer or relationship ID used with `kuru memory notes`.
+        /// Part or relationship ID used with notes or timeline.
         identity: String,
         /// Sequence number of the active note to forget.
-        #[arg(long)]
-        note: i64,
+        #[arg(
+            long,
+            allow_negative_numbers = true,
+            required_unless_present = "report",
+            conflicts_with = "report"
+        )]
+        note: Option<i64>,
+        /// Sequence number from the project state timeline.
+        #[arg(long, allow_negative_numbers = true, required_unless_present = "note")]
+        report: Option<i64>,
     },
     /// Explicitly remove the selected store's managed Dolt memory and history.
     ///
@@ -1139,6 +1163,45 @@ fn data_directory_error(data: &Path, error: std::io::Error) -> anyhow::Error {
         ));
     }
     error.into()
+}
+
+async fn memory_json(value: impl serde::Serialize + Send + 'static) -> Result<()> {
+    tokio::task::spawn_blocking(move || {
+        let mut bytes = serde_json::to_vec_pretty(&value)?;
+        bytes.push(b'\n');
+        write_stdout_ignoring_broken_pipe(&bytes)
+    })
+    .await?
+}
+
+fn timeline_cursor(value: &str) -> Result<kuru_memory::MessageCursor> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    ensure!(value.len() <= 16_384, "timeline cursor too long");
+    let bytes = URL_SAFE_NO_PAD
+        .decode(value)
+        .context("invalid timeline cursor")?;
+    serde_json::from_slice(&bytes).context("invalid timeline cursor")
+}
+
+async fn write_timeline(page: kuru_memory::TimelinePage) -> Result<()> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    #[derive(serde::Serialize)]
+    struct Page {
+        snapshot: kuru_memory::MessageSnapshot,
+        rows: Vec<kuru_memory::TimelineEntry>,
+        next: Option<String>,
+    }
+    let next = page
+        .next
+        .map(|item| serde_json::to_vec(&item))
+        .transpose()?
+        .map(|bytes| URL_SAFE_NO_PAD.encode(bytes));
+    memory_json(Page {
+        snapshot: page.snapshot,
+        rows: page.rows,
+        next,
+    })
+    .await
 }
 
 /// Writes generated shell-support or completion-answer bytes to stdout, the
@@ -1762,6 +1825,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 | MemoryCommand::Blame { .. }
                 | MemoryCommand::Revert { .. }
                 | MemoryCommand::Notes { .. }
+                | MemoryCommand::Timeline { .. }
                 | MemoryCommand::Edit { .. }
                 | MemoryCommand::Edits { .. }
                 | MemoryCommand::Forget { .. }
@@ -2072,6 +2136,11 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                             )?
                         );
                     }
+                    MemoryCommand::Timeline { identity, limit, cursor } => {
+                        let cursor = cursor.as_deref().map(timeline_cursor).transpose()?;
+                        let page = kuru_runtime::read_timeline(memory, &cwd, config.mode, identity, cursor, *limit).await?;
+                        write_timeline(page).await?;
+                    }
                     MemoryCommand::Edit { identity, note, text } => {
                         let receipt = edit_note(memory, &cwd, config.mode, identity, *note, text).await?;
                         println!("{}", serde_json::to_string_pretty(&receipt)?);
@@ -2080,13 +2149,13 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                         let history = read_note_edits(memory, &cwd, config.mode, identity, *note, *limit).await?;
                         println!("{}", serde_json::to_string_pretty(&history)?);
                     }
-                    MemoryCommand::Forget { identity, note } => {
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(
-                                &forget_note(memory, &cwd, config.mode, identity, *note).await?
-                            )?
-                        );
+                    MemoryCommand::Forget { identity, note, report } => {
+                        let result = match (note, report) {
+                            (Some(sequence), None) => forget_note(memory, &cwd, config.mode, identity, *sequence).await?,
+                            (None, Some(sequence)) => kuru_runtime::forget_report(memory, &cwd, config.mode, identity, *sequence).await?,
+                            _ => bail!("choose one note or state report"),
+                        };
+                        memory_json(result).await?;
                     }
                     MemoryCommand::Purge { .. } => {
                         unreachable!("purge returned before opening memory")

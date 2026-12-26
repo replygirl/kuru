@@ -165,6 +165,7 @@ fn checked_grants_replay_the_recorded_interval_and_preserve_one_way_sharing() {
         withhold: vec![
             rule("history", reader, Source::History {}),
             rule("private-note", reader, Source::Notes {}),
+            rule("past-state", reader, Source::Timeline {}),
             rule("public", reader, Source::Transcript {}),
             rule("across", writer, Source::CrossSessionSummaries {}),
             rule(
@@ -202,6 +203,7 @@ fn checked_grants_replay_the_recorded_interval_and_preserve_one_way_sharing() {
     };
     let memory = DeclaredMemory {
         stores: vec![store(reader, writer)],
+        timeline: vec![reader.clone(), writer.clone()],
         ..Default::default()
     };
     let restored: VisibilityRules =
@@ -223,6 +225,9 @@ fn checked_grants_replay_the_recorded_interval_and_preserve_one_way_sharing() {
         assert_eq!(grant.transcript(), !hidden);
         assert!(producer.history());
         assert_eq!(producer.cross_session(), !hidden);
+        assert_eq!(grant.timeline(), !hidden);
+        assert_eq!(producer.timeline(), !hidden);
+        assert!(!third.timeline());
         assert_eq!(grant.readable_stores().count(), usize::from(!hidden));
         assert!(grant.shared_store("memo", true).is_err());
         assert!(producer.shared_store("memo", false).is_err());

@@ -448,3 +448,44 @@ fn personal_locations_name_exact_owners_without_widening_visibility() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn recent_report_selection_and_visibility_require_valid_independent_choices() -> Result<()> {
+    let mut mode = ModeDeclaration::builtin(Mode::Ifs);
+    let built_in = mode.resolve(32)?;
+    assert!(built_in.memory.timeline_readers().is_empty());
+    let ids = built_in.roles.authored_order();
+    for invalid in [json!([ids[0], ids[0]]), json!(["unknown-reporter"])] {
+        mode.statements
+            .insert("memory.timeline".into(), Statement::Value(invalid));
+        assert!(
+            mode.resolve(32)
+                .is_err_and(|errors| errors.0.iter().any(|e| e.statement == "memory.timeline"))
+        );
+    }
+    mode.statements
+        .insert("memory.timeline".into(), Statement::Value(json!([ids[0]])));
+    let visible = mode.resolve(32)?;
+    assert_eq!(visible.memory.timeline_readers(), &ids[..1]);
+    assert_eq!(visible.activation, built_in.activation);
+    for (window, weight) in [(0, 0.5), (17, 0.5), (1, 0.0), (1, 1.0)] {
+        mode.statements.insert(
+            "facing.source".into(),
+            Statement::Value(json!({
+                "report_with_recent": {"window":window,"weight":weight}
+            })),
+        );
+        assert!(mode.resolve(32).is_err());
+    }
+    mode.statements.insert(
+        "facing.source".into(),
+        Statement::Value(json!({
+            "report_with_recent":{"window":2,"weight":0.5}
+        })),
+    );
+    let policy = mode.resolve(32)?.activation;
+    assert_eq!(policy.with_recent(0.25, &[]), 0.25);
+    assert_eq!(policy.with_recent(0.25, &[1.0, 0.5]), 0.5);
+    assert_eq!(built_in.activation.with_recent(0.25, &[1.0]), 0.25);
+    Ok(())
+}

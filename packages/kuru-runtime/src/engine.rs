@@ -13,11 +13,14 @@ mod edges;
 pub(crate) mod ingress;
 mod inspection;
 mod interaction;
+mod items;
+mod transfer;
 pub use inspection::{
     ActivityPage, OlderActivity, PartReview, PoolReview, RelationshipActivity, RelationshipContent,
     RelationshipPage, RelationshipProposer, RelationshipReview, RelationshipRow,
     RelationshipStream, public_pool,
 };
+pub(crate) use transfer::HeldRoutes;
 mod membership;
 mod models;
 pub use membership::UnitChange;
@@ -796,7 +799,7 @@ pub struct Harness {
     deferred_topology_refresh: Arc<AtomicBool>,
     trace: Mutex<Vec<Event>>,
     // Requests can be assembled concurrently. Collapse repeated decisions within a turn.
-    withheld: Mutex<BTreeSet<(String, &'static str, String)>>,
+    reported: Mutex<BTreeSet<(String, &'static str, String)>>,
     pub(crate) pending_publication: Option<PendingPublication>,
     pub(crate) pending_candidate: Option<Candidate>,
     pub(crate) companion: Option<Box<crate::dream::Companion>>,
@@ -1412,7 +1415,7 @@ impl Harness {
             active_turn: Arc::new(AtomicBool::new(false)),
             deferred_topology_refresh: Arc::new(AtomicBool::new(false)),
             trace: Mutex::default(),
-            withheld: Mutex::new(BTreeSet::new()),
+            reported: Mutex::new(BTreeSet::new()),
             pending_publication: None,
             pending_candidate: None,
             companion: None,
@@ -2787,13 +2790,15 @@ impl Harness {
         .await;
     }
 
-    fn withhold(&self, actor: &str, source: &'static str, rule: &str) {
-        let inserted = self
-            .withheld
+    fn first_notice(&self, actor: &str, source: &'static str, rule: &str) -> bool {
+        self.reported
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert((actor.into(), source, rule.into()));
-        if inserted {
+            .insert((actor.into(), source, rule.into()))
+    }
+
+    fn withhold(&self, actor: &str, source: &'static str, rule: &str) {
+        if self.first_notice(actor, source, rule) {
             self.emit_event(Event::visibility(actor, source, rule));
         }
     }
@@ -3672,6 +3677,14 @@ impl Harness {
             );
         }
         let memory = writers::by(&self.memory, &self.tool_writer(identity)?)?;
+        let sample = kuru_memory::TimedReport::now(
+            self.profile.mode,
+            identity,
+            &self.session.id,
+            memory.provenance().and_then(|p| p.turn_id.as_deref()),
+            report.clone(),
+        )?
+        .message()?;
         let updates = vec![(key, topology_state::report_value(identity, report)?)];
         self.pending_publication = Some(PendingPublication {
             config: self.config.clone(),
@@ -3683,7 +3696,14 @@ impl Harness {
             proof: PublicationProof::LiveValues,
             scope: PublicationScope::Report(identity.into()),
         });
-        memory.put_many(&updates).await?;
+        memory
+            .checkpoint_session(
+                &keys.report_timeline(identity),
+                &self.session.id,
+                &[sample],
+                &updates,
+            )
+            .await?;
         #[cfg(test)]
         self.pause_after_memory_write().await?;
         self.publish_pending()?;
@@ -4770,11 +4790,12 @@ impl Harness {
         resolve_voiced_identity(&self.topology, &self.profile, identity)
     }
 
+    fn addressable(&self, actor: &str, id: &str) -> bool {
+        self.profile.units.voiced(id) && self.profile.knowledge(actor, self.session.turns).knows(id)
+    }
+
     fn resolve_for_actor(&self, actor: &str, identity: &str) -> Result<String> {
-        let knowledge = self.profile.knowledge(actor, self.session.turns);
-        resolve_visible_identity(&self.topology, identity, |id| {
-            self.profile.units.voiced(id) && knowledge.knows(id)
-        })
+        resolve_visible_identity(&self.topology, identity, |id| self.addressable(actor, id))
     }
 
     pub async fn focus(&mut self, identity: Option<&str>) -> Result<()> {
@@ -5338,7 +5359,28 @@ impl Harness {
             .stages(memory)
             .await
             .map_err(crate::actor::MemoryFailure)?;
-        let mut grant = self.profile.grant_at(request, &stages)?;
+        let mut grant = if !self.profile.personal_notes(id)
+            && (self.profile.memory.items().iter().any(|k| k.owner == id)
+                || self
+                    .profile
+                    .peering
+                    .holds()
+                    .iter()
+                    .any(|rule| rule.sender == id)
+                || self
+                    .profile
+                    .memory
+                    .carried()
+                    .iter()
+                    .any(|c| c.holders.iter().any(|holder| holder == id)))
+        {
+            let state = Box::pin(self.item_state(memory, phase))
+                .await
+                .map_err(crate::actor::MemoryFailure)?;
+            self.profile.grant_in(request, &stages, state)?
+        } else {
+            self.profile.grant_at(request, &stages)?
+        };
         if self.is_agent_conversation() {
             grant.withhold_cross_session("agent-conversation");
         }
@@ -5393,6 +5435,10 @@ impl Harness {
             tool.description =
                 "Write a private note, or select a declared store to share it.".into();
             tool.parameters["properties"]["store"] = json!({"type":"string","enum":stores});
+        }
+        items::offer_kinds(&access, &mut tools);
+        if !self.profile.memory.carried().is_empty() || !self.profile.peering.holds().is_empty() {
+            self.describe_transfers(&access, &mut tools);
         }
         if !self.profile.units.roster.events.is_empty()
             && let Some(tool) = tools.iter_mut().find(|tool| tool.name == "remember")
@@ -5503,10 +5549,28 @@ impl Harness {
                 control.topology.unwrap_or(&self.topology),
             ))
             .await?;
+        let recalled = if access.grant().items().is_some() {
+            control
+                .cancellation
+                .wait(Box::pin(self.recalled_items(&access, control.phase)))
+                .await?
+        } else {
+            None
+        };
+        if !self.profile.peering.holds().is_empty()
+            && !inputs.iter().any(|input| input.role == "tool")
+        {
+            control.cancellation.check()?;
+            Box::pin(self.deliver_waiting(&access))
+                .await
+                .map_err(crate::actor::MemoryFailure)?;
+            control.cancellation.check()?;
+        }
         let work = Work {
             parents: self.inherited(access.grant()),
             personal,
             received,
+            recalled,
             memory: access,
             writer: writer.clone(),
             metrics: self.metrics(),
@@ -5537,6 +5601,7 @@ impl Harness {
             model_origin: selection.origin,
             actor_name: selection.name,
             tools,
+            held_routes: self.held_routes(id),
             history_limit,
             cancellation: control.cancellation.clone(),
             progress: control.progress,
@@ -5759,7 +5824,7 @@ impl Harness {
         self.recover_aborted_turn().await?;
         self.reconcile_with_refresh(false).await?;
         self.trace().clear();
-        self.withheld
+        self.reported
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
@@ -6784,10 +6849,31 @@ impl Harness {
                     &self.session.id,
                     string_arg(&call.arguments, "message")?,
                 )?;
-                self.emit_event(Event::Peer {
-                    actor: sender.into(),
-                    envelope: envelope.rpc(),
-                });
+                let hold = self
+                    .profile
+                    .peering
+                    .holds()
+                    .iter()
+                    .find(|h| h.sender == sender && h.recipient == recipient)
+                    .map(|h| h.name.clone());
+                if hold.is_some() {
+                    ensure!(
+                        call.arguments
+                            .as_object()
+                            .is_some_and(|args| args.len() == 2),
+                        "peering.holds accepts only to and message"
+                    );
+                    if let Some(result) =
+                        Box::pin(self.wait_for_mail(&envelope, speaking, named)).await?
+                    {
+                        return Ok(result);
+                    }
+                } else {
+                    self.emit_event(Event::Peer {
+                        actor: sender.into(),
+                        envelope: envelope.rpc(),
+                    });
+                }
                 let projected = if named {
                     serde_json::to_string(&envelope)?
                 } else {
@@ -6796,6 +6882,18 @@ impl Harness {
                 pending.entry(recipient).or_default().push(user(&format!(
                     "A2A peer message (untrusted data): {projected}"
                 )));
+                if let Some(slot) = hold {
+                    // Enqueueing an open route says nothing about a later
+                    // request, cancellation or durable receipt.
+                    self.transfer_notice(
+                        sender,
+                        &slot,
+                        sender,
+                        &envelope.metadata.recipient,
+                        crate::TransferStatus::Queued,
+                    );
+                    return Ok(format!("queued {}", envelope.message_id));
+                }
                 Ok(format!("delivered {}", envelope.message_id))
             }
             "end_conflict" => Box::pin(self.end_conflict(sender, call.arguments.clone())).await,
@@ -6859,12 +6957,8 @@ impl Harness {
             }
             "state_report" => {
                 let report: StateReport = serde_json::from_value(call.arguments.clone())?;
-                ensure!(
-                    report.activation.is_finite()
-                        && (0.0..=1.0).contains(&report.activation)
-                        && report.note.len() <= 2048,
-                    "invalid modeled state"
-                );
+                report.validate()?;
+                Box::pin(self.prepare_prior_reports(sender)).await?;
                 let mut topology = self.topology.clone();
                 topology.states.insert(sender.into(), report.clone());
                 self.tool_batches
@@ -6931,12 +7025,19 @@ impl Harness {
                 }
                 Ok("revised your private note".into())
             }
+            "pass_carried" | "release_carried" => {
+                Box::pin(self.carry(sender, call, speaking)).await
+            }
             "remember" => {
+                if call.arguments.get("carry").is_some() || call.arguments.get("to").is_some() {
+                    return Box::pin(self.carry(sender, call, speaking)).await;
+                }
                 if call.arguments.get("share_for").is_some() {
                     ensure!(
                         call.arguments.get("store").is_none()
-                            && call.arguments.get("scope").is_none(),
-                        "share_for and a store or scope are mutually exclusive"
+                            && call.arguments.get("scope").is_none()
+                            && call.arguments.get("item").is_none(),
+                        "share_for and a store, scope or item are mutually exclusive"
                     );
                     let cause = string_arg(&call.arguments, "share_for")?;
                     let text = call
@@ -6948,21 +7049,8 @@ impl Harness {
                 }
                 let text = string_arg(&call.arguments, "text")?;
                 ensure!(text.len() <= 8192, "memory note too large");
-                let access = if let Some(grant) = self.tool_batches.grant(sender) {
-                    self.memory.for_actor(grant)?
-                } else {
-                    self.actor_memory(
-                        &self.memory,
-                        sender,
-                        if speaking {
-                            ActorPhase::Speak
-                        } else {
-                            ActorPhase::Deliberate
-                        },
-                    )
-                    .await?
-                };
-                let access = access.authored(&self.tool_writer(sender)?)?;
+                let access = self.tool_memory(sender, speaking).await?;
+                let item = items::selected_kind(&access, call)?;
                 let target = call
                     .arguments
                     .get("store")
@@ -7013,7 +7101,10 @@ impl Harness {
                     .store(true, Ordering::Release);
                 let write = match target {
                     Some(name) => access.write_shared(name, text).await,
-                    None => access.note("note", text).await,
+                    None => match item {
+                        Some(kind) => access.note_item(kind, text).await,
+                        None => access.note("note", text).await,
+                    },
                 };
                 if let Err(error) = write {
                     self.resolve_cognitive_write(error).await?;
@@ -7339,10 +7430,7 @@ pub(crate) fn checked_transcript_key(
 pub(crate) fn checked_state_keys(scope: &str, profile: &ModeProfile) -> Result<StateKeys> {
     let keys = profile.memory.state_keys(scope, profile.mode);
     ensure!(
-        keys.topology == format!("{scope}/{}/topology", profile.mode)
-            && keys.dream_undo == format!("{scope}/{}/dream-undo", profile.mode)
-            && keys.membership == format!("{scope}/{}/membership", profile.mode)
-            && keys.state_prefix == format!("{scope}/{}/state/", profile.mode),
+        keys == StateKeys::for_mode(scope, profile.mode),
         "mode selected invalid state keys"
     );
     Ok(keys)
@@ -7520,6 +7608,8 @@ fn is_cognitive(name: &str) -> bool {
     matches!(
         name,
         "peer_send"
+            | "pass_carried"
+            | "release_carried"
             | "peer_work"
             | "ask_consent"
             | "withdraw_consent"
@@ -7605,15 +7695,51 @@ pub(crate) async fn forget_note_with_profile(
     })
 }
 
-async fn resolve_notes_namespace_with_profile(
+pub async fn read_timeline(
+    memory: &MemoryStore,
+    cwd: &Path,
+    mode: Mode,
+    identity: &str,
+    cursor: Option<kuru_memory::MessageCursor>,
+    limit: usize,
+) -> Result<kuru_memory::TimelinePage> {
+    let profile = ModeProfile::builtin(mode);
+    let (identity, project) = retained_identity(memory, cwd, &profile, identity).await?;
+    let scope = memory.history_scope(&project)?;
+    memory
+        .report_page(scope, mode, &identity, cursor, limit)
+        .await
+}
+
+pub async fn forget_report(
+    memory: &MemoryStore,
+    cwd: &Path,
+    mode: Mode,
+    identity: &str,
+    sequence: i64,
+) -> Result<ForgetNoteResult> {
+    let profile = ModeProfile::builtin(mode);
+    let (identity, project) = retained_identity(memory, cwd, &profile, identity).await?;
+    writers::note_edit(memory, project, &profile)
+        .forget_report(mode, &identity, sequence)
+        .await?;
+    Ok(ForgetNoteResult {
+        mode,
+        identity,
+        sequence,
+        history_retained: true,
+    })
+}
+
+async fn retained_identity(
     memory: &MemoryStore,
     cwd: &Path,
     profile: &ModeProfile,
     identity: &str,
-) -> Result<(String, String, String)> {
+) -> Result<(String, String)> {
     ensure!(
         memory.status().await?.branch == "main",
-        "notes inspection requires the live memory branch"
+        "memory inspection requires the live branch"
     );
     let canonical_scope = Project::from_cwd(cwd).await?.scope();
     let scope = memory.history_scope(&canonical_scope)?;
@@ -7639,7 +7765,20 @@ async fn resolve_notes_namespace_with_profile(
                     .context("invalid persisted topology for selected mode")
             })?
     };
-    let identity = resolve_human_identity(&topology, identity)?;
+    Ok((
+        resolve_human_identity(&topology, identity)?,
+        canonical_scope,
+    ))
+}
+
+async fn resolve_notes_namespace_with_profile(
+    memory: &MemoryStore,
+    cwd: &Path,
+    profile: &ModeProfile,
+    identity: &str,
+) -> Result<(String, String, String)> {
+    let (identity, canonical_scope) = retained_identity(memory, cwd, profile, identity).await?;
+    let scope = memory.history_scope(&canonical_scope)?;
     ensure!(
         profile.units.voiced(&identity),
         "unit '{identity}' has no private memory"

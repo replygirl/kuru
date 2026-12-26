@@ -185,6 +185,33 @@ async fn only_a_retained_voiced_part_in_this_project_can_revert() -> Result<()> 
             .await
             .is_err()
         );
+        // Switching the owner to personal notes cannot reuse consent to
+        // change the project record, even through the earlier preview.
+        let mut personal = profile.clone();
+        personal.memory = std::sync::Arc::new(kuru_core::DeclaredMemory {
+            personal: Some(kuru_core::PersonalMemory {
+                parts: [id.clone()].into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        ensure!(
+            preview_revert(&memory, project.path(), &personal, id, &target)
+                .await
+                .is_err()
+        );
+        ensure!(
+            apply_revert(
+                &memory,
+                project.path(),
+                &personal,
+                &plan,
+                &plan.confirmation,
+                choices()
+            )
+            .await
+            .is_err()
+        );
         profile.units.kinds.insert(
             id.clone(),
             Unit {

@@ -35,6 +35,8 @@ pub use publication::{PersonalCandidate, PersonalDream};
 mod message_tests;
 #[cfg(test)]
 mod note_tests;
+#[cfg(test)]
+mod report_tests;
 mod separate;
 use crate::{
     ExportProvenance, HistoryWindow, MemoryOpenProgress, MemoryOpenStage, MemoryStatus,
@@ -43,7 +45,9 @@ use crate::{
     service::{self, AttachmentFactory, ServiceAttachment, ServiceCall, ServiceValue},
     store,
 };
-pub use actor::{ActorMemory, addition_rewrite_key, pre_turn_rewrite_key};
+pub use actor::{
+    ActiveTransfer, ActorMemory, ItemNote, ItemNotes, addition_rewrite_key, pre_turn_rewrite_key,
+};
 pub use driver::{DriverPresence, SessionDriver};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -3271,6 +3275,100 @@ impl MemoryStore {
         }
     }
 
+    /// Read one project-local timeline from a checked history namespace.
+    pub async fn report_page(
+        &self,
+        history: &str,
+        mode: kuru_core::Mode,
+        identity: &str,
+        cursor: Option<crate::MessageCursor>,
+        limit: usize,
+    ) -> Result<crate::TimelinePage> {
+        self.ensure_history_scope(history)?;
+        let scope = store::reports::scope(history, mode, identity)?;
+        let start = cursor.map_or(
+            crate::MessageStart::From {
+                id: None,
+                revision: None,
+            },
+            |cursor| crate::MessageStart::Continue { cursor },
+        );
+        let page = self
+            .message_page(&scope, crate::MessageDirection::Older, start, limit)
+            .await?;
+        let rows = page
+            .rows
+            .into_iter()
+            .map(|row| {
+                Ok(crate::TimelineEntry {
+                    sequence: row.id.sequence,
+                    record: crate::TimedReport::checked(
+                        &row.message,
+                        mode,
+                        identity,
+                        row.session_id.as_deref(),
+                    )?,
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(crate::TimelinePage {
+            rows,
+            snapshot: page.snapshot,
+            next: page.next,
+        })
+    }
+
+    pub async fn recent_activation(
+        &self,
+        mode: kuru_core::Mode,
+        identity: &str,
+        session: &str,
+        window: u8,
+    ) -> Result<Vec<f64>> {
+        match &self.backend {
+            Backend::Local(store) => {
+                store
+                    .recent_activation(mode, identity, session, window)
+                    .await
+            }
+            Backend::Remote(remote) => match remote
+                .call(ViewOperation::RecentActivation {
+                    mode,
+                    identity: identity.into(),
+                    session: session.into(),
+                    window,
+                })
+                .await?
+            {
+                ServiceValue::ActivationLevels(values) => Ok(values),
+                _ => bail!("memory service returned the wrong activation response"),
+            },
+        }
+    }
+
+    pub async fn forget_report(
+        &self,
+        mode: kuru_core::Mode,
+        identity: &str,
+        sequence: i64,
+    ) -> Result<()> {
+        match &self.backend {
+            Backend::Local(store) => store.forget_report(mode, identity, sequence).await,
+            Backend::Remote(remote) => {
+                remote.ensure_writable()?;
+                unit(
+                    remote
+                        .call(ViewOperation::ForgetReport {
+                            mode,
+                            identity: identity.into(),
+                            sequence,
+                        })
+                        .await?,
+                )
+            }
+        }
+    }
+
     pub async fn forget_note(&self, namespace: &str, sequence: i64) -> Result<()> {
         match &self.backend {
             Backend::Local(store) => store.forget_note(namespace, sequence).await,
@@ -4827,6 +4925,7 @@ impl ActiveExportSnapshot {
 
 #[cfg(test)]
 mod tests {
+    mod transfers;
     use super::*;
     use crate::test_support::fixture_deadline;
     use anyhow::{Context, ensure};

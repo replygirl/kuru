@@ -3,6 +3,9 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
+/// Bound the optional recent evidence for a single participant.
+pub const MAX_RECENT_REPORTS: u8 = 16;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActivationPolicy {
@@ -19,6 +22,10 @@ pub enum ActivationSource {
     #[default]
     Report,
     ReportOrDraft(f64),
+    ReportWithRecent {
+        window: u8,
+        weight: f64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -64,6 +71,12 @@ pub enum SpeakerPassing {
 
 impl ActivationPolicy {
     pub fn validate(self) -> Result<()> {
+        if let ActivationSource::ReportWithRecent { window, weight } = self.source {
+            ensure!(
+                (1..=MAX_RECENT_REPORTS).contains(&window) && weight > 0.0 && weight < 1.0,
+                "recent reports need a bounded window and positive shares"
+            );
+        }
         if let ActivationSource::ReportOrDraft(level) = self.source {
             ensure!(
                 (0.0..=1.0).contains(&level),
@@ -88,6 +101,18 @@ impl ActivationPolicy {
             ActivationSource::ReportOrDraft(level) if drafted => Some(level),
             _ => None,
         })
+    }
+
+    /// Use only an observed current signal. Retain the raw level independently
+    /// so past reports do not feed back into the next turn as new evidence.
+    pub fn with_recent(self, current: f64, recent: &[f64]) -> f64 {
+        match self.source {
+            ActivationSource::ReportWithRecent { weight, .. } if !recent.is_empty() => {
+                let mean = recent.iter().sum::<f64>() / recent.len() as f64;
+                (1.0 - weight) * current + weight * mean
+            }
+            _ => current,
+        }
     }
 
     pub fn prior_weight(self, prior: PriorActivation, completed: usize) -> f64 {

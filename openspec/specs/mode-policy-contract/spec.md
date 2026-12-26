@@ -440,3 +440,32 @@ Modes MAY declare typed misfit and contradiction findings, per-subject stage sta
 
 - **WHEN** a declaration requests unbounded increments, a duplicate parameter, an unauthorized observation, private history transfer or a budget increase
 - **THEN** resolution rejects it with a named statement and rule.
+
+### Requirement: Checked private item declarations
+
+A mode SHALL independently declare `memory.items` with bounded private note kinds, owner, standing, influence, named transitions and state matching. Omission and explicit none SHALL preserve ordinary recall. A transition MAY depend on recorded input, modeled condition, active units or a validated development stage. The runtime MUST refuse private reading, disguise and unsupported authority with the statement and rule.
+
+#### Scenario: Synthetic round trip
+
+- **WHEN** an author serializes a mode with aware, unattended, barred, weak and implicit items, then resolves it again
+- **THEN** the effective decisions, rule names and stage references agree.
+
+#### Scenario: Overreach or unbounded input
+
+- **WHEN** an item rule requests another unit's text, disguise, a clock expiry, an unknown target, a duplicate identity or an out-of-range influence
+- **THEN** validation refuses before any provider or storage action and identifies the statement and rule.
+
+### Requirement: Checked accounts and directed transfers
+
+A mode MAY declare ties between accounts of an event or person, carried contributions and conditionally held messages. The runtime SHALL reject attempts to disguise a source or read another holder's private record, naming the statement and rule. With no declarations, shared wording and delayed delivery require no additional work.
+
+#### Scenario: Independently selectable policies
+
+- **WHEN** a mode declares a tie, a carry or a hold independently
+- **THEN** writing it out and resolving it again preserves its name, participants, status and condition where applicable
+- **AND** silent units may affect state matching but cannot become senders or holders
+
+#### Scenario: Refusal at declaration
+
+- **WHEN** a declaration misattributes the source, requests private access, gives an absent account an item, repeats a slot, names an invalid participant or uses an unknown condition
+- **THEN** resolution returns an attributable refusal before admission

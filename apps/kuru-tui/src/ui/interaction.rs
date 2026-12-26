@@ -80,6 +80,25 @@ impl View {
                     format!("{} · {effect}", self.actor_name(holder)),
                 )
             }
+            InteractionNotice::Transfer {
+                slot,
+                owner,
+                recipient,
+                status,
+            } => {
+                use kuru_runtime::TransferStatus;
+                let to = || format!("to {}", self.actor_name(recipient));
+                let from = || format!("from {}", self.actor_name(owner));
+                let (status, detail) = match status {
+                    TransferStatus::Waiting => ("waiting", to()),
+                    TransferStatus::Queued => ("queued", to()),
+                    TransferStatus::Delivered => ("delivered", to()),
+                    TransferStatus::Carried => ("offered", to()),
+                    TransferStatus::Passed => ("passed", format!("{} · {}", to(), from())),
+                    TransferStatus::Released => ("released", from()),
+                };
+                (format!("{status} · {slot}"), detail)
+            }
             InteractionNotice::Impression { apparent } => (
                 "true source".into(),
                 format!("mistaken for {}", self.actor_name(apparent)),

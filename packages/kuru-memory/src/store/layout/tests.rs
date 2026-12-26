@@ -325,6 +325,7 @@ async fn inventory_moves_owners_sequences_and_cursors_together_and_keeps_old_tex
             actor: ids[0].clone(),
             namespace: after.notes.clone(),
             editor: Editor::Part {
+                selector: None,
                 session: "one".into(),
                 reference: note_reference(&after.notes, notes[0].sequence, &ids[0]),
             },
@@ -334,6 +335,7 @@ async fn inventory_moves_owners_sequences_and_cursors_together_and_keeps_old_tex
             owner
                 .revise_note(RevisionRequest {
                     editor: Editor::Part {
+                        selector: None,
                         session: "two".into(),
                         reference: note_reference(&after.notes, notes[0].sequence, &ids[0]),
                     },
@@ -385,6 +387,7 @@ async fn inventory_moves_owners_sequences_and_cursors_together_and_keeps_old_tex
             owner
                 .revise_note(RevisionRequest {
                     editor: Editor::Part {
+                        selector: None,
                         session: "one".into(),
                         reference: note_reference(&after.notes, summary.sequence, &summary.content),
                     },
@@ -693,6 +696,122 @@ async fn personal_edit_preserves_the_exact_row_and_a_concurrent_dream_adopts_the
             store.notes(&archived.notes, 1).await?[0].content,
             "corrected archived note"
         );
+        Ok(())
+    })
+    .await
+}
+
+fn report(id: &str, note: &str) -> Result<crate::TimedReport> {
+    crate::TimedReport::now(
+        Mode::Ifs,
+        id,
+        "one",
+        Some("turn"),
+        crate::StateReport {
+            activation: 0.5,
+            note: note.into(),
+        },
+    )
+}
+
+async fn latest_layout(store: &MemoryStore) -> Result<StateExpectation> {
+    Ok(StateExpectation::Version(
+        store
+            .get_versioned(&PublishedLayout::key(SCOPE, Mode::Ifs))
+            .await?
+            .context("missing published layout")?
+            .version,
+    ))
+}
+
+/// Move to the fixture's layout, then change only the declared store set.
+async fn move_then_add_store(fixture: &Fixture) -> Result<()> {
+    let Fixture {
+        store,
+        owner,
+        change,
+        ids,
+        ..
+    } = fixture;
+    let before = locations(&MemoryLayout::default(), &ids[0]);
+    store.append(&before.notes, "note", "carried along").await?;
+    owner.move_actor_layout(change.clone()).await?;
+    let mut change = change.clone();
+    change.expected = latest_layout(store).await?;
+    change.target.stores.insert("second".into());
+    owner.move_actor_layout(change.clone()).await?;
+    let after = locations(&change.target.layout, &ids[0]);
+    assert_eq!(
+        store.notes(&after.notes, 2).await?[0].content,
+        "carried along"
+    );
+    let stored = store.get(&PublishedLayout::key(SCOPE, Mode::Ifs)).await?;
+    assert_eq!(PublishedLayout::decode(stored)?, change.target);
+    Ok(())
+}
+
+#[tokio::test]
+async fn recorded_state_reports_stay_in_place_when_a_layout_or_store_set_changes() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let fixture = fixture().await?;
+        let Fixture {
+            store, owner, ids, ..
+        } = &fixture;
+        let keys = kuru_core::StateKeys::for_mode(SCOPE, Mode::Ifs);
+        // A timeline is addressed by its identity alone, so a peer which has
+        // left the membership still has nothing to move.
+        let reporters = [&ids[0], &ids[3], &"departed".to_owned()];
+        for id in reporters {
+            let record = report(id, id)?;
+            owner
+                .checkpoint_session(
+                    &keys.report_timeline(id),
+                    "one",
+                    &[record.message()?],
+                    &[(
+                        keys.state_report(id),
+                        crate::report_value(id, &record.report)?,
+                    )],
+                )
+                .await?;
+        }
+        move_then_add_store(&fixture).await?;
+        for id in reporters {
+            let kept = store.history(&keys.report_timeline(id), 4).await?;
+            assert_eq!(kept.len(), 1);
+            let record = crate::TimedReport::decode(&kept[0], Mode::Ifs, id)?;
+            assert_eq!(record.report.note, *id);
+        }
+
+        // Only the exact timeline address is exempt from needing an owner.
+        let beside = format!("{}/other", keys.state_report(&ids[0]));
+        store.append(&beside, "note", "unaddressed").await?;
+        let mut change = fixture.change.clone();
+        change.expected = latest_layout(store).await?;
+        change.target.stores.insert("third".into());
+        let error = owner.move_actor_layout(change).await.unwrap_err();
+        assert!(
+            matches!(
+                error.downcast_ref::<LayoutRefusal>(),
+                Some(LayoutRefusal::MissingOwner(_))
+            ),
+            "{error:#}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_dream_log_stays_in_place_when_a_layout_or_store_set_changes() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let fixture = fixture().await?;
+        let log = format!("{SCOPE}/ifs/dream-log");
+        fixture.store.append(&log, "dream", "consolidated").await?;
+        move_then_add_store(&fixture).await?;
+        let kept = fixture.store.history(&log, 4).await?;
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].text_projection(), "consolidated");
         Ok(())
     })
     .await
