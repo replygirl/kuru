@@ -10,7 +10,7 @@ use std::io::{BufRead, ErrorKind};
 pub enum PackageCommand {
     /// Review a package directory, tar.gz file, HTTPS archive or github:OWNER/REPO@COMMIT.
     Install {
-        /// Local directory containing the package manifest.
+        /// Local package path, HTTPS archive URL or pinned GitHub reference.
         source: PathBuf,
         /// Choose one named member of a package collection.
         #[arg(long, value_name = "NAME")]

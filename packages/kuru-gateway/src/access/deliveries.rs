@@ -77,8 +77,9 @@ impl DeliveryWindow {
         Ok(bytes)
     }
 
-    /// Check before opening a workspace. An exact retry may still be denied
-    /// by the journal, which owns the prompt and all dispatch evidence.
+    /// Return true only for a fresh delivery. For a retry the caller must
+    /// obtain the exact completed turn from the session journal, which
+    /// owns the prompt and all dispatch evidence.
     pub fn check(
         &self,
         book: &Book,
@@ -86,8 +87,8 @@ impl DeliveryWindow {
         delivery: Uuid,
         sent: u64,
         now: u64,
-    ) -> Result<()> {
-        self.entry(book, target, delivery, sent, now).map(|_| ())
+    ) -> Result<bool> {
+        Ok(self.entry(book, target, delivery, sent, now)?.is_some())
     }
 
     fn entry(

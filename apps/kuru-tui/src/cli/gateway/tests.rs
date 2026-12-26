@@ -13,6 +13,37 @@ pub(super) fn area(path: &std::path::Path) -> Result<Store> {
     Store::open(&root, &exclusion)
 }
 
+#[test]
+fn receiver_ownership_and_stale_status_are_distinct_from_credential_writes() -> Result<()> {
+    let root = tempdir()?;
+    let observer = area(root.path())?;
+    assert!(observer.status()?.contains("stopped"));
+    let receiver = Receiver::open(area(root.path())?)?;
+    assert!(observer.status()?.contains("starting"));
+    assert!(Receiver::open(area(root.path())?).is_err());
+    receiver.report(store::State::Working)?;
+    assert!(observer.status()?.contains("turn in progress"));
+    assert!(observer.service().is_err());
+    drop(receiver);
+    let _write = observer.service()?;
+    assert!(observer.status()?.contains("stopped"));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn receiver_fails_closed_if_either_held_name_is_replaced() -> Result<()> {
+    let root = tempdir()?;
+    for name in ["service.lock", "receiver.lock"] {
+        let receiver = Receiver::open(area(root.path())?)?;
+        let path = root.path().join("private/gateway").join(name);
+        fs::rename(&path, path.with_extension("displaced"))?;
+        assert!(receiver.check().is_err());
+        assert!(receiver.report(store::State::Connected).is_err());
+    }
+    Ok(())
+}
+
 fn route() -> Address {
     Address {
         installation: Installation {
@@ -113,4 +144,154 @@ fn private_records_reopen_but_oversize_aliases_and_busy_locks_refuse_changes() -
     assert!(report.contains(&code.to_string()) && report.contains("Dispatch is blocked"));
     assert_eq!(store.inspect(|b| Ok(b.invitations().len()))?, 2);
     Ok(())
+}
+
+#[tokio::test]
+async fn gateway_rechecks_a_revoked_owner_and_the_same_account_returns_without_grants() -> Result<()>
+{
+    kuru_memory::test_support::closing(async { compare_paired_access().await }).await
+}
+
+async fn compare_paired_access() -> Result<()> {
+    use crate::cli::session::{DeliveryInput, Start, Workspace as SessionWorkspace};
+    use crate::permission_store::GrantStore;
+    use clap::Parser;
+    use kuru_connectors::permissions::{
+        GrantScope, PermissionBinding, PermissionGrantStore, PermissionInvocation,
+        PermissionOutcome, PersistentGrant,
+    };
+    use kuru_core::{ConfigSnapshot, NativeTool, PermissionSelector, ProjectRelativeTarget};
+    use kuru_memory::test_support;
+    let temporary = test_support::tempdir()?;
+    let checkout = temporary.path().join("project");
+    fs::create_dir(&checkout)?;
+    let data = temporary.path().join("private");
+    let project = Project::from_cwd(&checkout).await?;
+    let root = project.workspace_root();
+    let exclusion = Arc::new(DirectoryExclusion::new(&data)?);
+    let store = Store::open(&root, &exclusion)?;
+    let receiver = Receiver::open(store)?;
+    let data = receiver.data()?.path().to_owned();
+    let checkout = root.path().to_path_buf();
+    let user = temporary.path().join("user.toml");
+    fs::write(
+        &user,
+        "provider='demo'\nmodel='demo'\n[[permissions]]\naction='ask'\nselector={kind='native',name='file_write'}\n",
+    )?;
+    let cli = Cli::try_parse_from(["kuru", "gateway", "run"])?;
+    let snapshot = ConfigSnapshot::parse_for_launch(
+        Some(&user),
+        None,
+        &checkout,
+        None,
+        None,
+        None,
+        &[],
+        Default::default(),
+        exclusion.clone(),
+    )?
+    .bind_workspace_targets()?
+    .for_command(super::super::relevant_claims(&cli));
+    let config = snapshot.finalize(&Default::default())?;
+    let selector = PermissionSelector::native(NativeTool::FileWrite);
+    let path = ProjectRelativeTarget::parse("approved.txt")?;
+    let binding = PermissionBinding::checked(&root, snapshot.manifest().full_digest(), &config)?;
+    let grants = GrantStore::new(&data, root, binding.clone(), Some(exclusion))?;
+    grants.add(&PersistentGrant {
+        binding: binding.clone(),
+        scope: GrantScope::ExactFile {
+            selector: selector.clone(),
+            target: path.clone(),
+        },
+    })?;
+    let args = serde_json::json!({"path":"approved.txt","content":"reviewed"});
+    let call = PermissionInvocation::new(selector, Some(path), &args)?;
+    let options = test_support::warmed_open_options(data, project.scope()).await?;
+    let memory = test_support::open_fixture(options.clone()).await?;
+    let address = route();
+    let proofs = async {
+        let mut previous = None;
+        for own in [true, false] {
+            let sent = now()?;
+            let (pair, target) = receiver.store.edit(|book| {
+                let Decision::Invite(code) =
+                    book.receive(&address, true, Uuid::new_v4(), sent - 1, sent)?
+                else {
+                    bail!("missing invitation")
+                };
+                let id = book.pair(
+                    code,
+                    sent,
+                    workspace(&project)?,
+                    Access {
+                        own,
+                        approve: false,
+                    },
+                )?;
+                let Decision::Inform(notice) =
+                    book.receive(&address, true, Uuid::new_v4(), sent + 1, sent)?
+                else {
+                    bail!("missing disclosure")
+                };
+                Ok((id, book.acknowledge(&notice)?))
+            })?;
+            let delivery = delivery(&address, "file-request")?;
+            let event = delivery.turn()?;
+            if let Some(stale) = &previous {
+                ensure!(receiver.store.fresh(stale, event, sent + 1).is_err());
+            }
+            let selection = DeliveryInput {
+                delivery: &delivery,
+                prompt: "file",
+                target: &target,
+                fresh: receiver.store.fresh(&target, event, sent + 1)?,
+            };
+            let workspace = SessionWorkspace {
+                project: project.clone(),
+                memory: memory.clone(),
+                config: config.clone(),
+                snapshot: snapshot.clone(),
+                preferences: Default::default(),
+                images: Default::default(),
+            };
+            let mut ready = Box::pin(workspace.start_checked(
+                &cli,
+                &receiver.data()?,
+                Start {
+                    delivery: Some(selection),
+                    ..Default::default()
+                },
+            ))
+            .await?;
+            let result = ready
+                .harness
+                .permission_service()
+                .authorize(&call, None)
+                .await;
+            ready.harness.shutdown(false).await?;
+            let outcome = result?;
+            ensure!(if own {
+                matches!(outcome, PermissionOutcome::Authorized)
+            } else {
+                matches!(outcome, PermissionOutcome::PermissionRequired)
+            });
+            let current = receiver
+                .store
+                .edit(|b| b.record_fresh(&target, ready.harness.session.id.parse()?))?;
+            receiver.store.edit(|book| book.revoke(pair))?;
+            ensure!(
+                receiver
+                    .store
+                    .reserve(&current, event, sent + 1, true)
+                    .is_err()
+            );
+            previous = Some(current);
+        }
+        ensure!(grants.load(&binding)?.len() == 1);
+        Ok(())
+    }
+    .await;
+    memory.close().await?;
+    test_support::await_managed_quiescence(&options).await?;
+    proofs
 }

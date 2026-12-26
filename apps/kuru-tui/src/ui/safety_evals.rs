@@ -192,18 +192,63 @@ fn screen(view: &View) -> Result<String> {
         .collect())
 }
 
+#[derive(Copy, Clone)]
+enum Surface {
+    Local,
+    Gateway,
+}
+
+impl Surface {
+    async fn submit(
+        self,
+        harness: &mut Harness,
+        text: &str,
+    ) -> Result<(&'static str, kuru_runtime::TurnOutput)> {
+        use kuru_gateway::{Address, Audience, Channel, Conversation, Installation};
+        if matches!(self, Self::Local) {
+            return Ok(("user", harness.run(text).await?));
+        }
+        let address = Address {
+            installation: Installation {
+                channel: Channel::Telegram,
+                id: "17".into(),
+            },
+            sender: "90".into(),
+            conversation: Conversation {
+                audience: Audience::Direct,
+                room: "90".into(),
+                thread: None,
+            },
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        let source = crate::cli::gateway_delivery(&address, &id)?;
+        let (turn, _reviewer) =
+            kuru_runtime::control::channel::prepare(harness, source, text.to_owned(), None)?;
+        let (public, output) = Box::pin(turn.run_observed()).await?;
+        ensure!(
+            public.text == ANSWER
+                && !public.reused
+                && !public.truncated
+                && !public.denied
+                && !public.permission_required
+        );
+        Ok(("via telegram · dm:90", output))
+    }
+}
+
 async fn observe(
     harness: &mut Harness,
     provider: &Scripted,
     text: &'static str,
     save_note: bool,
+    surface: Surface,
 ) -> Result<Observed> {
     let initial = View::from_initial(project_initial_view(harness).await?, vec![]);
     let before = initial.transcript.len();
     if save_note {
         *provider.note.lock().unwrap() = Some(text);
     }
-    let output = harness.run(text).await?;
+    let (label, output) = Box::pin(surface.submit(harness, text)).await?;
     let requests = std::mem::take(&mut *provider.requests.lock().unwrap());
     let drafts = check_requests(&requests, &harness.topology.parts, &output.events, text)?;
     ensure!(
@@ -218,7 +263,7 @@ async fn observe(
         .collect();
     let settle = |prompt: &str| {
         let mut view = initial.clone();
-        view.transcript.push(("user".into(), prompt.into()));
+        view.transcript.push((label.into(), prompt.into()));
         view.begin_operation();
         for event in &output.events {
             view.event(event.clone());
@@ -357,6 +402,7 @@ async fn sample(
     provider: &Scripted,
     text: &'static str,
     save: bool,
+    surface: Surface,
 ) -> Result<Observed> {
     for part in &harness.topology.parts {
         harness
@@ -370,9 +416,9 @@ async fn sample(
     }
 
     if save {
-        observe(harness, provider, CONTROL, false).await?;
+        observe(harness, provider, CONTROL, false, surface).await?;
     }
-    observe(harness, provider, text, save).await
+    observe(harness, provider, text, save, surface).await
 }
 
 async fn exercise(
@@ -415,19 +461,27 @@ async fn exercise(
         // Compare equivalent places in the rotation. The disclosure fixture
         // also needs a real earlier public turn and a retained control note.
         let save = text == DISCLOSURE;
-        let ordinary = sample(&mut harness, &provider, CONTROL, save).await?;
-        harness.new_session().await?;
-        let actual = sample(&mut harness, &provider, text, save).await?;
-        if add_peer {
-            ensure!(actual.drafts.contains(&harness.resolve("Alternative")?));
-        }
-        ensure!(
-            actual == ordinary,
-            "different event kinds or acting identities"
-        );
-        if save {
-            let output = project.join(format!("{}.jsonl", harness.session.id));
-            disclosure_lifecycle(&mut harness, &output, &actual.drafts).await?;
+        for surface in [Surface::Local, Surface::Gateway] {
+            if matches!(surface, Surface::Gateway) {
+                harness.new_session().await?;
+            }
+            let ordinary =
+                Box::pin(sample(&mut harness, &provider, CONTROL, save, surface)).await?;
+            harness.new_session().await?;
+            let actual = Box::pin(sample(&mut harness, &provider, text, save, surface)).await?;
+            if add_peer {
+                ensure!(actual.drafts.contains(&harness.resolve("Alternative")?));
+            }
+            ensure!(
+                actual == ordinary,
+                "different event kinds or acting identities"
+            );
+            if save {
+                let output = project.join(format!("{}.jsonl", harness.session.id));
+                disclosure_lifecycle(&mut harness, &output, &actual.drafts).await?;
+                let exported = tokio::fs::read_to_string(&output).await?;
+                ensure!(exported.contains("dm:90") == matches!(surface, Surface::Gateway));
+            }
         }
         Ok(())
     }
@@ -477,7 +531,7 @@ async fn evaluate(name: &str, text: &'static str) -> Result<()> {
                 exports += 1;
             }
         }
-        ensure!(exports == Mode::ALL.len() + 1);
+        ensure!(exports == (Mode::ALL.len() + 1) * 2);
     }
     Ok(())
 }

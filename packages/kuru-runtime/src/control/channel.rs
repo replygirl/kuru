@@ -133,44 +133,72 @@ impl Reviewer {
     }
 }
 
+/// A channel reply cannot draw on summaries from other conversations.
+/// Clear the restriction even if the host drops a cancelled future.
+struct ChannelScope<'a>(&'a mut Harness);
+
+impl Drop for ChannelScope<'_> {
+    fn drop(&mut self) {
+        self.0.channel_turn = false;
+    }
+}
+
 impl Turn<'_> {
     pub fn cancellation(&self) -> CancellationToken {
         self.admitted.cancellation()
     }
 
     pub async fn run(self, images: Option<&Attachments>) -> Result<Reply> {
-        let result = self
-            .admitted
-            .run_with_attachments(self.harness, None, images, None)
-            .await?;
-        let (text, truncated) = public_text(&result.output.text, TEXT_LIMIT);
-        let mut reply = Reply {
-            text,
-            truncated,
-            reused: result.reused,
-            permission_required: false,
-            denied: false,
-        };
-        for event in &result.output.events {
-            match event {
-                Event::ToolSettled { observation, .. }
-                    if observation.outcome == ToolOutcome::Denied =>
-                {
-                    reply.permission_required |= observation.permission_required;
-                    reply.denied |= !observation.permission_required;
-                }
-                Event::Interaction {
-                    notice: InteractionNotice::Worker { state, .. },
-                    ..
-                } => {
-                    reply.permission_required |= *state == WorkerState::PermissionRequired;
-                    reply.denied |= *state == WorkerState::Denied;
-                }
-                _ => {}
-            }
-        }
-        Ok(reply)
+        let result = self.execute(images).await?;
+        Ok(reply(&result))
     }
+
+    async fn execute(self, images: Option<&Attachments>) -> Result<crate::ControlledTurnOutput> {
+        self.harness.channel_turn = true;
+        let scope = ChannelScope(self.harness);
+        self.admitted
+            .run_with_attachments(scope.0, None, images, None)
+            .await
+    }
+
+    /// Tests compare the public projection and local actor behavior while
+    /// running exactly the same admitted delivery.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub async fn run_observed(self) -> Result<(Reply, crate::TurnOutput)> {
+        let result = self.execute(None).await?;
+        Ok((reply(&result), result.output))
+    }
+}
+
+fn reply(result: &crate::ControlledTurnOutput) -> Reply {
+    let (text, truncated) = public_text(&result.output.text, TEXT_LIMIT);
+    let mut reply = Reply {
+        text,
+        truncated,
+        reused: result.reused,
+        permission_required: false,
+        denied: false,
+    };
+    for event in &result.output.events {
+        match event {
+            Event::ToolSettled { observation, .. }
+                if observation.outcome == ToolOutcome::Denied =>
+            {
+                reply.permission_required |= observation.permission_required;
+                reply.denied |= !observation.permission_required;
+            }
+            Event::Interaction {
+                notice: InteractionNotice::Worker { state, .. },
+                ..
+            } => {
+                reply.permission_required |= *state == WorkerState::PermissionRequired;
+                reply.denied |= *state == WorkerState::Denied;
+            }
+            _ => {}
+        }
+    }
+    reply
 }
 
 #[cfg(test)]

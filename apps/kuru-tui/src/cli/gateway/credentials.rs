@@ -1,6 +1,6 @@
 //! Only the native service retains bot credentials. An exclusive service
 //! guard prevents the running receiver from outliving a local replacement.
-use super::{Channel, Store};
+use super::{Channel, Receiver, Store};
 use anyhow::{Context, Result, ensure};
 use kuru_gateway::credentials_valid;
 use kuru_platform::secret::{
@@ -53,7 +53,7 @@ pub(super) fn add(store: &Store, channel: Channel) -> Result<()> {
     install(store, channel, input.lock())
 }
 
-fn install(store: &Store, channel: Channel, input: impl Read) -> Result<()> {
+fn read(channel: Channel, input: impl Read) -> Result<Zeroizing<Vec<u8>>> {
     // One slot past the bound detects an oversized pipe without leaving
     // earlier credential fragments in discarded allocations.
     let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_NATIVE_SECRET_BYTES + 1));
@@ -66,6 +66,45 @@ fn install(store: &Store, channel: Channel, input: impl Read) -> Result<()> {
         "invalid {} credentials on standard input",
         channel.operator()
     );
+    Ok(bytes)
+}
+
+/// Check both identity locks before and after the native lookup.
+pub(super) fn installed(receiver: &Receiver, channel: Channel) -> Result<Zeroizing<Vec<u8>>> {
+    receiver.check()?;
+    let key = account(&receiver.store, channel, false)?;
+    let native = native_store()?;
+    let record = existing(&native, &key)?.context("no installed credentials for this channel")?;
+    receiver.check()?;
+    ensure!(
+        account(&receiver.store, channel, false)? == key,
+        "gateway credential namespace changed"
+    );
+    ensure!(
+        credentials_valid(channel, record.secret()),
+        "invalid saved gateway credentials"
+    );
+    Ok(Zeroizing::new(record.secret().to_vec()))
+}
+
+/// An interrupted pipe must not keep the Tokio runtime alive.
+pub(super) async fn piped(channel: Channel) -> Result<Zeroizing<Vec<u8>>> {
+    ensure!(
+        !std::io::stdin().is_terminal(),
+        "pipe the credentials from a secret manager to avoid echoing them"
+    );
+    let (send, recv) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("kuru-gateway-input".into())
+        .spawn(move || {
+            let _ = send.send(read(channel, std::io::stdin().lock()));
+        })
+        .context("start bounded gateway input")?;
+    recv.await.context("gateway input stopped")?
+}
+
+fn install(store: &Store, channel: Channel, input: impl Read) -> Result<()> {
+    let mut bytes = read(channel, input)?;
     let record = NativeSecretRecord::new(
         NativeSecretGeneration::new(*Uuid::new_v4().as_bytes())?,
         std::mem::take(&mut bytes),
@@ -160,6 +199,10 @@ mod tests {
             let current = existing(&native, &key)?.context("missing rotated credential")?;
             ensure!(before.secret() == initial && current.secret() == second);
             ensure!(before.generation() != current.generation());
+            let active = Receiver::open(super::super::tests::area(directory.path())?)?;
+            ensure!(installed(&active, channel)?.as_slice() == second);
+            ensure!(install(&store, channel, initial).is_err());
+            drop(active);
             ensure!(existing(&native, &account(&store, Channel::Slack, false)?)?.is_none());
             remove(&store, channel)?;
             ensure!(existing(&native, &key)?.is_none());

@@ -13,6 +13,8 @@ Examples
 
 pub(super) const GATEWAY_EXAMPLES: &str = "\
 Examples
+  kuru gateway run
+  kuru gateway status
   kuru gateway list
   kuru gateway group enable telegram 12345 -67890
   kuru gateway pair 456e19f9-7c06-40dc-bdf1-f15eb18b79f0 --own";

@@ -20,6 +20,8 @@ use kuru_core::UiConfig;
 pub(crate) mod config_set;
 mod gateway;
 pub use config_set::{ConfigCommand, SetChoice};
+#[cfg(test)]
+pub(crate) use gateway::delivery as gateway_delivery;
 pub use gateway::{GatewayCommand, GroupAction as GatewayGroupAction, Platform as GatewayPlatform};
 mod mcp;
 mod package;
@@ -1480,6 +1482,13 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             *schema = Some(Arc::new(crate::headless::load_schema(path).await?));
         }
         invocation_signal = Some(signal);
+    } else if matches!(
+        cli.command,
+        Some(Command::Gateway {
+            command: GatewayCommand::Run { .. }
+        })
+    ) {
+        invocation_signal = Some(crate::headless::run_signal().await?);
     }
     if let Some(Command::Memory {
         personal,
@@ -1588,6 +1597,11 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     let data = exclusion.path().to_path_buf();
     if let Some(Command::Gateway { command }) = &cli.command {
         gateway::check(&cli, command)?;
+        if let GatewayCommand::Run { token_stdin, .. } = command {
+            let pipe = *token_stdin;
+            let interrupt = invocation_signal.context("missing gateway interrupt")?;
+            return Box::pin(gateway::run(cli, root, exclusion, user, pipe, interrupt)).await;
+        }
         if !matches!(command, GatewayCommand::Bind { .. }) {
             return Box::pin(gateway::local(command.clone(), root, exclusion)).await;
         }
@@ -3104,14 +3118,31 @@ fn permission_host(
     snapshot: &ConfigSnapshot,
     checkpoints: bool,
 ) -> Result<ToolHost> {
+    scoped_permission_host(exclusion, root, config, snapshot, checkpoints, false)
+}
+
+fn scoped_permission_host(
+    exclusion: Arc<DirectoryExclusion>,
+    root: Arc<Directory>,
+    config: &Config,
+    snapshot: &ConfigSnapshot,
+    checkpoints: bool,
+    guest: bool,
+) -> Result<ToolHost> {
     let binding = PermissionBinding::checked(&root, snapshot.manifest().full_digest(), config)?;
-    let store = Arc::new(GrantStore::new(
-        exclusion.path(),
-        root.clone(),
-        binding.clone(),
-        Some(exclusion.clone()),
-    )?);
-    let permissions = Arc::new(PermissionService::new(config.clone(), binding, store)?);
+    let permissions = if guest {
+        // Never open a local grant store for another person's request.
+        PermissionService::guest(config.clone(), binding)?
+    } else {
+        let store = Arc::new(GrantStore::new(
+            exclusion.path(),
+            root.clone(),
+            binding.clone(),
+            Some(exclusion.clone()),
+        )?);
+        PermissionService::new(config.clone(), binding, store)?
+    };
+    let permissions = Arc::new(permissions);
     let host = ToolHost::with_permission_service(root.clone(), config, permissions)?
         .with_directory_exclusion(exclusion.clone())?
         .protect_user_config(snapshot.user_config_directory().map(profiles::base))?
@@ -3212,6 +3243,9 @@ fn command_claim_categories(
         None
         | Some(
             Command::Run { .. }
+            | Command::Gateway {
+                command: GatewayCommand::Run { .. },
+            }
             | Command::Control {
                 command: ControlCommand::Host { .. },
             }

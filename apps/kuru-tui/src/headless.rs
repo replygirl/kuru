@@ -223,9 +223,8 @@ pub(crate) fn compose_input(
     Ok(prompt)
 }
 
-/// This runs before any project authority. The ordinary thread is not a Tokio
-/// blocking task: interrupted stdin cannot hold runtime shutdown open.
-pub(crate) async fn read_input(argv: Option<String>) -> Result<(String, RunSignal)> {
+/// Arm the same interrupt future for all the stages of one invocation.
+pub(crate) async fn run_signal() -> Result<RunSignal> {
     #[cfg(unix)]
     let mut signal: RunSignal = Box::pin(crate::cli::ctrl_c_cancellation());
     #[cfg(windows)]
@@ -242,6 +241,13 @@ pub(crate) async fn read_input(argv: Option<String>) -> Result<(String, RunSigna
         result?;
         return Err(RunExit(130).into());
     }
+    Ok(signal)
+}
+
+/// This runs before any project authority. The ordinary thread is not a Tokio
+/// blocking task: interrupted stdin cannot hold runtime shutdown open.
+pub(crate) async fn read_input(argv: Option<String>) -> Result<(String, RunSignal)> {
+    let mut signal = run_signal().await?;
     if io::stdin().is_terminal() {
         return compose_input(argv.as_deref(), true, io::empty())
             .map(|prompt| (prompt, signal))

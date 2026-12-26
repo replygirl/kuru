@@ -1,4 +1,5 @@
 use super::*;
+mod inbox;
 use crate::{Audience, Body, Conversation};
 use axum::{
     Router,
