@@ -30,6 +30,9 @@ mod modes;
 mod personal_memory;
 #[path = "support/rpc.rs"]
 mod rpc;
+#[cfg(feature = "sdk-example")]
+#[path = "support/sdk.rs"]
+mod sdk;
 #[path = "support/sealing.rs"]
 mod sealing;
 #[path = "support/search_cli.rs"]
