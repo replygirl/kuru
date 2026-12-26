@@ -268,3 +268,61 @@ async fn reject_bad_credentials_foreign_tickets_and_invalid_frames() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn scheduled_sender_uses_bot_token_alone_and_never_opens_socket_mode() {
+    use crate::{Audience, Conversation, Held};
+    timeout(LIMIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let create = || {
+            Gateway::fixture_sender(
+                Channel::Slack,
+                Zeroizing::new(format!("{BOT}\n{APP}")),
+                listener.local_addr().unwrap(),
+            )
+        };
+        let (failed, ()) = tokio::join!(create(), async {
+            api_call(&listener, "auth.test")
+                .await
+                .json(json!({"ok":false,"error":"invalid_auth"}))
+                .await
+                .unwrap();
+        });
+        assert!(matches!(failed, Err(Issue::Credentials)));
+        let (sender, ()) = tokio::join!(create(), async {
+            api_call(&listener, "auth.test")
+                .await
+                .json(json!({"ok":true,"team_id":"T1","user_id":"U1","bot_id":"B1"}))
+                .await
+                .unwrap();
+        });
+        let sender = sender.unwrap();
+        assert_eq!(sender.installation().id, "T1.U1");
+        assert!(matches!(sender.held().await.unwrap(), Held::Unavailable));
+        let mut address = Address {
+            installation: sender.installation().clone(),
+            sender: "U7".into(),
+            conversation: Conversation {
+                audience: Audience::Direct,
+                room: "U7".into(),
+                thread: None,
+            },
+        };
+        let event = Uuid::new_v4();
+        assert!(sender.replies(&address, event, "question").is_err());
+        address.conversation.room = "D108".into();
+        let reply = sender.replies(&address, event, "question").unwrap();
+        let (sent, ()) = tokio::join!(reply[0].send(), async {
+            let call = api_call(&listener, "chat.postMessage").await;
+            let packet: Value = serde_json::from_slice(&call.body).unwrap();
+            assert_eq!(packet["channel"], "D108");
+            assert_eq!(packet["text"], "question");
+            call.json(json!({"ok":true,"channel":"D108","ts":"1739580000.000123"}))
+                .await
+                .unwrap();
+        });
+        assert_eq!(sent, SendOutcome::Sent);
+    })
+    .await
+    .unwrap();
+}

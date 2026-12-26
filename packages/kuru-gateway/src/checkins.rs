@@ -12,6 +12,23 @@ use uuid::Uuid;
 
 mod record;
 
+/// A stop for this conversation (false) or all conversations (true).
+/// The caller still authenticates the sender and checks the grant.
+pub fn withdrawal(body: &crate::Body) -> Option<bool> {
+    let crate::Body::Text(text) = body else {
+        return None;
+    };
+    let text = text.trim();
+    if text.len() > "kuru checkins off all".len() {
+        return None;
+    }
+    match text.to_ascii_lowercase().as_str() {
+        "off" | "kuru off" | "kuru checkins off" => Some(false),
+        "off all" | "kuru off all" | "kuru checkins off all" => Some(true),
+        _ => None,
+    }
+}
+
 const DAY: u64 = 86_400;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

@@ -217,3 +217,58 @@ async fn credentials_and_remote_error_content_are_absent_from_failures() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn scheduled_sender_uses_current_bot_identity_without_starting_a_session() {
+    use crate::{Conversation, Gateway, Held};
+    timeout(LIMIT, async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let create = || {
+            Gateway::fixture_sender(
+                Channel::Discord,
+                Zeroizing::new(TOKEN.to_string()),
+                listener.local_addr().unwrap(),
+            )
+        };
+        let identify = async |is_bot: bool| {
+            request(&listener, "GET /api/v10/users/@me")
+                .await
+                .json(json!({"id":"123","bot":is_bot}))
+                .await
+                .unwrap();
+        };
+        let (failed, ()) = tokio::join!(create(), identify(false));
+        assert!(matches!(failed, Err(Issue::Invalid)));
+        let (sender, ()) = tokio::join!(create(), identify(true));
+        let sender = sender.unwrap();
+        assert!(matches!(sender.held().await.unwrap(), Held::Unavailable));
+        assert_eq!(sender.installation().id, "123");
+        let mut address = Address {
+            installation: sender.installation().clone(),
+            sender: "91".into(),
+            conversation: Conversation {
+                audience: Audience::Direct,
+                room: "776".into(),
+                thread: None,
+            },
+        };
+        let event = Uuid::new_v4();
+        address.installation.id = "999".into();
+        assert!(sender.replies(&address, event, "question").is_err());
+        address.installation.id = "123".into();
+        let reply = sender.replies(&address, event, "question").unwrap();
+        let (sent, ()) = tokio::join!(reply[0].send(), async {
+            let call = request(&listener, "POST /api/v10/channels/776/messages").await;
+            assert_eq!(
+                serde_json::from_slice::<Value>(&call.body).unwrap()["content"],
+                "question"
+            );
+            call.json(json!({"id":"874","channel_id":"776"}))
+                .await
+                .unwrap();
+        });
+        assert_eq!(sent, SendOutcome::Sent);
+    })
+    .await
+    .unwrap();
+}

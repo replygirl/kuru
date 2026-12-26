@@ -58,20 +58,11 @@ impl Slack {
         tokens: Zeroizing<String>,
         fixture: Option<SocketAddr>,
     ) -> Result<(Self, SlackInbox)> {
-        if !crate::credentials_valid(Channel::Slack, tokens.as_bytes()) {
-            return Err(Issue::Credentials);
-        }
-        let mut lines = tokens.lines();
-        let bot = Zeroizing::new(lines.next().ok_or(Issue::Credentials)?.to_owned());
-        let app = lines.next().ok_or(Issue::Credentials)?;
-        let client = http::client(fixture.is_none(), Duration::from_secs(30))?;
-        let auth =
-            checked(http::exchange(api(&client, fixture, &bot, "auth.test"), ENVELOPE).await?)?;
-        let adapter =
-            Arc::new(Adapter::identify(Channel::Slack, &auth).map_err(|_| Issue::Invalid)?);
+        let connection = Self::sender(&tokens, fixture).await?;
+        let app = tokens.lines().nth(1).ok_or(Issue::Credentials)?;
         let mut opened = checked(
             http::exchange(
-                api(&client, fixture, app, "apps.connections.open"),
+                api(&connection.client, fixture, app, "apps.connections.open"),
                 ENVELOPE,
             )
             .await?,
@@ -81,16 +72,26 @@ impl Slack {
             Value::String(value) => Zeroizing::new(value),
             _ => return Err(Issue::Invalid),
         };
-        let inbox = socket::start(&url, fixture, adapter.clone()).await?;
-        Ok((
-            Self {
-                client,
-                bot,
-                adapter,
-                fixture,
-            },
-            inbox,
-        ))
+        let inbox = socket::start(&url, fixture, connection.adapter.clone()).await?;
+        Ok((connection, inbox))
+    }
+
+    pub(super) async fn sender(tokens: &str, fixture: Option<SocketAddr>) -> Result<Self> {
+        if !crate::credentials_valid(Channel::Slack, tokens.as_bytes()) {
+            return Err(Issue::Credentials);
+        }
+        let bot = Zeroizing::new(tokens.lines().next().ok_or(Issue::Credentials)?.to_owned());
+        let client = http::client(fixture.is_none(), Duration::from_secs(30))?;
+        let auth =
+            checked(http::exchange(api(&client, fixture, &bot, "auth.test"), ENVELOPE).await?)?;
+        let adapter =
+            Arc::new(Adapter::identify(Channel::Slack, &auth).map_err(|_| Issue::Invalid)?);
+        Ok(Self {
+            client,
+            bot,
+            adapter,
+            fixture,
+        })
     }
 
     pub fn installation(&self) -> &Installation {

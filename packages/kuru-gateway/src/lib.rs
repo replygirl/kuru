@@ -25,7 +25,7 @@ pub use access::{
     Review, Target,
 };
 pub use address::{Address, Audience, Channel, Conversation, Installation, Workspace};
-pub use connected::{Delivery, Gateway, Inbox, Packet, Poll, Receipt};
+pub use connected::{Delivery, Gateway, Held, Inbox, Packet, Poll, Receipt};
 pub use credentials::credentials_valid;
 pub use discord::{Discord, DiscordInbox, DiscordMessage};
 pub use http::ConnectionIssue;
