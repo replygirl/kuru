@@ -53,7 +53,9 @@ A mode can label a reply with the selected speaker and how they speak.
 For example, `[South · for West]` means South answered on West’s behalf.
 A speaker can also speak as the whole, as themselves when addressed
 directly or through `/focus`, or for a named group. In a public exchange,
-both speakers’ words appear separately under their own names.
+both speakers’ words appear separately under their own names. If the second
+speaker can't reply, you keep the first answer and its label says so, as in
+`[South · no reply from West]`.
 
 Use `/drivers` when idle to inspect the latest recorded reply or
 `/drivers 3` to inspect the third one in this session. Look here for

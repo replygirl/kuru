@@ -138,7 +138,7 @@ const REVISIONS: &[(&str, &str)] = &[
     ),
     (
         "edges",
-        "1b91dce16d1a6063349039741a335a602903c917c8c03a44c7289c36d0a4e730",
+        "185742c0b617c53395f94bbf87e8518f4361e556f1dd976da03700486c277b46",
     ),
     (
         "flow",
@@ -171,6 +171,14 @@ const REVISIONS: &[(&str, &str)] = &[
     (
         "development",
         "9da16c1f47e63787af6a07a290465c6260fb15008a05b9a72f9066bbd842f9a6",
+    ),
+    (
+        "arrangement",
+        "0e94ea66bcab3f7730ca240767081b37a825f9213b09a68e72a1c28a34a93715",
+    ),
+    (
+        "conflict",
+        "61d71f9e967faa7d0f1bd1d2201bdefc79b4b4f8048aee2517fc2c77e5916a7f",
     ),
     (
         "condition",

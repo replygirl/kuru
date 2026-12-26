@@ -41,6 +41,16 @@ async fn open(
     mode: ModeProfile,
     session: Option<&str>,
 ) -> Result<Harness> {
+    open_with(root, memory, provider.clone(), mode, session).await
+}
+
+async fn open_with(
+    root: &TempDir,
+    memory: &MemoryStore,
+    provider: Arc<dyn Provider>,
+    mode: ModeProfile,
+    session: Option<&str>,
+) -> Result<Harness> {
     let settings = Config {
         provider: "demo".into(),
         model: "demo".into(),
@@ -54,7 +64,7 @@ async fn open(
         settings,
         root.path(),
         memory.clone(),
-        provider.clone(),
+        provider,
         session,
         mode,
     )
@@ -259,6 +269,165 @@ async fn exchanges_reveal_only_final_words_and_observation_cannot_dispatch() -> 
     .await
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Second {
+    Answers,
+    Fails,
+    CallsATool,
+    SaysNothing,
+    Cancels,
+}
+
+/// The ordinary script, except for the second speaker of an exchange.
+struct Exchange {
+    script: Arc<Fake>,
+    second: Mutex<Second>,
+    long: AtomicBool,
+    token: CancellationToken,
+}
+
+#[async_trait]
+impl Provider for Exchange {
+    async fn models(&self) -> Result<Vec<ModelInfo>> {
+        Ok(vec![])
+    }
+    async fn stream(
+        &self,
+        request: CompletionRequest,
+        sink: &mut dyn kuru_connectors::ProviderSink,
+    ) -> Result<()> {
+        let second = *self.second.lock().unwrap();
+        let exchange = request.instructions.contains("Phase: public exchange");
+        let first = request.instructions.contains("Phase: speak");
+        let mut reply = self.script.complete(request).await?;
+        if exchange {
+            reply = match second {
+                Second::Answers => reply,
+                Second::Fails => anyhow::bail!("the second speaker is unavailable"),
+                Second::CallsATool => answer("").with_calls(vec![call(
+                    "file_write",
+                    json!({"path":"forbidden","content":"no"}),
+                )]),
+                Second::SaysNothing => answer(" "),
+                Second::Cancels => {
+                    self.token.cancel();
+                    reply
+                }
+            };
+        } else if first && self.long.load(Ordering::SeqCst) {
+            reply = answer(&"x".repeat(crate::bus::MAX_PEER_BYTES + 1));
+        }
+        sink.emit(kuru_connectors::ProviderEvent::Completed(reply))
+            .await
+    }
+}
+
+#[tokio::test]
+async fn a_finished_first_answer_survives_a_second_speaker_who_cannot_reply() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let ids = ModeProfile::builtin(Mode::Freudian).roles.authored_order();
+        let root = tempfile::tempdir()?;
+        let memory = MemoryStore::temporary().await?;
+        let provider = Arc::new(Exchange {
+            script: provider(),
+            second: Mutex::new(Second::Answers),
+            long: AtomicBool::new(false),
+            token: CancellationToken::new(),
+        });
+        let mode = profile(
+            Voice::Exchange {
+                with: ids[1].clone(),
+            },
+            View::Public,
+        )?;
+        let names = mode.roles.seeds();
+        let (first, second) = (&names[0].name, &names[1].name);
+        let both = format!("{first}\nfirst public marker\n\n{second}\nsecond public marker");
+        let mut h = open_with(&root, &memory, provider.clone(), mode, None).await?;
+        for fault in [Second::Fails, Second::CallsATool, Second::SaysNothing] {
+            *provider.second.lock().unwrap() = fault;
+            let out = h.run("user marker").await?;
+            assert_eq!(out.speaker, ids[0], "{fault:?}");
+            assert_eq!(
+                out.text,
+                format!("[{first} · no reply from {second} · face calm]\nfirst public marker"),
+                "{fault:?}"
+            );
+            assert!(
+                out.events
+                    .iter()
+                    .any(|e| matches!(e, Event::Error { actor, .. } if *actor == ids[1])),
+                "{fault:?}"
+            );
+            assert!(
+                h.reply_drivers(None)
+                    .await?
+                    .join("\n")
+                    .contains(&format!("no reply from {second}"))
+            );
+            assert!(!root.path().join("forbidden").exists());
+            // Nothing of the failed request is left to block the next one.
+            *provider.second.lock().unwrap() = Second::Answers;
+            assert!(h.run("once more").await?.text.ends_with(&both), "{fault:?}");
+        }
+
+        provider.long.store(true, Ordering::SeqCst);
+        take(&provider.script);
+        let long = h.run("a long answer").await?;
+        assert!(long.text.len() > crate::bus::MAX_PEER_BYTES);
+        assert!(long.text.contains(&format!("no reply from {second}")));
+        assert!(
+            !take(&provider.script)
+                .iter()
+                .any(|r| r.instructions.contains("Phase: public exchange"))
+        );
+        provider.long.store(false, Ordering::SeqCst);
+
+        *provider.second.lock().unwrap() = Second::Cancels;
+        let stopped = h
+            .run_cancellable("stop here", None, &provider.token)
+            .await
+            .unwrap_err();
+        assert!(crate::turn_was_cancelled(&stopped), "{stopped:#}");
+        h.shutdown(false).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_exchange_without_a_second_place_stops_before_either_speaks() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let ids = ModeProfile::builtin(Mode::Freudian).roles.authored_order();
+        let root = tempfile::tempdir()?;
+        let memory = MemoryStore::temporary().await?;
+        let provider = provider();
+        let (mut decl, _) = declared(
+            json!({"kind":"pressure"}),
+            json!({"as":"exchange","with":ids[1]}),
+        );
+        decl.statements.insert(
+            "flow.participation".into(),
+            Statement::Value(json!({"shape":{"shortlist":{
+                "k":1,"scope":"turn","returns":"addressed","joins":"mail"
+            }}})),
+        );
+        let mut h = open(&root, &memory, &provider, decl.resolve(16)?, None).await?;
+        let error = h.run("one place").await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("shortlist is full"),
+            "{error:#}"
+        );
+        let requests = take(&provider);
+        assert!(!requests.is_empty());
+        assert!(!requests.iter().any(|r| {
+            r.instructions.contains("Phase: speak")
+                || r.instructions.contains("Phase: public exchange")
+        }));
+        h.shutdown(false).await
+    })
+    .await
+}
+
 #[tokio::test]
 async fn hidden_peers_and_withheld_attribution_never_reach_a_public_exchange() -> Result<()> {
     kuru_memory::test_support::closing(async {
@@ -346,6 +515,7 @@ fn projection_withholds_unknown_speakers_or_invalid_levels() {
             }),
             showing: None,
             reported: Some(0.1),
+            unanswered: false,
         }),
     };
     assert!(matches!(malformed.projected(), Event::Withheld { .. }));
