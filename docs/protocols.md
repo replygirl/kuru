@@ -1550,8 +1550,10 @@ A busy driver, stale cursor or unavailable session operation gets `-32004`.
   the committed public transcript.
 - After a cursor mismatch or an overrun of the 64-event buffer, expect
   `control.gap` followed by a fresh `control.snapshot`. The host discards
-  missed events. A blocked write times out after ten seconds and affects
-  only that client. Up to 16 clients may be attached.
+  missed events. Handshake reads and outgoing frames can take longer than
+  ten seconds while bytes keep moving. Ten seconds without progress or
+  a stalled final flush disconnects only that client. Ordinary idle reads
+  have no such deadline. Up to 16 clients may be attached.
 - Send `session.detach` with no parameters to leave and get your `unsent`
   IDs. Closing stdin also detaches and withdraws waiting prompts.
   `kuru control attach` exits with an error if the host leaves before it
