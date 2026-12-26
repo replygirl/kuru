@@ -5948,6 +5948,10 @@ async fn dispatch_command(
     Ok(DispatchOutcome::Command(feedback))
 }
 #[cfg(test)]
+#[allow(
+    clippy::unreachable,
+    reason = "unexpected fixture branches must fail the test"
+)]
 mod tests {
     mod editing;
     mod message_selection;

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Native authentication CLI regressions. No real account, credential store or
 //! external executable is used; the process starts with an isolated environment.
 use kuru_delivery::command::BlockingCommand as Command;

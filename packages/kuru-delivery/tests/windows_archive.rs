@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![cfg(feature = "tooling")]
 
 use kuru_archive::zip::{self, Archive, Limits, MemberKind, MemberSpec, WriteMember};

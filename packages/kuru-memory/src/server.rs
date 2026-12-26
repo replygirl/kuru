@@ -4343,7 +4343,8 @@ async fn adopt_on(
 /// Test-only faults inside the adoption group of an in-process supervisor.
 /// A test scopes one with [`adoption_fault::FAULT`] around `supervise`; the
 /// bootstrap runs in that task. Ordinary supervisors run without one.
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 pub(crate) mod adoption_fault {
     use super::*;
 
@@ -4540,7 +4541,8 @@ mod startup_budget_tests;
 #[cfg(test)]
 #[path = "server/template_identity_tests.rs"]
 mod template_identity_tests;
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 #[path = "server_tests.rs"]
 mod tests;
 #[cfg(test)]
@@ -4551,4 +4553,8 @@ mod vanished_entry_tests;
 mod windows_tests;
 
 #[cfg(all(windows, any(test, feature = "test-support")))]
+#[allow(
+    clippy::unwrap_used,
+    reason = "the Windows fixture asserts a live supervisor and lifetime channel"
+)]
 pub(crate) mod windows_fixture;

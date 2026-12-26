@@ -140,7 +140,10 @@ impl Workspace {
                 internet,
             ),
             Profile::ReadOnly => specification(&[&self.work], &[], denied, internet),
-            Profile::Control => unreachable!("control is an ordinary launch"),
+            Profile::Control => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "control launches have no security policy",
+            )),
         }
     }
 

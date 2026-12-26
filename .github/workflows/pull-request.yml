@@ -97,6 +97,16 @@ jobs:
           read -ra tasks <<< "$CHECKS"
           (( ${#tasks[@]} > 0 ))
           for task in "${tasks[@]}"; do mise run "$task"; done
+      - name: Lint selected native macOS packages
+        if: runner.os == 'macOS' && matrix.batch.id == 1 && matrix.batch.tests != ''
+        env:
+          CHECKS: ${{ needs.plan.outputs.checks }}
+        run: |
+          rustup component add clippy --toolchain 1.99.0
+          read -ra tasks <<< "$CHECKS"
+          for task in "${tasks[@]}"; do
+            case "$task" in //apps/*:lint|//packages/*:lint) mise run "$task" ;; esac
+          done
       - name: Install delivery fixture tools
         if: contains(matrix.batch.tests, '//packages/kuru-delivery:test')
         run: mise run //packages/kuru-delivery:setup:test-tools

@@ -1,5 +1,5 @@
 use crate::archive::digest;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use kuru_archive::zip::{self, Limits, MemberKind, WriteMember};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -7,9 +7,14 @@ use std::io::Write;
 /// Generate real gzip and ZIP streams around synthetic payloads. The
 /// executable itself is never run or fetched from a release.
 pub(crate) fn engine(asset: &mut Value) -> Result<Vec<u8>> {
-    let stem = asset["stem"].as_str().unwrap().to_owned();
+    let stem = asset["stem"]
+        .as_str()
+        .context("missing asset stem")?
+        .to_owned();
     let binary = format!("synthetic {stem}");
-    let exe = asset["executable_name"].as_str().unwrap();
+    let exe = asset["executable_name"]
+        .as_str()
+        .context("missing executable name")?;
     let mut files = vec![
         (format!("{stem}/"), ""),
         (format!("{stem}/bin/"), ""),
@@ -18,7 +23,13 @@ pub(crate) fn engine(asset: &mut Value) -> Result<Vec<u8>> {
     ];
     if let Some(notices) = asset["notices"].as_array_mut() {
         for notice in notices {
-            files.push((format!("{stem}/{}", notice["name"].as_str().unwrap()), "N"));
+            files.push((
+                format!(
+                    "{stem}/{}",
+                    notice["name"].as_str().context("missing notice name")?
+                ),
+                "N",
+            ));
             notice["bytes"] = json!(1);
             notice["sha256"] = json!(digest(b"N"));
         }

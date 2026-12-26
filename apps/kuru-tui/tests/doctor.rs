@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::{fs, io::Write, path::Path, process::Output};
 
 use anyhow::{Result, ensure};
