@@ -12,8 +12,8 @@ HK_MISE = "1"
 MBX_TARGET_VIEWS = "0"
 
 [tool_alias]
-# Root task discovery must resolve the docs app's npm pin with the same backend.
-# Node/npm versions and installation remain owned by apps/kuru-docs.
+# Root task discovery resolves both app and delivery npm pins with this backend.
+# Each package owns the Node/npm versions and installation for its tasks.
 npm = "npm:npm"
 
 [tools]

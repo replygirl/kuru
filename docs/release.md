@@ -336,6 +336,29 @@ Before making a public level claim, record the following against a real candidat
 
 Record the native staging and previous-release checks separately. The local workflow fixtures exercise measurement and policy. They cannot establish a hosted builder or public availability.
 
+## Inspect local npm packages
+
+Use the complete assembled directory, including its checksum manifest and
+sidecars. This command creates a fresh output directory without publishing
+anything.
+
+```sh
+mise run //packages/kuru-delivery:release -- npm --version VERSION --directory dist --output npm-candidate
+```
+
+Each platform tarball contains the verified executable under `kuru-native`.
+The stable tarball contains the launcher and exact optional aliases to the
+five prerelease versions of the same npm package. Check the stable
+`package/package.json` and each matching platform tarball before distribution.
+The signed release archives remain the source for executable verification.
+The npm tarballs are separate delivery files.
+
+On a supported Unix host, run `mise run //packages/kuru-delivery:setup:npm`
+then `mise run //packages/kuru-delivery:test:npm` to test the pinned client.
+These checks install only fixtures from a private loopback registry, stop
+that registry, and exercise argument, stream, status, signal and refusal
+behavior offline. They use a temporary prefix and user configuration.
+
 ## Verify the staged candidate
 
 Before publication, the Release workflow's `verify-staged` matrix downloads its

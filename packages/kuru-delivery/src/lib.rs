@@ -15,6 +15,7 @@ mod fixture_engine;
 #[cfg(feature = "tooling")]
 pub mod homebrew;
 pub mod notice;
+pub mod npm;
 #[cfg(unix)]
 pub mod ownership;
 // Shared with the advisory integration tests and scanner fixture.

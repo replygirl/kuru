@@ -334,7 +334,11 @@ fn manager_hint() -> Result<Option<&'static str>> {
         &crate::ownership::OwnershipEnv::capture(),
     )?
     .map(crate::ownership::Manager::update_hint));
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    return Ok(
+        crate::npm::owns(&std::env::current_exe()?.canonicalize()?)?.then_some(crate::npm::UPDATE)
+    );
+    #[cfg(not(any(unix, windows)))]
     Ok(None)
 }
 
@@ -385,7 +389,11 @@ impl Session {
         let result = Arc::new(Mutex::new(None));
         let output = result.clone();
         let task = tokio::spawn(async move {
-            let manager_hint = manager_hint().ok().flatten();
+            let manager_hint = tokio::task::spawn_blocking(manager_hint)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten();
             let Some(now) = clock() else {
                 return;
             };
@@ -461,6 +469,7 @@ mod tests {
             None,
             Some("brew upgrade kuru"),
             Some("mise upgrade github:replygirl/kuru"),
+            Some(crate::npm::UPDATE),
         ] {
             assert_eq!(
                 compare("0.9.0", "0.10.0".into(), hint),

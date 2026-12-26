@@ -31,8 +31,13 @@ Installation, packaging, release orchestration and repository checks live in
 the Rust package `packages/kuru-delivery`. No Python or Bun is needed. The
 VitePress docs app owns its Node/npm pins, package.json and npm lockfile under
 `apps/kuru-docs`; its mise tasks invoke the installed tools directly.
-The root npm backend alias makes monorepo task discovery use that app's locked
-`npm:npm` backend. Versions remain app-owned. Documentation setup checks actual
+The root npm alias resolves to the locked `npm:npm` backend for both the docs app
+and delivery. Each owns its tool pins. The optional delivery tasks use
+`mise -E npm` to select `packages/kuru-delivery/mise.npm.toml` and its
+adjacent `mise.npm.lock`. Refresh those two pins together with
+`mise -C packages/kuru-delivery -E npm lock node npm` on the supported platforms.
+See [npm package checks](release.md#inspect-local-npm-packages).
+Documentation setup checks actual
 Node/npm versions against `mise current` even when `npm ci` is already cached;
 a runner's bundled npm must not silently replace the configured version.
 If an earlier local install used another backend for the same npm version,
