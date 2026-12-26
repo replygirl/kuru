@@ -292,7 +292,9 @@ async fn harness(memory: MemoryStore, provider: Arc<dyn Provider>) -> (tempfile:
     (project, harness)
 }
 
-async fn exported_private_records(memory: &MemoryStore) -> Vec<(String, serde_json::Value)> {
+pub(super) async fn exported_private_records(
+    memory: &MemoryStore,
+) -> Vec<(String, serde_json::Value)> {
     let export = memory.begin_active_export().await.unwrap();
     let messages = export.page(None).await.unwrap();
     let state = export.page(messages.next).await.unwrap();
