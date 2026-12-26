@@ -114,6 +114,15 @@ impl Paths {
             !reserved(&data) && !personal.as_deref().is_some_and(reserved),
             "choose the base directory above kuru.ids and select a user with --profile"
         );
+        // A file in place of the configured home cannot contain any
+        // Kuru settings. Limit this exception to the path above the
+        // settings root. A broken selector under it must still fail.
+        let personal = personal.filter(|root| {
+            !matches!(
+                root.symlink_metadata(),
+                Err(error) if error.kind() == io::ErrorKind::NotADirectory
+            )
+        });
         let name = if let Some(Command::Profiles {
             command: Some(ProfileCommand::Use { name: requested }),
         }) = &cli.command

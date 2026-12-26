@@ -390,14 +390,32 @@ command = "${KURU_MISSING_PROGRAM}"
 #[test]
 fn an_unusable_user_directory_does_not_disable_unrelated_tools() {
     let sandbox = Sandbox::new("");
-    let file = personal(&sandbox, "");
-    let output = sandbox
-        .command()
-        .env("XDG_CONFIG_HOME", file)
-        .arg("tools")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{}", combined(&output));
+    let file = personal(&sandbox, "not valid TOML");
+    for args in [&["tools"][..], &["--profile", "default", "tools"]] {
+        let output = sandbox
+            .command()
+            .env("XDG_CONFIG_HOME", &file)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", combined(&output));
+    }
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "not valid TOML");
+}
+
+#[test]
+fn a_broken_user_selector_still_blocks_implicit_default_selection() {
+    let sandbox = Sandbox::new("");
+    let root = sandbox.root.path().join("config/kuru/kuru.ids");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("selection"), "not a directory").unwrap();
+    let output = sandbox.command().arg("tools").output().unwrap();
+    assert!(!output.status.success());
+    assert!(
+        combined(&output).contains("cannot verify the remembered user"),
+        "{}",
+        combined(&output)
+    );
 }
 
 #[test]
