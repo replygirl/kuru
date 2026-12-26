@@ -509,6 +509,12 @@ Repository text uses LF line endings on every platform, enforced by
 `.gitattributes`. This keeps shell scripts and cospec's generated-file checks
 consistent even when Git is configured with `core.autocrlf=true`.
 
+The platform package's optional `audio` feature builds its pinned native
+device code from source. Its [callback tests](../packages/kuru-platform/README.md)
+use an explicit null device without opening system microphones or speakers.
+Windows cross-target diagnostics use the same compile-only tools as the app.
+Native tests remain the evidence for device callbacks.
+
 `kuru-platform` owns checked filesystem operations and Windows process/IPC
 mechanics. `kuru-archive` owns bounded ZIP and source tar decoding. Consumers keep their own
 payload policies and use those shared primitives. The PowerShell bootstrap

@@ -4,6 +4,21 @@ Small native operations for Kuru's domain packages. Filesystem APIs support Unix
 and Windows; the Windows module supplies process ownership and private local IPC.
 The package builds independently of the application and memory engine.
 
+The optional `audio` feature owns an explicit microphone capture or speaker
+playback on a blocking worker. It uses signed mono samples at 16 kHz and
+retains at most 8 MiB of PCM. Poll the handle while active. Finish capture to
+read it once, or drop either stream to cancel it. A failed open releases the
+audio buffer. A missing device, an access refusal reported by the backend or
+five seconds without callbacks fails the operation. Silent frames count as
+progress and cannot establish microphone permission. Check the recording
+for a signal and suggest checking system access if it is silent. The platform
+keeps no audio files.
+
+The pinned maudio crate builds its vendored miniaudio sources with the host
+C toolchain and target-specific bindings. The system backends are Core Audio
+on macOS, WASAPI on Windows and PulseAudio or ALSA on Linux. Only tests start
+the null backend. See [audio notices](./AUDIO-LICENSES.txt).
+
 Checked directory operations retain file identity, validate private ownership and
 permissions, reject unsafe aliases and accept literal child names. Publication
 distinguishes failure before a move from an uncertain result after a native
