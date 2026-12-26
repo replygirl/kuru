@@ -85,6 +85,8 @@ pub(crate) struct Undo {
     #[serde(default)]
     pub dream_id: Option<uuid::Uuid>,
     pub membership: Option<MembershipRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promoted: Option<crate::dream::Promoted>,
     pub previous: Record,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consumption: Option<Consumption>,

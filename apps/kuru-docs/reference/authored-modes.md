@@ -101,6 +101,75 @@ a statement can name its sources, explain a disputed interpretation and
 record a departure with its rule and reason. Inspection reports those notes
 separately from the instructions sent to parts.
 
+## Combine modes
+
+Suppose you want to use the workshop cast with different rules for what
+each member can read. Keep `workshop.toml` and save the following two
+files beside it. First give the visibility rules a name in `limits.toml`.
+
+```toml
+version = 1
+id = "limits"
+title = "Quiet"
+partial = true
+
+[statements]
+"visibility.history" = { none = true }
+"visibility.notes" = { value = true }
+"visibility.transcript" = { value = true }
+"visibility.withhold" = { none = true }
+```
+
+A partial file supplies policies for use in a combination. It must state
+every choice on the axes it supplies. You can inspect it with
+`kuru modes @limits`. Selecting it alone reports the missing policies.
+
+Now save `combined.toml`.
+
+```toml
+version = 1
+id = "combined"
+title = "Joint workshop"
+
+[[composition.members]]
+mode = "@workshop"
+axes = ["roles", "peering", "flow", "facing", "visibility", "memory"]
+parts = "own"
+
+[[composition.members]]
+mode = "@limits"
+axes = ["visibility"]
+
+[composition.governs]
+visibility = "@limits"
+```
+
+Review the files again and inspect `kuru --trust-workspace-once modes @combined`.
+Both members supply visibility, so `governs` names the winner. Only
+`@workshop` supplies parts. The new cast has its own memory. Try it with
+**F4** or `/mode @combined` and switch back with `/mode @workshop`.
+
+- List two to eight distinct members. Use a built-in name or an exact
+  `@ID`. A member cannot itself be a combination.
+- Cover all six axes shown above. List each axis at most once per member.
+  Give every overlap an explicit governor. File order arranges the parts
+  in the cast and never breaks a policy tie.
+- Each member supplying `roles` must choose `parts = "own"` for independent
+  membership and notes or `parts = "existing"` to use its current cast
+  and read and write the same memories as it does alone. Omit `parts` on
+  a member that only supplies other policies. A partial member cannot
+  borrow an existing cast.
+- Put individual exceptions in `[composition.visibility]`. For example,
+  `"workshop.reader" = "@workshop"` selects the workshop visibility rules
+  for that part. The chosen member must contribute visibility.
+- Distinct parts can share a role. Qualify an ambiguous role with its
+  member, such as `@workshop:reviewer`. Identity collisions, missing role
+  coverage and incompatible storage rules prevent selection.
+
+A session records the resolved combination. If a member goes missing or
+the combination changes, restore the reviewed definitions to resume.
+Use a fresh session to try a changed combination.
+
 ## Change a mode or recover a session
 
 Moving the file or editing a name, role or instruction preserves memory

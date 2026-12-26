@@ -1,0 +1,15 @@
+version = 1
+id = "combined"
+title = "Joint workshop"
+
+[[composition.members]]
+mode = "@workshop"
+axes = ["roles", "peering", "flow", "facing", "visibility", "memory"]
+parts = "own"
+
+[[composition.members]]
+mode = "@limits"
+axes = ["visibility"]
+
+[composition.governs]
+visibility = "@limits"

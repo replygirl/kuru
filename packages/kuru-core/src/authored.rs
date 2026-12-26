@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::{
     Mode, ModeProfile, ModelPreference, Part, PartModels, canonical_peer_instruction,
+    composition::Composition,
     declaration::{Claim, ModeDeclaration, Statement},
     framework::{screen_part_name, valid_identifier},
 };
@@ -20,11 +21,15 @@ pub const MAX_MODE_BYTES: usize = 256 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Standalone {
+struct File {
     version: u8,
     id: String,
     title: String,
     version_label: Option<String>,
+    #[serde(default)]
+    partial: bool,
+    composition: Option<Composition>,
+    #[serde(default)]
     parts: Vec<Seed>,
     #[serde(default)]
     statements: BTreeMap<String, Choice>,
@@ -72,12 +77,69 @@ pub struct Definition {
     pub title: String,
     pub profile: ModeProfile,
     generation: String,
+    summary: Option<String>,
 }
 
 impl Definition {
     /// A refusal includes the human-facing source, field and rule. Do not
     /// include the TOML parser's excerpt of the file or an entire instruction.
     pub fn parse(source: &str, bytes: &[u8], max_parts: usize) -> Result<Self> {
+        match Parsed::parse(source, bytes, max_parts)? {
+            Parsed::Ready(definition) => Ok(*definition),
+            Parsed::Partial { .. } => {
+                bail!("{source}: [file.partial] select a composition containing this member")
+            }
+            Parsed::Composition { .. } => {
+                bail!("{source}: [file.composition] resolve members in the reviewed catalog")
+            }
+        }
+    }
+
+    fn resolved(title: String, profile: ModeProfile) -> Self {
+        Self {
+            title,
+            generation: profile.version([0; 32]).profile_sha256,
+            summary: profile
+                .inspection
+                .composition
+                .as_deref()
+                .map(|source| source.summary()),
+            profile,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Parsed {
+    Ready(Box<Definition>),
+    Partial {
+        title: String,
+        declaration: ModeDeclaration,
+    },
+    Composition {
+        mode: Mode,
+        title: String,
+        rules: Composition,
+    },
+}
+
+impl Parsed {
+    fn mode(&self) -> Mode {
+        match self {
+            Self::Ready(definition) => definition.profile.mode,
+            Self::Partial { declaration, .. } => declaration.mode,
+            Self::Composition { mode, .. } => *mode,
+        }
+    }
+
+    fn title(&self) -> &str {
+        match self {
+            Self::Ready(definition) => &definition.title,
+            Self::Partial { title, .. } | Self::Composition { title, .. } => title,
+        }
+    }
+
+    fn parse(source: &str, bytes: &[u8], max_parts: usize) -> Result<Self> {
         Self::decode(bytes, max_parts).map_err(|error| anyhow::anyhow!("{source}: {error:#}"))
     }
 
@@ -87,7 +149,7 @@ impl Definition {
             "file [file.limit] mode exceeds {MAX_MODE_BYTES} bytes"
         );
         let text = std::str::from_utf8(bytes).context("file [file.encoding] UTF-8 required")?;
-        let file: Standalone = toml::from_str(text).map_err(|e: toml::de::Error| {
+        let file: File = toml::from_str(text).map_err(|e: toml::de::Error| {
             let pos = e.span().map_or(0, |span| span.start);
             let reason = e
                 .message()
@@ -103,8 +165,23 @@ impl Definition {
         let mode = Mode::authored(&file.id)?;
         screen_part_name(&file.title, &[], None)
             .context("title [file.label] invalid mode title")?;
+        if let Some(rules) = file.composition {
+            ensure!(
+                !file.partial
+                    && file.parts.is_empty()
+                    && file.statements.is_empty()
+                    && file.claims.is_empty()
+                    && file.version_label.is_none(),
+                "{mode} [file.composition] a composition must get all policies from its members"
+            );
+            return Ok(Self::Composition {
+                mode,
+                title: file.title,
+                rules,
+            });
+        }
         ensure!(
-            !file.parts.is_empty() && file.parts.len() <= max_parts,
+            (file.partial || !file.parts.is_empty()) && file.parts.len() <= max_parts,
             "roles.seeds [runtime.part_limit] expected 1–{max_parts} parts"
         );
         let mut parts = Vec::with_capacity(file.parts.len());
@@ -158,10 +235,12 @@ impl Definition {
                 .statements
                 .insert(key.clone(), choice.decode(&key)?);
         }
-        declaration.statements.insert(
-            "roles.seeds".into(),
-            Statement::Value(serde_json::to_value(parts)?),
-        );
+        if !parts.is_empty() {
+            declaration.statements.insert(
+                "roles.seeds".into(),
+                Statement::Value(serde_json::to_value(parts)?),
+            );
+        }
         if !models.is_empty() {
             ensure!(
                 !declaration.statements.contains_key("models.codex_parts"),
@@ -172,11 +251,19 @@ impl Definition {
                 Statement::Value(serde_json::to_value(models)?),
             );
         }
+        if file.partial {
+            ensure!(
+                !declaration.statements.is_empty(),
+                "{mode} [file.partial] supply a policy"
+            );
+            return Ok(Self::Partial {
+                title: file.title,
+                declaration,
+            });
+        }
         let profile = declaration.resolve(max_parts)?;
-        Ok(Self {
-            title: file.title,
-            generation: profile.version([0; 32]).profile_sha256,
-            profile,
-        })
+        Ok(Self::Ready(Box::new(Definition::resolved(
+            file.title, profile,
+        ))))
     }
 }

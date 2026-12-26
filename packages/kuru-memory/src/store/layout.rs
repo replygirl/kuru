@@ -189,22 +189,22 @@ pub(crate) fn private_owner(namespace: &str) -> Option<(&str, Mode, &str)> {
 pub(super) async fn check_transfer(
     tx: &mut Transaction<'_, MySql>,
     scope: &str,
-    mode: Mode,
-    from: &str,
-    to: &str,
+    from: (Mode, &str),
+    to: (Mode, &str),
 ) -> Result<kuru_core::ActorLocations> {
-    let live = membership(tx, scope, mode, false).await?;
-    ensure!(
-        from != to
-            && [from, to]
-                .into_iter()
-                .all(|id| live.parts.iter().any(|p| p.active && p.id == id)),
-        "a transfer needs two active project peers"
-    );
+    ensure!(from.1 != to.1, "a transfer needs two project peers");
+    for (mode, id) in [from, to] {
+        let live = membership(tx, scope, mode, false).await?;
+        ensure!(
+            live.parts.iter().any(|p| p.active && p.id == id),
+            "a transfer needs two active project peers"
+        );
+    }
+    let (mode, recipient) = to;
     read_layout(tx, scope, mode)
         .await?
         .layout
-        .resolve(scope, mode, to)
+        .resolve(scope, mode, recipient)
 }
 
 pub(super) async fn check_notes(tx: &mut MySqlConnection, namespace: &str) -> Result<()> {

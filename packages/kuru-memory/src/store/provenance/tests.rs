@@ -13,8 +13,75 @@ fn metadata() -> WriteProvenance {
 fn part(id: &str) -> Writer {
     Writer::Part {
         id: id.into(),
+        member: None,
         instruction_sha256: sha("part instruction"),
     }
+}
+
+#[test]
+fn a_private_writer_must_name_a_member_with_parts_in_that_generation() -> Result<()> {
+    use kuru_core::composition::{Parts, VersionMember};
+
+    let mut writes = metadata();
+    let author = |member| Writer::Part {
+        id: "same-role".into(),
+        member: Some(member),
+        instruction_sha256: sha("role instruction"),
+    };
+    writes.writer = author(Mode::Ifs);
+    assert!(writes.validate().is_err());
+    let assembly = Mode::authored("workshop").unwrap();
+    writes.version.mode = assembly;
+    writes.version.members = vec![
+        VersionMember {
+            mode: Mode::Ifs,
+            parts: Some(Parts::Existing),
+        },
+        VersionMember {
+            mode: Mode::Freudian,
+            parts: Some(Parts::Own),
+        },
+        VersionMember {
+            mode: Mode::Jungian,
+            parts: None,
+        },
+    ];
+    let operation = Uuid::new_v4().to_string();
+    let encoded = message("state", &operation, Some(&writes), None)?;
+    assert_eq!(
+        record("hash".into(), &encoded, encoded.len())?
+            .writes
+            .as_ref(),
+        Some(&writes)
+    );
+    assert!(writes.matches_private_mode(Mode::Ifs));
+    assert!(!writes.matches_private_mode(assembly));
+    writes.writer = author(Mode::Freudian);
+    writes.validate()?;
+    assert!(writes.matches_private_mode(assembly));
+    assert!(!writes.matches_private_mode(Mode::Freudian));
+    for invalid in [assembly, Mode::Jungian, Mode::Polyvagal] {
+        let mut forged = writes.clone();
+        forged.writer = author(invalid);
+        assert!(message("state", &operation, Some(&forged), None).is_err());
+        forged.writer = Writer::Runtime;
+        forged.attribute_state(
+            "state",
+            Writer::Relationship {
+                id: "edge".into(),
+                member: Some(invalid),
+                instruction_sha256: sha("link instruction"),
+            },
+        );
+        assert!(forged.validate().is_err());
+    }
+    for repeated in [assembly, Mode::Ifs] {
+        writes.version.members[2].mode = repeated;
+        assert!(!writes.version.valid());
+    }
+    writes.version.members.truncate(1);
+    assert!(!writes.version.valid());
+    Ok(())
 }
 
 #[test]
@@ -62,6 +129,7 @@ fn invalid_labels_unknown_writes_and_incomplete_records_do_not_acquire_a_writer(
     writes.project = None;
     writes.writer = Writer::Relationship {
         id: "edge".into(),
+        member: None,
         instruction_sha256: "wrong".into(),
     };
     assert!(message("state", &operation, Some(&writes), None).is_err());

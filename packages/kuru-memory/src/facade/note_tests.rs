@@ -117,6 +117,7 @@ async fn managed_revert_recovers_one_receipt_and_retains_independent_turn_eviden
             writes.turn_id = Some(turn.to_owned());
             writes.writer = crate::Writer::Part {
                 id: parts[0].id.clone(),
+                member: None,
                 instruction_sha256: "d".repeat(64),
             };
             memory.with_provenance(writes)

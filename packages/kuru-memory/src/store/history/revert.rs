@@ -475,7 +475,7 @@ impl MemoryStore {
         let writes = self.writes.as_ref().ok_or(HistoryRefusal::Ineligible)?;
         ensure!(
             self.branch == "main"
-                && writes.version.mode == request.owner.mode
+                && writes.matches_private_mode(request.owner.mode)
                 && writes.writer == Writer::Runtime
                 && writes.turn_id.is_none(),
             HistoryRefusal::Ineligible

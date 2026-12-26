@@ -11448,6 +11448,7 @@ mod managed_coverage_contract_tests {
                         key,
                         crate::Writer::Part {
                             id: part.into(),
+                            member: None,
                             instruction_sha256: "b".repeat(64),
                         },
                     );

@@ -1,5 +1,9 @@
 use super::*;
-use crate::{Config, prompt_sources::PromptSource};
+use crate::{
+    Config,
+    composition::{MAX_MEMBERS, Source},
+    prompt_sources::PromptSource,
+};
 use serde::Serialize;
 use std::{fmt, sync::Arc};
 
@@ -55,7 +59,16 @@ pub struct Handoff {
 #[derive(Debug, PartialEq, Eq)]
 struct Entry {
     sources: Vec<String>,
-    definition: Result<Definition, String>,
+    definition: Result<Parsed, String>,
+}
+
+impl fmt::Debug for Parsed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModeFile")
+            .field("mode", &self.mode())
+            .field("title", &self.title())
+            .finish_non_exhaustive()
+    }
 }
 
 impl fmt::Debug for Definition {
@@ -73,6 +86,43 @@ impl PartialEq for Definition {
     }
 }
 impl Eq for Definition {}
+
+impl Entries {
+    fn compose(&self, mode: Mode, rules: &Composition, limit: usize) -> Result<ModeProfile> {
+        ensure!(
+            (2..=MAX_MEMBERS).contains(&rules.members.len()),
+            "{mode} [composition.members] expected 2 to {MAX_MEMBERS} members"
+        );
+        let builtins = rules
+            .members
+            .iter()
+            .map(|m| m.mode)
+            .filter(|m| !matches!(m, Mode::Authored(_)))
+            .map(|m| (m, ModeProfile::builtin(m)))
+            .collect::<BTreeMap<_, _>>();
+        let mut sources = BTreeMap::new();
+        for member in &rules.members {
+            let id = member.mode;
+            let source = if let Some(profile) = builtins.get(&id) {
+                Source::Standalone(profile)
+            } else {
+                match self.modes.get(&id).map(|entry| &entry.definition) {
+                    Some(Ok(Parsed::Ready(definition))) => Source::Standalone(&definition.profile),
+                    Some(Ok(Parsed::Partial { declaration, .. })) => Source::Partial(declaration),
+                    Some(Ok(Parsed::Composition { .. })) => {
+                        bail!("{mode} [composition.nested] {id} is a composition")
+                    }
+                    Some(Err(reason)) => {
+                        bail!("{mode} [composition.member] {id} is unavailable: {reason}")
+                    }
+                    None => bail!("{mode} [composition.missing] restore the file for {id}"),
+                }
+            };
+            sources.insert(id, source);
+        }
+        rules.resolve(mode, &sources, limit)
+    }
+}
 
 impl Catalog {
     pub(crate) fn resolve(files: &[Captured], limit: usize) -> Self {
@@ -125,9 +175,9 @@ impl Catalog {
         let mut result = Entries::default();
         for file in &files {
             let path = file.path.clone();
-            let definition = Definition::parse(&path, &file.bytes, limit);
+            let definition = Parsed::parse(&path, &file.bytes, limit);
             let mode = match &definition {
-                Ok(active) => active.profile.mode,
+                Ok(active) => active.mode(),
                 Err(error) => {
                     // Even an unusable definition can claim a known ID. It
                     // must not silently expose a second definition instead.
@@ -157,17 +207,39 @@ impl Catalog {
                 ));
             }
         }
+        // Resolve only after checking every claim to an ID. A reference to
+        // another composition is rejected in either directory order.
+        let ready = result
+            .modes
+            .iter()
+            .filter_map(|(&mode, entry)| {
+                let Ok(Parsed::Composition { title, rules, .. }) = &entry.definition else {
+                    return None;
+                };
+                let resolved = result
+                    .compose(mode, rules, limit)
+                    .map(|profile| {
+                        Parsed::Ready(Box::new(Definition::resolved(title.clone(), profile)))
+                    })
+                    .map_err(|error| format!("{}: {error:#}", entry.sources.join(", ")));
+                Some((mode, resolved))
+            })
+            .collect::<Vec<_>>();
+        for (mode, definition) in ready {
+            if let Some(entry) = result.modes.get_mut(&mode) {
+                entry.definition = definition;
+            }
+        }
         result.files = files;
         Self(Arc::new(result))
     }
 
     pub fn available(&self) -> impl Iterator<Item = Mode> + '_ {
-        Mode::ALL.into_iter().chain(
-            self.0
-                .modes
-                .iter()
-                .filter_map(|(&mode, entry)| entry.definition.is_ok().then_some(mode)),
-        )
+        Mode::ALL
+            .into_iter()
+            .chain(self.0.modes.iter().filter_map(|(&mode, entry)| {
+                matches!(entry.definition, Ok(Parsed::Ready(_))).then_some(mode)
+            }))
     }
 
     pub fn authored(&self) -> impl Iterator<Item = Mode> + '_ {
@@ -185,7 +257,10 @@ impl Catalog {
     /// Generation of the effective policy and authored roster, independent of file location.
     pub fn generation(&self, mode: Mode) -> Option<&str> {
         let entry = self.0.modes.get(&mode)?;
-        Some(entry.definition.as_ref().ok()?.generation.as_str())
+        let Parsed::Ready(ready) = entry.definition.as_ref().ok()? else {
+            return None;
+        };
+        Some(&ready.generation)
     }
 
     pub fn title(&self, mode: Mode) -> &str {
@@ -193,7 +268,24 @@ impl Catalog {
             .modes
             .get(&mode)
             .and_then(|entry| entry.definition.as_ref().ok())
-            .map_or("", |file| &file.title)
+            .map_or("", Parsed::title)
+    }
+
+    /// Captured once with the definition, including when read by the renderer.
+    pub fn composition_summary(&self, mode: Mode) -> Option<&str> {
+        let Parsed::Ready(ready) = self.0.modes.get(&mode)?.definition.as_ref().ok()? else {
+            return None;
+        };
+        ready.summary.as_deref()
+    }
+
+    pub fn partial(&self, mode: Mode) -> Option<&ModeDeclaration> {
+        let Parsed::Partial { declaration, .. } =
+            self.0.modes.get(&mode)?.definition.as_ref().ok()?
+        else {
+            return None;
+        };
+        Some(declaration)
     }
 
     pub fn profile(&self, mode: Mode) -> Result<ModeProfile> {
@@ -203,11 +295,19 @@ impl Catalog {
         let entry = self.0.modes.get(&mode).with_context(|| {
             format!("{mode} [file.missing] mode file is unavailable. Restore its file or choose another mode.")
         })?;
-        entry
-            .definition
-            .as_ref()
-            .map(|definition| definition.profile.clone())
-            .map_err(|reason| anyhow::anyhow!("{reason}"))
+        match &entry.definition {
+            Ok(Parsed::Ready(definition)) => Ok(definition.profile.clone()),
+            Ok(Parsed::Partial { declaration, .. }) => {
+                bail!(
+                    "{mode} [file.partial] select a composition containing this member. Missing axes: {:?}",
+                    declaration.missing_axes()
+                )
+            }
+            Ok(Parsed::Composition { .. }) => {
+                bail!("{mode} [file.composition] unresolved composition")
+            }
+            Err(reason) => bail!("{reason}"),
+        }
     }
 }
 

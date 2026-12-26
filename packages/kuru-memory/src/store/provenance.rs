@@ -14,25 +14,44 @@ pub enum Writer {
     Runtime,
     Part {
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        member: Option<Mode>,
         instruction_sha256: String,
     },
     Relationship {
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        member: Option<Mode>,
         instruction_sha256: String,
     },
 }
 
 impl Writer {
-    fn validate(&self) -> Result<()> {
+    pub fn member(&self) -> Option<Mode> {
+        match self {
+            Self::Runtime => None,
+            Self::Part { member, .. } | Self::Relationship { member, .. } => *member,
+        }
+    }
+
+    fn validate(&self, version: &ModeVersion) -> Result<()> {
+        if let Some(member) = self.member() {
+            ensure!(
+                version.member_storage(member).is_some(),
+                "writer has no parts in this composition"
+            );
+        }
         match self {
             Self::Runtime => Ok(()),
             Self::Part {
                 id,
                 instruction_sha256,
+                ..
             }
             | Self::Relationship {
                 id,
                 instruction_sha256,
+                ..
             } => {
                 session_identity("writer", id, 1024)?;
                 validate_public_node_id("instruction digest", instruction_sha256)
@@ -69,6 +88,19 @@ impl WriteProvenance {
         }
     }
 
+    /// Called on an already-authorized address. The active profile and
+    /// each actor's original namespace are independent receipt facts.
+    pub(crate) fn matches_private_mode(&self, mode: Mode) -> bool {
+        match &self.writer {
+            Writer::Runtime => {
+                mode == self.version.mode || self.version.member_storage(mode) == Some(mode)
+            }
+            actor => actor.member().map_or(mode == self.version.mode, |m| {
+                self.version.member_storage(m) == Some(mode)
+            }),
+        }
+    }
+
     pub fn attribute_state(&mut self, key: &str, writer: Writer) {
         self.state_writers.insert(sha(key), writer);
     }
@@ -102,14 +134,14 @@ impl WriteProvenance {
             ensure!(self.session_id.is_some(), "attributed turn needs a session");
             session_identity("writer turn", turn, 128)?;
         }
-        self.writer.validate()?;
+        self.writer.validate(&self.version)?;
         ensure!(
             self.state_writers.len() <= MAX_STATE_BATCH_KEYS,
             "too many distinct writers"
         );
         for (key, writer) in &self.state_writers {
             validate_public_node_id("state key digest", key)?;
-            writer.validate()?;
+            writer.validate(&self.version)?;
         }
         Ok(())
     }
@@ -363,7 +395,12 @@ impl MemoryStore {
                 && let Some(writes) = &result.writes
                 && writes.writers().any(|(_, writer)| matches!(writer, Writer::Part { .. }))
             {
-                let key = format!("{}/{}/membership", self.history_scope(), writes.version.mode);
+                // Reproduce the writer from the revision's original owner.
+                // A composition's own membership omits linked members.
+                let owner = writes.writer.member()
+                    .and_then(|m| writes.version.member_storage(m))
+                    .unwrap_or(writes.version.mode);
+                let key = format!("{}/{owner}/membership", self.history_scope());
                 let text: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                     "SELECT LEFT(value, ?) FROM state AS OF '{hash}' WHERE `key` = ?"
                 )))

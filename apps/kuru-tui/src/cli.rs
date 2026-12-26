@@ -2145,7 +2145,11 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                         print_history(memory, *limit, revision.as_deref()).await?;
                     }
                     MemoryCommand::Diff { from, to, owner, limit } => {
-                        let diff = kuru_runtime::compare_revisions(memory, from, to, config.mode, owner.as_deref(), *limit).await?;
+                        let mode = match owner {
+                            Some(id) => kuru_runtime::stored_profile(memory, &cwd, &config).await?.storage_mode(id),
+                            None => config.mode,
+                        };
+                        let diff = kuru_runtime::compare_revisions(memory, from, to, mode, owner.as_deref(), *limit).await?;
                         println!("{}", serde_json::to_string_pretty(&diff)?);
                     }
                     MemoryCommand::Blame { identity, note, summary, at } => {
@@ -2154,11 +2158,12 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                             (None, Some(id)) => kuru_memory::RecordKey::ContextSummary {summary_id:id.clone()},
                             _ => bail!("select one note or summary"),
                         };
-                        let origin = kuru_runtime::record_origin(memory, at.as_deref(), config.mode, identity, record).await?;
+                        let mode = kuru_runtime::stored_profile(memory, &cwd, &config).await?.storage_mode(identity);
+                        let origin = kuru_runtime::record_origin(memory, at.as_deref(), mode, identity, record).await?;
                         println!("{}", serde_json::to_string_pretty(&origin)?);
                     }
                     MemoryCommand::Revert { identity, to, apply, keep, restore, forget } => {
-                        let profile = config.mode_profile(config.mode)?;
+                        let profile = kuru_runtime::stored_profile(memory, &cwd, &config).await?;
                         let plan = kuru_runtime::preview_revert(memory, &cwd, &profile, identity, to).await?;
                         if let Some(token) = apply {
                             let choices = kuru_memory::RevertChoices {

@@ -70,6 +70,7 @@ impl Harness {
                     &self.profile.roles.seeds(),
                     &mut topology.parts,
                 )?;
+                crate::topology_state::qualify_labels(topology);
                 for (effect, choice) in applied.into_iter().zip(&step.effects) {
                     let part = &topology.parts[effect.index];
                     ensure!(

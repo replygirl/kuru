@@ -1,6 +1,9 @@
 //! The profile generation belongs to the declaration. The runtime supplies the
 //! independent digest of its common templates, never bytes from a live request.
-use super::ModeProfile;
+use super::{
+    ModeProfile,
+    composition::{MAX_MEMBERS, Parts, VersionMember},
+};
 use crate::Mode;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -9,6 +12,9 @@ use sha2::{Digest, Sha256};
 #[serde(deny_unknown_fields)]
 pub struct ModeVersion {
     pub mode: Mode,
+    /// Empty on every standalone generation, including older receipts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<VersionMember>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     pub profile_sha256: String,
@@ -16,10 +22,27 @@ pub struct ModeVersion {
 }
 
 impl ModeVersion {
+    /// Resolve only the declared contribution. A policy-only member
+    /// cannot be the author of a private part's write.
+    pub fn member_storage(&self, member: Mode) -> Option<Mode> {
+        match self.members.iter().find(|m| m.mode == member)?.parts? {
+            Parts::Existing => Some(member),
+            Parts::Own => Some(self.mode),
+        }
+    }
+
     /// Check the representation of a stored generation independently of
     /// whatever policies this binary happens to ship.
     pub fn valid(&self) -> bool {
         self.label.as_deref().is_none_or(valid_label)
+            && (self.members.is_empty()
+                || (matches!(self.mode, Mode::Authored(_))
+                    && (2..=MAX_MEMBERS).contains(&self.members.len())
+                    && self.members.iter().any(|m| m.parts.is_some())
+                    && self.members.iter().enumerate().all(|(i, m)| {
+                        m.mode != self.mode
+                            && !self.members[..i].iter().any(|other| other.mode == m.mode)
+                    })))
             && [&self.profile_sha256, &self.prompts_sha256]
                 .iter()
                 .all(|digest| {
@@ -39,7 +62,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn digest(value: impl Serialize) -> String {
+pub(super) fn digest(value: impl Serialize) -> String {
     // Nested declaration values must be independent of input object order
     // even if another dependency enables serde_json's preserve_order feature.
     let mut value = serde_json::to_value(value).expect("serializable mode values");
@@ -53,6 +76,16 @@ impl ModeProfile {
     pub fn version(&self, prompts_sha256: [u8; 32]) -> ModeVersion {
         ModeVersion {
             mode: self.mode,
+            members: self
+                .inspection
+                .composition
+                .iter()
+                .flat_map(|c| &c.declaration.members)
+                .map(|m| VersionMember {
+                    mode: m.mode,
+                    parts: m.parts,
+                })
+                .collect(),
             label: self.inspection.declaration.version_label.clone(),
             profile_sha256: self.profile_digest(REVISIONS),
             prompts_sha256: hex(&prompts_sha256),

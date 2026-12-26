@@ -59,7 +59,8 @@ impl ActorMemory {
         Ok(Read {
             actor: Some(Box::new(Principal {
                 project: current.scope.into(),
-                mode: grant.mode(),
+                // Private streams stay with the member that owns the part.
+                mode: grant.storage_mode(),
                 actor: current.actor.into(),
                 session: current.session.into(),
                 history: !personal && grant.history(),

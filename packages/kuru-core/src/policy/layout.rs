@@ -259,10 +259,44 @@ impl ModeProfile {
         Ok(())
     }
 
+    /// The original member is evidence even when this identity lives
+    /// entirely under the composition. Cross-member links have no single
+    /// contributing member.
+    pub fn member_mode(&self, actor: &str) -> Option<Mode> {
+        self.inspection
+            .composition
+            .as_ref()?
+            .identities
+            .get(actor)
+            .map(|binding| binding.member)
+            .or_else(|| self.ownership.stored.as_ref()?.get(actor).copied())
+    }
+
+    /// Existing members keep their original private namespace. A relationship
+    /// between frameworks, or a new identity, starts in the composition.
+    pub fn storage_mode(&self, actor: &str) -> Mode {
+        self.inspection
+            .composition
+            .as_deref()
+            .and_then(|account| account.identities.get(actor))
+            .map_or_else(
+                || {
+                    self.ownership
+                        .stored
+                        .as_deref()
+                        .and_then(|table| table.get(actor))
+                        .copied()
+                        .unwrap_or(self.mode)
+                },
+                |binding| binding.storage,
+            )
+    }
+
     pub fn locations(&self, scope: &str, actor: &str) -> Result<ActorLocations> {
-        let locations = self.memory.layout().resolve(scope, self.mode, actor)?;
+        let mode = self.storage_mode(actor);
+        let locations = self.memory.layout().resolve(scope, mode, actor)?;
         ensure!(
-            locations.history == self.memory.identity_namespace(scope, self.mode, actor),
+            locations.history == self.memory.identity_namespace(scope, mode, actor),
             "mode identity location differs from the declared layout for {actor}"
         );
         Ok(locations)

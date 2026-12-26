@@ -38,7 +38,7 @@ pub use engine::{
     UserShellEvidence, WordingComparison, WorkspaceStatus, apply_revert, compare_revisions,
     compare_wording, edit_note, forget_note, forget_report, inspect_revision, preview_revert,
     project_scope, public_pool, read_note_edits, read_notes, read_notes_page, read_timeline,
-    record_origin, turn_was_cancelled,
+    record_origin, stored_profile, turn_was_cancelled,
 };
 pub use event::{
     ActorAction, ActorLoss, ActorNotice, CompactionNotice, Consent, ConversationNotice, Event,
