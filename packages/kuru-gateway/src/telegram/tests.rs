@@ -556,3 +556,97 @@ async fn supplied_audio_has_only_a_fixed_filename_and_the_expected_topic() {
         );
     }
 }
+
+#[tokio::test]
+async fn scheduled_sender_peeks_without_confirming_or_taking_an_ordinary_question() {
+    use crate::{Gateway, Held, checkins::withdrawal};
+    let f = Fixture::start().await;
+    f.ok(identity());
+    let sender = Gateway::fixture_sender(Channel::Telegram, token(), f.address)
+        .await
+        .unwrap();
+    let Gateway::Telegram(bot) = &sender else {
+        panic!("expected Telegram")
+    };
+    let expected = target(bot);
+    let mut stop = text(21);
+    stop["message"]["text"] = json!("@KuruBot OFF ALL");
+    stop["message"]["message_id"] = json!(90);
+    let mut noise = text(22);
+    noise["message"]["text"] = json!("off"); // not addressed in a group
+    for _ in 0..2 {
+        f.ok(json!([text(20), stop, noise]));
+        let Held::Page {
+            withdrawals,
+            complete,
+        } = sender.held().await.unwrap()
+        else {
+            panic!("no queue")
+        };
+        assert!(complete);
+        assert_eq!(withdrawals.len(), 1);
+        let item = &withdrawals[0];
+        assert_eq!(&item.address, &expected);
+        assert_eq!(item.sent, 1234);
+        assert_eq!(withdrawal(&item.body), Some(true));
+    }
+    let calls = f.calls();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].method, "getMe");
+    for call in &calls[1..] {
+        assert_eq!(call.method, "getUpdates");
+        assert_eq!(
+            call.json(),
+            json!({"offset":0,"timeout":0,"limit":100,"allowed_updates":["message"]})
+        );
+    }
+    f.ok(acknowledgement());
+    let reply = sender
+        .replies(&expected, Uuid::new_v4(), "daily question")
+        .unwrap();
+    assert_eq!(reply[0].send().await, SendOutcome::Sent);
+    let calls = f.calls();
+    assert_eq!(calls[0].method, "sendMessage");
+    assert_eq!(calls[0].json()["message_thread_id"], 7);
+    f.ok(json!([text(20), stop, noise]));
+    let page = bot.poll(0).await.unwrap();
+    assert_eq!(page.len(), 3);
+    assert_eq!(page[0].next_offset, 21);
+    assert!(
+        matches!(&page[0].message,Ok(Some(item)) if matches!(&item.body, Body::Text(text) if text=="hello"))
+    );
+}
+
+#[tokio::test]
+async fn scheduled_sender_distinguishes_incomplete_backlogs_and_unsupported_addresses() {
+    use crate::Held;
+    let f = Fixture::start().await;
+    let bot = f.connect().await;
+    f.ok(Value::Array((1..=100).map(text).collect()));
+    assert!(matches!(
+        bot.held().await.unwrap(),
+        Held::Page {
+            complete: false,
+            ..
+        }
+    ));
+    let mut invalid = text(2);
+    invalid["message"]["date"] = json!(0);
+    let mut stop = text(1);
+    stop["message"]["text"] = json!("@KuruBot Off");
+    f.ok(json!([stop, invalid]));
+    assert!(
+        matches!(bot.held().await.unwrap(),Held::Page{complete:false,withdrawals} if withdrawals.len()==1)
+    );
+    f.ok(json!([text(2), text(2)]));
+    assert!(bot.held().await.is_err());
+    f.ok(json!([]));
+    assert!(
+        matches!(bot.held().await.unwrap(),Held::Page{complete:true,withdrawals} if withdrawals.is_empty())
+    );
+    let endpoint = "192.0.2.8:80".parse().unwrap();
+    assert!(matches!(
+        crate::Gateway::fixture_sender(Channel::Telegram, token(), endpoint).await,
+        Err(Issue::Invalid)
+    ));
+}
