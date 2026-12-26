@@ -107,6 +107,7 @@ impl Navigation {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Origin {
     Person,
+    Channel,
     Added,
     Question,
     Answer,
@@ -699,19 +700,25 @@ impl Transcript {
     fn append_turn(&mut self, mut record: kuru_memory::PublicTurnRecord, view: &str, label: Label) {
         let key = turn_key(&record.origin_session_id, &record.turn_id, view);
         if let Some(message) = record.user_entry {
+            let (label, origin) = if let Some(source) = record.channel_source {
+                (
+                    format!("via {} · {}", source.channel, source.conversation),
+                    Origin::Channel,
+                )
+            } else if record.kind == kuru_memory::PublicTurnKind::ShellEvidence {
+                (message.role.clone(), Origin::Shell)
+            } else {
+                (message.role.clone(), Origin::Person)
+            };
             self.append(
-                project_transcript_message(&message.role, message.text_projection()),
+                (label, message.text_projection()),
                 Item {
                     projection: uuid::Uuid::new_v4(),
                     id: ItemId::Turn {
                         node: record.node_id.clone(),
                         slot: MessageSlot::User,
                     },
-                    origin: if record.kind == kuru_memory::PublicTurnKind::ShellEvidence {
-                        Origin::Shell
-                    } else {
-                        Origin::Person
-                    },
+                    origin,
                     plain: message.plain_text().is_some(),
                     turn_key: (record.kind != kuru_memory::PublicTurnKind::ShellEvidence)
                         .then(|| key.clone()),
@@ -926,6 +933,7 @@ mod tests {
                     settlement: PublicTurnSettlement::Completed,
                     user_entry: user.then(|| Message::text("user", format!("question-{turn}"))),
                     speaker_id: Some("speaker".into()),
+                    channel_source: None,
                     added_inputs: None,
                     terminal_entries: vec![Message::text("assistant", format!("answer-{turn}"))],
                     record_format: kuru_memory::PUBLIC_TURN_RECORD_FORMAT.into(),
@@ -1427,6 +1435,27 @@ mod tests {
             ]
         );
         assert_eq!(transcript.public_text(&ItemId::Legacy(4)), None);
+    }
+
+    #[test]
+    fn channel_labels_are_separate_from_copy_text_and_local_submission_binding() {
+        let mut source = page(1, None, true);
+        let PublicTranscriptEntry::Turn { record } = &mut source.records[0] else {
+            unreachable!()
+        };
+        record.channel_source = Some(Box::new(kuru_memory::ChannelSource {
+            channel: "fixture".into(),
+            conversation: "room-5".into(),
+        }));
+        let mut transcript = Transcript::from_page(source, &|_| "user".into());
+        let id = transcript.items[0].id.clone();
+        transcript.relabel(&|_| "via fixture · room-5".into());
+        transcript.bind_user("session", "2", "main");
+        assert_eq!(transcript.items[0].origin, Origin::Channel);
+        assert_eq!(transcript.items[0].id, id);
+        assert_eq!(transcript[0].0, "via fixture · room-5");
+        assert_eq!(transcript.public_text(&id).unwrap().1, "question-1");
+        assert_eq!(transcript.items[1].origin, Origin::Reply);
     }
 
     #[test]

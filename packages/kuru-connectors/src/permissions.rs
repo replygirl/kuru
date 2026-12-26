@@ -465,6 +465,7 @@ pub struct PermissionService {
     config: Config,
     binding: PermissionBinding,
     store: Arc<dyn PermissionGrantStore>,
+    guest: bool,
     session: Mutex<BTreeSet<GrantScope>>,
     shell: Mutex<ShellSelection>,
     pub(crate) workers: FileWorkers,
@@ -524,9 +525,18 @@ impl PermissionService {
             config,
             binding,
             store,
+            guest: false,
             session: Mutex::new(BTreeSet::new()),
             workers: FileWorkers::default(),
         })
+    }
+
+    /// Guest tools retain the same reviewed workspace, routes and rules.
+    /// Never attach a person's grant store or permit a lasting answer.
+    pub fn guest(config: Config, binding: PermissionBinding) -> Result<Self> {
+        let mut service = Self::new(config, binding, Arc::new(UnattendedGrantStore))?;
+        service.guest = true;
+        Ok(service)
     }
 
     /// Explicit no-persistence compatibility service. It owns no sender and
@@ -730,7 +740,8 @@ impl PermissionService {
         }
 
         let switched = shell.is_some_and(|s| s.profile != self.config.shell.profile);
-        if !switched
+        if !self.guest
+            && !switched
             && (self.has_session_grant(&scope)? || self.has_persistent_grant(&scope).await?)
         {
             return Ok(PermissionOutcome::Authorized);
@@ -758,6 +769,11 @@ impl PermissionService {
             // The request-bound oneshot corresponds to this immutable
             // invocation; there is no transferable approval token or retry.
             PermissionOutcome::OnceAuthorized => Ok(outcome),
+            PermissionOutcome::SessionAuthorized | PermissionOutcome::PersistentAuthorized
+                if self.guest =>
+            {
+                Ok(PermissionOutcome::PermissionRequired)
+            }
             PermissionOutcome::SessionAuthorized => {
                 if !display.rememberable {
                     return Ok(PermissionOutcome::PermissionRequired);
@@ -993,6 +1009,8 @@ mod tests {
     use kuru_core::{ConfigSnapshot, InvocationOverrides, PermissionRule};
     use kuru_platform::fs::{NameRetention, Privacy};
     use tempfile::TempDir;
+
+    mod guest;
 
     #[derive(Default)]
     struct MemoryStore(StdMutex<Vec<PersistentGrant>>);

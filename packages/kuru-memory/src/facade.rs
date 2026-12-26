@@ -5064,6 +5064,7 @@ mod tests {
                     format!("managed question {index:04}"),
                 )),
                 speaker_id: Some("managed-speaker".into()),
+                channel_source: None,
                 added_inputs: None,
                 terminal_entries: vec![Message::text(
                     "assistant",
@@ -5749,6 +5750,7 @@ mod tests {
                                     expected_generation: 0,
                                     turn_id: "shared-turn".into(),
                                     label: None,
+                                    channel_source: None,
                                     expected_transcript_rows: None,
                                 },
                             )
@@ -6056,6 +6058,7 @@ mod tests {
                             expected_generation: 0,
                             turn_id: "forged".into(),
                             label: None,
+                            channel_source: None,
                             expected_transcript_rows: None,
                         }),
                         mode: Some(store::SessionModeCheckpoint {
@@ -6238,6 +6241,7 @@ mod tests {
                                             expected_generation: 0,
                                             turn_id: "turn-1".into(),
                                             label: Some("question".into()),
+                                            channel_source: None,
                                             expected_transcript_rows: None,
                                         },
                                     )
@@ -6418,6 +6422,7 @@ mod tests {
                                     expected_generation: 0,
                                     turn_id: "candidate-turn-1".into(),
                                     label: None,
+                                    channel_source: None,
                                     expected_transcript_rows: None,
                                 },
                             )
@@ -6452,6 +6457,7 @@ mod tests {
                                     expected_generation: 0,
                                     turn_id: "older-turn".into(),
                                     label: None,
+                                    channel_source: None,
                                     expected_transcript_rows: None,
                                 },
                             )
@@ -6479,6 +6485,7 @@ mod tests {
                                     expected_generation: 0,
                                     turn_id: "later-turn".into(),
                                     label: None,
+                                    channel_source: None,
                                     expected_transcript_rows: None,
                                 },
                             )
@@ -6584,8 +6591,7 @@ mod tests {
                             pending.turn_id == "older-turn"
                                 && pending.kind == store::PublicTurnKind::Continuation
                                 && pending.user_entry.is_none()
-                                && pending.continuation_of_node_id
-                                    == Some(store::public_turn_node_id("managed-turn", "older-turn")?),
+                                && pending.continuation_of_node_id.as_deref() == Some(older_node.as_str()),
                             "older continuation lost its exact assistant-only identity"
                         );
                         memory
