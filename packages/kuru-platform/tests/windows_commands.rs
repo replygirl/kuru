@@ -671,7 +671,7 @@ async fn process_capabilities_and_case_equivalent_environment_are_checked() {
 }
 
 #[tokio::test]
-async fn owned_private_console_restores_modes_and_verifies_native_focus_and_mouse_records() {
+async fn owned_private_console_restores_modes_and_reads_focus_mouse_and_key_records() {
     use kuru_platform::windows::process::{Console, NativeSpawnSpec};
     let root = tempfile::tempdir().unwrap();
     let mut spec = NativeSpawnSpec::new(
@@ -683,4 +683,38 @@ async fn owned_private_console_restores_modes_and_verifies_native_focus_and_mous
     spec.console = Console::PrivateHidden;
     let mut child = spec.spawn().await.unwrap();
     assert!(child.wait(Duration::from_secs(10)).await.unwrap().success());
+}
+
+/// Read a held key in a console that refuses this process's input writes.
+async fn read_held_key_without_write_access(kind: &str) {
+    use kuru_platform::windows::process::{Console, NativeSpawnSpec, Stdio};
+    use tokio::io::AsyncReadExt;
+    let root = tempfile::tempdir().unwrap();
+    let mut spec = NativeSpawnSpec::new(
+        PathBuf::from(env!("CARGO_BIN_EXE_kuru-platform-process-fixture")),
+        root.path().into(),
+    );
+    spec.args = vec!["console-held-key".into(), kind.into()];
+    spec.environment = environment(root.path());
+    spec.console = Console::PrivateHidden;
+    spec.stderr = Stdio::Pipe;
+    let mut child = spec.spawn().await.unwrap();
+    let mut report = String::new();
+    let mut stderr = child.take_stderr().unwrap();
+    stderr.read_to_string(&mut report).await.unwrap();
+    let status = child.wait(Duration::from_secs(10)).await.unwrap();
+    assert!(status.success(), "{report}");
+}
+
+/// The console host refuses input writes from a client with a lower integrity
+/// level, such as an ordinary program in an elevated console.
+#[tokio::test]
+async fn held_key_is_read_where_the_console_refuses_input_writes() {
+    read_held_key_without_write_access("lower-integrity").await;
+}
+
+/// `kuru < CONIN$` receives a standard input without write access.
+#[tokio::test]
+async fn held_key_is_read_with_a_read_only_standard_input() {
+    read_held_key_without_write_access("read-only").await;
 }
