@@ -67,7 +67,7 @@ const RANGE_ANY: &str = "SELECT 1 FROM state WHERE `key` >= ? AND `key` < ? LIMI
 /// the release: every release boundary, in either direction, costs one full
 /// scan. Bump the `v3` stem together with the golden corpus whenever a verdict
 /// changes within one version string.
-pub(crate) const VALIDATOR: &str = concat!("kuru.usage.state.v3+", env!("CARGO_PKG_VERSION"));
+pub(crate) const VALIDATOR: &str = concat!("kuru.usage.state.v4+", env!("CARGO_PKG_VERSION"));
 const RECORD_TRAILER: &str = "Kuru-Usage-State:";
 const RECORD_SUBJECT: &str = "usage ledger validation v1";
 const RECORD_MESSAGE_MAX: usize = 512;
@@ -1227,6 +1227,9 @@ fn merge_usage(current: &mut Usage, observed: &Usage) {
     if observed.cached_input_tokens.is_some() {
         current.cached_input_tokens = observed.cached_input_tokens;
     }
+    if observed.cache_write_input_tokens.is_some() {
+        current.cache_write_input_tokens = observed.cache_write_input_tokens;
+    }
     if observed.reasoning_output_tokens.is_some() {
         current.reasoning_output_tokens = observed.reasoning_output_tokens;
     }
@@ -1652,6 +1655,7 @@ impl SessionFold {
                 input_tokens: historical_complete,
                 output_tokens: historical_complete,
                 cached_input_tokens: historical_complete,
+                cache_write_input_tokens: historical_complete,
                 reasoning_output_tokens: historical_complete,
             },
             api_standard: EstimateFold::default(),
@@ -1696,6 +1700,15 @@ impl SessionFold {
                 .as_ref()
                 .and_then(|usage| usage.cached_input_tokens),
             &mut self.complete.cached_input_tokens,
+        )?;
+        add_component(
+            &mut self.known_usage.cache_write_input_tokens,
+            record.usage.cache_write_input_tokens,
+            record
+                .terminal_usage
+                .as_ref()
+                .and_then(|usage| usage.cache_write_input_tokens),
+            &mut self.complete.cache_write_input_tokens,
         )?;
         add_component(
             &mut self.known_usage.reasoning_output_tokens,
@@ -1849,7 +1862,8 @@ impl EstimateFold {
                 }
             }
         }
-        if price.cache_write.is_some() {
+        let written = record.usage.cache_write_input_tokens.unwrap_or_default();
+        if price.cache_write.is_some() || written > 0 {
             self.mark(UnappliedPriceTerm::CacheWriteRate);
         }
         let mut amount = 0.0;
@@ -1861,8 +1875,8 @@ impl EstimateFold {
             self.mark(UnappliedPriceTerm::TokenComponents);
         }
         match (input, record.usage.cached_input_tokens) {
-            (Some(input), Some(cached)) if cached <= input => {
-                amount += (input - cached) as f64 * input_rate / 1_000_000.0;
+            (Some(input), Some(cached)) if cached <= input && written <= input - cached => {
+                amount += (input - cached - written) as f64 * input_rate / 1_000_000.0;
                 known = true;
                 if cached > 0 {
                     let cached_rate = match &price.cached_input_per_million_usd {
@@ -2062,6 +2076,7 @@ mod tests {
                     usage: Usage {
                         input_tokens: Some(12),
                         cached_input_tokens: Some(2),
+                        cache_write_input_tokens: Some(5),
                         ..Usage::default()
                     },
                 },
@@ -2101,6 +2116,8 @@ mod tests {
         assert_eq!(usage.known_usage.input_tokens, Some(12));
         assert_eq!(usage.known_usage.output_tokens, Some(3));
         assert_eq!(usage.known_usage.cached_input_tokens, Some(2));
+        assert_eq!(usage.known_usage.cache_write_input_tokens, Some(5));
+        assert!(!usage.component_complete.cache_write_input_tokens);
         assert_eq!(usage.known_usage.reasoning_output_tokens, None);
         assert!(!usage.component_complete.reasoning_output_tokens);
         assert_eq!(usage.incomplete_invocations, 1);
@@ -2218,6 +2235,7 @@ mod tests {
                             input_tokens: Some(100),
                             cached_input_tokens: Some(0),
                             output_tokens: Some(10),
+                            cache_write_input_tokens: None,
                             reasoning_output_tokens: Some(0),
                         },
                     },
@@ -2987,6 +3005,7 @@ mod tests {
                 input_tokens: Some(0),
                 output_tokens: Some(0),
                 cached_input_tokens: Some(0),
+                cache_write_input_tokens: None,
                 reasoning_output_tokens: Some(0),
             },
             last_usage_sequence: Some(1),
@@ -2994,6 +3013,7 @@ mod tests {
                 input_tokens: Some(0),
                 output_tokens: Some(0),
                 cached_input_tokens: Some(0),
+                cache_write_input_tokens: None,
                 reasoning_output_tokens: Some(0),
             }),
             outcome: Some(InvocationOutcome::Succeeded),
@@ -3037,6 +3057,7 @@ mod tests {
                 input_tokens: Some(1_000),
                 output_tokens: Some(1_000),
                 cached_input_tokens: Some(0),
+                cache_write_input_tokens: None,
                 reasoning_output_tokens: Some(0),
             },
             last_usage_sequence: Some(1),
@@ -3044,6 +3065,7 @@ mod tests {
                 input_tokens: None,
                 output_tokens: Some(1_000),
                 cached_input_tokens: Some(0),
+                cache_write_input_tokens: None,
                 reasoning_output_tokens: Some(0),
             }),
             outcome: Some(InvocationOutcome::Succeeded),
@@ -3057,13 +3079,34 @@ mod tests {
                 session_id: "fresh".into(),
                 historical_complete: true,
             }),
-            &[record],
+            std::slice::from_ref(&record),
         )?;
         assert_eq!(usage.incomplete_invocations, 1);
         assert!(!usage.component_complete.input_tokens);
         assert_eq!(usage.api_standard.known_usd.as_deref(), Some("0.013000"));
+        // Repricing a write as ordinary input would overstate the subtotal.
+        let mut with_writes = record;
+        with_writes.usage.cache_write_input_tokens = Some(200);
+        with_writes.terminal_usage = Some(with_writes.usage.clone());
+        let priced = fold_session(
+            "fresh",
+            Some(SessionMarker {
+                format: FORMAT,
+                session_id: "fresh".into(),
+                historical_complete: true,
+            }),
+            &[with_writes],
+        )?;
+        assert_eq!(priced.api_standard.known_usd.as_deref(), Some("0.012400"));
+        assert!(priced.component_complete.cache_write_input_tokens);
+        assert!(
+            priced
+                .api_standard
+                .unapplied
+                .contains(&UnappliedPriceTerm::CacheWriteRate)
+        );
         assert!(usage.api_standard.incomplete);
-        // The long-context tier applied here; only the unmodelled cache-write
+        // The long-context tier applied here. Only the unmodelled cache-write
         // rate is named, so a reader learns what a reprice would still add.
         assert_eq!(
             usage.api_standard.unapplied,
@@ -3096,6 +3139,7 @@ mod tests {
             input_tokens: Some(100),
             output_tokens: Some(20),
             cached_input_tokens: Some(0),
+            cache_write_input_tokens: None,
             reasoning_output_tokens: Some(0),
         };
         let record = |invocation_id, basis| InvocationUsage {
@@ -3171,6 +3215,7 @@ mod tests {
             input_tokens: Some(100),
             output_tokens: Some(20),
             cached_input_tokens: Some(10),
+            cache_write_input_tokens: None,
             reasoning_output_tokens: Some(0),
         };
         let partial = InvocationUsage {
@@ -3214,6 +3259,7 @@ mod tests {
                 input_tokens: None,
                 output_tokens: Some(20),
                 cached_input_tokens: Some(0),
+                cache_write_input_tokens: None,
                 reasoning_output_tokens: Some(0),
             },
             last_usage_sequence: Some(1),
@@ -3221,6 +3267,7 @@ mod tests {
                 input_tokens: None,
                 output_tokens: Some(20),
                 cached_input_tokens: Some(0),
+                cache_write_input_tokens: None,
                 reasoning_output_tokens: Some(0),
             }),
             outcome: Some(InvocationOutcome::Succeeded),
@@ -3919,16 +3966,45 @@ mod tests {
 
     // T18, the tripwire beside `VALIDATOR`: fixed bytes, one accepted row per
     // class and refused near-misses. A decoder or key change that flips any
-    // verdict here must update this corpus and bump the `v3` stem together,
+    // verdict here must update this corpus and bump the `v4` stem together,
     // or a recorded ledger would skip the changed check until the next
     // release.
     #[test]
     fn golden_corpus_pins_the_validator_verdicts() -> Result<()> {
         assert_eq!(
             VALIDATOR,
-            format!("kuru.usage.state.v3+{}", env!("CARGO_PKG_VERSION"))
+            format!("kuru.usage.state.v4+{}", env!("CARGO_PKG_VERSION"))
+        );
+        let with_writes = GOLDEN_OBSERVATION.replace(
+            "\"input_tokens\":3",
+            "\"input_tokens\":3,\"cache_write_input_tokens\":2",
+        );
+        assert_eq!(
+            decode_observation(GOLDEN_OBSERVATION)?
+                .observation
+                .usage
+                .cache_write_input_tokens,
+            None
+        );
+        assert_eq!(
+            decode_observation(&with_writes)?
+                .observation
+                .usage
+                .cache_write_input_tokens,
+            Some(2)
+        );
+        assert!(
+            validate_owned_row(
+                GOLDEN_OBSERVATION_KEY.as_bytes(),
+                &with_writes.replace(
+                    "\"cache_write_input_tokens\":2",
+                    "\"cache_write_input_tokens\":-1"
+                )
+            )
+            .is_err()
         );
         for (key, value) in [
+            (GOLDEN_OBSERVATION_KEY, with_writes.as_str()),
             (GOLDEN_SESSION_KEY, GOLDEN_MARKER),
             (GOLDEN_RECORD_KEY, GOLDEN_RECORD),
             (GOLDEN_OBSERVATION_KEY, GOLDEN_OBSERVATION),

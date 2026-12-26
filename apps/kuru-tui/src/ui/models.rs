@@ -260,6 +260,13 @@ fn row(lines: &mut Vec<String>, name: &str, usage: Option<&ActorUsage>) {
             complete.reasoning_output_tokens
         )
     ));
+    if known.cache_write_input_tokens.is_some() {
+        lines.push(component(
+            "Cache writes",
+            known.cache_write_input_tokens,
+            complete.cache_write_input_tokens,
+        ));
+    }
     for (label, amount) in [
         ("API-standard", &totals.api_standard),
         ("API-equivalent", &totals.api_equivalent),

@@ -485,3 +485,100 @@ fn managed_chat_connection_retains_its_explicit_target_and_protocol() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn messages_routes_bind_the_selected_endpoint_key_and_model() -> Result<()> {
+    use AuthorityClaimCategory as Claim;
+    let defaults = snapshot(
+        "api_base='https://legacy.example'\napi_key_env='LEGACY_KEY'",
+        "provider='anthropic'",
+        "",
+        Default::default(),
+    )?
+    .bind_workspace_targets()?;
+    let route = defaults.api_route()?.unwrap();
+    assert_eq!(route.protocol(), ProviderProtocol::Messages);
+    assert_eq!(route.api_base(), "https://api.anthropic.com/v1");
+    assert_eq!(route.api_key_env(), Some("ANTHROPIC_API_KEY"));
+    assert!(defaults.responses_route()?.is_none());
+    assert!(
+        defaults
+            .clone()
+            .for_command([Claim::ResponsesRoute].into())
+            .api_route()?
+            .is_none()
+    );
+    let digest = |snapshot: &ConfigSnapshot| {
+        snapshot
+            .manifest()
+            .claims()
+            .iter()
+            .find(|claim| claim.category() == Claim::ProviderConnection)
+            .expect("no Messages claim")
+            .digest()
+            .to_owned()
+    };
+    let personal = r#"
+[providers.anthropic]
+api_base="${TARGET}"
+api_key_env="OWN_KEY"
+[providers.other]
+protocol="messages"
+api_base="https://alt.example/v1"
+api_key_env="SECOND_KEY"
+"#;
+    let original = snapshot(personal, "provider='anthropic'", "", Default::default())?;
+    let _ = original
+        .references
+        .selected("TARGET", &|_| Ok("https://approved.example/v1".into()))?;
+    let bound = original.bind_workspace_targets()?;
+    assert_ne!(digest(&defaults), digest(&bound));
+    let mut preferences = ProjectPreferences::default();
+    preferences.providers.insert(
+        "anthropic".into(),
+        ModelPreference {
+            model: "chosen".into(),
+            effort: Some("future".into()),
+        },
+    );
+    let config = bound.finalize_using(&preferences, &|_| panic!("re-read"))?;
+    assert_eq!(config.model, "chosen");
+    assert_eq!(config.effort.as_deref(), Some("future"));
+    assert_eq!(
+        config.provider_route()?.model_route(),
+        crate::ModelRoute::AnthropicMessages
+    );
+    assert_eq!(config.provider_route()?.api_key_env(), Some("OWN_KEY"));
+    let route = bound.api_route()?.unwrap();
+    assert_eq!(route.api_base(), "https://approved.example/v1");
+    let other =
+        snapshot(personal, "provider='other'", "", Default::default())?.bind_workspace_targets()?;
+    let route = other.api_route()?.unwrap();
+    assert_eq!(route.api_base(), "https://alt.example/v1");
+    assert_eq!(route.api_key_env(), Some("SECOND_KEY"));
+    assert!(other.references.values[&key("TARGET")].get().is_none());
+    assert_eq!(
+        other
+            .finalize_using(&preferences, &|_| panic!("unselected lookup"))?
+            .model,
+        "auto"
+    );
+    for invalid in [
+        "providers.anthropic.protocol='chat-completions'",
+        "providers.anthropic.protocol='responses'",
+        "providers.other.protocol='messages'\nproviders.other.api_base='https://other.example'",
+        "model='${ANTHROPIC_API_KEY}'",
+    ] {
+        let result = snapshot(invalid, "", "", Default::default());
+        let Err(error) = result else {
+            panic!("accepted invalid Messages section")
+        };
+        if invalid.starts_with("providers.anthropic") {
+            assert!(
+                format!("{error:#}").contains("providers.anthropic"),
+                "{error:#}"
+            );
+        }
+    }
+    Ok(())
+}

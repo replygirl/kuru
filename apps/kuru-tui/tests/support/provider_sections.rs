@@ -11,11 +11,15 @@ use super::*;
 
 #[path = "chat_completions.rs"]
 mod chat_completions;
+#[path = "messages.rs"]
+mod messages;
 
 #[derive(Debug)]
 struct Request {
     path: String,
     auth: String,
+    key: String,
+    version: String,
     model: Value,
     effort: Value,
 }
@@ -37,10 +41,22 @@ async fn serve(
     requests.0.lock().unwrap().push(Request {
         path: uri.path().to_owned(),
         auth: auth.to_owned(),
+        key: headers
+            .get("x-api-key")
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or_default()
+            .into(),
+        version: headers
+            .get("anthropic-version")
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or_default()
+            .into(),
         model: payload["model"].clone(),
         effort: payload["reasoning"]["effort"].clone(),
     });
     match uri.path() {
+        "/v1/messages" => messages::reply(),
+        "/v1/models" if headers.contains_key("x-api-key") => Json(json!({"has_more":false, "data":[{"id":"east-model","type":"model"},{"id":"west-model","type":"model"}]})).into_response(),
         "/v1/models" => Json(json!({"data":[{"id":"fixture"},{"id":"east-model"},{"id":"west-model"}]})).into_response(),
         "/v1/responses" => ([(CONTENT_TYPE, "text/event-stream")], format!("data: {}\n\n", json!({
             "type":"response.completed", "response":{
@@ -114,6 +130,7 @@ fn invoke(sandbox: &Sandbox, args: &[&str]) -> Output {
         .env("PROJECT_KEY", "PROJECT_FAKE_TOKEN")
         .env("RESPONSES_KEY", "BUILTIN_FAKE_TOKEN")
         .env("OPENAI_API_KEY", "UNSELECTED_FAKE_TOKEN")
+        .env("ANTHROPIC_API_KEY", "MESSAGES_FAKE_TOKEN")
         .env_remove("KURU_MISSING_DORMANT_TARGET")
         .env_remove("KURU_MANAGED_CONFIG")
         .args(["--no-dream"])
