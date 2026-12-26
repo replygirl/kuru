@@ -19,10 +19,12 @@ mod dispatch;
 mod launch;
 mod review;
 mod runner;
+mod speech;
 mod store;
 pub(super) use self::runner::run;
 use kuru_gateway::Target;
 use kuru_runtime::CancellationToken;
+pub use speech::VoiceMode;
 use store::{Receiver, Store};
 
 struct Service {
@@ -64,6 +66,9 @@ pub enum GatewayCommand {
         /// Read one installation's credentials from a pipe for this run only.
         #[arg(long, value_enum)]
         token_stdin: Option<Platform>,
+        /// Transcribe recordings locally, optionally reading replies aloud. Off by default.
+        #[arg(long, value_enum)]
+        voice: Option<VoiceMode>,
     },
     /// Inspect receiver status without contacting any messaging service.
     Status,

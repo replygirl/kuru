@@ -44,6 +44,9 @@ struct Script {
     throttle: bool,
     lose_reply: bool,
     downloads: usize,
+    voice_files: usize,
+    recording: Vec<u8>,
+    audio: Vec<(usize, Vec<u8>)>,
     arrived: Arc<Notify>,
 }
 
@@ -137,6 +140,33 @@ async fn photo(State(state): State<Arc<Mutex<Script>>>) -> Response {
     ([(axum::http::header::CONTENT_TYPE, "image/png")], png).into_response()
 }
 
+async fn metadata(State(state): State<Arc<Mutex<Script>>>, Json(request): Json<Value>) -> Response {
+    let id = &request["file_id"];
+    if id == "image_1" {
+        return ok(
+            json!({"file_id":id,"file_unique_id":format!("stable-{}", id.as_str().unwrap()),"file_path":"photos/fixture.png","file_size":kuru_connectors::images::fixture_png(2,2).len()}),
+        );
+    }
+    state.lock().unwrap().voice_files += 1;
+    ok(
+        json!({"file_id":id,"file_unique_id":format!("stable-{}", id.as_str().unwrap()),"file_path":"voice/incoming.wav"}),
+    )
+}
+
+async fn recording(State(state): State<Arc<Mutex<Script>>>) -> Vec<u8> {
+    let mut script = state.lock().unwrap();
+    script.downloads += 1;
+    script.recording.clone()
+}
+
+async fn document(State(state): State<Arc<Mutex<Script>>>, body: axum::body::Bytes) -> Response {
+    let mut script = state.lock().unwrap();
+    let after = script.sent.len();
+    script.audio.push((after, body.to_vec()));
+    // The body has arrived but the receipt is lost. Never post it again.
+    (StatusCode::OK, "SECRET_BROKEN_UPLOAD").into_response()
+}
+
 impl Bot {
     async fn start() -> Result<Self> {
         Self::serve(None).await
@@ -145,15 +175,21 @@ impl Bot {
     async fn serve(provider: Option<Arc<super::Provider>>) -> Result<Self> {
         let state = Arc::new(Mutex::new(Script::default()));
         let path = |method: &str| format!("/bot{SYNTHETIC}/{method}");
-        let app=Router::new()
-           .route(&path("getMe"),post(identify))
-           .route(&path("getUpdates"),post(updates))
-           .route(&path("sendMessage"),post(send))
-           .route(&path("getFile"),post(||async {
-              ok(json!({"file_id":"image_1","file_unique_id":"stable-image_1","file_path":"photos/fixture.png","file_size":kuru_connectors::images::fixture_png(2,2).len()}))
-           }))
-           .route(&format!("/file/bot{SYNTHETIC}/photos/fixture.png"),get(photo))
-           .with_state(state.clone());
+        let app = Router::new()
+            .route(&path("getMe"), post(identify))
+            .route(&path("getUpdates"), post(updates))
+            .route(&path("sendMessage"), post(send))
+            .route(&path("getFile"), post(metadata))
+            .route(&path("sendDocument"), post(document))
+            .route(
+                &format!("/file/bot{SYNTHETIC}/voice/incoming.wav"),
+                get(recording),
+            )
+            .route(
+                &format!("/file/bot{SYNTHETIC}/photos/fixture.png"),
+                get(photo),
+            )
+            .with_state(state.clone());
         let app = if let Some(provider) = provider {
             let subscription = Router::new()
                 .route("/backend-api/codex/models", get(|State(p):State<Arc<super::Provider>>| async move {
@@ -303,7 +339,20 @@ async fn process(
 }
 
 async fn during<T>(env: &Sandbox, bot: &Bot, checks: impl Future<Output = Result<T>>) -> Result<T> {
-    during_service(env, &bot.address.to_string(), CALL, SYNTHETIC, checks).await
+    during_voice(env, bot, None, checks).await
+}
+
+async fn during_voice<T>(
+    env: &Sandbox,
+    bot: &Bot,
+    voice: Option<&str>,
+    checks: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let mut call = CALL.to_vec();
+    if let Some(mode) = voice {
+        call.extend(["--voice", mode]);
+    }
+    during_service(env, &bot.address.to_string(), &call, SYNTHETIC, checks).await
 }
 
 async fn during_service<T>(
@@ -346,6 +395,7 @@ async fn during_service<T>(
         }
         anyhow::bail!("{reason}");
     }
+    ensure!(logs.contains("local English transcription") == call.contains(&"--voice"));
     ensure!(
         invoke(env, &["status"], b"", true)
             .await?
@@ -399,6 +449,150 @@ fn contacts(fixture: &Fixture) -> (usize, usize) {
         fixture.provider.models.load(Ordering::SeqCst),
         fixture.provider.requests.lock().unwrap().len(),
     )
+}
+
+fn clip(id: u64, sender: i64, caption: &str) -> Value {
+    let mut row = message(id, sender, sender, "");
+    row["message"].as_object_mut().unwrap().remove("text");
+    row["message"]["voice"] =
+        json!({"file_id":"voice","file_unique_id":"stable-voice","mime_type":"audio/wav"});
+    row["message"]["caption"] = json!(caption);
+    row
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gateway_voice_requires_access_and_sends_only_new_public_replies_after_text() -> Result<()>
+{
+    use kuru_connectors::speech::{Synthesizer, Voice};
+    kuru_memory::test_support::closing(async {
+        let f = fixture("deny").await?;
+        let env = &f.sandbox;
+        let bot = Bot::start().await?;
+        let sample = tokio::task::spawn_blocking(|| {
+            Synthesizer::load()?.attachment(Voice::Slt, "Save this for later.", &|| false)
+        })
+        .await??;
+        let request = message(7, 90, 90, "ordinary text");
+        during_voice(env, &bot, Some("both"), async {
+            bot.expect(clip(1, 92, "PRIVATE_CAPTION"), 92, "Pairing code: ")
+                .await?;
+            pair(env, &bot, 2, 90, false).await?;
+            bot.expect(
+                message(3, 90, 90, "kuru status"),
+                90,
+                "local speech synthesis",
+            )
+            .await?;
+            ensure!(bot.state.lock().unwrap().voice_files == 0);
+            bot.state.lock().unwrap().recording = b"bad audio".to_vec();
+            bot.expect(clip(4, 90, "PRIVATE_CAPTION"), 90, "Cannot read")
+                .await?;
+            ensure!(contacts(&f) == (0, 0));
+            bot.state.lock().unwrap().recording = sample;
+            let after = bot.count() + 1;
+            bot.expect(clip(5, 90, "PRIVATE_CAPTION"), 90, "PUBLIC_HTTP_ANSWER")
+                .await?;
+            bot.wait(|s| s.queue.is_empty()).await?;
+            {
+                let script = bot.state.lock().unwrap();
+                ensure!(script.voice_files == 2 && script.downloads == 2);
+                ensure!(script.audio.len() == 1 && script.audio[0].0 == after);
+                let upload = &script.audio[0].1;
+                for tag in [
+                    "name=\"chat_id\"\r\n\r\n90\r\n",
+                    "filename=\"reply.wav\"",
+                    "audio/wav",
+                    "RIFF",
+                ] {
+                    ensure!(
+                        upload.windows(tag.len()).any(|b| b == tag.as_bytes()),
+                        "unexpected recording envelope"
+                    );
+                }
+            }
+            let sent = serde_json::to_string(&*f.provider.requests.lock().unwrap())?;
+            ensure!(sent.to_lowercase().contains("save this for later"));
+            ensure!(!sent.contains("PRIVATE_CAPTION") && !sent.contains("audio/wav"));
+            // A lost text receipt suppresses audio. A later replay can return
+            // its original public answer but never sends another recording.
+            bot.state.lock().unwrap().lose_reply = true;
+            bot.expect(request.clone(), 90, "PUBLIC_HTTP_ANSWER")
+                .await?;
+            bot.wait(|s| s.queue.is_empty()).await?;
+            let used = contacts(&f);
+            let mut duplicate = request.clone();
+            duplicate["update_id"] = json!(8);
+            bot.expect(duplicate, 90, "Recovered previous result")
+                .await?;
+            bot.wait(|s| s.queue.is_empty()).await?;
+            ensure!(contacts(&f) == used && bot.state.lock().unwrap().audio.len() == 1);
+            Ok(())
+        })
+        .await?;
+        let session = book(env)?
+            .bindings()
+            .iter()
+            .find_map(|b| b.session.clone())
+            .context("missing voice session")?;
+        let exported = f
+            .invoke(
+                &["sessions", "export", &session, "--format", "jsonl"],
+                b"",
+                0,
+            )
+            .await?;
+        let transcript = String::from_utf8(exported.stdout)?.to_lowercase();
+        ensure!(transcript.contains("save this for later") && transcript.contains("telegram"));
+        ensure!(!transcript.contains("private_caption") && !transcript.contains("audio/wav"));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gateway_voice_never_downloads_or_answers_a_pending_review() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let f = fixture("ask").await?;
+        let env = &f.sandbox;
+        let bot = Bot::start().await?;
+        during_voice(env, &bot, Some("input"), async {
+            pair(env, &bot, 1, 90, true).await?;
+            bot.expect(
+                message(2, 90, 90, "kuru status"),
+                90,
+                "local English transcription",
+            )
+            .await?;
+            let question = bot
+                .expect(message(3, 90, 90, "call-write"), 90, "Kuru tool review")
+                .await?;
+            let allow = question
+                .lines()
+                .find(|s| s.starts_with("kuru allow "))
+                .context("missing allow")?;
+            let deny = question
+                .lines()
+                .find(|s| s.starts_with("kuru deny "))
+                .context("missing deny")?;
+            bot.expect(clip(4, 90, allow), 90, "waiting for a decision")
+                .await?;
+            ensure!(bot.state.lock().unwrap().voice_files == 0);
+            let answer = bot.count() + 1;
+            bot.expect(message(5, 90, 90, deny), 90, "Decision received")
+                .await?;
+            ensure!(
+                bot.sent(answer, 90)
+                    .await?
+                    .contains("Tool permission denied")
+            );
+            bot.wait(|s| s.queue.is_empty()).await?;
+            ensure!(bot.state.lock().unwrap().audio.is_empty());
+            ensure!(!env.project.join("effect.txt").exists());
+            Ok(())
+        })
+        .await
+    })
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -459,6 +653,7 @@ async fn gateway_discloses_before_opening_and_never_answers_unpaired_group_traff
                 json!({"file_id":"voice","file_unique_id":"stable-voice","mime_type":"audio/ogg"});
             bot.expect(voice, 90, "Voice input is unavailable").await?;
             ensure!(contacts(&f) == (0, 0) && bot.state.lock().unwrap().downloads == 0);
+            ensure!(bot.state.lock().unwrap().voice_files == 0);
             ensure!(book(env)?.bindings()[0].session.is_none());
             let answer = bot
                 .expect(

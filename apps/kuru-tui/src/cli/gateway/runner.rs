@@ -57,6 +57,11 @@ pub(in crate::cli) async fn run(
             receiver: receiver.clone(),
             stop: stop.clone(),
         };
+        if tasks.is_empty()
+            && let Some(mode) = service.voice()
+        {
+            eprintln!("{}", mode.notice());
+        }
         tasks.push(async move {
             let result = service.serve(account).await;
             // A failure in the shared local lock or store must unwind all
@@ -421,7 +426,11 @@ impl Runner<'_> {
             }
             Decision::Inform(notice) => {
                 if !self
-                    .send(Recipient::Public(address), id, &address.notice())
+                    .send(
+                        Recipient::Public(address),
+                        id,
+                        &self.service.notice(address),
+                    )
                     .await?
                 {
                     return Ok(None);
@@ -505,14 +514,22 @@ impl Runner<'_> {
         if self.service.stop.is_cancelled() {
             return Ok(());
         }
-        let (message, state) = match result {
-            Ok(reply) => (public(reply), State::Connected),
+        let (message, reading, state) = match result {
+            Ok(reply) => {
+                let reading = self.service.voice().and_then(|mode| mode.reading(&reply));
+                (public(reply), reading, State::Connected)
+            }
             Err(_) => (
                 "Kuru couldn't confirm this turn. Check the session, permissions and workspace on the local machine before resending.".into(),
+                None,
                 State::Failed,
             ),
         };
         if self.send(Recipient::Sender(&target), id, &message).await? {
+            let state = match reading {
+                Some(reading) => self.speak(&target, reading).await?,
+                None => state,
+            };
             self.service.report(state).await?;
         }
         Ok(())
@@ -530,7 +547,7 @@ impl Runner<'_> {
             }
             Body::Attachment { caption, file } => {
                 if file.kind() == MediaKind::Voice {
-                    return Err("Voice input is unavailable. Please send text.");
+                    return self.transcribe(file).await.map(|text| (text, images));
                 }
                 let failed =
                     "This image could not be prepared. Send a supported still image up to 20 MiB.";

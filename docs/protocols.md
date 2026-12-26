@@ -952,6 +952,26 @@ start a new turn. An exact repeat can return a proven completed answer
 without model discovery or repeated tool execution. Confirmation of a
 platform send is separate from the stored turn.
 
+### Gateway voice
+
+Speech is off by default. The foreground receiver selects
+`--voice input` or `--voice both` for that run. Startup, the first
+audience notice and the reply to `kuru status` name the local source.
+The authorized download and decoded mono audio are each limited to
+8 MiB. Kuru uses its bundled English recognition model and submits
+the transcript through the session driver as ordinary conversation.
+Captions are ignored. An unsupported recording never falls back to its
+caption or another provider. Only typed input can answer an approval.
+
+With `both`, after confirming every text chunk, Kuru reads the new
+public answer locally with Flite and uploads a WAV to the same destination.
+The speaker number follows the session roster and selects one of two
+voices. Reused or shortened answers, review prompts and diagnostic
+messages are skipped. The audio limit is 8 MiB. The gateway rechecks
+access before sending and leaves an uncertain upload for inspection.
+Local history and exports keep the text. The platform and the people in
+the conversation can retain the recordings.
+
 ### Platform payloads
 
 Use the authenticated bot account as the installation identity. For Slack,
