@@ -167,7 +167,7 @@ shell, for example `-c 'model="${KURU_EXAMPLE_MODEL:-auto}"'`.
 
 | Setting | Receiver and visibility |
 | --- | --- |
-| `model`, `effort`, and those fields under `codex_parts` and `codex_deliberation` | The provider, status, history and usage records can see the effective choices. Use nonsecret values. |
+| `model` and `effort`, including in `provider_chain`, `part_models`, `codex_parts` and `codex_deliberation` | The provider, status, history and usage records can see the effective choices. Use nonsecret values. |
 | `api_base` for an API connection, MCP `url`, `external_agents.NAME` | The corresponding HTTP client sends requests to that address. The provider approval identifies the effective origin and a digest. Use a public origin and keep credentials out of URLs. |
 | `memory.dolt_binary`, `memory.cache_dir` | Use nonsecret absolute paths. The private service and operating system see them. Recovery instructions and private cleanup diagnostics can identify retained files inside the engine cache. |
 | `command` and `args` in hooks, MCP and language servers | The selected child receives the executable and argument vector. Process listings and the child's own output may reveal them. |
@@ -379,8 +379,13 @@ choice still belongs only to the original ID.
 Part choices follow the layer order above. Within one layer an exact ID wins
 over a name. Interactive choices bind the mode and stable ID, after shared
 project files and before local or explicit overrides. File entries stay in the
-file when you clear a saved pair. Managed model and effort constraints apply to
-every part, including relationships and choices supplied by a mode.
+file when you clear a saved pair. Overriding just the effort keeps the saved
+model. Managed model and effort constraints apply to every part, including
+relationships and choices supplied by a mode.
+
+For a Codex part, `model = "auto"` in a file follows the resolved project
+model. `/model @Reality auto` saves the current project model ID. Choose a
+project model first if the project has no resolved model yet.
 
 Your pair takes priority over any pair declared by the mode. The six
 built-in modes declare none. Otherwise the project choice applies, with
@@ -1049,8 +1054,9 @@ noninteractive form. Any effective ancestor authority addition, removal or
 value change, or any changed ancestor/root instruction source, invalidates the
 stored base approval. Changed nested sources invalidate their exact nested
 grant and require review when reached; they do not silently widen the base.
-Changes to a literal mode, model or effort, budgets, dreaming, memory offline
-state or timeouts leave it valid. Introducing or changing a repository
+Changes to a literal top-level mode, model or effort, budgets, dreaming,
+memory offline state or timeouts leave it valid. Changes to project-supplied
+provider assignments require review. Introducing or changing a repository
 [environment reference](#environment-references) requires review.
 `trust revoke` removes the exact root's record without confirmation. Status and
 an absent revoke create no trust directory, lock or record.
@@ -1164,9 +1170,14 @@ project memory. It does not prove that a live model request will succeed.
 and signs out locally. Environment API keys stay unchanged.
 The [terminal account controls](usage.md#authentication-and-service-commands)
 use the same operations. A private `destinations` directory stores opaque
-account approvals bound to the canonical project and its physical memory
-store. They stay outside the grant, transcript and memory backup. Signing
-out leaves these approvals intact. Restoring a store requires fresh review.
+approvals bound to the canonical project, its physical memory store and
+either the ChatGPT account or the exact API endpoint and protocol. A new
+alias, model or credential at that endpoint reuses the decision. A new path,
+protocol or host requires [review](usage.md#authentication-and-service-commands)
+before it can receive existing project context. The decision is separate
+from workspace trust and stays outside transcripts and memory backups.
+Signing out leaves these approvals intact. Restoring a store requires fresh
+review.
 Kuru refreshes its own session when needed;
 if refresh fails or its outcome is uncertain, follow the error's sign-in guidance.
 
@@ -1222,15 +1233,20 @@ one layer.
 
 The built-in `anthropic` connection uses `protocol = "messages"`,
 `https://api.anthropic.com/v1` and `ANTHROPIC_API_KEY`. You can set a
-different `api_base` or `api_key_env` under `[providers.anthropic]`. The
-protocol is fixed. Top-level Responses fields never supply this connection.
+different `api_base` under `[providers.anthropic]`. Set `api_key_env` for
+one key or `api_key_pool` for an ordered list. Either setting replaces the
+built-in key source. The protocol is fixed. Top-level Responses fields never
+supply this connection.
 Choose a model explicitly from `kuru --provider anthropic models`. A saved
-choice for that provider also works.
+choice for that provider also works. Give a concrete model ID for each
+Messages part assignment or fallback entry. Kuru rejects `auto` there
+before contacting the provider.
 
 A new name requires `protocol` and `api_base` after layering. Named
-Responses and Messages connections also need `api_key_env`. For Chat Completions, omit
-`api_key_env` when the server needs no key. Kuru then sends no authorization
-header. A configured key must be available before a request can start.
+Responses and Messages connections also need `api_key_env` or `api_key_pool`.
+For Chat Completions omit both when the server needs no key. Kuru then sends
+no authorization header. A configured key must be available before a request
+can start.
 
 Use `kuru --provider local --model MODEL_ID run hello` with a running
 server and a model it already serves. The base URL is the prefix before
@@ -1240,9 +1256,9 @@ Use HTTPS for a remote service. Choose only a service you trust to receive
 the conversation and authorized tool results. See [Chat Completions](protocols.md#chat-completions)
 for tested protocol differences and limits.
 
-Keep the model and effort at the top level. Store only a variable name
-in `api_key_env`. Kuru checks all sections, including the syntax of
-references in unused endpoints, but uses only the selected connection. Unused keys are never read.
+The top-level model and effort are the session defaults. Use a variable
+name in `api_key_env`. Kuru validates every section and reads credentials
+only for selected connections.
 `kuru --provider NAME auth` and `kuru --provider NAME doctor` check that
 selection and report other configured providers as unchecked.
 
@@ -1252,6 +1268,96 @@ endpoints must be literal. A managed constraint such as
 `constraints.providers.studio.api_key_env = "STUDIO_KEY"` applies after
 overrides. `kuru config` and `/config` redact sensitive query values. Keep
 secrets out of URLs.
+
+### Assign a provider to a part
+
+To send Reality's work to `studio` in Freudian mode, add this table to
+the example above. Replace the model and optional effort with values for
+that provider.
+
+```toml
+[part_models.freudian.Reality]
+provider = "studio"
+model = "review-model"
+effort = "medium"
+```
+
+Use a stable ID from `/parts` or a unique active name. An ID follows the
+same part through retirement and restoration. A name follows its active
+holder, including a part created by a dream. Use the exact ID for a
+relationship. Unmatched settings stay inactive.
+
+The usual file and override order applies. On a Codex session, a saved
+Codex pair outranks user and shared project files. Local overrides,
+`--config` and then `-c` take precedence over that saved pair. Within one
+layer an exact ID wins over a name. For the same selector, `part_models`
+wins over `codex_parts`. Mode declarations cannot assign providers.
+Managed constraints still apply.
+
+Review assignments in `/model @`. An assigned part uses that service for
+drafts, consultations, replies, dreams and compaction. Other parts keep
+their existing choices. A project-supplied assignment or connection
+requires workspace review. Before a new recipient gets any work, the
+local terminal asks whether to share this project's conversations and
+memory. A decline stops the request. A headless invocation without
+approval exits with status 3. The decision carries across sessions in
+this project. Parent and personal memory retain separate approvals.
+
+### Choose a fallback provider
+
+If you want `lab` to answer when `studio` exhausts its retries, add this
+at the top of the example, before the first table.
+
+```toml
+provider_chain = [
+  { provider = "studio", model = "team-model" },
+  { provider = "lab", model = "backup-model", effort = "medium" },
+]
+```
+
+Use two or three entries in priority order. The first must match the
+part's current provider and model. Include an effort in that entry to
+require the same effort too. A part using another choice stays on that
+choice. A higher-priority list replaces the entire chain.
+
+A rate limit or a service rejection before acceptance can advance the
+chain after the current service exhausts its retries and any reserve
+keys. Kuru honors server delays and sends one inference request at most
+nine times across all entries and keys. An interrupted stream, ambiguous
+failure, terminal rejection or cancellation stops it. Tool results stay
+with the issuing provider and key.
+
+Review project changes to the chain under workspace trust. Confirm each
+new destination in the terminal before sharing project information.
+Declining ends the chain. The actor keeps a replacement for that turn,
+then starts its next turn from the original choice. Check `/cost` for
+the actual providers used. A chain cannot combine Codex and an OpenAI
+API endpoint, including through another name or variable.
+
+### Ordered API keys
+
+To let one service try another key, replace its `api_key_env` with an ordered
+list of two or three distinct variable names. For example, use this in the
+`[providers.studio]` section above.
+
+```toml
+api_key_pool = ["STUDIO_PRIMARY", "STUDIO_RESERVE"]
+```
+
+A higher-priority list replaces the complete list. Remove any explicit
+`api_key_env` for that connection from other layers too, including the
+top-level setting for `responses`. The built-in `codex` login takes no pool.
+An automatic project contribution requires review of the complete order
+before Kuru accesses a key. Local readiness checks use the first name.
+
+After the current key exhausts its retries on a qualifying rate limit or a
+service rejection, Kuru can try the next key at the same destination.
+One request can make up to three sends per key and nine across the pool.
+A valid server delay still applies before switching. An actor keeps its
+replacement for the turn. A tool result returns only to
+the issuing key. A missing key, authentication failure, API quota or
+billing limit, interrupted response or cancellation stops the request.
+Only put keys in a pool when you authorize charges to each one.
 
 ### Model assumptions
 

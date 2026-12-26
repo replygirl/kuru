@@ -24,6 +24,8 @@ use tokio::sync::Notify;
 
 use crate::{CancellationToken, Harness};
 
+mod cancellation;
+
 fn config() -> Config {
     Config {
         mode: Mode::Freudian,

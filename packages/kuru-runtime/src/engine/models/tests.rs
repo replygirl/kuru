@@ -226,6 +226,14 @@ async fn actor_pairs_set_the_wire_window_output_compaction_and_frozen_price_for_
         harness.profile.codex_parts.clear();
         harness.ask(primary, vec![], "plain", vec![]).await?;
         assert_eq!(provider.take()[0].model, "pool");
+        let resolved = harness
+            .set_part_model(primary, Some(pair("auto", "standard")))
+            .await?;
+        assert_eq!(resolved.choice.model, "pool");
+        harness
+            .ask(primary, vec![], "use the selected project model", vec![])
+            .await?;
+        assert_eq!(provider.take()[0].model, "pool");
         // Login replacement must not reuse a previous catalog for sizing
         // or pricing, even if the selected model ID is unchanged.
         harness.use_model_catalog(&[]);
@@ -268,11 +276,19 @@ async fn refusal_names_the_setting_and_never_retries_the_part_on_another_model()
             .collect::<Vec<_>>();
         assert_eq!(errors.len(), 1);
         let assert_named = |message: &str, model: &str| {
-            for fact in ["Reality", model, "ultra", "saved choice", "/effort"] {
+            for fact in [
+                "Reality",
+                model,
+                "ultra",
+                "saved choice",
+                "/effort",
+                "scripted model rejection",
+            ] {
                 assert!(message.contains(fact), "missing {fact}: {message}");
             }
         };
         assert_named(&errors[0].detail(), "refused");
+        assert!(errors[0].detail().starts_with("scripted model rejection"));
         let requests = provider.take();
         let actor = harness.namespace(&id);
         let targeted = requests
@@ -295,7 +311,7 @@ async fn refusal_names_the_setting_and_never_retries_the_part_on_another_model()
             .run_for("speaking fails", Some(&id))
             .await
             .unwrap_err();
-        assert_named(&failed.to_string(), "silent");
+        assert_named(&format!("{failed:#}"), "silent");
         let requests = provider.take();
         assert_eq!(requests.len(), 2);
         assert!(
@@ -374,6 +390,22 @@ async fn locks_apply_before_admission_and_to_effective_choices_between_turns() -
         let id = profile.roles.seeds()[0].id.clone();
         let defaults = snapshot.finalize(&ProjectPreferences::default())?;
         let admission = Harness::admit_session(memory.clone(), &workspace, None).await?;
+        std::fs::write(&managed, "[defaults]\nmode='freudian'\neffort='deep'\n[constraints]\nmodel='auto'\neffort='deep'")?;
+        let automatic = ConfigSnapshot::parse_with_layers(
+            None, &workspace, None, None, Some(&managed), InvocationOverrides::default()
+        )?;
+        for (model, effort, pending_ok, selected_ok) in [
+            ("large", "deep", true, true),
+            ("other", "deep", true, false),
+            ("large", "changed", false, false),
+        ] {
+            let mut prefs = ProjectPreferences::default();
+            prefs.codex_parts.entry(Mode::Freudian).or_default().insert(id.clone(), pair(model, effort));
+            let mut selected = automatic.finalize(&prefs)?;
+            assert_eq!(admission.check_model_choices(&selected).await.is_ok(), pending_ok, "{model} / {effort} before discovery");
+            selected.select_automatic_model(&catalog()[0]);
+            assert_eq!(admission.check_model_choices(&selected).await.is_ok(), selected_ok, "{model} / {effort} after discovery");
+        }
         for refused in [pair("other", "deep"), pair("large", "changed")] {
             let mut preferences = ProjectPreferences::default();
             preferences.codex_parts.entry(Mode::Freudian).or_default().insert(id.clone(), refused.clone());
@@ -896,6 +928,235 @@ async fn unlisted_provider_model_sets_limits_for_calls_and_compaction() -> Resul
             "{error:#}"
         );
         assert!(provider.take().iter().all(|r| r.tools.is_empty()));
+        harness.shutdown(false).await
+    })
+    .await
+}
+
+struct SecondRoute {
+    probe: Arc<Probe>,
+    opens: AtomicU64,
+}
+
+impl ProviderRoutes for SecondRoute {
+    fn open<'a>(
+        &'a self,
+        _: &'a Config,
+        name: &'a str,
+        _: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<Arc<dyn Provider>>> {
+        Box::pin(async move {
+            assert_eq!(name, "studio");
+            self.opens.fetch_add(1, Ordering::Relaxed);
+            Ok(self.probe.clone() as Arc<dyn Provider>)
+        })
+    }
+}
+
+fn secondary() -> kuru_core::ProviderSelection {
+    kuru_core::ProviderSelection {
+        provider: "studio".into(),
+        choice: pair("auxiliary", "curious"),
+    }
+}
+
+async fn mixed(
+    root: &std::path::Path,
+    mode: Mode,
+    selectors: &[&str],
+) -> Result<(Harness, Arc<Probe>, Arc<SecondRoute>)> {
+    let primary = Arc::new(Probe::default());
+    let second = Arc::new(SecondRoute {
+        probe: Arc::new(Probe::default()),
+        opens: AtomicU64::new(0),
+    });
+    let settings = Config {
+        mode,
+        part_models: [(
+            mode,
+            selectors
+                .iter()
+                .map(|name| (name.to_string(), secondary()))
+                .collect(),
+        )]
+        .into(),
+        providers: serde_json::from_value(json!({
+            "studio": {
+                "protocol":"responses","api_base":"https://studio.invalid/v1","api_key_env":"STUDIO_KEY",
+                "models":{"auxiliary":{"context_window_tokens":64000,"max_output_tokens":2048}}
+            }
+        }))?,
+        ..config()
+    };
+    let mut harness = Harness::new(
+        settings,
+        root,
+        MemoryStore::temporary().await?,
+        primary.clone(),
+        None,
+    )
+    .await?;
+    harness.use_provider_routes(second.clone());
+    Ok((harness, primary, second))
+}
+
+#[tokio::test]
+async fn assigned_provider_is_shared_only_after_selection_and_owns_each_phase() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let root = tempfile::tempdir()?;
+        let (mut harness, primary, second) =
+            mixed(root.path(), Mode::Freudian, &["Reality", "Desire"]).await?;
+        let actor = harness.resolve("Reality")?;
+        let peer = harness.resolve("Desire")?;
+        assert_eq!(harness.part_model(&actor)?.origin, ModelOrigin::Assigned);
+        assert_eq!(second.opens.load(Ordering::Relaxed), 0);
+        *second.probe.peer.lock().unwrap() = Some(peer.clone());
+        harness.run_for("consult", Some(&actor)).await?;
+        harness
+            .compact_controlled(Some(&actor), &CancellationToken::new())
+            .await?;
+        harness.dream().await?;
+        assert_eq!(second.opens.load(Ordering::Relaxed), 1);
+        let requests = second.probe.take();
+        let others = primary.take();
+        assert!(!others.is_empty());
+        let compact = format!("{actor}#compact");
+        let actor_namespace = harness.namespace(&actor);
+        let peer_namespace = harness.namespace(&peer);
+        let consulted = format!("{peer_namespace}#consult");
+        let assigned = [
+            actor_namespace.as_str(),
+            peer_namespace.as_str(),
+            &consulted,
+            &compact,
+        ];
+        assert!(
+            others
+                .iter()
+                .all(|r| r.model == "pool" && !assigned.contains(&r.actor.as_str()))
+        );
+        for phase in [
+            "deliberate",
+            "speak and act:",
+            "peer consultation:",
+            "peer work:",
+            "dream:",
+        ] {
+            assert!(
+                requests
+                    .iter()
+                    .any(|r| r.instructions.contains(&format!("Phase: {phase}"))),
+                "missing {phase}"
+            );
+        }
+        assert!(requests.iter().any(|r| r.actor == compact));
+        assert!(requests.iter().any(|r| r.actor == consulted));
+        for request in &requests {
+            assert!(
+                assigned.contains(&request.actor.as_str()),
+                "unexpected actor {}",
+                request.actor
+            );
+            assert_eq!(request.model, "auxiliary");
+            assert_eq!(request.effort.as_deref(), Some("curious"));
+            let budget = request.context_budget.as_ref().unwrap();
+            assert_eq!(budget.window, Sourced::configured_assumption(64_000));
+            assert_eq!(
+                budget.output_reserve_tokens,
+                if request.actor == compact { 1024 } else { 2048 }
+            );
+        }
+        let ledger = harness.usage_breakdown().await?;
+        assert_eq!(
+            ledger.actors[&actor].providers["studio"].answered
+                + ledger.actors[&peer].providers["studio"].answered,
+            requests.len() as u64
+        );
+        assert_eq!(
+            ledger.session.invocation_count,
+            (requests.len() + others.len()) as u64
+        );
+        harness.shutdown(false).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn assigned_provider_follows_mode_stable_id_and_live_membership() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let root = tempfile::tempdir()?;
+        let planner = ModeProfile::builtin(Mode::Ifs)
+            .roles
+            .seeds()
+            .into_iter()
+            .find(|p| p.name == "Planner")
+            .unwrap();
+        let (mut harness, primary, second) =
+            mixed(root.path(), Mode::Ifs, &[&planner.id, "New Planner"]).await?;
+        let assigned = harness.part_model(&planner.id)?;
+        assert_eq!(assigned.provider, "studio");
+        // An older saved ID wins over an assignment in a lower file.
+        harness
+            .set_part_model(&planner.id, Some(pair("saved", "deep")))
+            .await?;
+        harness.ask(&planner.id, vec![], "saved", vec![]).await?;
+        assert_eq!(primary.take()[0].model, "saved");
+        assert_eq!(second.opens.load(Ordering::Relaxed), 0);
+        harness.set_part_model(&planner.id, None).await?;
+        harness.set_mode(Mode::Freudian).await?;
+        let other = harness.resolve("Reality")?;
+        harness.ask(&other, vec![], "mode", vec![]).await?;
+        assert_eq!(primary.take()[0].model, "pool");
+        harness.set_mode(Mode::Ifs).await?;
+        harness.ask(&planner.id, vec![], "returned", vec![]).await?;
+        assert_eq!(second.probe.take()[0].model, "auxiliary");
+        let report = harness
+            .apply_dream(vec![
+                DreamProposal::Retire {
+                    id: planner.id.clone(),
+                },
+                DreamProposal::Add {
+                    name: "New Planner".into(),
+                    role: planner.role.clone(),
+                    instruction: "Check dependencies".into(),
+                },
+            ])
+            .await?;
+        assert_eq!(report.accepted.len(), 2, "{report:?}");
+        assert!(harness.part_model(&planner.id).is_err());
+        let added = harness.resolve("New Planner")?;
+        harness.ask(&added, vec![], "created", vec![]).await?;
+        assert!(second.probe.take()[0].actor.ends_with(&added));
+        harness.undo_dream().await?;
+        harness.ask(&planner.id, vec![], "restored", vec![]).await?;
+        assert!(second.probe.take()[0].actor.ends_with(&planner.id));
+        let other = harness.resolve("Guardian")?;
+        let relation = harness
+            .relate(RelationshipKind::Alliance, vec![planner.id.clone(), other])
+            .await?;
+        harness
+            .config
+            .part_models
+            .entry(Mode::Ifs)
+            .or_default()
+            .insert(relation.id.clone(), secondary());
+        for probe in [primary.clone(), second.probe.clone()] {
+            *probe.joint.lock().unwrap() = Some(relation.clone());
+        }
+        assert_eq!(harness.run("shared").await?.speaker, relation.id);
+        let requests = second.probe.take();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|r| r.actor.ends_with(&relation.id))
+                .count(),
+            1
+        );
+        assert!(requests.iter().all(|r| r.model == "auxiliary"));
+        assert_eq!(
+            harness.usage_breakdown().await?.actors[&relation.id].providers["studio"].answered,
+            1
+        );
         harness.shutdown(false).await
     })
     .await

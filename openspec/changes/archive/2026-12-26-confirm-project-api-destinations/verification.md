@@ -1,0 +1,12 @@
+# Verification
+
+## 1. Establish the recipient only once [critical]
+
+- [x] 1.1 @integration (agent) Check destination identity, restored store identity, credential changes, path and protocol differences and missing evidence on a background check -> Three destinations unit tests passed, including an exact Responses route with a new credential, new projects and restored store identities, and two claims racing initial use. The exit-dream handoff test rejects a missing API decision. CLI checks for path and protocol changes are recorded in 1.2.
+- [x] 1.2 @e2e (agent) Launch a CLI against real loopback providers under a new project, repeat and change provider -> Three CLI destination fixtures passed against isolated loopback servers. Repeating a fresh provider and its alias worked, while changing path or protocol or resuming with another provider yielded status 3 and a final structured stderr record with no outbound calls. An unusable initial credential could not reserve the store. The first fixture version incorrectly parsed startup notices as JSON. The rerun validated those notices separately and parsed only the final line.
+
+## 2. Give the local person control [critical]
+
+- [x] 2.1 @e2e (agent) Use a real terminal with a previously occupied project to withhold and then accept the new destination -> A real macOS PTY declined by default in plain presentation and accepted by explicit choice on a second launch. The trusted server saw no request before approval, then served a resumed and a new session without a repeat decision. The real session catalog parity and dual-terminal owner cases also passed.
+- [x] 2.2 @runtime (agent) Run and stop a real independent exit dream -> The checked handoff test rejected a changed login, missing destination and competing session. The real exit-dream PTY released its shell and finished on the captured route. A real headless exit dream was canceled and reaped, preserving the completed retry.
+- [x] 2.3 @regression (agent) Check subscription review, catalog inspection, session race, docs and static checks -> Seventeen focused macOS tests passed across app unit, CLI, trust and PTY targets including subscription refusal, connection selection, pools, session ownership and the async test cleanup guard. App Clippy with warnings denied, Rust formatting, public docs build, links and repository checks passed. The Windows terminal fixture now accepts the explicit choice in its existing resume test. Windows and Linux execution and coverage remain with CI. No live providers or credentials used.

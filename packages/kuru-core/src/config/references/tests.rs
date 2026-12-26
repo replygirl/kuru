@@ -3,6 +3,96 @@ use std::cell::RefCell;
 
 mod providers;
 
+#[test]
+fn messages_pool_identity_follows_the_selected_part_and_connection() -> Result<()> {
+    let settings = r#"
+provider="anthropic"
+model="main"
+[providers.anthropic]
+api_key_pool=["MAIN","RESERVE"]
+[providers.partner]
+protocol="messages"
+api_base="https://messages.example/v1"
+api_key_pool=["PART","EXTRA"]
+[part_models.freudian.Reality]
+provider="partner"
+model="assigned"
+"#;
+    for (name, first) in [("anthropic", "MAIN"), ("partner", "PART")] {
+        let overrides = InvocationOverrides {
+            provider: Some(name.to_owned()),
+            ..Default::default()
+        };
+        let capture = snapshot(settings, "", "", overrides)?;
+        assert_eq!(capture.api_route()?.unwrap().api_key_env(), Some(first));
+        let config = capture.finalize_using(&Default::default(), &missing)?;
+        assert_eq!(config.provider_key_pool()[0], first);
+        assert_eq!(config.provider_route()?.api_key_env(), Some(first));
+        let assigned = &config.part_models[&Mode::Freudian]["Reality"];
+        assert_eq!(
+            config.provider_route_for(&assigned.provider)?.api_key_env(),
+            Some("PART")
+        );
+    }
+    let routed = r#"
+provider="demo"
+providers.anthropic.api_base="${ASSIGNED_URL}"
+[part_models.freudian.Reality]
+provider="anthropic"
+model="assigned"
+"#;
+    let config = user(routed)?.finalize_using(&Default::default(), &|name| {
+        assert_eq!(name, "ASSIGNED_URL");
+        Ok("https://assigned.example/v1".into())
+    })?;
+    assert_eq!(
+        config.provider_route_for("anthropic")?.api(),
+        Some((ProviderProtocol::Messages, "https://assigned.example/v1"))
+    );
+    for name in ["anthropic", "partner"] {
+        let invalid = format!("providers.{name}.api_key_env='CONFLICT'");
+        assert!(snapshot(settings, &invalid, "", Default::default()).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn messages_assignments_cannot_dispatch_an_automatic_model() {
+    for (provider, settings) in [
+        (
+            "partner",
+            r#"
+[providers.partner]
+protocol="messages"
+api_base="https://messages.example/v1"
+api_key_env="PART"
+[part_models.freudian.Reality]
+provider="partner"
+model="auto"
+"#,
+        ),
+        (
+            "anthropic",
+            r#"
+provider_chain=[
+    {provider="demo", model="demo"},
+    {provider="anthropic", model="auto"}
+]
+"#,
+        ),
+    ] {
+        let result = user(settings)
+            .and_then(|snapshot| snapshot.finalize_using(&Default::default(), &missing));
+        let Err(error) = result else {
+            panic!("automatic Messages route accepted for {provider}");
+        };
+        assert!(
+            format!("{error:#}").contains(&format!("--provider {provider} models")),
+            "{error:#}"
+        );
+    }
+}
+
 fn snapshot(
     user: &str,
     repo: &str,

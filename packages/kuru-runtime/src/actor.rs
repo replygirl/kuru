@@ -15,10 +15,10 @@ use kuru_connectors::{
     largest_fitting_context_prefix, measure_provider_context, measure_provider_context_for,
 };
 use kuru_core::{
-    ActorPhase, Completion, CompletionRequest, ContentBlock, ContextBudget,
+    ActorPhase, AttemptOutcome, Completion, CompletionRequest, ContentBlock, ContextBudget,
     ContextCompactionPolicy, ContextSourceKind, ContextSourceSize, ContextTooLarge,
-    InvocationOutcome, InvocationStart, Message, ToolSpec, UsageObservation, UsagePhase,
-    estimated_tokens_for_bytes, visibility::Request,
+    InvocationOutcome, InvocationStart, Message, ProviderAttempt, ToolSpec, UsageObservation,
+    UsagePhase, estimated_tokens_for_bytes, visibility::Request,
 };
 use kuru_memory::{
     ActorMemory, ContextSummaryCheckpoint, ContextSummaryConfirmation, ContextSummaryRecord,
@@ -38,7 +38,7 @@ use crate::{
     context_compaction::{
         CompactionNotices, CompactionSource, load_compaction_source, revalidate_compaction_source,
     },
-    engine::{CancellationToken, turn_was_cancelled},
+    engine::{CancellationToken, routes::ChainCall, turn_was_cancelled},
     metrics::{Operation, OperationMetrics},
     progress::{ContextSnapshot, ProgressDescriptor, ProgressObserver, RequestContext},
 };
@@ -107,7 +107,7 @@ struct ProgressWindow<'a> {
     search_effect: Option<&'a AtomicBool>,
     worker: Option<&'a WorkerAttempts>,
     last_progress: &'a LastProgress,
-    attempts: &'a mut Vec<u64>,
+    attempts: &'a mut Vec<ProviderAttempt>,
     active: Option<Attempt>,
 }
 
@@ -130,7 +130,7 @@ impl Drop for ProgressWindow<'_> {
     fn drop(&mut self) {
         // A cancellation, transport error or silent stream can drop the
         // request before the connector reaches the last boundary.
-        self.attempt_finished();
+        self.attempt_result(AttemptOutcome::Unconfirmed);
     }
 }
 
@@ -161,7 +161,12 @@ impl ProviderSink for ProgressWindow<'_> {
         self.observer.request_progress(retry_wait);
     }
 
+    fn send_limit_reached(&self) -> bool {
+        self.observer.send_limit_reached()
+    }
+
     fn attempt_started(&mut self) -> Result<()> {
+        self.observer.attempt_started()?;
         if let Some(worker) = self.worker {
             worker.charge()?;
         }
@@ -176,14 +181,20 @@ impl ProviderSink for ProgressWindow<'_> {
     }
 
     fn attempt_finished(&mut self) {
+        self.attempt_result(AttemptOutcome::Unconfirmed);
+    }
+
+    fn attempt_result(&mut self, outcome: AttemptOutcome) {
         self.pause();
         if let Some(attempt) = self.active.take()
             // One extra entry makes an over-budget connector fail settlement
             // without allowing a stream to grow the list indefinitely.
             && self.attempts.len() <= kuru_core::MAX_USAGE_ATTEMPTS
         {
-            self.attempts
-                .push(u64::try_from(attempt.elapsed.as_micros()).unwrap_or(u64::MAX));
+            self.attempts.push(ProviderAttempt::Measured(
+                u64::try_from(attempt.elapsed.as_micros()).unwrap_or(u64::MAX),
+                outcome,
+            ));
         }
     }
 
@@ -261,7 +272,7 @@ pub(crate) async fn bounded_completion<'a>(
     request: impl Into<ProviderCall<'a>>,
     observer: &mut dyn ProviderSink,
     call: &str,
-    attempts: &mut Vec<u64>,
+    attempts: &mut Vec<ProviderAttempt>,
 ) -> Result<Completion> {
     bounded_completion_for(
         provider,
@@ -279,7 +290,7 @@ async fn bounded_completion_for(
     request: ProviderCall<'_>,
     observer: &mut dyn ProviderSink,
     call: &str,
-    attempts: &mut Vec<u64>,
+    attempts: &mut Vec<ProviderAttempt>,
     context: &ParentBudget,
 ) -> Result<Completion> {
     let last_progress = LastProgress::now();
@@ -302,7 +313,7 @@ async fn bounded_completion_for(
     if !provider.reports_attempts() {
         window.attempt_started()?;
     }
-    tokio::select! {
+    let result = tokio::select! {
         biased;
         result = async {
             match request {
@@ -317,7 +328,13 @@ async fn bounded_completion_for(
             "{call}: no provider progress for {} s",
             NO_PROGRESS_WINDOW.as_secs()
         )).into()),
+    };
+    if result.is_ok() {
+        // A provider without its own transport callbacks is one logical
+        // attempt. Dropping an unfinished request records uncertainty.
+        window.attempt_result(AttemptOutcome::Accepted);
     }
+    result
 }
 
 #[derive(Debug)]
@@ -391,6 +408,8 @@ pub(crate) struct CompactModel {
 pub(crate) const PUBLIC_WINDOW: usize = 16;
 
 pub(crate) struct Work {
+    pub provider: Arc<dyn Provider>,
+    pub chain: Option<Arc<ChainCall>>,
     /// The only data source is the selected records in the required input.
     pub digest_only: bool,
     pub parents: Option<crate::parents::ParentInput>,
@@ -443,6 +462,16 @@ pub(crate) struct Work {
 #[derive(Debug)]
 pub(crate) struct ModelCallFailure(String);
 
+impl ModelCallFailure {
+    /// The activity line is short. Put the provider's public diagnosis before
+    /// the setting and remedy, retaining the original typed error for callers.
+    pub(crate) fn detail(error: &anyhow::Error) -> Option<String> {
+        let setting = error.downcast_ref::<Self>()?;
+        let reason = error.chain().nth(1)?;
+        Some(format!("{reason}. {setting}"))
+    }
+}
+
 impl std::fmt::Display for ModelCallFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(&self.0)
@@ -451,7 +480,11 @@ impl std::fmt::Display for ModelCallFailure {
 
 impl Work {
     fn model_failure(&self, choice: &InvocationStart, error: anyhow::Error) -> anyhow::Error {
-        if choice.route != "codex"
+        if (choice.route != "codex"
+            && !matches!(
+                self.model_origin,
+                kuru_core::ModelOrigin::Assigned | kuru_core::ModelOrigin::Fallback
+            ))
             || turn_was_cancelled(&error)
             || error.is::<AccountingFailure>()
             || error.is::<MemoryFailure>()
@@ -471,11 +504,18 @@ impl Work {
                 format!("edit codex_deliberation or use /model @{id}")
             }
             kuru_core::ModelOrigin::Configured => format!("edit codex_parts or use /model @{id}"),
+            kuru_core::ModelOrigin::Assigned => "edit part_models".into(),
+            kuru_core::ModelOrigin::Fallback => "edit provider_chain".into(),
             kuru_core::ModelOrigin::Project => "use /model or /effort".into(),
             _ => format!("use /model @{id} or /effort @{id}"),
         };
+        let provider = if choice.route == "codex" {
+            "Codex"
+        } else {
+            choice.route.as_str()
+        };
         error.context(ModelCallFailure(format!(
-            "{} could not use Codex model {} with effort {} ({}). To change it, {remedy}.",
+            "{} could not use {provider} model {} with effort {} ({}). To change it, {remedy}.",
             self.actor_name,
             choice.model,
             choice.effort.as_deref().unwrap_or("default"),
@@ -527,7 +567,6 @@ pub(crate) struct Actor {
 
 struct WorkerSource {
     namespace: String,
-    provider: Arc<dyn Provider>,
     permits: Arc<Semaphore>,
     #[cfg(test)]
     started_work: Arc<AtomicU64>,
@@ -554,17 +593,20 @@ struct CompactionOutcome {
     summary_id: String,
 }
 
-struct AccountingObserver {
+struct AccountingObserver<'call> {
+    chain: Option<Arc<ChainCall>>,
     continuity: Option<Box<Continuity>>,
-    ledger: UsageLedger,
+    ledger: &'call UsageLedger,
     metrics: OperationMetrics,
-    invocation_id: String,
+    // Streaming can be cancelled while the service owns this write. Keep
+    // its original reply path alive outside the cancellable collection.
+    pending_usage: Option<futures::future::BoxFuture<'call, Result<()>>>,
     sequence: u64,
     progress: Option<ProgressObserver>,
     context: watch::Sender<ContextSnapshot>,
     context_epoch: Arc<AtomicU64>,
     context_generation: u64,
-    invocation: InvocationStart,
+    invocation: &'call InvocationStart,
     omitted_public_rows: u64,
     omitted_summary_rows: u64,
     omitted_private_rows: u64,
@@ -575,7 +617,18 @@ struct AccountingObserver {
     refusal_seen: bool,
 }
 
-impl ProviderSink for AccountingObserver {
+impl ProviderSink for AccountingObserver<'_> {
+    fn send_limit_reached(&self) -> bool {
+        self.chain.as_deref().is_some_and(ChainCall::spent)
+    }
+
+    fn attempt_started(&mut self) -> Result<()> {
+        if let Some(chain) = &self.chain {
+            chain.charge()?;
+        }
+        Ok(())
+    }
+
     fn request_scope(&self) -> Option<(&str, &str)> {
         Some((&self.invocation.session_id, &self.invocation.operation_id))
     }
@@ -615,39 +668,9 @@ impl ProviderSink for AccountingObserver {
                         );
                     }
                 }
-                ProviderEvent::Usage(usage) => {
-                    self.sequence = self
-                        .sequence
-                        .checked_add(1)
-                        .context("usage observation sequence exhausted")?;
-                    self.ledger
-                        .observe(
-                            &self.invocation_id,
-                            UsageObservation {
-                                sequence: self.sequence,
-                                terminal: false,
-                                usage,
-                            },
-                        )
-                        .await
-                        .map_err(AccountingFailure)?;
-                }
+                ProviderEvent::Usage(usage) => self.observe_usage(usage, false).await?,
                 ProviderEvent::Completed(completion) => {
-                    self.sequence = self
-                        .sequence
-                        .checked_add(1)
-                        .context("usage observation sequence exhausted")?;
-                    self.ledger
-                        .observe(
-                            &self.invocation_id,
-                            UsageObservation {
-                                sequence: self.sequence,
-                                terminal: true,
-                                usage: completion.usage,
-                            },
-                        )
-                        .await
-                        .map_err(AccountingFailure)?;
+                    self.observe_usage(completion.usage, true).await?;
                 }
                 ProviderEvent::ContextMeasured(estimate) => {
                     let context = RequestContext {
@@ -685,7 +708,6 @@ impl WorkerSource {
     fn spawn(&self, replacements: u8) -> Worker {
         let (tx, mut rx) = mpsc::channel::<ActorCommand>(16);
         let namespace = self.namespace.clone();
-        let provider = self.provider.clone();
         let permits = self.permits.clone();
         #[cfg(test)]
         let worker_started_work = self.started_work.clone();
@@ -703,6 +725,7 @@ impl WorkerSource {
                 };
                 #[cfg(test)]
                 worker_started_work.fetch_add(1, Ordering::SeqCst);
+                let provider = work.provider.clone();
                 let parent_input = work.parents.take();
                 let personal_input = work.personal.take();
                 let recalled = work.recalled.take();
@@ -789,7 +812,11 @@ impl WorkerSource {
                     let repeated = |message: &Message| {
                         already_attached && message.role == "user" && message.has_images()
                     };
-                    let attachment = required.iter().find(|input| repeated(input));
+                    let recorded = work.chain.as_ref().and_then(|call| call.recorded.get());
+                    let previous = recorded.map(Vec::as_slice).unwrap_or_default();
+                    let attachment = required
+                        .iter()
+                        .find(|input| repeated(input) && !previous.contains(input));
                     let mut continuity = work
                         .turn_id
                         .as_ref()
@@ -843,6 +870,7 @@ impl WorkerSource {
                                 &work.memory,
                                 older_limit,
                                 &saved_receipts,
+                                previous,
                                 attachment,
                                 continuity.as_deref_mut(),
                                 &work.cancellation,
@@ -1030,6 +1058,9 @@ impl WorkerSource {
                         Err(error) => return Err(error),
                     };
                     if needs_compaction
+                        // A previously appended current input must not
+                        // also become part of a replacement's summary.
+                        && previous.is_empty()
                         && grant.can_compact()
                         && compaction_source
                             .as_ref()
@@ -1048,6 +1079,7 @@ impl WorkerSource {
                                     &work.memory,
                                     older_limit,
                                     &saved_receipts,
+                                    previous,
                                     attachment,
                                     continuity.as_deref_mut(),
                                     &work.cancellation,
@@ -1065,8 +1097,10 @@ impl WorkerSource {
                     // would defeat substitution, correction and withdrawal.
                     let isolated = work.digest_only
                         || (grant.personal_notes() && work.invocation.phase == UsagePhase::Dream);
+                    let mut appended = Vec::new();
                     for input in &work.inputs {
-                        if isolated
+                        if recorded.is_some()
+                            || isolated
                             || repeated(input)
                             || (work.tool_batches.is_some() && input.role == "tool")
                         {
@@ -1074,6 +1108,9 @@ impl WorkerSource {
                         }
                         work.cancellation.check()?;
                         work.memory.append(input).await.map_err(MemoryFailure)?;
+                        if work.chain.is_some() {
+                            appended.push(input.clone());
+                        }
                         if input.role == "user" && input.has_images() {
                             attached_turn = Some((
                                 work.invocation.session_id.clone(),
@@ -1082,15 +1119,24 @@ impl WorkerSource {
                         }
                         work.cancellation.check()?;
                     }
+                    if recorded.is_none()
+                        && let Some(chain) = &work.chain
+                    {
+                        ensure!(
+                            chain.recorded.set(appended).is_ok(),
+                            "provider chain input changed"
+                        );
+                    }
                     #[cfg(test)]
                     work.step_timings
                         .mark(format!("{identity}: prompt inputs appended"));
                     let mut observer = AccountingObserver {
+                        chain: work.chain.clone(),
                         continuity,
-                        ledger: work.ledger.clone(),
+                        ledger: &work.ledger,
                         metrics: work.metrics.clone(),
-                        invocation_id: work.invocation.invocation_id.clone(),
-                        invocation: work.invocation.clone(),
+                        pending_usage: None,
+                        invocation: &work.invocation,
                         sequence: 0,
                         progress: work.progress.as_ref().map(ProgressDescriptor::observer),
                         context: work.context.clone(),
@@ -1224,6 +1270,7 @@ impl WorkerSource {
                                     &parents,
                                 ))
                                 .await;
+                            observer.finish_usage().await?;
                             if let Err(error) = &result
                                 && error.downcast_ref::<ContextTooLarge>().is_some()
                                 && observer.sequence == 0
@@ -1302,7 +1349,7 @@ impl WorkerSource {
                     if let Some(request) = admitted {
                         request.finish(outcome.into());
                         work.ledger
-                            .settle_with_timing(
+                            .settle_attempts(
                                 &work.invocation.invocation_id,
                                 outcome,
                                 Some(attempts),
@@ -1314,21 +1361,13 @@ impl WorkerSource {
                         return Err(error);
                     }
                     let mut completion = completion_result
-                        .map_err(|error| work.model_failure(&observer.invocation, error))?;
+                        .map_err(|error| work.model_failure(observer.invocation, error))?;
                     let privacy =
                         HistoryPrivacy::for_grant(grant).on_routes(work.held_routes.as_deref());
-                    // Drafts and the final answer use this same completion.
-                    // Text beside a private memory call can repeat what that
-                    // call keeps out of the conversation, so never promote it
-                    // to an answer. Any other call may accompany its author's
-                    // reply.
-                    let personal_storage = grant.uses_personal_storage();
-                    if completion
-                        .calls()
-                        .iter()
-                        .any(|call| is_private_note(call, personal_storage))
-                    {
-                        drop_text(&mut completion.blocks);
+                    // Drafts and the final-answer fallback use this same
+                    // completion. Keep the calls intact for authorization,
+                    // but never promote accompanying private text to an answer.
+                    if strip_companions(&mut completion.blocks, privacy) {
                         observer.settled_reasoning_summaries.clear();
                     }
                     let calls = completion.calls();
@@ -1443,6 +1482,7 @@ impl WorkerSource {
                                         && calls.iter().any(|call| call.name == "delegate"))
                                     .then(|| {
                                         Box::new(crate::tool_batches::WorkerOffer {
+                                            provider: provider.clone(),
                                             invocation: work.invocation.clone(),
                                             destination: parents.destination.clone(),
                                             budget: work.context_budget.clone(),
@@ -1461,6 +1501,7 @@ impl WorkerSource {
                                         })
                                         .map(|destination| {
                                             Box::new(crate::tool_batches::SearchOffer {
+                                                provider: provider.clone(),
                                                 invocation: work.invocation.clone(),
                                                 destination,
                                                 budget: work.context_budget.clone(),
@@ -1523,10 +1564,9 @@ impl WorkerSource {
 }
 
 impl Actor {
-    pub fn spawn(namespace: String, provider: Arc<dyn Provider>, permits: Arc<Semaphore>) -> Self {
+    pub fn spawn(namespace: String, permits: Arc<Semaphore>) -> Self {
         let source = WorkerSource {
             namespace,
-            provider,
             permits,
             #[cfg(test)]
             started_work: Arc::new(AtomicU64::new(0)),
@@ -1723,7 +1763,7 @@ impl ParentBudget {
         rows: Vec<kuru_memory::project::ParentRows>,
         notes: &mut Vec<Message>,
         summaries: &mut Vec<Message>,
-        observer: &mut AccountingObserver,
+        observer: &mut AccountingObserver<'_>,
     ) {
         for parent in rows {
             observer.omitted_note_rows += parent.omitted_notes;
@@ -1772,7 +1812,7 @@ impl ParentBudget {
         keep: usize,
         notes: &mut Vec<Message>,
         summaries: &mut Vec<Message>,
-        observer: &mut AccountingObserver,
+        observer: &mut AccountingObserver<'_>,
     ) {
         let (note_count, summary_count) = self.cuts[keep];
         observer.omitted_note_rows += (notes.len() - note_count) as u64;
@@ -2003,6 +2043,7 @@ async fn read_private_context(
     memory: &ActorMemory,
     limit: usize,
     saved_receipts: &BTreeSet<&str>,
+    previous: &[Message],
     attachment: Option<&Message>,
     continuity: Option<&mut Continuity>,
     cancellation: &CancellationToken,
@@ -2068,13 +2109,14 @@ async fn read_private_context(
             ));
         }
     }
-    let (window, records) = read_session_window_after(
+    let (mut window, records) = read_session_window_after(
         memory,
         source.after_exclusive,
         // Mandatory receipts are carried separately, even when their durable
         // copies fill the store's entire bounded history window.
         limit
             .saturating_add(saved_receipts.len())
+            .saturating_add(previous.len())
             .min(kuru_memory::MAX_SESSION_SOURCE_ROWS),
         continuity.is_some(),
         cancellation,
@@ -2088,6 +2130,17 @@ async fn read_private_context(
         "actor context window coordinates changed"
     );
     let omitted = window.total_rows.saturating_sub(window.rows.len() as u64);
+    if !previous.is_empty() {
+        let split = window.rows.len().saturating_sub(previous.len());
+        ensure!(
+            window.rows[split..]
+                .iter()
+                .map(|row| &row.message)
+                .eq(previous),
+            "provider chain input no longer matches the current actor history"
+        );
+        window.rows.truncate(split);
+    }
     let omitted_shared = eligible_shared.saturating_sub(shared_summaries.len() as u64);
     // Pre-turn rewrite provenance stays in private history only. Remove it
     // here, once, so context-fit omission only ever drops a projected row;
@@ -2358,17 +2411,51 @@ fn provider_visible(messages: &[Message]) -> Vec<Message> {
         .collect()
 }
 
-impl AccountingObserver {
+impl<'call> AccountingObserver<'call> {
+    async fn observe_usage(&mut self, usage: kuru_core::Usage, terminal: bool) -> Result<()> {
+        ensure!(
+            self.pending_usage.is_none(),
+            "usage observation still pending"
+        );
+        self.sequence = self
+            .sequence
+            .checked_add(1)
+            .context("usage observation sequence exhausted")?;
+        let observation = UsageObservation {
+            sequence: self.sequence,
+            terminal,
+            usage,
+        };
+        self.pending_usage = Some(Box::pin(
+            self.ledger
+                .observe(&self.invocation.invocation_id, observation),
+        ));
+        self.finish_usage().await
+    }
+
+    /// Only remove a write after it resolves. If cancellation drops the
+    /// event handler, settlement resumes this exact future under the
+    /// service's existing progress and ownership checks.
+    async fn finish_usage(&mut self) -> Result<()> {
+        if let Some(pending) = &mut self.pending_usage {
+            let result = pending.await;
+            self.pending_usage = None;
+            result.map_err(AccountingFailure)?;
+        }
+        Ok(())
+    }
+
     fn isolated(
-        invocation: InvocationStart,
-        ledger: UsageLedger,
+        invocation: &'call InvocationStart,
+        ledger: &'call UsageLedger,
         metrics: OperationMetrics,
     ) -> Self {
         Self {
+            chain: None,
             continuity: None,
             ledger,
             metrics,
-            invocation_id: invocation.invocation_id.clone(),
+            pending_usage: None,
             invocation,
             sequence: 0,
             progress: None,
@@ -2412,6 +2499,7 @@ impl AccountingObserver {
                 &mut attempts,
             ))
             .await;
+        let completion_result = self.finish_usage().await.and(completion_result);
         let cancellation_after_completion = completion_result
             .as_ref()
             .ok()
@@ -2424,13 +2512,13 @@ impl AccountingObserver {
         };
         measurement.finish(outcome.into());
         self.ledger
-            .settle_with_timing(&self.invocation_id, outcome, Some(attempts))
+            .settle_attempts(&self.invocation.invocation_id, outcome, Some(attempts))
             .await
             .map_err(AccountingFailure)?;
         if let Some(error) = cancellation_after_completion {
             return Err(error);
         }
-        completion_result.map_err(|error| model_failure(&self.invocation, error))
+        completion_result.map_err(|error| model_failure(self.invocation, error))
     }
 }
 
@@ -2443,7 +2531,7 @@ pub(crate) async fn worker_completion(
     cancellation: &CancellationToken,
 ) -> Result<Completion> {
     invocation.validate()?;
-    AccountingObserver::isolated(invocation, ledger, metrics)
+    AccountingObserver::isolated(&invocation, &ledger, metrics)
         .passive_completion(
             provider,
             request,
@@ -2466,7 +2554,7 @@ pub(crate) async fn search(
     effect: &AtomicBool,
 ) -> Result<Completion> {
     offer.invocation.validate()?;
-    AccountingObserver::isolated(offer.invocation, ledger, metrics)
+    AccountingObserver::isolated(&offer.invocation, &ledger, metrics)
         .passive_completion(
             provider,
             ProviderCall::Search {
@@ -2507,7 +2595,7 @@ pub(crate) async fn observe(
         .wait(measure_provider_context(provider, &request))
         .await?
         .ensure_fits()?;
-    let mut observer = AccountingObserver::isolated(invocation, ledger, metrics);
+    let mut observer = AccountingObserver::isolated(&invocation, &ledger, metrics);
     let completion = observer
         .passive_completion(
             provider,
@@ -2574,7 +2662,14 @@ async fn run_context_compaction(
         return Ok(None);
     }
     let through_sequence = sequences[fit.selected_messages - 1];
-    let invocation_id = source.invocation_id(&work.invocation.operation_id, through_sequence)?;
+    // Retain the source cut on fallback and give the replacement a
+    // distinct accounting entry even when it selects the same prefix.
+    let proof = if work.chain.is_some() {
+        &work.invocation.invocation_id
+    } else {
+        &work.invocation.operation_id
+    };
+    let invocation_id = source.invocation_id(proof, through_sequence)?;
     revalidate_compaction_source(&work.memory, source, &work.cancellation).await?;
     let invocation = InvocationStart {
         session_id: work.invocation.session_id.clone(),
@@ -2604,11 +2699,12 @@ async fn run_context_compaction(
         &[],
     )?;
     let mut observer = AccountingObserver {
+        chain: work.chain.clone(),
         continuity: None,
-        ledger: work.ledger.clone(),
+        ledger: &work.ledger,
         metrics: work.metrics.clone(),
-        invocation_id: invocation_id.clone(),
-        invocation,
+        pending_usage: None,
+        invocation: &invocation,
         sequence: 0,
         progress: None,
         context: work.context.clone(),
