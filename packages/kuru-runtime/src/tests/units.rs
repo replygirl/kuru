@@ -114,6 +114,76 @@ async fn silent_selection_and_dreams_survive_reopen() -> Result<()> {
     .await
 }
 
+#[tokio::test]
+async fn a_relationship_reaches_what_all_of_its_members_reach() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let mut decl = ModeDeclaration::reference(Mode::Ifs);
+        let ids = decl.resolve(16)?.roles.authored_order();
+        let (outside, holder, inner) = (&ids[0], &ids[1], &ids[2..4]);
+        decl.statements.insert(
+            "units.inside".into(),
+            Statement::Value(json!({(holder.clone()):{"members":inner,"direct":false}})),
+        );
+        let profile = decl.resolve(16)?;
+        let memory = MemoryStore::temporary().await?;
+        for (members, reaches) in [
+            (inner.to_vec(), true),
+            (vec![outside.clone(), inner[0].clone()], false),
+        ] {
+            let project = tempfile::tempdir()?;
+            let relation =
+                kuru_core::Relationship::new(RelationshipKind::Alliance, members.clone())?;
+            let provider = Fake::new({
+                let (id, inner) = (relation.id.clone(), inner.to_vec());
+                let asked = AtomicBool::new(false);
+                move |r| {
+                    if r.actor.ends_with(&id)
+                        && r.instructions.contains("Phase: speak")
+                        && !asked.swap(true, Ordering::SeqCst)
+                    {
+                        return answer("asking").with_calls(vec![
+                            call(
+                                "peer_send",
+                                json!({"to":inner[0],"message":"from the pair"}),
+                            ),
+                            call("relate", json!({"kind":"polarization","members":inner})),
+                        ]);
+                    }
+                    answer("done")
+                }
+            });
+            let mut h = Harness::new_with_test_profile(
+                config(),
+                project.path(),
+                memory.clone(),
+                provider.clone(),
+                None,
+                profile.clone(),
+            )
+            .await?;
+            h.relate(RelationshipKind::Alliance, members).await?;
+            let output = h.run("speak together").await?;
+            let consulted = provider.requests.lock().unwrap().iter().any(|r| {
+                r.actor.ends_with(&format!("{}#consult", inner[0]))
+                    && r.messages
+                        .last()
+                        .unwrap()
+                        .text_projection()
+                        .contains("from the pair")
+            });
+            assert_eq!(consulted, reaches);
+            let proposed = output.events.iter().any(|event| {
+                matches!(event, Event::Relationship { actor, relationship }
+                    if *actor == relation.id && relationship.kind == RelationshipKind::Polarization)
+            });
+            assert_eq!(proposed, reaches);
+            h.shutdown(false).await?;
+        }
+        memory.close().await
+    })
+    .await
+}
+
 fn check_activation(events: &[Event], ids: &[String]) -> Result<()> {
     let mut degrees = vec![];
     for event in events.iter().filter(|event| event.kind() == "unit-degree") {

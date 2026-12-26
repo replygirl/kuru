@@ -10,6 +10,8 @@ pub(super) struct Plan {
     /// The second speaker of an exchange holds a place before it is asked.
     reserved: Option<String>,
     previous_focus: Option<String>,
+    /// The person chose who answers, so no shortlist decision was made.
+    addressed: bool,
     task_candidates: Vec<String>,
 }
 
@@ -197,6 +199,7 @@ impl Harness {
             reserved: None,
             previous_focus,
             task_candidates,
+            addressed: target.is_some(),
         })
     }
 }
@@ -312,7 +315,7 @@ impl Plan {
         &mut self,
         harness: &mut Harness,
         pending: &dispatch::Mail,
-    ) -> Result<Vec<String>> {
+    ) -> Result<Vec<(String, JoinCause)>> {
         let (mut available, observation) = self.available(harness, pending)?;
         // A member can offer withdrawn words again without other mail.
         available.extend(
@@ -342,7 +345,7 @@ impl Plan {
                     JoinCause::Relationship
                 };
                 self.join(harness, &id, cause)?;
-                invited.push(id);
+                invited.push((id, cause));
             }
         }
         Ok(invited)
@@ -357,10 +360,11 @@ impl Plan {
         session
             .missed_deliberations
             .retain(|id, _| eligible.contains(id) && !self.asked.contains(id));
-        // A no-draft turn makes no shortlist decision. It cannot place
-        // everyone on hold before the first shortlist or lift an existing
-        // hold. Actual draft requests still clear their actor's absence.
-        if !matches!(self.shape, Shape::Shortlist { .. }) {
+        // A no-draft or directly addressed turn makes no shortlist decision.
+        // It cannot place everyone on hold before the first shortlist or lift
+        // an existing hold. Actual draft requests still clear their actor's
+        // absence.
+        if self.addressed || !matches!(self.shape, Shape::Shortlist { .. }) {
             return;
         }
         for id in eligible.difference(&self.asked) {

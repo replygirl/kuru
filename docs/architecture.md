@@ -277,17 +277,18 @@ A `participation` record preserves the choice, reason and asked and
 skipped IDs. Further records name each new actor and its admission cause.
 
 For a shortlist, direction comes first. The mode can prioritize active
-relationship members and allow new relationships or approved waiting
-mail to invite skipped actors. Other inputs include misses under this
-shortlist, allowed prior activation with its age, the previous speaker,
-authored order and identity. Misses are session-local. A held part
-returns when addressed or after a declared number of shortlist misses.
-A repeated opening can give up one ordinary invitation to the peer
-waiting longest. Focus, waiting mail and a required speaker retain priority.
-A no-draft turn pauses the count. A skipped part gets no draft prompt and
-keeps its private memory and accepted messages. Explicit peer tasks count
-against a whole-turn limit. Advisory consultation uses the shared action
-budget without occupying a drafting place. See the
+relationship members and allow new relationships or approved waiting mail to
+invite skipped actors. Other inputs include misses under this shortlist,
+allowed prior activation with its age, the previous speaker, authored order
+and identity. Misses are session-local. A held part returns when addressed or
+after a declared number of shortlist misses. A repeated opening can give up
+one ordinary invitation to the peer waiting longest. Focus, waiting mail and
+a required speaker retain priority. A no-draft turn or one addressed to
+somebody else leaves the count alone. A member invited by a new
+relationship reads the request before its waiting mail. A skipped part gets no
+draft prompt and keeps its private memory and accepted messages. Explicit peer
+tasks count against a whole-turn limit. Advisory consultation uses the shared
+action budget without occupying a drafting place. See the
 [mode statements](../packages/kuru-core/README.md#mode-statements).
 
 Each request resolves its own model and effort before context fitting
@@ -312,16 +313,17 @@ nested tasks in call order before resuming it. Even a cycle can make progress
 at concurrency one.
 
 Built-ins return results to the requester. A profile can instead deliver them
-to the selected speaker. A change of speaker leaves requester-only mail in
-the requester's private history. Built-ins give the speaker its own draft or
-a relationship its members' contributions. A profile may omit drafts or
-select among authorized contributors after notifying them. The runtime
-checks genuine drafts, membership, permitted routes and visibility. The
-encoded array is bounded to 32 KiB and each item to 8 KiB including any
-permitted attribution. An anonymous delivery still retains the sender in
-the runtime. A `peer-work` event and the completed journal retain sender,
-recipient and movement. Tasks, results and advisory replies
-also carry the shared action number. These records omit the bodies.
+to the selected speaker. A change of speaker leaves requester-only mail in the
+requester's private history. Built-ins give the speaker its own draft or a
+relationship its members' contributions. A profile may omit drafts or select
+among authorized contributors after notifying them. The runtime checks genuine
+drafts, membership, permitted routes and visibility. The encoded array is
+bounded to 32 KiB and each item to 8 KiB including any permitted attribution.
+A clipped draft fills its share. A draft without room is left out, and its
+`peer-work` record says `omitted`. An anonymous delivery still retains the
+sender in the runtime. A `peer-work` event and the completed journal retain
+sender, recipient and movement. Tasks, results and advisory replies also carry
+the shared action number. These records omit the bodies.
 
 Workers outside the pool are unavailable. Profile validation refuses
 `work.handoffs` declarations requesting workers alone or weighted alongside
