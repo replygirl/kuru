@@ -1079,6 +1079,7 @@ fn layout_with_cards<'a>(
     let origin = view.transcript.items[index].origin;
     let (label, color) = match origin {
         Origin::Person | Origin::Shell => ("you", BLUE),
+        Origin::Channel => (speaker.as_str(), BLUE),
         Origin::Added => ("you · added", BLUE),
         Origin::Answer => ("you · answer", BLUE),
         Origin::Notice if matches!(speaker.as_str(), "system" | "help") => {

@@ -3419,6 +3419,7 @@ async fn fit_omits_public_and_note_rows_whole_without_deleting_them() {
                     expected_generation: catalog.lifecycle_generation,
                     turn_id: "public-fit-fixture".into(),
                     label: None,
+                    channel_source: None,
                     expected_transcript_rows: Some(0),
                 },
             )

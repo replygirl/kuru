@@ -121,7 +121,11 @@ impl Harness {
             let (receipt, settled, post) = self.record_tool(
                 actor,
                 &call,
-                (&result, None),
+                (
+                    &result,
+                    None,
+                    turn.reviews.inbox.is_some_and(TurnInbox::is_channel),
+                ),
                 started,
                 ResultOrigin::Runtime,
                 card.as_ref(),
