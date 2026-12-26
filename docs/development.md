@@ -3199,6 +3199,18 @@ fixtures exercise their own wire protocols. Use temporary project,
 auth and memory directories; never inspect or copy another application's
 credential store to construct a fixture.
 
+Call `kuru_connectors::speech::decode` on a blocking worker to convert a
+voice attachment for an authorized recognizer. The connector accepts up
+to 8 MiB and one mono or stereo track at 8 to 48 kHz. Supported inputs
+include PCM WAV, Opus in Ogg or WebM, MP3 and AAC in MP4. A supplied
+media type must match the container. Only MP4 can seek to a trailing
+index. Ogg pages and MP3 frames must be contiguous. WebM can omit final
+Segment and Cluster sizes if every block is complete. The result contains
+at most 4,194,304 signed 16-bit mono samples at 16 kHz. Pass only those
+samples to recognition. The caller owns delivery, consent and recognition.
+Keep attachment bytes, tags and file names out of diagnostics, prompts and
+storage.
+
 Dictation uses the session that the application has already approved.
 Capture its opaque login binding before recording and pass it back with
 the samples. Only that subscription can post the WAV file to
