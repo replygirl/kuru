@@ -56,11 +56,16 @@ fn required_release_checks_precede_the_only_publication_job() {
         ("sign-windows", "needs: [plan, bump, build]"),
         (
             "assemble-candidate",
-            "needs: [plan, bump, build, sign-windows, notes]",
+            "needs: [plan, bump, build, sign-windows, notes, dolt-windows-arm64]",
+        ),
+        ("attest-candidate", "needs: assemble-candidate"),
+        (
+            "verify-provenance",
+            "needs: [plan, bump, assemble-candidate, dolt-windows-arm64, attest-candidate]",
         ),
         (
             "verify-staged",
-            "needs: [plan, bump, assemble-candidate, dolt-windows-arm64]",
+            "needs: [plan, bump, assemble-candidate, dolt-windows-arm64, verify-provenance]",
         ),
         ("build-docs", "needs: [bump, assemble-candidate]"),
         ("deploy-docs", "needs: [build-docs, verify-staged]"),
@@ -230,7 +235,7 @@ fn required_release_checks_precede_the_only_publication_job() {
         "    if: ${{ inputs.ref }}\n",
         "ref: ${{ inputs.ref }}",
         "uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0",
-        "key: bundle-input-${{ env.BUILT_TARGET }}-${{ steps.pin.outputs.sha256 }}-",
+        "key: bundle-input-v2-${{ env.BUILT_TARGET }}-${{ steps.pin.outputs.sha256 }}-",
         "name: Verify restored bytes against the pin",
         "mise run //packages/kuru-memory:bundle:build -- \\",
         "name: Verify built bytes against the pin",

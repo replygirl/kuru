@@ -15,6 +15,7 @@ use std::{
 };
 
 pub use crate::targets::TARGETS;
+pub mod provenance;
 const MAX_ARCHIVE: u64 = 256 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -615,7 +616,11 @@ pub async fn ensure_tag(api: &GitHub, selected: Version, candidate: &str) -> Res
     .await?;
     Ok(())
 }
-fn archive_assets(directory: &Path, selected: Version) -> Result<BTreeMap<String, String>> {
+fn archive_assets(
+    directory: &Path,
+    selected: Version,
+    mut inspect: impl FnMut(&str, &str, &[u8]) -> Result<()>,
+) -> Result<BTreeMap<String, String>> {
     let cores: BTreeSet<_> = TARGETS
         .iter()
         .map(|target| crate::archive::archive_name(&selected.to_string(), target))
@@ -650,34 +655,41 @@ fn archive_assets(directory: &Path, selected: Version) -> Result<BTreeMap<String
         "release candidate must contain a core and a paired shell support archive for every release target, with checksum sidecars"
     );
     let mut checksums = BTreeMap::new();
-    for name in expected {
-        let path = directory.join(&name);
+    // Measure and decode the same bytes, including for signed packages
+    // recovered from a previous attempt.
+    let mut read = |name: &str| -> Result<Vec<u8>> {
+        let path = directory.join(name);
         let metadata = fs::symlink_metadata(&path)?;
         ensure!(
             metadata.is_file() && metadata.len() <= MAX_ARCHIVE,
             "archive must be a bounded regular file"
         );
-        let digest = digest(&fs::read(&path)?);
+        let bytes = fs::read(&path)?;
+        let digest = digest(&bytes);
         ensure!(
             fs::read_to_string(directory.join(format!("{name}.sha256")))?.trim_end_matches('\n')
                 == format!("{digest}  {name}"),
             "checksum mismatch: {name}"
         );
-        checksums.insert(name, digest);
-    }
+        checksums.insert(name.to_owned(), digest);
+        Ok(bytes)
+    };
     for target in TARGETS {
         let target = crate::targets::find(target)?;
         let core_name = crate::archive::archive_name(&selected.to_string(), target.triple)?;
-        let core_bytes = fs::read(directory.join(core_name))?;
-        let (_, marked) =
-            crate::archive::extract_core(&core_bytes, target, crate::archive::MAX_ARCHIVE_BYTES)?;
+        let (executable, marked) = crate::archive::extract_core(
+            &read(&core_name)?,
+            target,
+            crate::archive::MAX_ARCHIVE_BYTES,
+        )?;
         ensure!(
             marked,
             "new release core is missing its shell support marker"
         );
+        inspect(target.triple, &core_name, &executable)?;
         let support_name =
             crate::shell_support::archive_name(&selected.to_string(), target.triple)?;
-        crate::shell_support::decode(&fs::read(directory.join(support_name))?, target)?;
+        crate::shell_support::decode(&read(&support_name)?, target)?;
     }
     Ok(checksums)
 }
@@ -700,7 +712,7 @@ fn checked_notes(notes: &Path) -> Result<()> {
 
 /// Generate the manifest for a complete, local release candidate.
 pub fn assets(directory: &Path, selected: Version) -> Result<BTreeMap<String, String>> {
-    let mut checksums = archive_assets(directory, selected)?;
+    let mut checksums = archive_assets(directory, selected, |_, _, _| Ok(()))?;
     let manifest = checksum_manifest(&checksums);
     fs::write(directory.join("SHA256SUMS"), &manifest)?;
     checksums.insert("SHA256SUMS".into(), digest(manifest.as_bytes()));
@@ -718,7 +730,15 @@ fn assembled_assets(
 
 /// Check an assembled manifest without changing its bytes.
 pub fn verified_assets(directory: &Path, selected: Version) -> Result<BTreeMap<String, String>> {
-    let mut checksums = archive_assets(directory, selected)?;
+    verified_assets_with(directory, selected, |_, _, _| Ok(()))
+}
+
+pub(crate) fn verified_assets_with(
+    directory: &Path,
+    selected: Version,
+    inspect: impl FnMut(&str, &str, &[u8]) -> Result<()>,
+) -> Result<BTreeMap<String, String>> {
+    let mut checksums = archive_assets(directory, selected, inspect)?;
     let manifest = checksum_manifest(&checksums);
     ensure!(
         fs::read_to_string(directory.join("SHA256SUMS"))? == manifest,

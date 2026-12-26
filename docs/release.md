@@ -224,6 +224,12 @@ runtime is involved.
    commit, which restores a pin-verified cached archive or builds it once on
    `ubuntu-latest` and fails unless it matches the committed pin, and the leg
    imports that artifact with `bundle:prepare --archive ... --offline`.
+   The versioned cache also retains an origin receipt. The compiling job
+   records its actual checkout, GitHub repository, run and attempt and the
+   verified archive digest. A missing or inconsistent receipt triggers a
+   rebuild. A later run carries the original receipt forward. It identifies
+   a Kuru build of the exact bytes, even when a signed executable was reused.
+   It makes no independent claim about upstream signing.
    macOS signs and notarizes a separate private copy; both Windows builds export
    private signing inputs to `sign-windows`, whose x64 runner signs and verifies
    both architectures before creating their final archives. Restored immutable
@@ -237,7 +243,9 @@ runtime is involved.
    archive per supported target, with checksum sidecars,
    generates `SHA256SUMS`, validates the bounded notes, and retains `dist/` plus
    `RELEASE_NOTES.md` for the remaining jobs. Invalid or incomplete inputs stop
-   here without creating a tag, draft, or public release.
+   here without creating a tag, draft, or public release. The dedicated
+   signer and verifier then check [signed candidate evidence](#signed-candidate-evidence)
+   before native staging.
 6. Accept the staged candidate natively on Windows x86_64, Windows arm64,
    Linux x86_64, Linux arm64 and macOS arm64 (the `verify-staged` matrix). In parallel, `build-docs` checks
    out the selected commit and builds and validates the site. On each Windows
@@ -301,6 +309,30 @@ Version preparation checks for tracked setup changes before stamping, and
 the commit guard permits only Cargo.toml and Cargo.lock changes. An unexpected
 file is reported by name and must be fixed in source rather than reset or included
 in the version commit.
+
+## Signed candidate evidence
+
+The assembly job measures the final signed bytes and emits `release-predicate.json` outside `dist/`. It extracts each native executable through the existing archive checks. The exact compressed length, expected gzip or ZIP trailer and full SHA-256 digest identify the embedded archive. Ambiguous matches, excessive collisions or disagreements with the committed manifest stop the job. Native provisioning separately checks the expanded executable pin.
+
+The `attest-candidate` job gets `contents: read`, `id-token: write` and `attestations: write`. Enable GitHub artifact attestations for this repository. The job uses no checkout, application compiler, stored signing key or registry access. The pinned action independently hashes all ten release archives and the manifest. The action issues two statements for those subjects.
+
+- GitHub's standard build provenance identifies the hosted workflow and dispatch commit.
+- The Kuru statement identifies the compiled version commit, version, embedded archives, pinned executables and the build receipt for the source-built engine. Upstream archive equality carries no upstream signature claim.
+
+The read-only `verify-provenance` job checks the two exact bundles by artifact ID, including after a partial rerun. GitHub CLI enforces the repository, workflow, main ref, dispatch digest, hosted runner and predicate types. Delivery remeasures the candidate, requires the full signed subject set in each statement and compares the signed Kuru fields with the selected checkout. The checksum sidecars, notes and internal predicate file are outside the public inventory. A failure blocks staging and promotion without undoing any earlier release.
+
+### Evidence required for a build-level assessment
+
+Before making a public level claim, record the following against a real candidate using the [SLSA Build requirements](https://slsa.dev/spec/v1.2/build-requirements). No level is claimed here.
+
+| Check | Evidence to retain |
+| --- | --- |
+| Build platform and consistent process | Successful hosted jobs for the dispatch, exact version checkout, protected workflow and each native package including signing or reuse |
+| Provenance exists and describes production | Both bundles, the compiled commit's engine inventory, build receipt and matching hashes for every final file and the manifest |
+| Authentic provenance | Successful GitHub verification, issuer and signer identity, authenticated source and run, plus a review of the builder trust boundary and fields supplied by Kuru |
+| Distribution | [Public verification](install.md#verify-release-provenance) for the released files and public installation through mise with its normal verification settings |
+
+Record the native staging and previous-release checks separately. The local workflow fixtures exercise measurement and policy. They cannot establish a hosted builder or public availability.
 
 ## Verify the staged candidate
 
