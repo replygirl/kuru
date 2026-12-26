@@ -3,7 +3,7 @@
 //! have their own short lock so a person can revoke access while connected.
 use super::*;
 use crate::trust::{check_state_directory, check_state_path, lock, private_child, publish};
-use kuru_gateway::{Book, DeliveryWindow, MAX_RECORD_BYTES};
+use kuru_gateway::{Book, DeliveryWindow, Gateway, MAX_RECORD_BYTES};
 use kuru_platform::fs::{FileLock, regular_file_info};
 use std::{
     ffi::OsStr,
@@ -12,7 +12,13 @@ use std::{
 
 const SERVICE: &str = "service.lock";
 const RECEIVER: &str = "receiver.lock";
-const STATUS: &str = "status.json";
+fn status_name(channel: Channel) -> &'static str {
+    match channel {
+        Channel::Telegram => "status.json",
+        Channel::Discord => "discord-status.json",
+        Channel::Slack => "slack-status.json",
+    }
+}
 const ACCESS: &str = "access.json";
 const WINDOW: &str = "deliveries.json";
 const OPERATION: &str = "access.lock";
@@ -34,17 +40,26 @@ impl Store {
 
     pub(super) fn status(&self) -> Result<String> {
         let file = self.directory.lock_file(OsStr::new(RECEIVER))?;
-        let state = match file.try_lock() {
-            Ok(()) => State::Stopped,
-            Err(std::fs::TryLockError::WouldBlock) => {
-                let bytes = self.read(STATUS)?.context("status not yet available")?;
-                serde_json::from_slice::<State>(&bytes)
-                    .map_err(|_| anyhow::anyhow!("invalid gateway status"))?
-            }
+        let live = match file.try_lock() {
+            Ok(()) => false,
+            Err(std::fs::TryLockError::WouldBlock) => true,
             Err(error) => return Err(error.into()),
         };
+        let mut output = String::new();
+        for &channel in Gateway::ENABLED {
+            let state = if live {
+                let bytes = self
+                    .read(status_name(channel))?
+                    .context("status not yet available")?;
+                serde_json::from_slice::<State>(&bytes)
+                    .map_err(|_| anyhow::anyhow!("invalid gateway status"))?
+            } else {
+                State::Stopped
+            };
+            writeln!(output, "{} · {}", channel.operator(), state.label())?;
+        }
         self.directory.verify(OsStr::new(RECEIVER), &file)?;
-        Ok(format!("Telegram · {}\n", state.label()))
+        Ok(output)
     }
 
     pub(super) fn service(&self) -> Result<FileLock> {
@@ -222,7 +237,10 @@ pub(super) enum State {
     Working,
     Reviewing,
     Stopped,
+    Missing,
+    Excluded,
     Rejected,
+    Unreadable,
     Offline,
     Expired,
     Conflict,
@@ -239,7 +257,10 @@ impl State {
             Self::Connected => "connected",
             Self::Working => "connected · turn in progress",
             Self::Reviewing => "connected · awaiting a tool decision",
-            Self::Stopped => "stopped",
+            Self::Stopped => "stopped · receiver not running",
+            Self::Missing => "stopped · no saved credential",
+            Self::Excluded => "stopped · another adapter was selected",
+            Self::Unreadable => "degraded · cannot read local credential, stop and check storage",
             Self::Rejected => "degraded · credentials rejected, stop and replace them",
             Self::Expired => "degraded · session expired, reconnecting · check for missed messages",
             Self::Offline => "degraded · connection unavailable, retrying",
@@ -257,6 +278,7 @@ impl State {
 pub(super) struct Receiver {
     live: FileLock,
     exclusive: FileLock,
+    operation: std::sync::Mutex<()>,
     pub store: Store,
 }
 
@@ -264,11 +286,14 @@ impl Receiver {
     pub(super) fn open(store: Store) -> Result<Self> {
         let exclusive = store.service()?;
         store.check_deliveries()?;
-        store.write(STATUS, &serde_json::to_vec(&State::Starting)?)?;
+        for &channel in Gateway::ENABLED {
+            store.write(status_name(channel), &serde_json::to_vec(&State::Starting)?)?;
+        }
         let live = lock(&store.directory, OsStr::new(RECEIVER))?;
         let receiver = Self {
             live,
             exclusive,
+            operation: std::sync::Mutex::new(()),
             store,
         };
         receiver.check()?;
@@ -293,15 +318,22 @@ impl Receiver {
     ) -> Result<R> {
         let this = self.clone();
         tokio::task::spawn_blocking(move || {
+            // Sibling connections can reach the book concurrently. Queue
+            // their local edits without changing the native cross-process lock.
+            let _guard = this
+                .operation
+                .lock()
+                .map_err(|_| anyhow::anyhow!("gateway operation interrupted"))?;
             this.check()?;
             f(&this.store)
         })
         .await?
     }
 
-    pub(super) fn report(&self, state: State) -> Result<()> {
+    pub(super) fn report(&self, channel: Channel, state: State) -> Result<()> {
         self.check()?;
-        self.store.write(STATUS, &serde_json::to_vec(&state)?)
+        self.store
+            .write(status_name(channel), &serde_json::to_vec(&state)?)
     }
 
     pub(super) fn data(&self) -> Result<Arc<Directory>> {
