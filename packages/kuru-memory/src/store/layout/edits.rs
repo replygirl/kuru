@@ -56,6 +56,21 @@ struct EditProof {
     parent: String,
 }
 
+pub(in crate::store) fn edit_marker(
+    key: String,
+    sequence: i64,
+    text: &str,
+    editor: NoteEditor,
+    parent: String,
+) -> Result<(String, String)> {
+    let proof = EditProof {
+        editor,
+        reference: note_reference(&key, sequence, text),
+        parent,
+    };
+    Ok((key, serde_json::to_string(&proof)?))
+}
+
 pub(crate) fn note_reference(namespace: &str, sequence: i64, content: &str) -> String {
     let mut digest = Sha256::new();
     digest.update(namespace.as_bytes());
@@ -287,13 +302,10 @@ pub(in crate::store) async fn revise(
     );
     ensure!(text != previous, "note revision has no change");
     let key = correction_key(&scope, mode, &actor, sequence);
-    let proof = EditProof {
-        editor: author,
-        reference: note_reference(&key, sequence, &text),
-        parent: sqlx::query_scalar("SELECT DOLT_HASHOF('HEAD')")
-            .fetch_one(Observed(tx))
-            .await?,
-    };
+    let parent = sqlx::query_scalar("SELECT DOLT_HASHOF('HEAD')")
+        .fetch_one(Observed(tx))
+        .await?;
+    let marker = edit_marker(key, sequence, &text, author, parent)?;
     let result = sqlx::query(
         "UPDATE messages SET content_format = ?, content = ? WHERE namespace = ? AND sequence = ?",
     )
@@ -305,5 +317,5 @@ pub(in crate::store) async fn revise(
     .await?;
     ensure!(result.rows_affected() == 1, "private note was not revised");
     digests::changed(codec, tx, &namespace, sequence, &text).await?;
-    versioned_state::upsert(codec, tx, true, vec![(key, serde_json::to_string(&proof)?)]).await
+    versioned_state::upsert(codec, tx, true, vec![marker]).await
 }

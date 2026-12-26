@@ -83,6 +83,7 @@ fn label(key: &RecordKey) -> String {
         RecordKey::Membership => "Membership".into(),
         RecordKey::Relationship => "Relationship".into(),
         RecordKey::Development { track } => format!("Development · {track}"),
+        RecordKey::LearnedValue { parameter } => format!("Learned {parameter}"),
         RecordKey::SharedStore { name, sequence } => format!("Store {name} #{sequence}"),
         RecordKey::DreamReview { sequence } => format!("Dream review #{sequence}"),
         RecordKey::ComposerInput { sequence } => format!("Composer entry #{sequence}"),

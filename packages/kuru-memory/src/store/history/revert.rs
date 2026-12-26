@@ -162,14 +162,14 @@ struct Encoded {
     content: String,
     item_origin: Option<String>,
     derived: Option<String>,
+    changes_wording: bool,
 }
 
 impl Encoded {
-    fn excerpt(&self) -> Result<NoteExcerpt> {
+    fn message(&self) -> Result<Message> {
         let message = decode_message(self.role.clone(), &self.format, &self.content)?;
-        Ok(rows::excerpt(
-            message.plain_text().ok_or(HistoryRefusal::Ineligible)?,
-        ))
+        ensure!(message.plain_text().is_some(), HistoryRefusal::Ineligible);
+        Ok(message)
     }
 }
 
@@ -261,6 +261,7 @@ async fn exact_rows(
                 session: row.try_get("session_id")?,
                 format: row.try_get("fmt")?,
                 content,
+                changes_wording: false,
             },
         );
     }
@@ -332,7 +333,7 @@ impl MemoryStore {
             }
             let mut remaining = MAX_STATE_BATCH_BYTES;
             let ids = changes.keys().copied().collect();
-            let earlier = exact_rows(
+            let mut earlier = exact_rows(
                 &self.pool,
                 &left.cut,
                 &earlier_location,
@@ -343,7 +344,9 @@ impl MemoryStore {
             let now = exact_rows(&self.pool, &right.cut, &location, &ids, &mut remaining).await?;
             let mut records = Vec::with_capacity(changes.len());
             for (sequence, action) in changes {
-                let (a, b) = (earlier.get(&sequence), now.get(&sequence));
+                let (a, b) = (earlier.get_mut(&sequence), now.get(&sequence));
+                let previous = a.as_deref().map(Encoded::message).transpose()?;
+                let current = b.map(Encoded::message).transpose()?;
                 let (role, action) = match (a, b, action) {
                     (Some(a), Some(b), RecordAction::Changed)
                         if a.role == b.role
@@ -351,6 +354,9 @@ impl MemoryStore {
                             && a.item_origin == b.item_origin
                             && a.derived == b.derived =>
                     {
+                        // The same wording can have two encodings. Such a
+                        // replacement must not announce a human correction.
+                        a.changes_wording = previous != current;
                         (&a.role, RevertAction::Replace)
                     }
                     (Some(a), None, RecordAction::Removed) if sequence != 0 => {
@@ -363,8 +369,14 @@ impl MemoryStore {
                     sequence,
                     role: role.clone(),
                     action,
-                    current: b.map(Encoded::excerpt).transpose()?,
-                    earlier: a.map(Encoded::excerpt).transpose()?,
+                    current: current
+                        .as_ref()
+                        .and_then(Message::plain_text)
+                        .map(rows::excerpt),
+                    earlier: previous
+                        .as_ref()
+                        .and_then(Message::plain_text)
+                        .map(rows::excerpt),
                 });
             }
             Ok::<_, anyhow::Error>((location, earlier, records))
@@ -436,6 +448,7 @@ impl Prepared {
         );
         layout::check_notes(codec, tx, &self.location).await?;
         let location = self.location.as_bytes();
+        let mut edits = Vec::new();
         for RevertDecision { sequence, outcome } in self.decisions {
             use RevertOutcome::*;
             match outcome {
@@ -477,19 +490,24 @@ impl Prepared {
                     {
                         digests::install(codec, tx, &self.location, sequence, &mark).await?;
                     }
-                    let message = decode_message(row.role.clone(), &row.format, &row.content)?;
-                    digests::changed(
-                        codec,
-                        tx,
-                        &self.location,
-                        sequence,
-                        message.plain_text().ok_or(HistoryRefusal::Ineligible)?,
-                    )
-                    .await?;
+                    let message = row.message()?;
+                    let text = message.plain_text().ok_or(HistoryRefusal::Ineligible)?;
+                    if outcome == Replaced && row.changes_wording {
+                        let (scope, mode, actor) = layout::private_owner(&self.location)
+                            .ok_or(HistoryRefusal::Ineligible)?;
+                        edits.push(layout::edit_marker(
+                            layout::correction_key(scope, mode, actor, sequence),
+                            sequence,
+                            text,
+                            layout::NoteEditor::Person,
+                            current.clone(),
+                        )?);
+                    }
+                    digests::changed(codec, tx, &self.location, sequence, text).await?;
                 }
             }
         }
-        Ok(())
+        versioned_state::upsert(codec, tx, true, edits).await
     }
 }
 
