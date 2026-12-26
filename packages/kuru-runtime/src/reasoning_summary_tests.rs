@@ -97,7 +97,7 @@ impl Provider for RepeatedSummaryProvider {
         }
         // The preparatory reply above is local. Time just the sidecar
         // send so the retry below can reproduce its exact settlement.
-        sink.attempt_started();
+        sink.attempt_started()?;
         let summary = ProviderReasoningSummary {
             item_id: Some("repeated-item".into()),
             output_index: Some(0),

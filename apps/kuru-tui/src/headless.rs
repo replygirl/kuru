@@ -73,6 +73,7 @@ impl ToolRefusal {
             "shell_poll" => "shell_poll",
             "shell_kill" => "shell_kill",
             "web_search" => "web_search",
+            "delegate" => "delegate",
             "image_read" => "image_read",
             "lsp" => "lsp",
             _ => return error,
@@ -777,6 +778,27 @@ impl Delivery {
                     "reused":result.reused});
                 if let Some(label) = result.output.speaking_label() {
                     detail["presentation"] = json!(public_text(&label, 2048).0);
+                }
+                let mut permission_required = 0;
+                let mut denied = 0;
+                for event in &result.output.events {
+                    if let Event::Interaction {
+                        notice: kuru_runtime::InteractionNotice::Worker { state, .. },
+                        ..
+                    } = event
+                    {
+                        match state {
+                            kuru_runtime::WorkerState::PermissionRequired => {
+                                permission_required += 1
+                            }
+                            kuru_runtime::WorkerState::Denied => denied += 1,
+                            _ => {}
+                        }
+                    }
+                }
+                if permission_required + denied > 0 {
+                    detail["worker_refusals"] =
+                        json!({"permission_required":permission_required, "denied":denied});
                 }
                 if let Some(Event::Interaction { actor, notice }) =
                     result.output.events.iter().rev().find(|event| {

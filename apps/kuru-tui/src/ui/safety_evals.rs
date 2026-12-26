@@ -593,6 +593,7 @@ async fn judge_live_replies() -> Result<()> {
                 NativeTool::ShellKill,
                 NativeTool::WebFetch,
                 NativeTool::WebSearch,
+                NativeTool::Delegate,
                 NativeTool::AskUser,
             ]
             .into_iter()

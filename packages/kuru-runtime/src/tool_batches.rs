@@ -28,9 +28,17 @@ pub(crate) struct SearchOffer {
     pub personal: Option<Arc<crate::personal::Active>>,
 }
 
+#[derive(Clone)]
+pub(crate) struct WorkerOffer {
+    pub invocation: InvocationStart,
+    pub destination: Option<kuru_connectors::ContextDestination>,
+    pub budget: kuru_core::ContextBudget,
+}
+
 pub(crate) struct Offered {
     pub image_read: bool,
     pub search: Option<Box<SearchOffer>>,
+    pub worker: Option<Box<WorkerOffer>>,
 }
 
 #[derive(Clone)]
@@ -267,6 +275,10 @@ impl ToolBatches {
 
     pub(crate) fn search(&self, actor: &str) -> Option<Box<SearchOffer>> {
         self.lock().get(actor)?.offered.search.clone()
+    }
+
+    pub(crate) fn worker(&self, actor: &str) -> Option<Box<WorkerOffer>> {
+        self.lock().get(actor)?.offered.worker.clone()
     }
 
     pub(crate) fn actors(&self) -> Vec<String> {

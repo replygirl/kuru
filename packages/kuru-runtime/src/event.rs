@@ -1,5 +1,5 @@
 mod interaction;
-pub use interaction::{Consent, InteractionNotice, TransferStatus};
+pub use interaction::{Consent, InteractionNotice, TransferStatus, WorkerState};
 
 use std::time::Duration;
 
@@ -1344,6 +1344,7 @@ fn projected_arguments(name: &str, arguments: Value) -> Value {
     if matches!(
         name,
         "peer_work"
+            | "delegate"
             | "peer_send"
             | "exchange"
             | "pass_carried"

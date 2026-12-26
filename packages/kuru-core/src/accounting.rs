@@ -23,6 +23,7 @@ pub enum UsagePhase {
     Deliberate,
     Speak,
     Consult,
+    Worker,
     Dream,
     Compact,
 }

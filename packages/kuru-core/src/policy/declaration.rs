@@ -466,7 +466,7 @@ impl Reader<'_> {
         if let Err(error) = work.validate() {
             self.errors.push(Refusal::new(
                 "work.handoffs",
-                "runtime.available_workers",
+                "runtime.handoff_weights",
                 &error.to_string(),
             ));
         }
@@ -687,7 +687,7 @@ fn departure_applies(key: &str, rule: &str) -> bool {
         "flow.participation" | "flow.opening" => rule == "runtime.participation",
         "roles.registers" => rule == "runtime.register",
         "flow.contributors" => rule == "runtime.isolation",
-        "work.handoffs" => rule == "runtime.available_workers",
+        "work.handoffs" => rule == "runtime.handoff_weights",
         "work.workspace" | "work.results" | "work.speaker_inputs" => rule == "runtime.equal_peers",
         "memory.consolidation" | "memory.digests" => rule == "runtime.consolidation",
         "peering.direct" | "peering.consent" => rule == "runtime.equal_peers",

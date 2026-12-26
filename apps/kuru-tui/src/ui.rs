@@ -2102,6 +2102,9 @@ fn outcome_summary(output: &TurnOutput) -> Option<String> {
                 let label = match reason {
                     TurnLimitReason::ToolCalls => "tool-call budget reached",
                     TurnLimitReason::PeerRounds => "peer-round budget reached",
+                    TurnLimitReason::HandoffShare => "mode handoff share reached",
+                    TurnLimitReason::WorkerFanOut => "worker fan-out limit reached",
+                    TurnLimitReason::WorkerRequests => "worker request limit reached",
                     TurnLimitReason::LegacyUnspecified => "legacy limit · cause unspecified",
                 };
                 if !labels.contains(&label) {
@@ -2145,6 +2148,7 @@ fn grant_scope_label(scope: &GrantScope) -> String {
             NativeTool::ShellKill => "native shell_kill (whole tool)".to_owned(),
             NativeTool::WebFetch => "native web fetch (whole tool)".to_owned(),
             NativeTool::WebSearch => "ChatGPT web search (whole tool)".to_owned(),
+            NativeTool::Delegate => "delegate to a worker (whole tool)".to_owned(),
             NativeTool::AskUser => "native question (whole tool)".to_owned(),
         },
         PermissionSelector::Mcp { alias, tool } => format!("MCP {alias}/{tool} (whole tool)"),
