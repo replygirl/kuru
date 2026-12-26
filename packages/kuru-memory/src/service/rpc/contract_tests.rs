@@ -253,7 +253,7 @@ fn message_starts() -> [MessageStart; 2] {
     ]
 }
 
-fn message_reads() -> [MessageRead; 2] {
+fn message_reads() -> [MessageRead; 3] {
     [
         MessageRead::Lookup {
             id: message_id(),
@@ -263,6 +263,11 @@ fn message_reads() -> [MessageRead; 2] {
             direction: MessageDirection::Newer,
             start: message_starts()[0].clone(),
             limit: 1,
+        },
+        MessageRead::SharedNote {
+            sequence: 1,
+            revision: "revision".into(),
+            substitute: true,
         },
     ]
 }
