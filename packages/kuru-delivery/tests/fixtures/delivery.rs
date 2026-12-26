@@ -57,12 +57,13 @@ async fn main() -> io::Result<()> {
                 "-m",
                 "controlled scanner changed advisory HEAD",
             ];
-            let git = fixture_git::FixtureGit::new();
+            let git = fixture_git::FixtureGit::try_new()?;
             let mut command = git.command(&database);
             let trace = git.trace(&mut command);
             command.args(git_arguments);
             let started = std::time::Instant::now();
-            let output = command::bounded_output(&mut command, fixture_git::bound(), 64 * 1024)
+            let bound = launch_budget::checked_job_deadline().map_err(io::Error::other)?;
+            let output = command::bounded_output(&mut command, bound, 64 * 1024)
                 .await
                 .map_err(|error| {
                     io::Error::other(format!(
@@ -78,7 +79,7 @@ async fn main() -> io::Result<()> {
                     fixture_git::trace_tail(&trace)
                 )));
             }
-            fixture_git::assert_childless(&trace);
+            fixture_git::check_childless(&trace)?;
         }
         if std::env::var_os("KURU_AUDIT_FAIL").is_some() {
             io::stderr().write_all(b"controlled scanner failure\n")?;
