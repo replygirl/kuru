@@ -2179,11 +2179,14 @@ impl Harness {
         for actor in actors.values_mut() {
             actor.wait().await;
         }
-        let personal_cleanup = Box::pin(self.release_personal()).await;
-        let memory_cleanup = self
-            .reconcile_with_refresh(false)
-            .await
-            .and(personal_cleanup);
+        // Settlement can release the final held personal draft. Close its
+        // attachment afterwards, including when the earlier check failed.
+        let settlement = self.reconcile_with_refresh(false).await;
+        let personal = match self.companion.as_deref() {
+            Some(crate::dream::Companion::Writing(draft)) => Box::pin(draft.detach()).await,
+            _ => Box::pin(self.release_personal()).await,
+        };
+        let memory_cleanup = settlement.and(personal);
         self.tool_results = ToolResults::default();
         let tool_cleanup = match self.driver.retain_for_cleanup() {
             Ok(hold) => self.tools.shutdown_with_lifetime(hold).await,
