@@ -253,6 +253,7 @@ conversation is not evidence of live OpenAI authentication or inference.
 | Tool | Inputs | Authority |
 | --- | --- | --- |
 | `file_read` | `path`, optional `offset`, `limit` | Workspace read |
+| `lsp` | `operation`, `path`, optional `line`, `column` | Trusted language server, language query and file read |
 | `file_list` | `path` | Workspace listing |
 | `grep` | `pattern`, optional `path`, `include_hidden`, `include_ignored` | Checked project search |
 | `glob` | `pattern`, optional `path`, `include_hidden`, `include_ignored` | Checked project path discovery |
@@ -442,6 +443,58 @@ history and post hooks receive metadata for that read and the ordinary bounded
 receipt for other calls. The complete hook request must fit 256 KiB. Later
 requests use the usual context window, history and compaction rules. The
 public transcript never includes these receipts or retained captures.
+
+## Language queries
+
+After [configuration](configuration.md#language-servers), use a project-relative
+UTF-8 file up to 512 KiB. The `symbols` and `diagnostics` operations take a
+path. Give `definition`, `references`, `implementation`, `type_definition` and
+`hover` a one-based line and column. Columns count UTF-16 code units.
+
+```sh
+kuru tool lsp --args '{"operation":"symbols","path":"src/main.rs"}'
+kuru tool lsp --args '{"operation":"hover","path":"src/main.rs","line":1,"column":4}'
+```
+
+Both `lsp` and `file_read` rules apply. Denials take priority over asks and
+allows. Unattended requests that need review return `tool permission required`.
+Kuru counts and omits protected, external, denied and unapproved locations,
+stale paths, unsupported results and overflow. Additional diagnostic
+locations are excluded and counted in `related_omitted`. Kuru replaces
+absolute paths and `file:` links inside a message with `[path]` and keeps
+the rest of its text. Kuru returns up
+to 128 entries within 128 KiB
+before normal tool redaction and projection. Server requests to apply changes
+or run commands are refused.
+
+For a matching `file_edit` or `file_write`, already authorized diagnostics
+compare the checkpoint's exact UTF-8 snapshots. A warning that merely moves
+line stays out of `new_diagnostics`. Comparisons require a diagnostic request
+response or a publication matching the exact document version. Direct
+diagnostic queries show a warning for unversioned publications because they
+may describe an earlier document. A failed comparison, missing command or
+unanswered permission does not undo a successful edit. No automatic
+diagnostic request prompts for extra access.
+
+Kuru speaks [LSP 3.17](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)
+over owned stdio. A session opens one document at a time and uses full or
+incremental replacement. Servers can answer diagnostic requests or publish
+them for the open file. Kuru rejects mismatched document versions. The
+protocol has no message for having nothing to publish. If no matching
+publication arrives and the server then sends nothing for three seconds,
+Kuru reports that, shows the last known rows as belonging to an earlier
+version, and keeps the server. Any message restarts that wait. A frame is
+limited to 2 MiB. A refused request leaves the server running.
+
+A server that has just started can answer with nothing because it has not
+read the project yet. Kuru asks servers to report their work. While one
+reports that it is loading, Kuru waits for it and asks again, for as long as
+the reports continue. If they stop first, the result says that the server is
+still loading and no edit comparison uses it. A server that reports no work
+within three seconds of its first empty answer counts as loaded.
+ A server that
+fails, or does not answer a request, is shut down and other tools remain
+available.
 
 ## Lifecycle hook protocol
 

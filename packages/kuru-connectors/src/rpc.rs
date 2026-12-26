@@ -19,6 +19,7 @@ use tokio::{
 use crate::{
     MAX_BYTES,
     http::write_frame,
+    lsp,
     mcp::{
         Admission,
         notifications::{Changes, Request, client_reply, keeps_session},
@@ -78,6 +79,11 @@ impl<T> HeldReply<T> {
 }
 
 enum Command {
+    Language(
+        Box<lsp::Query>,
+        oneshot::Sender<HeldReply<lsp::Answer>>,
+        Option<crate::InvocationHold>,
+    ),
     Listen(
         Filter,
         Changes,
@@ -267,6 +273,18 @@ impl Rpc {
         rx.await.context("JSON-RPC request was cancelled")?.finish()
     }
 
+    pub(crate) async fn language(
+        &mut self,
+        query: lsp::Query,
+        hold: Option<crate::InvocationHold>,
+    ) -> Result<lsp::Answer> {
+        let (tx, rx) = oneshot::channel();
+        self.commands
+            .send(Command::Language(Box::new(query), tx, hold))
+            .map_err(|_| anyhow::anyhow!("language server is closed"))?;
+        rx.await.context("language request was cancelled")?.finish()
+    }
+
     pub(crate) async fn listen(
         &mut self,
         filter: Filter,
@@ -324,6 +342,7 @@ struct Session {
     subscription: Option<Box<Subscription>>,
     changes: Option<Changes>,
     partial: Vec<u8>,
+    language: Option<Box<lsp::Connection>>,
     abandoned_probe: bool,
 }
 
@@ -398,6 +417,20 @@ async fn worker(
     // retain a prior session's drain barrier; each outstanding call owns its own.
     while let Some(command) = session.next_command(commands).await {
         let next = match command {
+            Command::Language(query, mut reply, hold) => {
+                let result = tokio::select! {
+                    biased;
+                    _ = reply.closed() => Operation::CallerLost,
+                    result = session.language(*query) => match result {
+                        Ok(value) => Operation::Complete(Ok(value)),
+                        Err(error) if error.is::<lsp::Rejected>() => {
+                            Operation::Complete(Err(error))
+                        }
+                        Err(error) => Operation::Stop(Err(error)),
+                    },
+                };
+                settle(session, reply, result, hold).await
+            }
             Command::Listen(filter, changes, mut reply, hold) => {
                 let id = Era::Stateless.id(&mut session.next_id);
                 session.changes = Some(changes.clone());
@@ -668,13 +701,41 @@ impl Session {
             changes: None,
             partial: Vec::new(),
             abandoned_probe: false,
+            language: None,
         })
+    }
+
+    fn peer(&mut self, idle: Duration) -> Option<lsp::Peer<'_>> {
+        Some(lsp::Peer {
+            state: self.language.as_mut()?,
+            input: self.input.as_mut()?,
+            output: self.output.as_mut()?,
+            idle,
+        })
+    }
+
+    async fn language(&mut self, query: lsp::Query) -> Result<lsp::Answer> {
+        self.language.get_or_insert_default();
+        self.peer(crate::IO_TIMEOUT)
+            .context("closed language server")?
+            .query(query)
+            .await
     }
 
     async fn next_command(
         &mut self,
         commands: &mut mpsc::UnboundedReceiver<Command>,
     ) -> Option<Command> {
+        if let Some(mut peer) = self.peer(crate::IO_TIMEOUT) {
+            loop {
+                let frame = tokio::select! {
+                    biased;
+                    command = commands.recv() => return command,
+                    frame = peer.read_idle() => frame.ok()?,
+                };
+                peer.observe(frame).await.ok()?;
+            }
+        }
         if self.listening.is_none() {
             return commands.recv().await;
         }
@@ -894,6 +955,9 @@ impl Session {
     }
 
     async fn cleanup(&mut self, graceful: bool) -> bool {
+        if graceful && let Some(mut peer) = self.peer(EXIT_IDLE) {
+            let _ = peer.shutdown().await;
+        }
         if graceful && let Some(subscription) = self.subscription.take() {
             let _ = self
                 .send_wire(subscription.cancel(), crate::IO_TIMEOUT)
@@ -1213,6 +1277,119 @@ mod tests {
     fn root_guard() -> Arc<Directory> {
         let root = Path::new(".").canonicalize().unwrap();
         Arc::new(Directory::open(&root, Privacy::Inherited, NameRetention::Pinned).unwrap())
+    }
+
+    #[tokio::test]
+    async fn taplo_language_server_publishes_diagnostics_and_symbols_and_is_reaped() {
+        use crate::lsp::Lookup;
+        use url::Url;
+
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path().canonicalize().unwrap();
+        let dir =
+            Arc::new(Directory::open(&path, Privacy::Inherited, NameRetention::Pinned).unwrap());
+        let source = path.join("probe.toml");
+        let body = "[server]\nport = 8080\n";
+        std::fs::write(&source, body).unwrap();
+        let query = |lookup, text: &str| lsp::Query {
+            root: Url::from_directory_path(&path).unwrap().to_string(),
+            language: "toml".into(),
+            uri: Url::from_file_path(&source).unwrap().to_string(),
+            text: text.into(),
+            lookup,
+            position: None,
+        };
+        let mut env: BTreeMap<String, String> =
+            ["HOME", "APPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"]
+                .map(|name| (name.into(), path.to_string_lossy().into_owned()))
+                .into();
+        // Taplo consults its schema catalog during initialize. Refuse that
+        // lookup in this fixture's private loopback proxy on every platform.
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", proxy.local_addr().unwrap());
+        for (name, value) in [
+            ("HTTPS_PROXY", address.as_str()),
+            ("HTTP_PROXY", &address),
+            ("ALL_PROXY", &address),
+            ("NO_PROXY", ""),
+        ] {
+            env.insert(name.into(), value.into());
+            #[cfg(unix)]
+            env.insert(name.to_ascii_lowercase(), value.into());
+        }
+        let refusals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = refusals.clone();
+        let refuse = tokio::spawn(async move {
+            while let Ok((stream, _)) = proxy.accept().await {
+                seen.fetch_add(1, Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(45), async {
+            for cancel in [false, true] {
+                let mut client = Rpc::spawn(
+                    "taplo",
+                    &["lsp".into(), "--no-auto-config".into(), "stdio".into()],
+                    &env,
+                    &path,
+                    dir.clone(),
+                    Arc::new(Admission::new()),
+                )
+                .unwrap();
+                client
+                    .ready()
+                    .await
+                    .expect("run the package-owned test task to provision Taplo");
+                let diagnostics = client
+                    .language(query(Lookup::Diagnostics, "server = [\n"), None)
+                    .await
+                    .unwrap_or_else(|e| {
+                        panic!("Taplo diagnostics: {e}, {:?}", client.stderr_diagnostic())
+                    })
+                    .value;
+                assert!(
+                    diagnostics
+                        .as_array()
+                        .is_some_and(|items| items.iter().any(|item| item["severity"] == 1)),
+                    "expected a syntax error: {diagnostics}"
+                );
+                let diagnostics = client
+                    .language(query(Lookup::Diagnostics, body), None)
+                    .await
+                    .unwrap()
+                    .value;
+                assert_eq!(diagnostics, json!([]), "{}", diagnostics);
+                let symbols = client
+                    .language(query(Lookup::Symbols, body), None)
+                    .await
+                    .unwrap()
+                    .value;
+                assert_eq!(symbols[0]["name"], "server", "{}", symbols);
+                if cancel {
+                    let (tx, rx) = oneshot::channel();
+                    drop(rx);
+                    client
+                        .commands
+                        .send(Command::Language(
+                            Box::new(query(Lookup::Symbols, body)),
+                            tx,
+                            None,
+                        ))
+                        .unwrap();
+                }
+                client.close().await.unwrap();
+                client
+                    .completion
+                    .result()
+                    .expect("Taplo cleanup must be confirmed");
+                assert!(!client.is_open());
+            }
+        })
+        .await
+        .expect("Taplo failed to respond or exit");
+        assert!(refusals.load(Ordering::SeqCst) >= 2);
+        refuse.abort();
+        let _ = refuse.await;
     }
 
     #[tokio::test]

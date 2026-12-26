@@ -4,7 +4,12 @@ run = "cargo build -p kuru-connectors --locked"
 [tasks."build:release"]
 run = "cargo build -p kuru-connectors --release --locked"
 
+[tasks."setup:test-server"]
+description = "Install the workspace-pinned Taplo language server for the native connector fixture"
+run = "mise install --locked aqua:tamasfe/taplo"
+
 [tasks."test"]
+depends = ["setup:test-server"]
 env.RUST_TEST_THREADS = "2"
 run = "cargo test -p kuru-connectors --all-targets --all-features --locked --no-fail-fast"
 

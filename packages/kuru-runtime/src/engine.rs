@@ -6060,6 +6060,7 @@ impl Harness {
                     permission: Some(&approval),
                     instructions: Some(&instruction_approval),
                     questions: None,
+                    stop: None,
                 },
                 inbox: None,
             },
@@ -6653,6 +6654,12 @@ impl Harness {
                 .wait(self.tools.catalog_with_lifetime(Some(native_hold.clone())))
                 .await?;
             self.report_mcp(catalog.mcp());
+            for notice in catalog.language_server_notices() {
+                self.emit_event(Event::LanguageServer {
+                    actor: "tools".into(),
+                    detail: notice.clone(),
+                });
+            }
             catalog.for_turn(
                 tools,
                 (!self.config.external_agents.is_empty()).then(external_tool),

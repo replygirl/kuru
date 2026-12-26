@@ -7,7 +7,7 @@
 
 use std::{
     fs::{self, File},
-    io::{self, BufRead, Write},
+    io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
     process, thread,
     time::{Duration, Instant},
@@ -111,6 +111,33 @@ fn run(executable: &Path) -> io::Result<()> {
                 }
                 transcript.write_all(line.as_bytes())?;
                 transcript.flush()?;
+            }
+            "read-language" => {
+                let mut header = String::new();
+                input.read_line(&mut header)?;
+                let length = header
+                    .trim_end()
+                    .strip_prefix("Content-Length: ")
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .filter(|n| *n <= 2 * 1024 * 1024)
+                    .ok_or_else(|| io::Error::other("missing language frame length"))?;
+                input.read_line(&mut header)?;
+                if !header.ends_with("\r\n\r\n") {
+                    return Err(io::Error::other("invalid language frame delimiter"));
+                }
+                let mut body = vec![0; length];
+                input.read_exact(&mut body)?;
+                transcript.write_all(&body)?;
+                transcript.write_all(b"\n")?;
+                transcript.flush()?;
+            }
+            "write-language" => {
+                write!(
+                    output,
+                    "Content-Length: {}\r\n\r\n{argument}",
+                    argument.len()
+                )?;
+                output.flush()?;
             }
             "read" | "eof" => {
                 let mut line = String::new();

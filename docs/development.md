@@ -3010,6 +3010,12 @@ never affect the quality gate.
 
 ## Tests without credentials
 
+The connector test task and combined test partitions use
+`//packages/kuru-connectors:setup:test-server` to install the workspace's
+locked Taplo for real language server tests. The fixture uses an isolated
+TOML project and a loopback proxy that refuses schema downloads. This is a
+test dependency only.
+
 Memory tests use actual full Dolt. `packages/kuru-memory` owns bundled extraction,
 the supervisor fixture and integration checks. The `test-support` feature is
 enabled by package test tasks and their dev-dependency edges, so ordinary Cargo

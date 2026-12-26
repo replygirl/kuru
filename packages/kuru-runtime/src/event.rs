@@ -583,6 +583,10 @@ pub enum Event {
         actor: String,
         detail: String,
     },
+    LanguageServer {
+        actor: String,
+        detail: String,
+    },
     Peer {
         actor: String,
         envelope: Value,
@@ -660,6 +664,7 @@ impl Event {
             Self::ToolSettled { .. } => "tool-observation",
             Self::Hook { .. } => "hook",
             Self::Mcp { .. } => "mcp",
+            Self::LanguageServer { .. } => "lsp",
             Self::Peer { .. } => "peer",
             Self::PeerWork { .. } => "peer-work",
             Self::Relationship { .. } => "relationship",
@@ -696,6 +701,7 @@ impl Event {
             | Self::ToolSettled { actor, .. }
             | Self::Hook { actor, .. }
             | Self::Mcp { actor, .. }
+            | Self::LanguageServer { actor, .. }
             | Self::Peer { actor, .. }
             | Self::PeerWork { actor, .. }
             | Self::Relationship { actor, .. }
@@ -729,6 +735,7 @@ impl Event {
             | Self::Active { detail, .. }
             | Self::Idle { detail, .. }
             | Self::Mcp { detail, .. }
+            | Self::LanguageServer { detail, .. }
             | Self::Dream { detail, .. }
             | Self::Error { detail, .. }
             | Self::Legacy { detail, .. } => detail.clone(),
@@ -849,18 +856,7 @@ impl Event {
             }
             Self::InputAdded { detail, .. } => Self::InputAdded {
                 actor,
-                // The public turn keeps the exact input. Only trace text
-                // that remains unchanged on projection and replay.
-                detail: if detail.len() <= MAX_EVENT_PAYLOAD_BYTES
-                    && !detail
-                        .chars()
-                        .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
-                    && project_text(&detail).is_ok_and(|text| text == detail)
-                {
-                    detail
-                } else {
-                    EVENT_WITHHELD.into()
-                },
+                detail: exact_detail(detail),
             },
             Self::Active { detail, .. } => Self::Active {
                 actor,
@@ -941,6 +937,10 @@ impl Event {
             Self::Mcp { detail, .. } => Self::Mcp {
                 actor,
                 detail: project_detail(detail),
+            },
+            Self::LanguageServer { detail, .. } => Self::LanguageServer {
+                actor,
+                detail: exact_detail(detail),
             },
             Self::PeerWork { route, .. } if route.valid(&actor) => Self::PeerWork { actor, route },
             Self::PeerWork { .. } => Self::Withheld {
@@ -1034,6 +1034,7 @@ impl Event {
                 mcp: None,
             },
             "mcp" => Self::Mcp { actor, detail },
+            "lsp" => Self::LanguageServer { actor, detail },
             "dream" => Self::Dream { actor, detail },
             "error" => Self::Error { actor, detail },
             "response" => Self::Response { actor },
@@ -1297,6 +1298,21 @@ impl<'de> Deserialize<'de> for Event {
     {
         let wire = WireEvent::deserialize(deserializer)?;
         Ok(Self::from_wire_v2(wire.kind, wire.actor, wire.detail))
+    }
+}
+
+// Only trace submitted text or a command spelling that remains unchanged
+// on projection and replay. The public turn keeps the exact user input.
+fn exact_detail(detail: String) -> String {
+    if detail.len() <= MAX_EVENT_PAYLOAD_BYTES
+        && !detail
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+        && project_text(&detail).is_ok_and(|text| text == detail)
+    {
+        detail
+    } else {
+        EVENT_WITHHELD.into()
     }
 }
 
@@ -1740,6 +1756,25 @@ mod tests {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         assert_eq!(observation.result_sha256.as_deref(), Some(digest.as_str()));
+    }
+
+    #[test]
+    fn language_server_notices_never_become_actor_failures_or_disclose_raw_commands() {
+        for (detail, expected) in [
+            ("missing rust-analyzer", "missing rust-analyzer"),
+            ("api_key=secret-sentinel", super::EVENT_WITHHELD),
+        ] {
+            let event = Event::LanguageServer {
+                actor: "tools".into(),
+                detail: detail.into(),
+            }
+            .projected();
+            let wire = serde_json::to_string(&event).unwrap();
+            let replay: Event = serde_json::from_str(&wire).unwrap();
+            assert_eq!(replay.kind(), "lsp");
+            assert_eq!(replay.actor(), "tools");
+            assert_eq!(replay.detail(), expected);
+        }
     }
 
     #[test]

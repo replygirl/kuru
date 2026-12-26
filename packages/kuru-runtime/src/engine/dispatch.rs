@@ -463,7 +463,10 @@ impl Harness {
                                 .execute_for_actor_observed(
                                     &call.name,
                                     call.arguments.clone(),
-                                    reviews.tools,
+                                    kuru_connectors::ToolReviews {
+                                        stop: Some(&cancellation.inner),
+                                        ..reviews.tools
+                                    },
                                     &kuru_connectors::ToolInvocationContext {
                                         session_id: self.session.id.clone(),
                                         turn_id: turn_id.to_owned(),

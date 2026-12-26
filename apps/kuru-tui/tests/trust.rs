@@ -455,6 +455,90 @@ fn http_mcp_config(http: &HttpMcpFixture) -> String {
     toml::to_string(&BTreeMap::from([("mcp", mcp)])).unwrap()
 }
 
+#[test]
+fn language_server_launch_needs_exact_workspace_trust_and_source_read_permission() {
+    let peer = NativeMcpFixture::new();
+    // A real child records startup and exits during the first exchange.
+    #[cfg(unix)]
+    std::fs::write(
+        std::path::Path::new(&peer.command).with_extension("plan"),
+        "read-language\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    let args = vec!["fixture-argument-sentinel".to_owned()];
+    #[cfg(windows)]
+    let args = vec![
+        "-NoProfile".to_owned(),
+        "-NonInteractive".to_owned(),
+        "-Command".to_owned(),
+        format!(
+            "[IO.File]::WriteAllText({},'fixture-argument-sentinel')",
+            powershell_literal(&peer.directory.path().join("stdio.started"))
+        ),
+    ];
+    let language = kuru_core::LanguageServerConfig {
+        command: peer.command.clone(),
+        args,
+        extensions: vec!["rs".into()],
+    };
+    let config = toml::to_string(&BTreeMap::from([(
+        "lsp",
+        BTreeMap::from([("rust", language)]),
+    )]))
+    .unwrap();
+    let sandbox = Sandbox::new(&config);
+    std::fs::write(sandbox.project.join("input.rs"), "fn main() {}\n").unwrap();
+    let call = [
+        "tool",
+        "lsp",
+        "--args",
+        r#"{"path":"input.rs","operation":"diagnostics"}"#,
+    ];
+    let status = sandbox.success(&["trust", "status"]);
+    assert!(text(&status.stdout).contains("language server"));
+    assert!(!text(&status.stdout).contains("fixture-argument-sentinel"));
+    assert!(!sandbox.run(&call).status.success());
+    assert_eq!(peer.started(), 0);
+    assert!(!sandbox.data.exists());
+    for (tool, action, category) in [
+        ("lsp", "ask", "permission required"),
+        ("file_read", "deny", "permission denied"),
+    ] {
+        sandbox.write_config(&format!("{config}\n[[permissions]]\nselector={{kind='native',name='{tool}'}}\naction='{action}'\npath='input.rs'"));
+        let output = sandbox.run(&[&["--trust-workspace-once"][..], &call].concat());
+        assert!(!output.status.success());
+        assert!(
+            text(&output.stderr).contains(category),
+            "{}",
+            text(&output.stderr)
+        );
+        assert_eq!(peer.started(), 0);
+    }
+    sandbox.write_config(&config);
+    sandbox.success(&["trust", "approve", "--yes"]);
+    let catalog = sandbox.success(&["tools"]);
+    assert!(text(&catalog.stdout).contains("\"lsp\""));
+    assert_eq!(peer.started(), 0);
+    let failed = sandbox.run(&call);
+    assert!(!failed.status.success());
+    assert!(
+        text(&failed.stderr).contains("language server"),
+        "{}",
+        text(&failed.stderr)
+    );
+    assert_eq!(peer.started(), 1);
+    sandbox.write_config(&config.replace("fixture-argument-sentinel", "changed"));
+    assert!(text(&sandbox.run(&call).stderr).contains("workspace authority is not approved"));
+    let missing = config.replace(
+        &peer.command.replace('\\', "\\\\"),
+        "missing-kuru-lsp-example-219",
+    );
+    sandbox.write_config(&missing);
+    let unavailable = sandbox.success(&["--trust-workspace-once", "tools"]);
+    assert!(text(&unavailable.stdout).contains("missing-kuru-lsp-example-219"));
+}
+
 fn mixed_manifest_config(stdio: &NativeMcpFixture, http: &HttpMcpFixture) -> String {
     let mut config = Config {
         provider: "responses".into(),

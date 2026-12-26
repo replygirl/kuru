@@ -772,6 +772,50 @@ fn a2a_header_schema_checks_structure_and_parser_checks_route_authority() {
 }
 
 #[test]
+fn language_servers_require_a_command_and_disjoint_extensions() {
+    let validator = schema();
+    let config = "[[permissions]]\naction='deny'\nselector={kind='native',name='lsp'}\npath='private/**'\n[lsp.toml]\ncommand='taplo'\nargs=['lsp','stdio']\nextensions=['toml']";
+    assert!(validator.is_valid(&json_from_toml(config)));
+    parse_config(config).unwrap();
+    for invalid in [
+        "command='taplo'",
+        "extensions=['toml']",
+        "command=' '\nextensions=['toml']",
+        "command='taplo'\nextensions=[]",
+        "command='taplo'\nextensions=['.toml']",
+        "command='taplo'\nextensions=['toml','toml']",
+        "command='taplo'\nextensions=['toml']\nunknown=1",
+    ] {
+        let text = format!("[lsp.toml]\n{invalid}");
+        assert!(!validator.is_valid(&json_from_toml(&text)), "{invalid}");
+        assert!(parse_config(&text).is_err());
+    }
+    let overlap = format!("{config}\n[lsp.other]\ncommand='second'\nextensions=['TOML']");
+    assert!(parse_config(&overlap).is_err());
+    let workspace = TempDir::new().unwrap();
+    let user = workspace.path().join("user.toml");
+    let plain = ConfigSnapshot::parse(None, workspace.path(), None, InvocationOverrides::default())
+        .unwrap();
+    fs::write(
+        &user,
+        "[lsp.rust]\ncommand='rust-analyzer'\nextensions=['rs']",
+    )
+    .unwrap();
+    let explicit = ConfigSnapshot::parse(
+        Some(&user),
+        workspace.path(),
+        None,
+        InvocationOverrides::default(),
+    )
+    .unwrap();
+    assert_ne!(
+        plain.manifest().full_digest(),
+        explicit.manifest().full_digest(),
+        "personal language commands can also execute project code"
+    );
+}
+
+#[test]
 fn mcp_catalog_controls_keep_native_and_schema_validation_in_parity() {
     let validator = schema();
     for text in [
