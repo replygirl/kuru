@@ -606,7 +606,7 @@ impl TurnJournal {
 
     fn validate(&self, id: &str) -> Result<()> {
         ensure!(
-            matches!(self.format, 1..=7),
+            matches!(self.format, 1..=8),
             "unsupported turn journal format"
         );
         ensure!(self.id == id, "stored turn journal identity mismatch");
@@ -619,11 +619,15 @@ impl TurnJournal {
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         };
         ensure!(
-            matches!(self.format, 6 | 7) == self.channel_source.is_some(),
+            matches!(self.format, 6..=8) == self.channel_source.is_some(),
             "stored turn channel identity is invalid"
         );
         if let Some(source) = &self.channel_source {
             source.validate()?;
+            ensure!(
+                source.scheduled == (self.format == 8),
+                "stored turn has conflicting scheduled origin"
+            );
             ensure!(
                 self.ingress.is_none()
                     && self.target.is_none()
@@ -734,7 +738,7 @@ fn decode_turn_journal(value: Value) -> Result<TurnJournal> {
     let raw: RawTurnJournal = serde_json::from_value(value)?;
     let decode_event = match raw.format {
         1 => Event::from_wire_v1,
-        2..=7 => Event::from_wire_v2,
+        2..=8 => Event::from_wire_v2,
         _ => anyhow::bail!("unsupported turn journal format"),
     };
     let output = raw.output.map(|output| {
@@ -2845,6 +2849,13 @@ impl Harness {
         if let Some(source) = origin.channel() {
             source.validate()?;
             ensure!(target.is_none(), "channel turns have no private target");
+            if source.scheduled {
+                self.config.check_scheduled_delivery()?;
+                ensure!(
+                    !matches!(origin, TurnOrigin::Channel { images: Some(images), .. } if !images.items().is_empty()),
+                    "scheduled check-ins accept text only"
+                );
+            }
         }
         ensure!(
             self.session.agent_context.as_ref() == agent.map(|message| &message.context),
@@ -2980,6 +2991,7 @@ impl Harness {
             format: match (origin, image_digest.is_some()) {
                 (TurnOrigin::Checked(..), false) => 4,
                 (TurnOrigin::Checked(..), true) => 5,
+                (TurnOrigin::Channel { source, .. }, false) if source.scheduled => 8,
                 (TurnOrigin::Channel { .. }, false) => 6,
                 (TurnOrigin::Channel { .. }, true) => 7,
                 (_, false) => 2,

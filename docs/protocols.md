@@ -1026,6 +1026,13 @@ An authorized photo uses the same checked image path as a local attachment.
 Choose an image-capable subscription model, or use text on the API-key and
 demo routes. An unsupported photo never submits its caption as a text turn.
 
+A scheduled check-in uses the same sender and visibility rules. Only a
+recorded opt-in for that exact destination can authorize it. The
+`checkin` permission selector can veto it. The purpose is text only and
+an action needing a new approval is refused. The session records the
+scheduled origin separately from the purpose. Its turn ID is distinct
+from a received message with the same platform identifiers.
+
 If the bound session is already open, the receiver asks its idle terminal
 or `kuru control host` to run just that delivery. The local connection
 checks the receiver, binding, project and current workspace permissions.
