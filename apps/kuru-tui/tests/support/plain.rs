@@ -257,7 +257,7 @@ async fn native_plain_numbers_are_independent_of_approval_and_send_keys() -> Res
             pos,
             &[
                 "Project instruction review",
-                &format!("src{}AGENTS.md", std::path::MAIN_SEPARATOR),
+                &format!("src{}AGENTS.md", std::path::MAIN_SEPARATOR.escape_default()),
                 "1. Trust once",
                 "3. Deny",
             ],
