@@ -163,6 +163,18 @@ impl Shape {
     /// Caller direction is already constrained to a single verified target.
     /// Preserve the order of unconstrained flows, including custom profiles.
     pub fn select(self, candidates: &mut Vec<String>, input: Selection<'_>) {
+        self.select_with(candidates, input, &[], &BTreeSet::new())
+    }
+
+    /// Preferences can only reorder candidates admitted by the ordinary
+    /// shortlist. A waiting identity conveys no authority to read a message.
+    pub fn select_with(
+        self,
+        candidates: &mut Vec<String>,
+        input: Selection<'_>,
+        preferred: &[String],
+        waiting: &BTreeSet<String>,
+    ) {
         let Self::Shortlist { k, .. } = self else {
             return;
         };
@@ -193,9 +205,17 @@ impl Shape {
             .collect::<BTreeMap<_, _>>();
         let order = |id: &String| authored.get(id).copied().unwrap_or(usize::MAX);
         let previous = |id: &String| input.previous == Some(id);
+        let priority = |id: &String| {
+            preferred
+                .iter()
+                .position(|item| item == id)
+                .unwrap_or(usize::MAX)
+        };
         candidates.sort_unstable_by(|a, b| {
             focus(b)
                 .cmp(&focus(a))
+                .then_with(|| waiting.contains(b).cmp(&waiting.contains(a)))
+                .then_with(|| priority(a).cmp(&priority(b)))
                 .then_with(|| missed(b).cmp(&missed(a)))
                 .then_with(|| activation(b).total_cmp(&activation(a)))
                 .then_with(|| previous(b).cmp(&previous(a)))

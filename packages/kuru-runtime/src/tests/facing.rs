@@ -356,3 +356,71 @@ async fn direct_voice_needs_no_draft_and_gains_neither_private_context_nor_tools
     })
     .await
 }
+
+/// Current bids decide this turn, and a declared margin says how close a
+/// bid keeps the previous speaker. Without a positive bid it keeps nothing.
+#[tokio::test]
+async fn a_declared_margin_applies_to_current_bids() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let memory = MemoryStore::temporary().await?;
+        for (margin, expected) in [
+            (
+                Some(0.2),
+                [("b", "within-margin"), ("c", "maximum-activation")],
+            ),
+            (
+                None,
+                [("c", "maximum-activation"), ("c", "maximum-activation")],
+            ),
+        ] {
+            let project = tempfile::tempdir()?;
+            let provider = Fake::new(|r| {
+                let level = match (fixture_mode::actor(r), fixture_mode::current(r).as_str()) {
+                    _ if !fixture_mode::drafting(r) => return answer("done"),
+                    ("b", "close") => 0.7,
+                    ("c", "close") => 0.75,
+                    ("b", "clear") => 0.4,
+                    ("c", "clear") => 0.9,
+                    ("a" | "b", "level") => 0.0,
+                    _ => return answer("ready"),
+                };
+                answer("ready").with_calls(vec![call(
+                    "state_report",
+                    json!({"activation":level,"note":"This turn"}),
+                )])
+            });
+            let mut choices = vec![
+                ("facing.source", json!("bid")),
+                ("facing.precedence", json!("target_then_bids")),
+            ];
+            if let Some(margin) = margin {
+                choices.push(("facing.dynamic", json!({"continuity":{"margin":margin}})));
+            }
+            let mut h = fixture_mode::open(
+                &project,
+                &memory,
+                fixture_mode::profile(&choices)?,
+                provider,
+                None,
+            )
+            .await?;
+            for (prompt, (speaker, rule)) in ["close", "clear"].into_iter().zip(expected) {
+                h.run_for("first", Some("b")).await?;
+                let output = h.run(prompt).await?;
+                assert_eq!(output.speaker, speaker, "{margin:?} {prompt}");
+                assert_eq!(selections(&output.events)[0].1.rule, rule);
+            }
+            // Neither a missing bid nor a tie at zero favors the previous
+            // speaker. Authored order decides both.
+            for prompt in ["silent", "level"] {
+                h.run_for("first", Some("b")).await?;
+                let output = h.run(prompt).await?;
+                assert_eq!(output.speaker, "a", "{margin:?} {prompt}");
+                assert_eq!(selections(&output.events)[0].1.rule, "mode-authored-order");
+            }
+            h.shutdown(false).await?;
+        }
+        memory.close().await
+    })
+    .await
+}

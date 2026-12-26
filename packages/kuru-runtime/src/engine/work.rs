@@ -208,7 +208,7 @@ impl Harness {
                         inputs,
                         prompts::PEER_WORK,
                         ActorPhase::Deliberate,
-                        turn.available(self, actor),
+                        turn.available(self, actor, false),
                         turn.cancellation,
                         turn.public_input_override,
                     )

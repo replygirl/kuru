@@ -88,6 +88,8 @@ impl Edges {
 pub struct EdgeRule {
     pub instruction: String,
     pub presentation: Presentation,
+    #[serde(skip_serializing_if = "PublicVoice::independent")]
+    pub public_voice: PublicVoice,
     pub min_members: usize,
     pub max_members: usize,
     pub sides: Option<Sides>,
@@ -110,6 +112,7 @@ impl Default for EdgeRule {
         Self {
             instruction: REFERENCE.into(),
             presentation: Presentation::Drafts,
+            public_voice: PublicVoice::Independent,
             min_members: 2,
             max_members: 4,
             sides: None,
@@ -130,6 +133,41 @@ impl Default for EdgeRule {
 pub enum Presentation {
     Drafts,
     ByMember,
+}
+
+/// Who may answer the person for this relationship. Individual members
+/// always keep their own bids.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PublicVoice {
+    Independent,
+    MembersOnly,
+    Joint,
+}
+
+impl PublicVoice {
+    fn independent(&self) -> bool {
+        *self == Self::Independent
+    }
+}
+
+/// One deliberately shared contribution. The caller binds the member identity.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JointBid {
+    pub relationship: String,
+    pub statement: String,
+    pub level: f64,
+}
+
+impl JointBid {
+    pub fn valid(&self) -> bool {
+        self.level > 0.0
+            && self.level <= 1.0
+            && (1..=512).contains(&self.statement.len())
+            && self.statement.trim() == self.statement
+            && !self.statement.chars().any(char::is_control)
+    }
 }
 
 /// Position follows proposal order, never the canonical sort used by the ID.
@@ -244,7 +282,9 @@ impl EdgeRule {
         );
         if let Some(level) = self.activation {
             ensure!(
-                (0.0..=1.0).contains(&level) && !self.activate.is_empty(),
+                self.public_voice == PublicVoice::Independent
+                    && (0.0..=1.0).contains(&level)
+                    && !self.activate.is_empty(),
                 "invalid relationship activation"
             );
         }
@@ -284,6 +324,28 @@ impl EdgeRule {
             self.max_members
         );
         Ok(())
+    }
+
+    /// Match exact words across the entire current group. One member
+    /// cannot raise the joint level beyond another member's support.
+    pub fn agreement<'a>(
+        &self,
+        relation: &Relationship,
+        bids: &'a BTreeMap<String, JointBid>,
+    ) -> Option<(&'a str, f64)> {
+        if self.public_voice != PublicVoice::Joint || self.check_membership(relation).is_err() {
+            return None;
+        }
+        let first = bids.get(relation.members.first()?)?;
+        let mut support = 1.0_f64;
+        for id in &relation.members {
+            let bid = bids.get(id)?;
+            if bid.relationship != relation.id || bid.statement != first.statement || !bid.valid() {
+                return None;
+            }
+            support = support.min(bid.level);
+        }
+        Some((&first.statement, support))
     }
 
     pub fn blend(&self, relation: &Relationship) -> Option<&Blend> {

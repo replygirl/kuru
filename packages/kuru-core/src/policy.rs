@@ -16,6 +16,7 @@ pub mod edges;
 pub mod expression;
 pub mod facing;
 pub mod interaction;
+pub mod opening;
 pub mod participation;
 pub mod units;
 mod version;
@@ -33,6 +34,11 @@ pub mod visibility;
 use visibility::{SharedStore, VisibilityRule, VisibilityRules};
 
 pub trait RolesPolicy: Send + Sync {
+    /// A register is scoped to an authored identity and ordinary work.
+    fn registers(&self) -> &BTreeMap<String, String> {
+        static EMPTY: BTreeMap<String, String> = BTreeMap::new();
+        &EMPTY
+    }
     fn seeds(&self) -> Vec<Part>;
     /// Look up an original by stable ID, even after a rename or retirement.
     /// Added members have no authored instruction.
@@ -95,6 +101,9 @@ pub struct Contribution {
 }
 
 pub trait FlowPolicy: Send + Sync {
+    fn opening(&self) -> Option<&opening::Opening> {
+        None
+    }
     /// Absent declarations retain the existing work order.
     fn participation(&self) -> Option<&participation::Participation> {
         None
@@ -316,6 +325,10 @@ impl ModeProfile {
         self.units.validate_contents(&seeds)?;
         self.units.validate_roster(&seeds, max_parts)?;
         let peers = self.units.peers(&seeds);
+        opening::check_registers(self.roles.registers(), &peers)?;
+        if let Some(rule) = self.flow.opening() {
+            rule.validate(&peers)?;
+        }
         if let Some(quantity) = &self.conditions.quantity {
             quantity.validate()?;
         }
@@ -570,11 +583,15 @@ pub fn validate_facing(decision: &FacingDecision, live: &BTreeSet<String>) -> Re
 }
 
 struct ReferenceRoles {
+    registers: BTreeMap<String, String>,
     seeds: Vec<Part>,
     order: Vec<String>,
     required: BTreeSet<String>,
 }
 impl RolesPolicy for ReferenceRoles {
+    fn registers(&self) -> &BTreeMap<String, String> {
+        &self.registers
+    }
     fn seeds(&self) -> Vec<Part> {
         self.seeds.clone()
     }
@@ -654,11 +671,15 @@ impl PeeringPolicy for ReferencePeering {
 }
 
 struct ReferenceFlow {
+    opening: Option<opening::Opening>,
     contributions: bool,
     contributors: Option<Vec<String>>,
     participation: Option<participation::Participation>,
 }
 impl FlowPolicy for ReferenceFlow {
+    fn opening(&self) -> Option<&opening::Opening> {
+        self.opening.as_ref()
+    }
     fn participation(&self) -> Option<&participation::Participation> {
         self.participation.as_ref()
     }

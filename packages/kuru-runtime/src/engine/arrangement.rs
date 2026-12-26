@@ -62,11 +62,14 @@ impl Harness {
     ) -> Result<()> {
         self.activation.received_input = true;
         let layout = &self.profile.arrangement;
+        // Focus lifts the ranking where it directs the turn. When current
+        // bids decide, it only settles a tie within the open tier.
         if layout.order.is_none()
             || target.is_some()
-            || self.effective_focus().is_some_and(|f| {
-                f.remaining > 0 && self.actors.get(&f.id).is_some_and(Actor::available)
-            })
+            || (self.profile.activation.precedence != kuru_core::DirectionPriority::TargetThenBids
+                && self.effective_focus().is_some_and(|f| {
+                    f.remaining > 0 && self.actors.get(&f.id).is_some_and(Actor::available)
+                }))
         {
             return Ok(());
         }
@@ -142,6 +145,16 @@ impl Harness {
             self.emit_event(observation(Observation::Tier { tier, reason }));
         }
         Ok(admitted)
+    }
+
+    /// Where current bids decide, an engaged relationship enters a ranked
+    /// turn as one more bid. Only the open tier was asked, so the bid counts
+    /// when every member is a candidate there. The other precedences keep
+    /// what they already grant an active focus.
+    pub(super) fn engagement_competes(&self, id: &str, candidates: &BTreeSet<String>) -> bool {
+        self.activation.opportunity.is_none()
+            || self.profile.activation.precedence != kuru_core::DirectionPriority::TargetThenBids
+            || self.endpoints(id).all(|member| candidates.contains(member))
     }
 
     /// A relationship cannot bypass a boundary between its members or

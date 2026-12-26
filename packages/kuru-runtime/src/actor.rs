@@ -2337,12 +2337,14 @@ impl<'a> HistoryPrivacy<'a> {
 }
 
 fn private_arguments(name: &str, arguments: &Value, privacy: HistoryPrivacy) -> bool {
-    matches!(name, "state_report" | "pass_carried" | "release_carried")
-        || (privacy.mail
-            && name == "peer_send"
-            && privacy
-                .routes
-                .is_none_or(|routes| routes.may_hold(arguments)))
+    matches!(
+        name,
+        "state_report" | "pass_carried" | "release_carried" | "joint_bid"
+    ) || (privacy.mail
+        && name == "peer_send"
+        && privacy
+            .routes
+            .is_none_or(|routes| routes.may_hold(arguments)))
         || (privacy.notes && matches!(name, "remember" | "revise_note"))
         || (name == "remember"
             && (arguments["scope"] == "personal"
@@ -2555,6 +2557,7 @@ mod tool_receipt_tests {
             ("remember", Some("personal"), false),
             ("remember", None, true),
             ("revise_note", None, true),
+            ("joint_bid", None, false),
             ("pass_carried", None, false),
             ("release_carried", None, false),
             ("peer_send", None, true),

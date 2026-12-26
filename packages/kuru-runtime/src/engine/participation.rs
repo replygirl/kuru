@@ -16,6 +16,7 @@ impl Harness {
         initial: &mut Vec<String>,
         eligible: &BTreeSet<String>,
         target: Option<&str>,
+        request: &str,
         cancellation: &CancellationToken,
     ) -> Result<Plan> {
         let (shape, reason) = match self.profile.flow.participation() {
@@ -47,17 +48,62 @@ impl Harness {
             .as_ref()
             .map_or(shape, |values| values.restrict(shape));
         self.begin_arrangement(initial, target, shape)?;
+        // Opening cues are preferences among the ordinary authorized peers.
+        // They cannot lift a tier, revive an unavailable actor or defeat a hold.
+        let opening = self.profile.flow.opening();
+        let invitation = opening
+            .map(|rule| {
+                rule.invite(
+                    request,
+                    target.is_some(),
+                    self.session.missed_deliberations.is_empty(),
+                )
+            })
+            .unwrap_or_default();
+        let available = |id: &str| self.actors.get(id).is_some_and(Actor::available);
+        let focus = self
+            .effective_focus()
+            .filter(|f| f.remaining > 0 && available(&f.id))
+            .map(|f| f.id.as_str());
+        let mut shape = shape;
+        let mut reason = reason;
+        if invitation.direct {
+            let selected = target.or_else(|| {
+                invitation
+                    .preferred
+                    .first()
+                    .map(String::as_str)
+                    .filter(|id| {
+                        focus.is_none()
+                            && self.profile.facing.designation().is_none()
+                            && shape.admits_automatic(
+                                self.session
+                                    .missed_deliberations
+                                    .get(*id)
+                                    .copied()
+                                    .unwrap_or_default(),
+                            )
+                    })
+            });
+            if let Some(id) = selected
+                && initial.iter().any(|candidate| candidate == id)
+                && available(id)
+                && self.profile.eligible.allows(id, &self.topology.parts)
+            {
+                initial.retain(|candidate| candidate == id);
+                shape = Shape::FacingOnly;
+                reason = Reason::Declared;
+            }
+        }
         if matches!(shape, Shape::Shortlist { .. }) {
             // An exhausted actor can still be in the active roster. It
             // must not consume the last shortlist place.
-            let available = |id: &str| self.actors.get(id).is_some_and(Actor::available);
             initial.retain(|id| available(id));
-            let focus = self
-                .effective_focus()
-                .filter(|f| f.remaining > 0 && available(&f.id))
-                .map(|f| f.id.as_str());
-            let speakers =
-                (self.profile.facing.designation().is_none() && focus.is_none()).then(|| {
+            let speakers = (self.profile.facing.designation().is_none()
+                && (focus.is_none()
+                    || self.profile.activation.precedence
+                        == kuru_core::DirectionPriority::TargetThenBids))
+                .then(|| {
                     eligible
                         .iter()
                         .filter(|id| self.profile.eligible.allows(id, &self.topology.parts))
@@ -70,21 +116,33 @@ impl Harness {
                 .iter()
                 .find(|edge| Some(edge.id.as_str()) == focus)
                 .map_or(&[][..], |edge| edge.members.as_slice());
-            shape.select(
-                initial,
-                Selection {
-                    target,
-                    focus,
-                    focused_members,
-                    previous: self.session.last_completed_speaker.as_deref(),
-                    authored_order: &self.profile.roles.authored_order(),
-                    missed: &self.session.missed_deliberations,
-                    activation: self.profile.activation,
-                    history: &self.session.activation_history,
-                    completed_turns: self.session.turns,
-                    speakers: speakers.as_ref(),
+            let order = self.profile.roles.authored_order();
+            let input = Selection {
+                target,
+                focus,
+                focused_members,
+                previous: if opening.is_some() {
+                    None
+                } else {
+                    self.session.last_completed_speaker.as_deref()
                 },
-            );
+                authored_order: &order,
+                missed: &self.session.missed_deliberations,
+                activation: self.profile.activation,
+                history: &self.session.activation_history,
+                completed_turns: self.session.turns,
+                speakers: speakers.as_ref(),
+            };
+            if opening.is_some() {
+                shape.select_with(
+                    initial,
+                    input,
+                    invitation.preferred,
+                    &self.session.waiting_mail,
+                );
+            } else {
+                shape.select(initial, input);
+            }
             ensure!(
                 !initial.is_empty(),
                 "no eligible shortlist participant. Address an available active part."
@@ -185,7 +243,19 @@ impl Plan {
         harness: &mut Harness,
         pending: &dispatch::Mail,
     ) -> Result<Vec<String>> {
-        let available = self.available(harness, pending)?;
+        let mut available = self.available(harness, pending)?;
+        // A member can offer withdrawn words again without other mail.
+        available.extend(
+            harness
+                .activation
+                .withdrawn
+                .iter()
+                .filter(|id| {
+                    harness.actors.get(*id).is_some_and(Actor::available)
+                        && self.can_read_mail(harness, id)
+                })
+                .cloned(),
+        );
         if available.is_empty() {
             return Ok(vec![]);
         }

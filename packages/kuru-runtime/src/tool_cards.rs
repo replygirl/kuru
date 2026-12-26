@@ -641,6 +641,7 @@ mod tests {
             "peer_send",
             "relate",
             "state_report",
+            "joint_bid",
             "record_finding",
             "remember",
             "revise_note",

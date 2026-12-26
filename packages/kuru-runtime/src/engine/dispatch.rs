@@ -34,11 +34,18 @@ impl Dispatch<'_> {
             .saturating_add(completion.output_tokens());
     }
 
-    pub(super) fn available(&self, harness: &Harness, actor: &str) -> Vec<ToolSpec> {
+    pub(super) fn available(
+        &self,
+        harness: &Harness,
+        actor: &str,
+        deliberating: bool,
+    ) -> Vec<ToolSpec> {
         if self.used >= harness.config.max_tool_calls {
             return vec![];
         }
-        harness.turn_tools(actor, self.tools).into_owned()
+        harness
+            .turn_tools(actor, self.tools, deliberating)
+            .into_owned()
     }
 }
 
@@ -72,7 +79,7 @@ impl Harness {
         let native_hold = turn.native_hold;
         let hook_host = turn.hook_host;
         let hook_budget = turn.hook_budget;
-        let catalog = self.turn_tools(actor, turn.tools);
+        let catalog = self.turn_tools(actor, turn.tools, pending.is_some());
         let offered = match self.profile.work.workspace {
             WorkspaceTools::EveryPart
                 if !self.withheld(kuru_core::condition::Ability::Workspace) =>
@@ -413,6 +420,7 @@ impl Harness {
                         .and_then(|outcome| {
                             if let Some(instructions) = outcome.instructions {
                                 self.instructions = instructions;
+                                self.withdraw_joint_bids();
                                 turn.instruction_generation += 1;
                                 instructions_refreshed = true;
                             }

@@ -205,6 +205,7 @@ async fn target_focus_and_silence_respect_the_profile() -> Result<()> {
             DirectionPriority::TargetThenFocus,
             DirectionPriority::FocusThenTarget,
             DirectionPriority::ActivationThenTargetThenFocus,
+            DirectionPriority::TargetThenBids,
         ] {
             let project = tempfile::tempdir()?;
             let memory = MemoryStore::temporary().await?;
@@ -280,7 +281,7 @@ async fn target_focus_and_silence_respect_the_profile() -> Result<()> {
             harness.focus(Some(focus)).await?;
             let all = harness.run_for("all three", Some(target)).await?;
             let expected = match priority {
-                DirectionPriority::TargetThenFocus => {
+                DirectionPriority::TargetThenFocus | DirectionPriority::TargetThenBids => {
                     (target.as_str(), "caller-target", Some(0.25))
                 }
                 DirectionPriority::FocusThenTarget => (focus.as_str(), "active-focus", None),

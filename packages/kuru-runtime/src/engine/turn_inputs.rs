@@ -322,6 +322,9 @@ impl Harness {
                 "Added input not confirmed. Check the transcript before resending the draft",
             )?;
         inbox.accept(&checked);
+        // Agreed words predate this input, whichever request it joins. A
+        // later choice of speaker must not rest on them.
+        self.withdraw_joint_bids();
         for input in checked {
             self.emit_event(Event::InputAdded {
                 actor: "user".into(),

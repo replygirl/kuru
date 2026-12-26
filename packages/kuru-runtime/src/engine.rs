@@ -14,6 +14,7 @@ pub(crate) mod ingress;
 mod inspection;
 mod interaction;
 mod items;
+mod joint;
 mod transfer;
 pub use inspection::{
     ActivityPage, OlderActivity, PartReview, PoolReview, RelationshipActivity, RelationshipContent,
@@ -195,6 +196,10 @@ pub struct Session {
     pub activation_history: BTreeMap<String, kuru_core::PriorActivation>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub missed_deliberations: BTreeMap<String, u32>,
+    /// Rank only. The recipient's own history remains the sole source of
+    /// already preserved mail. Forks and mode switches start without a hint.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    waiting_mail: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub paced: BTreeMap<String, kuru_core::condition::Level>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1323,6 +1328,7 @@ impl Harness {
                 last_completed_speaker: None,
                 activation_history: BTreeMap::new(),
                 missed_deliberations: BTreeMap::new(),
+                waiting_mail: BTreeSet::new(),
                 paced: BTreeMap::new(),
                 faces: BTreeMap::new(),
                 arrangement: None,
@@ -2447,7 +2453,7 @@ impl Harness {
             journal.format = 2;
             self.check_arrangement()?;
             self.refresh_topology_for_turn().await?;
-            let resolved_target = target.map(|value| self.resolve(value)).transpose()?;
+            let resolved_target = target.map(|value| self.answer_target(value)).transpose()?;
             cancellation.check()?;
             journal.push(TurnTransition::Resumed)?;
             let legacy = self
@@ -2504,7 +2510,7 @@ impl Harness {
         self.check_conversation()?;
         self.check_arrangement()?;
         self.refresh_topology_for_turn().await?;
-        let resolved_target = target.map(|value| self.resolve(value)).transpose()?;
+        let resolved_target = target.map(|value| self.answer_target(value)).transpose()?;
         cancellation.check()?;
         let transcript_key = self.checked_transcript_key()?;
         let expected_transcript_rows = self
@@ -4723,6 +4729,7 @@ impl Harness {
         if session.mode != mode {
             session.activation_history.clear();
             session.missed_deliberations.clear();
+            session.waiting_mail.clear();
             session.end_exercise(ExerciseStatus::ModeChanged);
             session.paced.clear();
             session.faces.clear();
@@ -5053,6 +5060,14 @@ impl Harness {
             && self.zone().is_some_and(|z| !z.withhold.is_empty());
         let mut conflicts = String::new();
         if candidate.is_none() && self.active_turn.load(Ordering::Acquire) {
+            if matches!(
+                kind,
+                ActorPhase::Deliberate | ActorPhase::Speak | ActorPhase::Consult
+            ) && let Some(register) = self.profile.roles.registers().get(id)
+            {
+                conflicts.push_str(register);
+                conflicts.push('\n');
+            }
             self.conflict_context(id, &mut conflicts)?;
             if kind == ActorPhase::Speak
                 && let Some((matter, _)) = &self.activation.matter
@@ -6248,7 +6263,13 @@ impl Harness {
         };
         self.update_edge(Some(&effective_prompt))?;
         let participation = self
-            .participation_plan(&mut initial, &eligible, target.as_deref(), cancellation)
+            .participation_plan(
+                &mut initial,
+                &eligible,
+                target.as_deref(),
+                &effective_prompt,
+                cancellation,
+            )
             .await?;
         let direct = participation.shape == kuru_core::participation::Shape::FacingOnly;
         self.activation.direct = direct;
@@ -6335,9 +6356,15 @@ impl Harness {
                 .map(|id| {
                     // A new relationship invitation or fallback tier may
                     // join without mail. Keep the initial rewrite provenance.
-                    let inputs = pending
-                        .remove(&id)
-                        .unwrap_or_else(|| current_request(&effective_prompt));
+                    let notice = self.withdrawal_notice(&id);
+                    let mut inputs = pending.remove(&id).unwrap_or_else(|| {
+                        if notice.is_some() {
+                            vec![]
+                        } else {
+                            current_request(&effective_prompt)
+                        }
+                    });
+                    inputs.extend(notice);
                     (id, inputs)
                 })
                 .collect::<BTreeMap<_, _>>();
@@ -6355,6 +6382,9 @@ impl Harness {
                     let inputs = batch.get_mut(&id).expect("checked input recipient");
                     inputs.extend_from_slice(&messages);
                 }
+                for (id, inputs) in &mut batch {
+                    inputs.extend(self.withdrawal_notice(id));
+                }
             }
             for id in batch.keys() {
                 self.emit_event(Event::Active {
@@ -6369,7 +6399,7 @@ impl Harness {
                     inputs.clone(),
                     deliberation_phase,
                     ActorPhase::Deliberate,
-                    actions.available(self, id),
+                    actions.available(self, id, true),
                     cancellation,
                     public_input_override.as_ref(),
                 )
@@ -6449,8 +6479,14 @@ impl Harness {
                 }),
             });
         }
+        let mut waiting = BTreeSet::new();
         for (id, messages) in pending {
+            let mark =
+                self.profile.flow.opening().is_some() && messages.iter().any(|m| m.role != "tool");
             self.preserve_mail(&id, messages, cancellation).await?;
+            if mark {
+                waiting.insert(id);
+            }
         }
         self.update_edge(None)?;
         let candidates = if direct {
@@ -6484,7 +6520,11 @@ impl Harness {
         for request_index in 0..=self.config.max_tool_calls {
             if request_index > 0
                 && self.activation.changed
-                && self.profile.activation.passing == kuru_core::SpeakerPassing::AfterReport
+                && match self.profile.activation.passing {
+                    kuru_core::SpeakerPassing::AfterReport => true,
+                    kuru_core::SpeakerPassing::BeforeText => response.is_none(),
+                    kuru_core::SpeakerPassing::Fixed => false,
+                }
             {
                 cancellation.check()?;
                 let next = self.choose_speaker(target.as_deref(), &candidates)?;
@@ -6512,7 +6552,7 @@ impl Harness {
                 inputs.push(self.deliver_work(&speaker, reply)?);
             }
             let generation = actions.instruction_generation;
-            let available = actions.available(self, &speaker);
+            let available = actions.available(self, &speaker, false);
             let request_round = u32::try_from(request_index + 1)
                 .context("speaking request round exceeds progress identity range")?;
             if let Some(inbox) = reviews.inbox {
@@ -6593,6 +6633,17 @@ impl Harness {
         self.settle_pace(&mut session, &eligible, &actions.participation, &speaker);
         if self.profile.flow.participation().is_some() {
             actions.participation.record(&mut session, &eligible, self);
+        }
+        if self.profile.flow.opening().is_some() {
+            session
+                .waiting_mail
+                .retain(|id| !actions.participation.asked.contains(id));
+            session.waiting_mail.extend(waiting);
+            session
+                .waiting_mail
+                .retain(|id| eligible.contains(id) && id != &speaker);
+        } else {
+            session.waiting_mail.clear();
         }
         let mut topology = self.topology.clone();
         topology.focus = self.effective_focus().cloned();
@@ -6896,6 +6947,7 @@ impl Harness {
                 }
                 Ok(format!("delivered {}", envelope.message_id))
             }
+            "joint_bid" => self.bid_together(sender, call),
             "end_conflict" => Box::pin(self.end_conflict(sender, call.arguments.clone())).await,
             "relate" => {
                 let kind = self.relationship_kind(string_arg(&call.arguments, "kind")?)?;
@@ -6957,6 +7009,11 @@ impl Harness {
             }
             "state_report" => {
                 let report: StateReport = serde_json::from_value(call.arguments.clone())?;
+                ensure!(
+                    self.profile.activation.source != kuru_core::ActivationSource::Bid
+                        || !report.note.trim().is_empty(),
+                    "a bid needs a current reason"
+                );
                 report.validate()?;
                 Box::pin(self.prepare_prior_reports(sender)).await?;
                 let mut topology = self.topology.clone();
@@ -7360,6 +7417,7 @@ async fn session_from_cut(
         last_completed_speaker,
         activation_history: BTreeMap::new(),
         missed_deliberations: BTreeMap::new(),
+        waiting_mail: BTreeSet::new(),
         paced: BTreeMap::new(),
         faces: BTreeMap::new(),
         arrangement: None,
@@ -7614,6 +7672,7 @@ fn is_cognitive(name: &str) -> bool {
             | "ask_consent"
             | "withdraw_consent"
             | "end_conflict"
+            | "joint_bid"
             | "record_finding"
             | "relate"
             | "state_report"
