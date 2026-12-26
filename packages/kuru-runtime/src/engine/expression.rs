@@ -357,7 +357,13 @@ impl Harness {
                 }
                 Voice::Exchange { with } => self.check_exchange(speaker, with)?,
             }
-            cues.push(form.cue());
+            let consent = &self.profile.interactions.consent;
+            cues.push(match form {
+                Voice::Exchange { with } if consent.contains_key(&Step::Contact) => {
+                    prompts::exchange_with_consent(with)
+                }
+                _ => form.cue(),
+            });
         }
         if let Some(Showing { face, wearing }) = &showing
             && let Some(cue) = face.cue(*wearing)
@@ -382,8 +388,8 @@ impl Harness {
         Ok(Some(cues.join("\n")))
     }
 
-    /// An exchange that cannot take place stops before either participant
-    /// speaks. The second one's place is then held while the first acts.
+    /// Hold the second speaker's place while the first acts. The first
+    /// speaker can still request consent before the handoff.
     pub(super) fn reserve_exchange(&self, plan: &mut participation::Plan) -> Result<()> {
         plan.reserve(match self.activation.public_voice.as_deref() {
             Some(ExpressionNotice::Voice {
@@ -503,6 +509,7 @@ impl Harness {
         text: &mut String,
     ) -> Result<()> {
         self.check_exchange(speaker, with)?;
+        self.require_consent(speaker, with, Step::Contact)?;
         ensure!(
             text.len() <= crate::bus::MAX_PEER_BYTES,
             "first public response exceeds the exchange limit"

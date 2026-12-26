@@ -171,8 +171,10 @@ A mode can label a reply with the selected speaker and how they speak.
 For example, `[South · for West]` means South answered on West’s behalf.
 A speaker can also speak as the whole, as themselves when addressed
 directly or through `/focus`, or for a named group. In a public exchange,
-both speakers’ words appear separately under their own names. If the second
-speaker can't reply, you keep the first answer and its label says so, as in
+both speakers’ words appear separately under their own names. If the mode
+requires consent for contact, the second speaker must agree before Kuru
+sends them the first answer for a reply. Without that agreement, or if the
+second speaker can't reply, you keep the first answer with a label such as
 `[South · no reply from West]`.
 
 Use `/drivers` when idle to inspect the latest recorded reply or
