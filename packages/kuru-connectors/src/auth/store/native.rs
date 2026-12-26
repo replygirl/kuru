@@ -202,6 +202,7 @@ fn classify(error: anyhow::Error) -> Issue {
         Some(ItemError::Denied) => Issue::Denied,
         Some(ItemError::Locked) => Issue::Locked,
         Some(ItemError::Unavailable) => Issue::Unavailable,
+        Some(ItemError::Missing) => Issue::Missing,
         Some(ItemError::Stale) => Issue::Changed,
         Some(ItemError::Corrupt) | None => Issue::Invalid,
     }

@@ -2004,6 +2004,14 @@ On Windows, Credential Manager can lose changes that programs make at the same
 moment. Kuru makes its own calls one at a time across all of your sessions, but
 it cannot hold back other programs.
 
+If you signed out on Windows before Kuru serialized those calls, a deleted
+MCP login or parts of it may have reappeared. Run `kuru mcp logout ALIAS`
+again with the same workspace and local user. An incomplete login is never
+sent to a server. Kuru can remove the remaining pieces when the account
+record still identifies their generation. If that record is gone, Kuru
+cannot identify the pieces safely. Revoke the old grant at the provider
+even if Kuru reports no local login.
+
 Refresh rotates the stored generation before use. An invalid-token discovery may
 refresh and retry discovery once; tool calls and ambiguous rotating refreshes are
 never replayed. Static authorization headers and OAuth are mutually exclusive on
