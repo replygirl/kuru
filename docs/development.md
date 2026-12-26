@@ -1428,6 +1428,22 @@ measurement aid built only with the package's test support, never part of
 `test` or coverage. CI runs it only to build the usage-scan fixture below,
 with `--profile release` so one release build serves the whole check.
 
+### Per-user scheduler checks
+
+The platform package owns per-user wake-ups. It registers a LaunchAgent in
+the logged-in macOS user's GUI session, a systemd user timer and service on
+Linux, or a least-privilege interactive task on Windows. A missing user
+manager must fail registration. Keep the job arguments free of credentials,
+destinations and prompts. The caller stores its own private policy, starts
+with a fresh random label and disables the policy before removing a job.
+
+Local scheduler tests use temporary directories and inert control programs.
+Only hosted GitHub Actions runners exercise an actual scheduler. The fixture
+creates a unique entry for a harmless system program, checks the scheduler's
+own listing, removes that entry and checks the listing again. On Linux that
+fixture contacts the runner's user manager separately from the isolated
+Secret Service bus.
+
 ### Usage scan scaling check
 
 The required CI job `usage-scan-scaling` ("Usage scan scaling (ubuntu-latest,

@@ -16,6 +16,7 @@ pub mod audio;
 pub mod clipboard;
 pub mod fs;
 pub mod lines;
+pub mod scheduler;
 pub mod secret;
 
 /// Comparable progress from checks already made on one retained child tree.
