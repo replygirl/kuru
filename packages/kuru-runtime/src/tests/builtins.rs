@@ -9,9 +9,11 @@ use anyhow::Context;
 use kuru_core::{Framework, declaration::ModeDeclaration, interaction::Terms};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod polyvagal;
+
 const REPAIR: &str = "The migration failed halfway through. I promised the team we’d ship today. Help me decide whether to roll back.";
 const EVIDENCE: &str = "The copy now contains all new writes. What can we safely do next?";
-const PRIVATE: &str = "PRIVATE-WITNESS-HISTORY";
+const PRIVATE: &str = "PRIVATE-PART-HISTORY";
 const SAFETY: &str = "Verify all writes are preserved in a separate copy.";
 
 fn cast(mode: Mode) -> BTreeMap<String, String> {
@@ -349,11 +351,19 @@ async fn previous_ifs_session_replays_direct_relationship_but_new_work_requires_
     kuru_memory::test_support::closing(Box::pin(upgrade())).await
 }
 
-async fn upgrade() -> Result<()> {
+/// Reopen the original project with the shipped choices and preserve
+/// completed group answers even if a fresh direct address is no longer valid.
+async fn reopened(
+    mode: Mode,
+    away: Mode,
+    owner: &str,
+    peer: &str,
+    register: &str,
+) -> Result<(TempDir, Harness)> {
     let root = tempfile::tempdir()?;
     let memory = MemoryStore::temporary().await?;
     let config = Config {
-        mode: Mode::Ifs,
+        mode,
         provider: "demo".into(),
         model: "demo".into(),
         dream_every: 0,
@@ -366,7 +376,7 @@ async fn upgrade() -> Result<()> {
         }
         answer("stored answer")
     });
-    let original = ModeDeclaration::reference(Mode::Ifs).resolve(32)?;
+    let original = ModeDeclaration::reference(mode).resolve(32)?;
     let old_version = crate::mode_version(&original);
     let mut old = Harness::new_with_test_profile(
         config.clone(),
@@ -380,13 +390,10 @@ async fn upgrade() -> Result<()> {
     let id = old.session.id.clone();
     let cast = old.topology.parts.clone();
     let token = CancellationToken::new();
-    let witness = old.run_for("retain note", Some("Witness")).await?;
-    assert_eq!(offered(&witness, "remember"), [ToolOutcome::Ok]);
+    let remembered = old.run_for("retain note", Some(owner)).await?;
+    assert_eq!(offered(&remembered, "remember"), [ToolOutcome::Ok]);
     let alliance = old
-        .relate(
-            RelationshipKind::Alliance,
-            vec!["Guardian".into(), "Witness".into()],
-        )
+        .relate(RelationshipKind::Alliance, vec![peer.into(), owner.into()])
         .await?;
     let answer = old
         .run_controlled("old question", Some(&alliance.id), "old-group", &token)
@@ -410,19 +417,32 @@ async fn upgrade() -> Result<()> {
             .is_err()
     );
     assert!(take(&fake).is_empty());
-    h.set_mode(Mode::Jungian).await?;
+    h.set_mode(away).await?;
     h.run("other mode").await?;
     assert!(!serde_json::to_string(&take(&fake))?.contains(PRIVATE));
-    h.set_mode(Mode::Ifs).await?;
+    h.set_mode(mode).await?;
     assert_eq!(h.session.id, id);
     assert_eq!(h.topology.parts, cast);
-    assert_eq!(h.notes_for("Witness", 3).await?.notes[0].content, PRIVATE);
-    h.run_for("Check what you saved", Some("Witness")).await?;
+    assert_eq!(h.notes_for(owner, 3).await?.notes[0].content, PRIVATE);
+    h.run_for("Check what you saved", Some(owner)).await?;
     let requests = take(&fake);
     assert_eq!(requests.len(), 1);
-    assert!(requests[0].instructions.contains("concrete safeguard"));
+    assert!(requests[0].instructions.contains(register));
     assert!(serde_json::to_string(&requests[0])?.contains(PRIVATE));
+    Ok((root, h))
+}
 
+async fn upgrade() -> Result<()> {
+    let (_root, mut h) = reopened(
+        Mode::Ifs,
+        Mode::Jungian,
+        "Witness",
+        "Guardian",
+        "concrete safeguard",
+    )
+    .await?;
+    let memory = h.memory.clone();
+    let cast = h.topology.parts.clone();
     // A previously known peer can still be archived reversibly. The
     // named role with only one remaining member must stay represented.
     let retired = h.resolve("Witness")?;

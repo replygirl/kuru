@@ -213,10 +213,11 @@ the original author and names you as editor. Forget removes a current
 entry or discards a suggestion. Earlier versions can survive in history,
 exports and backups.
 
-In [IFS](./frameworks#ifs), each active part can use entries you've
-confirmed and suggest additions or corrections. Each project needs its
-own sharing choice and an approved recipient. No IFS part can publish a
-change by itself. Pending suggestions stay out of requests.
+In [IFS](./frameworks#ifs) and [Polyvagal](./frameworks#polyvagal),
+each active part can use entries you've confirmed and suggest additions
+or corrections. Each project needs its own sharing choice and an approved
+recipient. You decide what to publish in these modes. Pending suggestions
+stay out of requests.
 
 Each mode chooses its readers and writers. Omit `memory.profile` in
 a custom mode to grant neither permission. A reader can receive up to

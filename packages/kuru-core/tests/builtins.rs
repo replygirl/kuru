@@ -141,3 +141,80 @@ fn ifs_has_seven_registers_and_three_distinct_relationships() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn polyvagal_uses_current_task_signals_across_three_equal_tendencies() -> Result<()> {
+    use kuru_core::opening::Observation;
+
+    let profile = ModeProfile::builtin(Mode::Polyvagal);
+    let ids = profile.roles.authored_order();
+    let [coordinate, act, pause] = ids.as_slice() else {
+        panic!("expected three tendencies")
+    };
+    assert_eq!(profile.roles.required_roles().len(), 3);
+    assert_eq!(profile.roles.registers().len(), 3);
+    for (id, tone) in [(coordinate, "warm"), (act, "terse"), (pause, "low-demand")] {
+        assert!(profile.roles.registers()[id].contains(tone));
+    }
+    let opening = profile.flow.opening().unwrap();
+    assert_eq!(opening.first, ids[..2]);
+    let list = opening.invite("List the current directory!", false, true);
+    assert!(list.direct);
+    assert_eq!(list.preferred, std::slice::from_ref(act));
+    assert!(
+        !opening
+            .invite("Can we list files and then compare?", false, true)
+            .direct
+    );
+    let plan = |request: &str| {
+        let (invite, cue) = opening.plan(request, false, true);
+        let cue = &opening.cues[cue.unwrap()];
+        (
+            invite.preferred,
+            [coordinate, act, pause].map(|id| cue.weighted_bid(id, 1.0)),
+        )
+    };
+    for (phrase, first, second, levels) in [
+        (
+            "Blocked, please slow down",
+            pause,
+            coordinate,
+            [1.0, 0.5, 1.0],
+        ),
+        ("Migration failed", act, pause, [0.5, 1.0, 1.0]),
+        ("More detail", coordinate, act, [1.0, 1.0, 0.5]),
+    ] {
+        let (invited, weights) = plan(phrase);
+        assert_eq!(invited, [first.clone(), second.clone()]);
+        assert_eq!(weights, levels);
+    }
+    let blocked = &opening.cues[opening.after(Observation::Blocked).unwrap()];
+    let checked = &opening.cues[opening.after(Observation::Checked).unwrap()];
+    assert_eq!(blocked.invite, std::slice::from_ref(pause));
+    assert_eq!(checked.invite, std::slice::from_ref(coordinate));
+    assert_eq!(
+        [coordinate, act, pause].map(|id| blocked.weighted_bid(id, 1.0)),
+        [0.5, 0.5, 1.0]
+    );
+    assert_eq!(
+        [coordinate, act, pause].map(|id| checked.weighted_bid(id, 1.0)),
+        [1.0; 3]
+    );
+    let claim = &profile.inspection.declaration.claims["roles.seeds"];
+    assert_eq!(claim.sources.len(), 2);
+    assert!(
+        claim
+            .disputed_because
+            .as_deref()
+            .unwrap()
+            .contains("physiological")
+    );
+    assert_eq!(
+        claim.departure.as_ref().unwrap().rule,
+        "runtime.equal_peers"
+    );
+    approved(
+        Mode::Polyvagal,
+        "ce8db23984062c15989cf35b393d3ee582b799aac17b200fa7976184496bda12",
+    )
+}

@@ -29,15 +29,20 @@ fn profiles_preserve_work_order_and_only_switch_on_the_declared_input() -> Resul
                 .is_none()
         );
         let profile = ModeProfile::builtin(mode);
-        if mode == Mode::Ifs {
+        let expected = match mode {
+            Mode::Ifs => Some((3, Joins::Both)),
+            Mode::Polyvagal => Some((2, Joins::All)),
+            _ => None,
+        };
+        if let Some((count, joins)) = expected {
             assert_eq!(
                 profile.flow.participation(),
                 Some(&Participation {
                     shape: Shape::Shortlist {
-                        k: 3.try_into()?,
+                        k: count.try_into()?,
                         scope: Scope::Initial,
                         returns: ReturnRule::After(1.try_into()?),
-                        joins: Joins::Both
+                        joins
                     },
                     change: None
                 })

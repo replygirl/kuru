@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 pub(super) fn tailor(profile: &mut ModeDeclaration) {
     let build = match profile.mode {
         Mode::Ifs => ifs,
+        Mode::Polyvagal => polyvagal,
         _ => return,
     };
     // Bind the authored names to the original IDs without constructing a
@@ -103,6 +104,77 @@ fn ifs(profile: &mut ModeDeclaration, ids: &BTreeMap<&str, &str>) {
             },
             "alliance": {
                 "instruction": "Voice only the position the members offered together this turn. State the shared safeguard plainly and leave private sources out.",
+                "public_voice":"joint"
+            }
+        }),
+    );
+}
+
+fn polyvagal(profile: &mut ModeDeclaration, ids: &BTreeMap<&str, &str>) {
+    let coordinate = ids["Connection"];
+    let act = ids["Mobilization"];
+    let pause = ids["Conservation"];
+    profile.claims.insert("roles.seeds".into(), Claim {
+        sources: vec![
+            "https://pmc.ncbi.nlm.nih.gov/articles/PMC9216697/".into(),
+            "https://pmc.ncbi.nlm.nih.gov/articles/PMC12937499/".into(),
+        ],
+        disputed_because: Some("The physiological and evolutionary account of these three responses is disputed. They are metaphors for work. Kuru has no physiological signal and cannot infer a nervous system state from writing.".into()),
+        departure: Some(Departure {
+            rule: "runtime.equal_peers".into(),
+            reason: "The tendencies overlap. An explicit request or checked result can change the next speaker in either direction. No fixed ladder or standing leader governs the response.".into(),
+        }),
+    });
+    set(
+        profile,
+        "roles.registers",
+        json!({
+            (coordinate): "Use warm, concrete language. Ask who needs to know what changed. Before coordinating a decision, distinguish a successful check from proof that the whole task is safe. Prefer evidence from similar work in your authorized notes. Never infer a person's physiology.",
+            (act): "Lead with one terse, reversible step. Check the actual blocker and name the result that would let work resume. Keep a private note of the attempted step, its source and what changed when checked. Never infer a person's physiology.",
+            (pause): "Offer a low-demand option. Name one optional step that can wait and preserve every required permission and verification. Recall what helped on a similar task when the evidence is available. Keep the checked result with its source. Never infer a person's physiology."
+        }),
+    );
+    set(
+        profile,
+        "flow.participation",
+        json!({
+            "shape":{"shortlist":{"k":2,"scope":"initial","returns":{"after":1},"joins":"all"}}
+        }),
+    );
+    set(
+        profile,
+        "flow.opening",
+        json!({
+            "direct_address": true,
+            "first": [coordinate, act],
+            "cues": [
+                {"phrases":["list the current directory","list this directory","list files"],
+                    "invite":[act], "direct":true},
+                {"phrases":["slow down","keep it simple","one step at a time","simplify","take a break"],
+                    "invite":[pause,coordinate], "weights":{(act):50}},
+                {"phrases":["blocked","blocker","failed","failure","stuck","roll back","rollback"],
+                    "invite":[act,pause], "weights":{(coordinate):50}},
+                {"phrases":["more detail","more details","explain further","walk me through"],
+                    "invite":[coordinate,act], "weights":{(pause):50}},
+                {"observed":"blocked","invite":[pause],"weights":{(coordinate):50,(act):50}},
+                {"observed":"checked","invite":[coordinate]}
+            ]
+        }),
+    );
+    set(
+        profile,
+        "peering.relationships",
+        json!({
+            "protection": {
+                "instruction":"Preserve the last working checkpoint. Ask which risk or effort this avoids.",
+                "public_voice":"members_only"
+            },
+            "polarization": {
+                "instruction":"Keep the case for acting and the case for pausing distinct. Ask what observation would change either one.",
+                "public_voice":"members_only"
+            },
+            "alliance": {
+                "instruction":"Name a next step and how to coordinate it. Use only the wording each member offered this turn.",
                 "public_voice":"joint"
             }
         }),
