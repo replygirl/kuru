@@ -348,7 +348,7 @@ async fn count(pool: &MemoryPool, table: &'static str) -> Result<u64> {
         "context_summary_cursors" => "SELECT COUNT(*) FROM context_summary_cursors",
         "session_catalog" => "SELECT COUNT(*) FROM session_catalog",
         "session_public_turns" => "SELECT COUNT(*) FROM session_public_turns",
-        _ => unreachable!("export registry is fixed"),
+        _ => anyhow::bail!("unregistered memory export table"),
     };
     let count: i64 = crate::pool::within(QUERY_TIMEOUT, sqlx::query_scalar(query).fetch_one(pool))
         .await

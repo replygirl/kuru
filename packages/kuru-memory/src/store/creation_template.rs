@@ -385,16 +385,14 @@ impl KeyLock {
 
     /// The held handle, for a build engine's reap guard, which returns it
     /// after the reap. The caller then owns the release.
-    fn into_file(mut self) -> File {
-        self.0
-            .take()
-            .expect("a key lock holds its handle until released")
+    fn into_file(mut self) -> Result<File> {
+        self.0.take().context("memory template lock is unavailable")
     }
 
-    fn file(&self) -> &File {
+    fn file(&self) -> Result<&File> {
         self.0
             .as_ref()
-            .expect("a key lock holds its handle until released")
+            .context("memory template lock is unavailable")
     }
 }
 
@@ -443,7 +441,7 @@ fn try_key_lock(root: &Directory, key: &str, mode: Mode) -> Result<Option<KeyLoc
     let lock = KeyLock::new(file);
     #[cfg(test)]
     hooks::lock_fault(hooks::LockStep::Verify)?;
-    root.verify(name, lock.file())
+    root.verify(name, lock.file()?)
         .context("verify the store template key lock")?;
     #[cfg(test)]
     hooks::key_lock_taken(mode, &lock);
@@ -1194,7 +1192,10 @@ async fn build(
         hooks: stage_worker::StageHooks::default(),
     };
     let mut progress = ProgressReporter::silent();
-    let (lock, hostname) = match worker.build_template(lock.into_file(), &mut progress).await {
+    let file = lock
+        .into_file()
+        .map_err(|error| (None, CreationFailure::classify(error)))?;
+    let (lock, hostname) = match worker.build_template(file, &mut progress).await {
         Ok((lock, hostname)) => (KeyLock::new(lock), hostname),
         Err(error) => {
             return Err((

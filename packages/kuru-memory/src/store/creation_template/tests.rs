@@ -1137,7 +1137,7 @@ async fn a_released_key_lock_is_free_while_a_duplicate_descriptor_remains() -> R
         let held = try_key_lock(&directory, key(), mode)?
             .with_context(|| format!("the {mode:?} key lock was busy"))?;
         // As a sibling's child holds it between fork and exec.
-        let duplicate = held.file().try_clone()?;
+        let duplicate = held.file()?.try_clone()?;
         drop(held);
         let upgraded = try_key_lock(&directory, key(), Mode::Exclusive)?.with_context(|| {
             format!("a released {mode:?} key lock stayed held by a duplicate descriptor")

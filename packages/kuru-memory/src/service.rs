@@ -455,12 +455,16 @@ struct InFlight<'a> {
 }
 
 impl InFlight<'_> {
-    fn stream(&mut self) -> &mut LocalStream {
-        self.stream.as_mut().expect("stream in flight")
+    fn stream(&mut self) -> Result<&mut LocalStream> {
+        self.stream
+            .as_mut()
+            .context("memory service exchange lost its stream")
     }
 
-    fn complete(mut self) -> LocalStream {
-        self.stream.take().expect("stream in flight")
+    fn complete(mut self) -> Result<LocalStream> {
+        self.stream
+            .take()
+            .context("memory service exchange lost its stream")
     }
 }
 
@@ -670,7 +674,7 @@ impl ServiceAttachment {
         #[cfg(any(test, feature = "test-support"))]
         let response = if let Some(pause) = self.reply_pause.take() {
             rpc::exchange_attached_with_id_paused(
-                in_flight.stream(),
+                in_flight.stream()?,
                 &self.authority,
                 id,
                 call,
@@ -679,14 +683,19 @@ impl ServiceAttachment {
             )
             .await?
         } else {
-            rpc::exchange_attached_for_driver(in_flight.stream(), &self.authority, id, call, proof)
+            rpc::exchange_attached_for_driver(in_flight.stream()?, &self.authority, id, call, proof)
                 .await?
         };
         #[cfg(not(any(test, feature = "test-support")))]
-        let response =
-            rpc::exchange_attached_for_driver(in_flight.stream(), &self.authority, id, call, proof)
-                .await?;
-        let stream = in_flight.complete();
+        let response = rpc::exchange_attached_for_driver(
+            in_flight.stream()?,
+            &self.authority,
+            id,
+            call,
+            proof,
+        )
+        .await?;
+        let stream = in_flight.complete()?;
         self.last_fault = match &response {
             rpc::ServiceResponse::Rejected(fault) => Some(fault.clone()),
             rpc::ServiceResponse::OperationProgress(_) => bail!("incomplete memory service reply"),
@@ -1888,7 +1897,7 @@ impl ServiceProcess {
     fn try_wait(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
         self.child
             .as_mut()
-            .expect("retained service child")
+            .ok_or_else(|| io::Error::other("memory service child is unavailable"))?
             .try_wait()
     }
 }
@@ -2246,7 +2255,7 @@ impl ServiceOwner {
             *slot
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some(lock.file().try_clone()?);
+                Some(lock.file()?.try_clone()?);
         }
         #[cfg(test)]
         let end_pause = hooks.close_pause.clone();
@@ -3214,7 +3223,7 @@ async fn request_idle_retirement(options: &crate::store::OpenOptions) -> Result<
     let Some(record) = EndpointRecord::read(&options.data_dir, &options.project_scope)? else {
         return Ok(RetirementReply::NoEndpoint);
     };
-    let stream = match connect_local(
+    let mut stream = match connect_local(
         &options.data_dir,
         &options.project_scope,
         &record.address,
@@ -3231,6 +3240,15 @@ async fn request_idle_retirement(options: &crate::store::OpenOptions) -> Result<
             None => return Err(error).context("connect to memory service for maintenance"),
         },
     };
+    match connect_handshake(&mut stream, &record.authority).await {
+        Ok(()) => {}
+        // An owner retiring on its own closes a connection it will never
+        // accept; wait for its owner lock as for a missing endpoint.
+        Err(error) if is_peer_closed(&error) => return Ok(RetirementReply::PeerClosed),
+        // Each failing write carries its own context, so a log names the
+        // hello or the request. `is_peer_closed` walks the chain.
+        Err(error) => return Err(error).context("memory service maintenance handshake"),
+    }
     let mut attachment = ServiceAttachment {
         stream: Some(stream),
         held: None,
@@ -3242,20 +3260,6 @@ async fn request_idle_retirement(options: &crate::store::OpenOptions) -> Result<
         #[cfg(any(test, feature = "test-support"))]
         reply_pause: None,
     };
-    match connect_handshake(
-        attachment.stream.as_mut().expect("new maintenance stream"),
-        &attachment.authority,
-    )
-    .await
-    {
-        Ok(()) => {}
-        // An owner retiring on its own closes a connection it will never
-        // accept; wait for its owner lock as for a missing endpoint.
-        Err(error) if is_peer_closed(&error) => return Ok(RetirementReply::PeerClosed),
-        // Each failing write carries its own context, so a log names the
-        // hello or the request. `is_peer_closed` walks the chain.
-        Err(error) => return Err(error).context("memory service maintenance handshake"),
-    }
     let result = attachment.call(ServiceCall::RetireIfIdle).await;
     attachment.close();
     match result.context("memory service idle-retirement request")? {
@@ -3312,14 +3316,14 @@ impl ServiceLock {
         }
     }
 
-    fn file(&self) -> &File {
+    fn file(&self) -> Result<&File> {
         self.file
             .as_ref()
-            .expect("a service lock holds its handle until released")
+            .context("project service lock handle missing")
     }
 
     pub fn verify(&self) -> Result<()> {
-        self.directory.verify(&self.name, self.file())?;
+        self.directory.verify(&self.name, self.file()?)?;
         Ok(())
     }
 
@@ -3332,7 +3336,7 @@ impl ServiceLock {
         let file = self
             .file
             .take()
-            .expect("a service lock holds its handle until released");
+            .context("project service lock handle missing")?;
         file.unlock().context("release project service lock")?;
         Ok(())
     }
@@ -11838,7 +11842,7 @@ mod tests {
         let owner = ServiceLock::try_acquire(data.path(), &scope, ServiceLockKind::Owner)?
             .context("fixture did not acquire the owner lock")?;
         // As a sibling's child holds it between fork and exec.
-        let duplicate = owner.file().try_clone()?;
+        let duplicate = owner.file()?.try_clone()?;
         owner.release()?;
         let reacquired = ServiceLock::try_acquire(data.path(), &scope, ServiceLockKind::Owner)?
             .context("a released lock stayed held by a duplicate descriptor")?;
