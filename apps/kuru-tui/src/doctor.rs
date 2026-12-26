@@ -199,7 +199,7 @@ impl Report {
                     human_id(check.id),
                     human_state(check.state),
                     if online && matches!(check.condition, Condition::RouteVariablePresent) {
-                        "the selected environment variable is non-empty"
+                        "the selected environment variable contains nonblank text"
                     } else {
                         human_condition(check.condition)
                     },
@@ -269,10 +269,10 @@ fn human_condition(value: Condition) -> &'static str {
         Condition::CredentialsPresent => "Kuru sign-in credentials are present",
         Condition::SignedOut => "no Kuru sign-in is stored",
         Condition::RouteVariablePresent => {
-            "the selected environment variable is non-empty; API access was not tested"
+            "the selected environment variable contains nonblank text. API access was not tested"
         }
         Condition::RouteKeyUnneeded => "the selected connection uses no API key",
-        Condition::RouteKeyAbsent => "the selected environment variable is absent or empty",
+        Condition::RouteKeyAbsent => "the selected API key is missing or unusable",
         Condition::RouteNotSelected => "the Responses route is not selected",
         Condition::OtherProvidersUnchecked => "unselected providers were not checked",
         Condition::RouteUnverified => "route configuration awaits workspace review",
@@ -777,7 +777,7 @@ fn api_route(
             Some(route),
         );
     };
-    if std::env::var_os(name).is_some_and(|value| !value.is_empty()) {
+    if AuthManager::api_key_available(name).unwrap_or(false) {
         (
             local(
                 State::Healthy,
