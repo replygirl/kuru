@@ -178,6 +178,7 @@ pub(super) async fn with_manager(
                 shared_instruction_prefix_bytes: None,
                 messages: vec![Message::text("user", "Reply with OK.")],
                 current_message_count: Some(1),
+                response_schema: None,
                 context_budget: None,
                 model: model.to_owned(),
                 effort: None,

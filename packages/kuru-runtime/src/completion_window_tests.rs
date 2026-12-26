@@ -35,6 +35,7 @@ fn request() -> CompletionRequest {
         shared_instruction_prefix_bytes: None,
         messages: vec![],
         current_message_count: None,
+        response_schema: None,
         context_budget: None,
         model: "fake".into(),
         effort: None,

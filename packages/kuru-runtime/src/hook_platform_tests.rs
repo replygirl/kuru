@@ -98,7 +98,7 @@ impl Provider for Recording {
                 vec![ToolCall {
                     id: "platform-root-check".into(),
                     name: "file_read".into(),
-                    arguments: json!({"path":"first.txt"}),
+                    arguments: json!({"path":"first.txt","offset":null}),
                 }],
                 1,
                 1,
@@ -338,14 +338,14 @@ async fn rewritten_file_read_is_checked_against_the_final_root_before_execution(
         let outside_path = outside.path().join("outside.txt");
         std::fs::write(&outside_path, "OUTSIDE_FILE_SENTINEL")?;
         let reply = serde_json::to_string(&json!({
-            "decision":"rewrite", "value":{"name":"file_read", "arguments":{"path":outside_path}},
+            "decision":"rewrite", "value":{"name":"file_read", "arguments":{"path":outside_path,"limit":null}},
         }))?;
         let unix = format!(
-            "cat >/dev/null; printf '%s' '{}'",
+            "payload=$(cat); case \"$payload\" in *'\"offset\"'*) exit 1;; esac; printf '%s' '{}'",
             reply.replace('\'', "'\\''")
         );
         let windows = format!(
-            "$null = [Console]::In.ReadToEnd(); [Console]::Out.Write('{}')",
+            "$payload = [Console]::In.ReadToEnd(); if ($payload.Contains('\"offset\"')) {{ exit 1 }}; [Console]::Out.Write('{}')",
             reply.replace('\'', "''")
         );
         let hooks = LifecycleHooks {

@@ -23,6 +23,9 @@ use serde_json::{Value, json};
 
 use super::Sandbox;
 
+#[path = "answer_schema.rs"]
+mod answer_schema;
+
 async fn respond(State(provider): State<Arc<Provider>>, Json(request): Json<Value>) -> Response {
     let speaking = request["instructions"]
         .as_str()
@@ -37,7 +40,21 @@ async fn respond(State(provider): State<Arc<Provider>>, Json(request): Json<Valu
             .any(|item| item["type"] == "function_call_output")
     });
     provider.requests.lock().unwrap().push(request);
-    let output = if delegated && speaking && !followup {
+    let output = if speaking && let Reply::Checked { write } = provider.reply {
+        if write && provider.writes.fetch_add(1, Ordering::SeqCst) == 0 {
+            json!([{"type":"function_call","call_id":"checked-effect","name":"file_write",
+                "arguments":json!({"path":"effect.txt","content":provider.reply.body()}).to_string()}])
+        } else {
+            let mut answers = provider.answers.lock().unwrap();
+            let text = if answers.len() > 1 {
+                answers.pop_front()
+            } else {
+                answers.front().cloned()
+            }
+            .unwrap_or_default();
+            json!([{"id":"message","type":"message","content":[{"type":"output_text","text":text}]}])
+        }
+    } else if delegated && speaking && !followup {
         json!([
             {"type":"function_call","call_id":"speaker-effect","name":"file_write",
                 "arguments":json!({"path":"effect.txt","content":provider.reply.body()}).to_string()},
@@ -65,7 +82,7 @@ async fn respond(State(provider): State<Arc<Provider>>, Json(request): Json<Valu
                 provider.release.notified().await;
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
-            Reply::Answer | Reply::Denied | Reply::Guidance => {}
+            Reply::Answer | Reply::Denied | Reply::Guidance | Reply::Checked { .. } => {}
         }
         json!([
             {"id":"reasoning","type":"reasoning","summary":[{"type":"summary_text","text":"PRIVATE_REASONING_SENTINEL"}],"encrypted_content":"PRIVATE_COGNITIVE_SENTINEL"},
@@ -80,7 +97,7 @@ async fn respond(State(provider): State<Arc<Provider>>, Json(request): Json<Valu
         "id":"headless-http","status":"completed","output":output,
         "usage":{"input_tokens":8,"output_tokens":8}}})
     );
-    if speaking && followup {
+    if speaking && followup && !matches!(provider.reply, Reply::Checked { .. }) {
         let initial = format!(
             "data: {}\n\ndata: {}\n\n",
             json!({"type":"response.reasoning_summary_text.delta","item_id":"reasoning","output_index":0,"summary_index":0,"delta":"PRIVATE_REASONING_SENTINEL"}),
@@ -103,6 +120,9 @@ enum Reply {
     #[default]
     Answer,
     Guidance,
+    Checked {
+        write: bool,
+    },
     Denied,
     Fail,
     #[cfg(windows)]
@@ -115,7 +135,9 @@ impl Reply {
     // unrecognized arguments, so the stream-only cases use a bare marker.
     fn body(self) -> &'static str {
         match self {
-            Self::Answer => "Authorization: Bearer PRIVATE_TOOL_BODY_SENTINEL",
+            Self::Answer | Self::Checked { .. } => {
+                "Authorization: Bearer PRIVATE_TOOL_BODY_SENTINEL"
+            }
             _ => "PRIVATE_TOOL_BODY_SENTINEL",
         }
     }
@@ -129,6 +151,8 @@ struct Provider {
     #[cfg(windows)]
     release: tokio::sync::Notify,
     models: AtomicUsize,
+    writes: AtomicUsize,
+    answers: Mutex<std::collections::VecDeque<String>>,
     requests: Mutex<Vec<Value>>,
 }
 
@@ -472,6 +496,14 @@ const STREAM: [&str; 2] = ["--output-format", "stream-json"];
 const ANSWER: &str = "PUBLIC_HTTP_ANSWER";
 
 fn stream_detail(output: &Output, status: &str) -> Result<Value> {
+    let detail = checked_stream_detail(output, status)?;
+    if status == "completed" {
+        ensure!(detail["answer"] == ANSWER && detail.get("validation").is_none());
+    }
+    Ok(detail)
+}
+
+fn checked_stream_detail(output: &Output, status: &str) -> Result<Value> {
     let text = std::str::from_utf8(&output.stdout)?;
     ensure!(
         text.ends_with('\n') && !text.contains("effect.txt"),
@@ -506,7 +538,7 @@ fn stream_detail(output: &Output, status: &str) -> Result<Value> {
     );
     let detail = &terminal["detail"];
     if status == "completed" {
-        ensure!(detail["answer"] == ANSWER && detail["session"] == start["detail"]["session"]);
+        ensure!(detail["session"] == start["detail"]["session"]);
     } else {
         ensure!(detail.get("answer").is_none());
     }

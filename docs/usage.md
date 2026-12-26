@@ -740,7 +740,15 @@ Kuru checks local access and credentials, returns a completed result without
 provider requests, tool execution or exit dreaming, and refuses to replay
 possibly dispatched work. If a historical ID exceeds that limit, inspect
 session history. Shortening an ID can create a new request.
-See the [exit status table](../apps/kuru-docs/reference/commands.md#headless-input-and-output).
+Add `--output-schema PATH` to require a JSON answer. The schema file
+is limited to 64 KiB and cannot use external references. Its contents go
+to the answering provider. A failed check exits 4 with no plain answer on
+stdout. Final JSON and the stream's terminal record carry `validation`.
+Reuse the same schema on an exact retry. The terminal can show a completed
+checked result with `/retry`. To finish a checked turn interrupted before
+dispatch, supply the same prompt, `--turn-id` and `--output-schema` to
+`kuru run` in the same session.
+See the [headless options and exit statuses](../apps/kuru-docs/reference/commands.md#headless-input-and-output).
 
 Each public turn has a durable boundary ID. `kuru sessions` reports the latest
 settled `head_node_id`. Open `/resume` or `/sessions`, filter by ID or label,

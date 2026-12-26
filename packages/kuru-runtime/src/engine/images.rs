@@ -10,12 +10,12 @@ mod tests;
 impl TurnOrigin<'_> {
     pub(super) async fn images(self) -> Result<(Vec<ContentBlock>, Option<String>)> {
         match self {
-            Self::Images(attachments) => {
+            Self::Images(attachments) | Self::Checked(attachments, _) => {
                 let images = blocks(attachments);
                 let binding = digest(&images).await?;
                 Ok((images, binding))
             }
-            Self::Retry(binding) => Ok((Vec::new(), binding.map(str::to_owned))),
+            Self::Retry(submission) => Ok((Vec::new(), submission.image_digest.clone())),
             _ => Ok((Vec::new(), None)),
         }
     }
@@ -110,6 +110,7 @@ impl Harness {
                 blocks: images.to_vec(),
             }],
             current_message_count: Some(1),
+            response_schema: None,
             context_budget: Some(budget),
             tools: Vec::new(),
         };
@@ -124,6 +125,32 @@ impl Harness {
     pub async fn turn_recorded(&self, turn_id: &str) -> Result<bool> {
         let key = self.turn_journal_key(turn_id);
         Ok(self.memory.get(&key).await?.is_some())
+    }
+
+    /// Only one-shot Run can supply an output constraint. Interactive
+    /// callers keep the same local admission path without a schema.
+    pub async fn run_headless(
+        &mut self,
+        prompt: &str,
+        turn_id: &str,
+        attachments: &Attachments,
+        schema: Option<&crate::AnswerSchema>,
+        cancellation: &CancellationToken,
+    ) -> Result<ControlledTurnOutput> {
+        let Some(schema) = schema else {
+            return self
+                .run_local_with_images(prompt, None, turn_id, attachments, cancellation)
+                .await;
+        };
+        self.run_controlled_inner(
+            prompt,
+            None,
+            turn_id,
+            TurnOrigin::Checked(attachments, schema),
+            cancellation,
+            TurnReviewChannels::default(),
+        )
+        .await
     }
 
     /// Explicitly supplied pixels bind a local turn just like its text.
