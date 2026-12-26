@@ -386,7 +386,10 @@ mod tests {
         let (stdout, mut written) = mpsc::channel(1);
         typed.send(Ok(b"{\"id\":1}\n".to_vec())).await?;
         let relay = forward(
-            (Input::Stdio(stdin), Output::Stdio(stdout)),
+            (
+                Input::Stdio(stdin, tokio::sync::watch::channel(0).1),
+                Output::Stdio(stdout),
+            ),
             super::super::io::socket(local),
         );
         let host = async {
@@ -561,8 +564,8 @@ mod detach_tests {
             let (owner, upstream) = mpsc::channel(1);
             let (downstream, mut requests) = mpsc::channel(1);
             let forwarding = forward(
-                (Input::Stdio(stdin), Output::Stdio(stdout)),
-                (Input::Stdio(upstream), Output::Stdio(downstream)),
+                (Input::Stdio(stdin, tokio::sync::watch::channel(0).1), Output::Stdio(stdout)),
+                (Input::Stdio(upstream, tokio::sync::watch::channel(0).1), Output::Stdio(downstream)),
             );
             let exchange = async {
                 let detach = b"{\"jsonrpc\":\"2.0\",\"method\":\"session.detach\",\"id\":3}\n";
