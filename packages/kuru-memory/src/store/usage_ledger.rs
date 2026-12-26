@@ -33,6 +33,7 @@
 //!    touch `state`), template adoption (`kuru_instance` only) and foreign or
 //!    manual commits carry no valid record, so they fall to the full scan.
 
+use super::native_revision as revision;
 use super::*;
 use crate::open_timeline::{self, Event};
 use kuru_core::{
@@ -451,7 +452,13 @@ impl UsageLedger {
             });
             let result = crate::pool::within(
                 QUERY_TIMEOUT,
-                apply_change(&mut connection, &operation, &validated, change),
+                apply_change(
+                    &store.pool.values,
+                    &mut connection,
+                    &operation,
+                    &validated,
+                    change,
+                ),
             )
             .await;
             match result {
@@ -849,6 +856,34 @@ fn parse_record(message: &str) -> Option<UsageRecord<'_>> {
     })
 }
 
+#[cfg(test)]
+pub(super) async fn protected_usage_message(
+    message: &str,
+    target: &mut MySqlConnection,
+) -> Result<Option<String>> {
+    let Some(proof) = parse_record(message) else {
+        return Ok(None);
+    };
+    // The reconstruction validates every copied usage value and independently
+    // scans the entire installed ledger before allowing the stage to survive.
+    let (first, _) = message
+        .split_once("\n\n")
+        .context("missing usage revision subject")?;
+    ensure!(
+        first == RECORD_SUBJECT
+            || first
+                .strip_prefix("usage ledger v1 [")
+                .and_then(|s| s.strip_suffix(']'))
+                .is_some_and(|id| Uuid::parse_str(id).is_ok()),
+        "unrecognized usage revision subject"
+    );
+    let hash = state_hash(Observed(target)).await?;
+    Ok(Some(format!(
+        "{first}\n\n{RECORD_TRAILER} {} {hash}",
+        proof.validator
+    )))
+}
+
 fn state_hash_valid(hash: &str) -> bool {
     hash.len() == STATE_HASH_LEN
         && hash
@@ -1001,6 +1036,7 @@ fn validate_owned_row(key: &[u8], value: &str) -> Result<()> {
 /// [`UsageLedgerStateChanged`] before any other read or write when the
 /// branch's `state` no longer has that hash.
 async fn apply_change(
+    codec: &Values,
     connection: &mut MySqlConnection,
     operation: &str,
     validated: &str,
@@ -1015,7 +1051,7 @@ async fn apply_change(
     }
     let changed = match change {
         Change::MarkNewSession(session_id) => {
-            let marker = read_marker_tx(&mut transaction, &session_id).await?;
+            let marker = read_marker_tx(codec, &mut transaction, &session_id).await?;
             let has_records = session_has_records_tx(&mut transaction, &session_id).await?;
             match marker {
                 Some(marker) if marker.historical_complete => false,
@@ -1023,6 +1059,7 @@ async fn apply_change(
                 None if has_records => bail!("usage session already has invocation records"),
                 None => {
                     put_state_tx(
+                        codec,
                         &mut transaction,
                         &session_key(&session_id),
                         &SessionMarker {
@@ -1038,9 +1075,10 @@ async fn apply_change(
         }
         Change::Admit(start) => {
             let start = *start;
-            let marker = read_marker_tx(&mut transaction, &start.session_id).await?;
+            let marker = read_marker_tx(codec, &mut transaction, &start.session_id).await?;
             if marker.is_none() {
                 put_state_tx(
+                    codec,
                     &mut transaction,
                     &session_key(&start.session_id),
                     &SessionMarker {
@@ -1052,7 +1090,7 @@ async fn apply_change(
                 .await?;
             }
             let key = record_key(&start.invocation_id);
-            match read_state_tx(&mut transaction, &key).await? {
+            match read_state_tx(codec, &mut transaction, &key).await? {
                 Some(value) => {
                     ensure!(
                         decode_record(&value)?.start == start,
@@ -1069,23 +1107,26 @@ async fn apply_change(
                     };
                     let index_key = session_index_key(&start.session_id, &start.invocation_id);
                     ensure!(
-                        read_state_tx(&mut transaction, &index_key).await?.is_none(),
+                        read_state_tx(codec, &mut transaction, &index_key)
+                            .await?
+                            .is_none(),
                         "usage session index conflicts with an existing invocation"
                     );
-                    put_state_tx(&mut transaction, &key, &initial_record(start)).await?;
-                    put_state_tx(&mut transaction, &index_key, &index).await?;
+                    put_state_tx(codec, &mut transaction, &key, &initial_record(start)).await?;
+                    put_state_tx(codec, &mut transaction, &index_key, &index).await?;
                     true
                 }
             }
         }
         Change::Observe(invocation_id, observation) => {
             let key = record_key(&invocation_id);
-            let encoded = read_state_tx(&mut transaction, &key)
+            let encoded = read_state_tx(codec, &mut transaction, &key)
                 .await?
                 .context("usage observation has no admitted invocation")?;
             let mut record = decode_record(&encoded)?;
             let observation_key = observation_key(&invocation_id, observation.sequence);
-            if let Some(existing) = read_state_tx(&mut transaction, &observation_key).await? {
+            if let Some(existing) = read_state_tx(codec, &mut transaction, &observation_key).await?
+            {
                 let existing = decode_observation(&existing)?;
                 ensure!(
                     existing.invocation_id == invocation_id && existing.observation == observation,
@@ -1113,8 +1154,9 @@ async fn apply_change(
                     record.terminal_usage = Some(observation.usage.clone());
                 }
                 record.incomplete = record.terminal_usage.as_ref().is_none_or(usage_missing);
-                put_state_tx(&mut transaction, &key, &record).await?;
+                put_state_tx(codec, &mut transaction, &key, &record).await?;
                 put_state_tx(
+                    codec,
                     &mut transaction,
                     &observation_key,
                     &StoredObservation {
@@ -1128,7 +1170,7 @@ async fn apply_change(
         }
         Change::Settle(invocation_id, outcome, attempts) => {
             let key = record_key(&invocation_id);
-            let encoded = read_state_tx(&mut transaction, &key)
+            let encoded = read_state_tx(codec, &mut transaction, &key)
                 .await?
                 .context("usage settlement has no admitted invocation")?;
             let mut record = decode_record(&encoded)?;
@@ -1144,7 +1186,7 @@ async fn apply_change(
                     record.outcome = Some(outcome);
                     record.provider_attempt_us = attempts;
                     record.incomplete = record.terminal_usage.as_ref().is_none_or(usage_missing);
-                    put_state_tx(&mut transaction, &key, &record).await?;
+                    put_state_tx(codec, &mut transaction, &key, &record).await?;
                     true
                 }
             }
@@ -1213,10 +1255,12 @@ fn usage_missing(usage: &Usage) -> bool {
 }
 
 async fn read_state_tx(
+    codec: &Values,
     transaction: &mut sqlx::Transaction<'_, sqlx::MySql>,
     key: &str,
 ) -> Result<Option<String>> {
-    Ok(
+    codec.optional(
+        Cell::State(key.as_bytes()),
         sqlx::query_scalar("SELECT value FROM state WHERE `key` = ? FOR UPDATE")
             .bind(key.as_bytes())
             .fetch_optional(Observed(transaction))
@@ -1225,6 +1269,7 @@ async fn read_state_tx(
 }
 
 async fn put_state_tx<T: Serialize>(
+    codec: &Values,
     transaction: &mut sqlx::Transaction<'_, sqlx::MySql>,
     key: &str,
     value: &T,
@@ -1239,7 +1284,7 @@ async fn put_state_tx<T: Serialize>(
     validate_owned_row(key.as_bytes(), &encoded)?;
     sqlx::query("INSERT INTO state (`key`, value) VALUES (?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)")
         .bind(key.as_bytes())
-        .bind(encoded)
+        .bind(codec.write(Cell::State(key.as_bytes()),&encoded)?)
         .execute(Observed(transaction))
         .await?;
     Ok(())
@@ -1263,15 +1308,17 @@ fn count_read() {
 async fn read_marker(pool: &MemoryPool, session_id: &str) -> Result<Option<SessionMarker>> {
     #[cfg(test)]
     count_read();
+    let key = session_key(session_id);
     let value: Option<String> = crate::pool::within(
         QUERY_TIMEOUT,
         sqlx::query_scalar("SELECT value FROM state WHERE `key` = ?")
-            .bind(session_key(session_id).as_bytes())
+            .bind(key.as_bytes())
             .fetch_optional(pool),
     )
     .await
     .context("usage session marker read deadline exceeded")??;
-    value
+    pool.values
+        .optional(Cell::State(key.as_bytes()), value)?
         .map(|value| decode_marker(&value))
         .transpose()?
         .map(|marker| {
@@ -1285,10 +1332,11 @@ async fn read_marker(pool: &MemoryPool, session_id: &str) -> Result<Option<Sessi
 }
 
 async fn read_marker_tx(
+    codec: &Values,
     transaction: &mut sqlx::Transaction<'_, sqlx::MySql>,
     session_id: &str,
 ) -> Result<Option<SessionMarker>> {
-    read_state_tx(transaction, &session_key(session_id))
+    read_state_tx(codec, transaction, &session_key(session_id))
         .await?
         .map(|value| decode_marker(&value))
         .transpose()?
@@ -1319,15 +1367,15 @@ async fn session_has_records_tx(
 async fn read_state(pool: &MemoryPool, key: &str) -> Result<Option<String>> {
     #[cfg(test)]
     count_read();
-    crate::pool::within(
+    let value = crate::pool::within(
         QUERY_TIMEOUT,
         sqlx::query_scalar("SELECT value FROM state WHERE `key` = ?")
             .bind(key.as_bytes())
             .fetch_optional(pool),
     )
     .await
-    .context("usage ledger state read deadline exceeded")?
-    .map_err(Into::into)
+    .context("usage ledger state read deadline exceeded")??;
+    pool.values.optional(Cell::State(key.as_bytes()), value)
 }
 
 /// The values of one index page's `keys` (at most [`PAGE_SIZE`]) in one keyed
@@ -1346,7 +1394,9 @@ async fn read_states(pool: &MemoryPool, keys: &[&str]) -> Result<BTreeMap<Vec<u8
     let rows = crate::pool::within(QUERY_TIMEOUT, query.fetch_all(pool))
         .await
         .context("usage ledger session records deadline exceeded")??;
-    Ok(rows.into_iter().collect())
+    rows.into_iter()
+        .map(|(k, v)| pool.values.read(Cell::State(&k), v).map(|v| (k, v)))
+        .collect()
 }
 
 /// The keyed read of `count` keys: one bound placeholder per key, so the key
@@ -1409,14 +1459,17 @@ async fn range_page(
     pool: &MemoryPool,
     range: &KeyRange,
     after: Option<&[u8]>,
-) -> sqlx::Result<Vec<(Vec<u8>, String)>> {
+) -> Result<Vec<(Vec<u8>, String)>> {
     let (sql, [low, high]) = range.page(after);
-    sqlx::query_as(sql)
+    let rows = sqlx::query_as::<_, (Vec<u8>, String)>(sql)
         .bind(low)
         .bind(high)
         .bind(PAGE_SIZE)
         .fetch_all(pool)
-        .await
+        .await?;
+    rows.into_iter()
+        .map(|(k, v)| pool.values.read(Cell::State(&k), v).map(|v| (k, v)))
+        .collect()
 }
 
 async fn session_index_page(
@@ -1429,7 +1482,6 @@ async fn session_index_page(
     crate::pool::within(QUERY_TIMEOUT, range_page(pool, index, after))
         .await
         .context("usage ledger session index deadline exceeded")?
-        .map_err(Into::into)
 }
 
 async fn owned_state_page(
@@ -1440,7 +1492,6 @@ async fn owned_state_page(
     crate::pool::within(QUERY_TIMEOUT, range_page(pool, owned, after))
         .await
         .context("usage ledger state validation deadline exceeded")?
-        .map_err(Into::into)
 }
 
 fn record_key(invocation_id: &str) -> String {
@@ -2253,6 +2304,7 @@ mod tests {
         let before = validated(&store).context("open validated nothing")?;
         let (mut connection, id) = owned_connection(&ledger.store.pool).await?;
         let produced = apply_change(
+            &Default::default(),
             &mut connection,
             &operation,
             &before,
@@ -2290,6 +2342,7 @@ mod tests {
         {
             let mut transaction = connection.begin().await?;
             put_state_tx(
+                &Default::default(),
                 &mut transaction,
                 &session_key("lost"),
                 &SessionMarker {
@@ -3507,11 +3560,12 @@ mod tests {
             };
             let index_key = session_index_key(&start.session_id, &start.invocation_id);
             let record = initial_record(start);
-            put_state_tx(&mut transaction, &key, &record).await?;
-            put_state_tx(&mut transaction, &index_key, &index).await?;
+            put_state_tx(&Default::default(), &mut transaction, &key, &record).await?;
+            put_state_tx(&Default::default(), &mut transaction, &index_key, &index).await?;
             records.push((index_key, record));
         }
         put_state_tx(
+            &Default::default(),
             &mut transaction,
             &session_index_key("orphan-session", "orphan-invocation"),
             &SessionIndex {
@@ -3750,6 +3804,7 @@ mod tests {
         let (mut connection, _) = owned_connection(&pool).await?;
         let mut transaction = connection.begin().await?;
         let refused = put_state_tx(
+            &Default::default(),
             &mut transaction,
             &session_key("another-session"),
             &SessionMarker {
@@ -4732,14 +4787,20 @@ mod tests {
     // T13 (parsers): the only product readers of commit messages are the
     // validated list and detail (main or candidate pools; the usage branch
     // is reachable only through `UsageLedger`, which does not expose it), the
-    // template shape check (template builds only, before any ledger write)
-    // and this module's record reader. Other crates reach commit messages
+    // template shape check (template builds only, before any ledger write),
+    // this module's record reader, and the private conversion worker. The
+    // worker validates the ledger on both sides and rebinds recognized
+    // validation records. Other crates reach commit messages
     // only through those projections. A new reader must be added here deliberately
     // and must ignore or strictly parse the record line.
     #[test]
     fn only_known_readers_parse_commit_messages() {
         let readers = commit_message_readers();
         let mut expected = [
+            (
+                "packages/kuru-memory/src/store/replay.rs",
+                "\"SELECT LEFT(message, 98304), DATE_FORMAT(date,'%Y-%m-%dT%H:%i:%s.%fZ'), CAST(OCTET_LENGTH(message) AS SIGNED) FROM dolt_commits WHERE commit_hash=? LIMIT 1\"",
+            ),
             (
                 "packages/kuru-memory/src/store/provenance.rs",
                 "\"SELECT commit_hash, LEFT(message, ?), CAST(OCTET_LENGTH(message) AS SIGNED) FROM dolt_log ORDER BY commit_order DESC, commit_hash ASC LIMIT ?\",",

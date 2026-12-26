@@ -211,15 +211,20 @@ impl Layouts {
         owner: &str,
     ) -> Result<ActorLocations> {
         if let std::collections::btree_map::Entry::Vacant(slot) = self.0.entry(mode) {
+            let key = layout::PublishedLayout::key(scope, mode);
             let stored: Option<String> =
                 sqlx::query_scalar("SELECT value FROM state WHERE `key` = ?")
-                    .bind(layout::PublishedLayout::key(scope, mode).as_bytes())
+                    .bind(key.as_bytes())
                     .fetch_optional(pool)
                     .await?;
             crate::pool::advanced();
             slot.insert(
                 layout::PublishedLayout::decode(
-                    stored.as_deref().map(serde_json::from_str).transpose()?,
+                    pool.values
+                        .optional(Cell::State(key.as_bytes()), stored)?
+                        .as_deref()
+                        .map(serde_json::from_str)
+                        .transpose()?,
                 )?
                 .layout,
             );
@@ -289,9 +294,13 @@ impl Scan<'_> {
             _ => return Ok(None),
         };
         if kind == SearchKind::Note {
-            if let Some(origin) =
-                items::row_origin(&namespace, &role, row, migrations::CURRENT_VERSION)?
-                && let Some(actor) = self.actor
+            if let Some(origin) = items::row_origin(
+                &self.pool.values,
+                &namespace,
+                &role,
+                row,
+                migrations::CURRENT_VERSION,
+            )? && let Some(actor) = self.actor
                 && (origin.transfer.is_some()
                     || !actor
                         .items
@@ -303,9 +312,13 @@ impl Scan<'_> {
             {
                 return Ok(None);
             }
-            if let Some(derived) =
-                episodes::row_mark(&namespace, &role, row, migrations::CURRENT_VERSION)?
-            {
+            if let Some(derived) = episodes::row_mark(
+                &self.pool.values,
+                &namespace,
+                &role,
+                row,
+                migrations::CURRENT_VERSION,
+            )? {
                 kind = match *derived {
                     episodes::Derived::Episode { .. } => SearchKind::Episode,
                     episodes::Derived::Digest { .. } => SearchKind::Digest,
@@ -427,13 +440,17 @@ impl Scan<'_> {
             let mut q = QueryBuilder::<MySql>::new(
                 "SELECT sequence, namespace, session_id, role, IF(OCTET_LENGTH(item_origin)>",
             );
-            q.push_bind(i64::try_from(items::MAX_ORIGIN)?)
-                .push(", '', item_origin) AS item_origin, IF(OCTET_LENGTH(derived)>")
-                .push_bind(i64::try_from(episodes::MAX_DERIVED)?)
-                .push(", '', derived) AS derived FROM messages WHERE sequence >= ")
-                .push_bind(from)
-                .push(" AND sequence <= ")
-                .push_bind(self.through);
+            q.push_bind(i64::try_from(
+                self.pool.values.stored_len(items::MAX_ORIGIN),
+            )?)
+            .push(", '', item_origin) AS item_origin, IF(OCTET_LENGTH(derived)>")
+            .push_bind(i64::try_from(
+                self.pool.values.stored_len(episodes::MAX_DERIVED),
+            )?)
+            .push(", '', derived) AS derived FROM messages WHERE sequence >= ")
+            .push_bind(from)
+            .push(" AND sequence <= ")
+            .push_bind(self.through);
             if !paths.is_empty() {
                 q.push(" AND (");
                 for (index, (path, session)) in paths.iter().enumerate() {
@@ -478,8 +495,10 @@ impl Scan<'_> {
         let mut q = QueryBuilder::<MySql>::new(
             "SELECT sequence, content_format, IF(OCTET_LENGTH(content) <= ",
         );
-        q.push_bind(i64::try_from(MAX_SESSION_SOURCE_BYTES)?)
-            .push(", content, NULL) AS content FROM messages WHERE sequence IN (");
+        q.push_bind(i64::try_from(
+            self.pool.values.stored_len(MAX_SESSION_SOURCE_BYTES),
+        )?)
+        .push(", content, NULL) AS content FROM messages WHERE sequence IN (");
         let mut ids = q.separated(", ");
         for sequence in eligible.keys() {
             ids.push_bind(*sequence);
@@ -493,7 +512,7 @@ impl Scan<'_> {
             let raw = row
                 .try_get::<Option<String>, _>("content")?
                 .context("search source exceeds read budget")?;
-            let content = (self.open)(&candidate.namespace, sequence, raw)?;
+            let content = self.pool.values.read(Cell::Message(sequence), raw)?;
             candidate.words(
                 self.scope,
                 sequence,
@@ -553,7 +572,8 @@ impl Scan<'_> {
         let mut rows = statement.fetch(self.pool);
         while let Some(row) = rows.try_next().await? {
             crate::pool::advanced();
-            let ContextSummaryItem { summary_id, record } = decode_context_summary_item(&row)?;
+            let ContextSummaryItem { summary_id, record } =
+                decode_context_summary_item(&self.pool.values, &row)?;
             let (mode, owner) = match layout::private_owner(&record.actor_namespace) {
                 Some((scope, m, id)) if scope == self.scope => (Some(m), id.to_owned()),
                 Some(_) => continue,
@@ -565,11 +585,7 @@ impl Scan<'_> {
                 }
                 None => continue,
             };
-            let words = (self.open)(
-                &record.actor_namespace,
-                record.through_sequence,
-                record.summary,
-            )?;
+            let words = record.summary;
             self.matches.offer(
                 Record {
                     sequence: record.through_sequence,

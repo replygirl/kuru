@@ -539,6 +539,10 @@ impl Change {
     }
 
     pub(super) async fn apply(self, tx: &mut MySqlConnection, owner: &MemoryStore) -> Result<()> {
+        ensure!(
+            !owner.pool.values.sealed(),
+            "a project cannot store a personal profile"
+        );
         let namespace = address(&owner.shared.project_scope)?;
         let author = ProfileAuthor::from_writer(owner.writes.as_deref())?;
         match self {

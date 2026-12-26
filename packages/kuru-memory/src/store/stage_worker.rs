@@ -217,13 +217,16 @@ where
         &self,
         startup: File,
         start: Start,
+        access: Option<&crate::sealing::Access>,
         progress: &mut ProgressReporter,
     ) -> Result<(Server, Arc<MemoryPool>)> {
         progress.report(MemoryOpenStage::OpeningDatabase);
-        let server =
-            Server::open_with_guard((self.make_options)(self.stage.to_owned(), false), startup)
-                .await
-                .context(start.server_context())?;
+        let options = (self.make_options)(self.stage.to_owned(), false);
+        let server = match access {
+            Some(access) => Server::open_authorized(options, Some(startup), access).await,
+            None => Server::open_with_guard(options, startup).await,
+        }
+        .context(start.server_context())?;
         #[cfg(test)]
         if matches!(start, Start::Cold)
             && let Some((delay, entered)) = self.hooks.pool_delay.clone()
@@ -246,11 +249,14 @@ where
     pub(super) async fn build_cold(
         &self,
         startup: File,
+        access: &crate::sealing::Access,
         marker_pause: &mut Option<marker_fixture::ReadyMarkerPause>,
         progress: &mut ProgressReporter,
     ) -> Result<File> {
         private_dir(self.stage)?;
-        let (server, pool) = self.start(startup, Start::Cold, progress).await?;
+        let (server, pool) = self
+            .start(startup, Start::Cold, Some(access), progress)
+            .await?;
         // From here the worker owns the server, as the migration worker
         // does for an existing project: a cancelled stage opener cannot
         // abandon DDL or release its writer lock before the supervisor
@@ -288,7 +294,7 @@ where
             self.legacy.is_none(),
             "a legacy import never creates its store from a template"
         );
-        let (server, pool) = self.start(startup, Start::Adopt, progress).await?;
+        let (server, pool) = self.start(startup, Start::Adopt, None, progress).await?;
         self.session(Session::Adopt, marker_pause.take())
             .finish(server, pool)
             .await
@@ -312,7 +318,9 @@ where
             self.legacy.is_none(),
             "a legacy import never builds a store template"
         );
-        let (server, pool) = self.start(guard, Start::TemplateBuild, progress).await?;
+        let (server, pool) = self
+            .start(guard, Start::TemplateBuild, None, progress)
+            .await?;
         let built = async {
             #[cfg(test)]
             let schema = build_schema(&server, &pool, None, None).await;

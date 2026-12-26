@@ -19,7 +19,7 @@ pub(super) use tests::claim;
 /// the rest of the read. A subsequently removed file still has a roster.
 pub(super) async fn stored_modes(store: &MemoryStore, at: &str) -> Result<Vec<Mode>> {
     let scope = store.history_scope();
-    let hash = migrations::commit_hash(at)?;
+    let hash = store.pool.values.physical(migrations::commit_hash(at)?);
     let sql = sqlx::AssertSqlSafe(format!(
         "SELECT `key` FROM state AS OF '{hash}' WHERE `key` >= ? AND `key` < ?
          AND RIGHT(`key`, 11) = '/membership' LIMIT ?"
@@ -134,6 +134,7 @@ struct Membership {
 }
 
 pub(super) async fn read_layout(
+    codec: &Values,
     tx: &mut MySqlConnection,
     scope: &str,
     mode: Mode,
@@ -142,28 +143,40 @@ pub(super) async fn read_layout(
         .bind(PublishedLayout::key(scope, mode).as_bytes())
         .fetch_optional(Observed(tx))
         .await?;
-    PublishedLayout::decode(value.as_deref().map(serde_json::from_str).transpose()?)
+    let key = PublishedLayout::key(scope, mode);
+    PublishedLayout::decode(
+        codec
+            .optional(Cell::State(key.as_bytes()), value)?
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?,
+    )
 }
 
 async fn membership(
+    codec: &Values,
     tx: &mut Transaction<'_, MySql>,
     scope: &str,
     mode: Mode,
     allow_legacy: bool,
 ) -> Result<Membership> {
+    let mut key = format!("{scope}/{mode}/membership");
     let mut value: Option<String> = sqlx::query_scalar("SELECT value FROM state WHERE `key` = ?")
-        .bind(format!("{scope}/{mode}/membership").as_bytes())
+        .bind(key.as_bytes())
         .fetch_optional(Observed(tx))
         .await?;
     if value.is_none() && allow_legacy {
+        key = format!("{scope}/{mode}/topology");
         value = sqlx::query_scalar("SELECT value FROM state WHERE `key` = ?")
-            .bind(format!("{scope}/{mode}/topology").as_bytes())
+            .bind(key.as_bytes())
             .fetch_optional(Observed(tx))
             .await?;
     }
-    Ok(serde_json::from_str(&value.context(
-        "mode membership unavailable for private memory",
-    )?)?)
+    Ok(serde_json::from_str(
+        &codec
+            .optional(Cell::State(key.as_bytes()), value)?
+            .context("mode membership unavailable for private memory")?,
+    )?)
 }
 
 impl MemoryStore {
@@ -187,6 +200,7 @@ pub(crate) fn private_owner(namespace: &str) -> Option<(&str, Mode, &str)> {
 }
 
 pub(super) async fn check_transfer(
+    codec: &Values,
     tx: &mut Transaction<'_, MySql>,
     scope: &str,
     from: (Mode, &str),
@@ -194,22 +208,26 @@ pub(super) async fn check_transfer(
 ) -> Result<kuru_core::ActorLocations> {
     ensure!(from.1 != to.1, "a transfer needs two project peers");
     for (mode, id) in [from, to] {
-        let live = membership(tx, scope, mode, false).await?;
+        let live = membership(codec, tx, scope, mode, false).await?;
         ensure!(
             live.parts.iter().any(|p| p.active && p.id == id),
             "a transfer needs two active project peers"
         );
     }
     let (mode, recipient) = to;
-    read_layout(tx, scope, mode)
+    read_layout(codec, tx, scope, mode)
         .await?
         .layout
         .resolve(scope, mode, recipient)
 }
 
-pub(super) async fn check_notes(tx: &mut MySqlConnection, namespace: &str) -> Result<()> {
+pub(super) async fn check_notes(
+    codec: &Values,
+    tx: &mut MySqlConnection,
+    namespace: &str,
+) -> Result<()> {
     if let Some((scope, mode, actor)) = private_owner(namespace) {
-        let layout = read_layout(tx, scope, mode).await?;
+        let layout = read_layout(codec, tx, scope, mode).await?;
         ensure!(
             layout.layout.resolve(scope, mode, actor)?.notes == namespace,
             "operation requires an active notes namespace"
@@ -224,7 +242,7 @@ struct Move {
 }
 
 impl LayoutChange {
-    pub(super) async fn apply(self, tx: &mut Transaction<'_, MySql>) -> Result<()> {
+    pub(super) async fn apply(self, codec: &Values, tx: &mut Transaction<'_, MySql>) -> Result<()> {
         let Self {
             scope,
             mode,
@@ -241,7 +259,7 @@ impl LayoutChange {
             ],
         )
         .await?;
-        let prior = read_layout(tx, &scope, mode).await?;
+        let prior = read_layout(codec, tx, &scope, mode).await?;
         ensure!(prior != target, "memory layout is already current");
         let candidate: Option<String> = sqlx::query_scalar(
             "SELECT name FROM dolt_branches WHERE LEFT(BINARY name, ?) = BINARY ? LIMIT 1",
@@ -251,7 +269,7 @@ impl LayoutChange {
         .fetch_optional(Observed(tx))
         .await?;
         ensure!(candidate.is_none(), LayoutRefusal::PendingDream);
-        let members = membership(tx, &scope, mode, false).await?;
+        let members = membership(codec, tx, &scope, mode, false).await?;
         let mut moves = BTreeMap::new();
         for actor in members
             .parts
@@ -273,12 +291,18 @@ impl LayoutChange {
         for (owner, movement) in moves {
             if movement.before != movement.after {
                 movement
-                    .apply(tx)
+                    .apply(codec, tx)
                     .await
                     .with_context(|| format!("move private memory for {owner}"))?;
             }
         }
-        versioned_state::upsert(tx, true, vec![(key, serde_json::to_string(&target)?)]).await
+        versioned_state::upsert(
+            codec,
+            tx,
+            true,
+            vec![(key, serde_json::to_string(&target)?)],
+        )
+        .await
     }
 }
 
@@ -384,7 +408,7 @@ async fn check_inventory(
 }
 
 impl Move {
-    async fn apply(&self, tx: &mut Transaction<'_, MySql>) -> Result<()> {
+    async fn apply(&self, codec: &Values, tx: &mut Transaction<'_, MySql>) -> Result<()> {
         // A single CASE also handles a layout which exchanges group names.
         sqlx::query("UPDATE messages SET namespace = CASE WHEN namespace = ? THEN ? ELSE ? END WHERE namespace IN (?, ?)")
             .bind(self.before.history.as_bytes()).bind(self.after.history.as_bytes())
@@ -409,7 +433,7 @@ impl Move {
             let ContextSummaryItem {
                 summary_id,
                 mut record,
-            } = decode_context_summary_item(&row)?;
+            } = decode_context_summary_item(codec, &row)?;
             ensure!(
                 context_summary_id(&record)? == summary_id,
                 "stored summary identity differs"
@@ -419,9 +443,12 @@ impl Move {
             record.summary_namespace = summary_namespace(&self.after.history);
             let next_id = context_summary_id(&record)?;
             let next = self.after.history.as_bytes();
-            let changed = sqlx::query("UPDATE context_summaries SET actor_namespace = ?, source_namespace = ?, summary_namespace = ?, summary_id = ? WHERE summary_id = ?")
+            let changed = sqlx::query("UPDATE context_summaries SET actor_namespace = ?, source_namespace = ?, summary_namespace = ?, summary_id = ?, summary = ? WHERE summary_id = ?")
                 .bind(next).bind(next).bind(record.summary_namespace.as_bytes())
-                .bind(&next_id).bind(&summary_id).execute(Observed(tx)).await?;
+                .bind(&next_id)
+                .bind(codec.write(Cell::Summary(&next_id), &record.summary)?)
+                .bind(&summary_id)
+                .execute(Observed(tx)).await?;
             ensure!(
                 changed.rows_affected() == 1,
                 "context summary was not moved"

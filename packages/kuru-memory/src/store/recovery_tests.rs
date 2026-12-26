@@ -1277,7 +1277,7 @@ async fn live_original_session_blocks_receipt_reconciliation_even_after_commit()
         "barrier",
         Mutation::State(vec![("settled".into(), "true".into())]),
         None,
-        None,
+        &store,
         None,
     )
     .await

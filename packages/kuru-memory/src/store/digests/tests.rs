@@ -33,7 +33,14 @@ fn linked_evidence_is_bounded_ordered_and_includes_each_direct_source() -> Resul
 
 #[tokio::test]
 async fn nested_digest_coverage_tracks_selected_forget_correction_and_restore() -> Result<()> {
-    kuru_memory::test_support::closing(Box::pin(digest_case())).await
+    kuru_memory::test_support::closing(async {
+        Box::pin(digest_case(MemoryStore::temporary().await?)).await
+    })
+    .await
+}
+#[tokio::test]
+async fn sealed_digest_selection_and_correction_survive_a_revert() -> Result<()> {
+    kuru_memory::test_support::closing(sealed_tests::exercise("second digest", digest_case)).await
 }
 
 async fn visible(memory: &MemoryStore, notes: &str) -> Result<Vec<String>> {
@@ -53,15 +60,19 @@ async fn full_receipt_skips_direct_and_transitive_sources(
     // At a limit of one, the corrected note and its old digest are both
     // saturated. Neither can trigger a completion or block later records.
     let mut tx = memory.pool.begin().await?;
-    assert!(select(&mut tx, notes, 1, 1).await?.is_none());
+    assert!(
+        select(&memory.pool.values, &mut tx, notes, 1, 1)
+            .await?
+            .is_none()
+    );
     for value in ["newer A", "newer B"] {
-        sqlx::query("INSERT INTO messages (namespace, role, content) VALUES (?, 'note', ?)")
-            .bind(notes.as_bytes())
-            .bind(value)
-            .execute(Observed(&mut tx))
+        MessageInsert::new(notes, "note", value)
+            .insert(&memory.pool.values, &mut tx)
             .await?;
     }
-    let eligible = select(&mut tx, notes, 1, 1).await?.unwrap();
+    let eligible = select(&memory.pool.values, &mut tx, notes, 1, 1)
+        .await?
+        .unwrap();
     assert_eq!(
         eligible
             .records
@@ -74,8 +85,7 @@ async fn full_receipt_skips_direct_and_transitive_sources(
     Ok(())
 }
 
-async fn digest_case() -> Result<()> {
-    let mut memory = MemoryStore::temporary().await?;
+async fn digest_case(mut memory: MemoryStore) -> Result<()> {
     let scope = memory.history_scope().to_owned();
     let mode = Mode::Ifs;
     let profile = ModeProfile::builtin(mode);
@@ -421,7 +431,7 @@ async fn corrected_during_dream() -> Result<()> {
             .await?;
         assert_eq!(visible(&memory, &notes).await?, expected, "{edits:?}");
         let mut tx = memory.pool.begin().await?;
-        let window = select(&mut tx, &notes, 1, MAX_DEPENDENTS).await?;
+        let window = select(&memory.pool.values, &mut tx, &notes, 1, MAX_DEPENDENTS).await?;
         tx.rollback().await?;
         let again = window.map(|window| window.selection.direct.contains(&first));
         assert_eq!(again, (expected.len() == 2).then_some(true), "{edits:?}");

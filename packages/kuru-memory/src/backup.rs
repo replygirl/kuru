@@ -26,6 +26,7 @@ mod native;
 mod progress;
 
 const FORMAT: u32 = 1;
+const SEALED_FORMAT: u32 = 2;
 const NBS_HEADER_BYTES: u64 = 256;
 const MAX_METADATA_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_FILES: usize = 65_536;
@@ -396,6 +397,7 @@ pub(crate) async fn verify(
         !cancellation.is_cancelled(),
         "backup verification cancelled before launch"
     );
+    let source = BackupSource::from_manifest(&checked.manifest, &options.sealing).await?;
     let runtime = image_runtime(options).await?;
     // blocking-review: Standalone verification pins a private parent before validation launch.
     let parent =
@@ -404,7 +406,7 @@ pub(crate) async fn verify(
         runtime,
         &parent,
         &checked.image_path(),
-        BackupSource::from_manifest(&checked.manifest),
+        source,
         cancellation,
     )
     .await?;
@@ -478,6 +480,7 @@ pub(crate) async fn restore(
         !cancellation.is_cancelled(),
         "restore cancelled before maintenance admission"
     );
+    let mut source = BackupSource::from_manifest(&checked.manifest, &options.sealing).await?;
     let maintenance = crate::service::acquire_maintenance_permit(&options).await?;
     resolved.revalidate_async().await?;
     let _publication = crate::joint::Gate::open(&options).await?;
@@ -517,7 +520,6 @@ pub(crate) async fn restore(
             "native restored dataset root differs from selected image"
         );
         stage.fsck(cancellation).await?;
-        let mut source = BackupSource::from_manifest(&checked.manifest);
         // Mint only target-canonical external authority. Copied SQL/history
         // coordinates remain those of the selected immutable image.
         source.project_path = project_path.clone();
@@ -572,6 +574,8 @@ pub(crate) async fn restore(
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackupManifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sealed: Option<crate::sealing::Descriptor>,
     pub format: u32,
     pub dolt_version: String,
     pub schema_version: i32,
@@ -617,6 +621,7 @@ pub struct BackupWorkingSet {
 /// Source authority is supplied by the checked store, not the native image.
 #[derive(Clone)]
 pub(crate) struct BackupSource {
+    pub(crate) values: crate::sealing::Values,
     pub project_path: Vec<u8>,
     pub storage_scope: String,
     pub history_scope: String,
@@ -626,15 +631,34 @@ pub(crate) struct BackupSource {
 }
 
 impl BackupSource {
-    fn from_manifest(manifest: &BackupManifest) -> Self {
-        Self {
+    async fn from_manifest(
+        manifest: &BackupManifest,
+        access: &crate::sealing::Access,
+    ) -> Result<Self> {
+        let values = match &manifest.sealed {
+            Some(descriptor) => {
+                access
+                    .open(
+                        descriptor,
+                        &manifest.sql_origin_instance,
+                        &manifest.sql_origin_scope,
+                    )
+                    .await?
+            }
+            None => {
+                access.plain()?;
+                Default::default()
+            }
+        };
+        Ok(Self {
+            values,
             project_path: manifest.source_project_path.clone(),
             storage_scope: manifest.source_storage_scope.clone(),
             history_scope: manifest.history_scope.clone(),
             store_instance: manifest.source_store_instance.clone(),
             sql_origin_instance: manifest.sql_origin_instance.clone(),
             sql_origin_scope: manifest.sql_origin_scope.clone(),
-        }
+        })
     }
 }
 
@@ -675,7 +699,12 @@ impl BackupManifest {
         let dataset_root = pinned_nbs_root(image, Privacy::OwnerOnly)?;
         let (directories, files) = inventory(image)?;
         let manifest = Self {
-            format: FORMAT,
+            format: if source.values.sealed() {
+                SEALED_FORMAT
+            } else {
+                FORMAT
+            },
+            sealed: source.values.descriptor().cloned(),
             dolt_version: crate::provision::DOLT_VERSION.into(),
             schema_version,
             source_project_path: source.project_path,
@@ -736,7 +765,18 @@ impl BackupManifest {
     }
 
     fn validate_fields(&self) -> Result<()> {
-        ensure!(self.format == FORMAT, "unsupported Kuru backup format");
+        ensure!(
+            matches!(
+                (self.format, self.sealed.is_some()),
+                (FORMAT, false) | (SEALED_FORMAT, true)
+            ),
+            "unsupported Kuru backup format"
+        );
+        crate::sealing::check_origin(&self.sql_origin_instance, self.sealed.as_ref())?;
+        ensure!(
+            self.sealed.is_none() || self.source_storage_scope.starts_with("project/"),
+            "sealed backups require a project origin"
+        );
         ensure!(
             !self.dolt_version.is_empty()
                 && self.dolt_version.len() <= 64
@@ -2003,6 +2043,7 @@ mod tests {
             let scope = crate::service::canonical_project_scope(project)?;
             let (origin_instance, origin_scope) = server.sql_origin();
             let source = BackupSource {
+                values: Default::default(),
                 project_path: crate::service::project_path_bytes(project),
                 storage_scope: scope.clone(),
                 history_scope: scope,
@@ -2160,6 +2201,7 @@ mod tests {
                 capture::copy(server.backup_connection()?, image.clone(), &cancel).await?;
                 let (origin_instance, origin_scope) = server.sql_origin();
                 let source = BackupSource {
+                    values: Default::default(),
                     project_path: crate::service::project_path_bytes(&project),
                     storage_scope: scope.clone(),
                     history_scope: scope.clone(),
@@ -2738,6 +2780,7 @@ mod tests {
                 // unbound to a real project. This private inspector fixture
                 // supplies its actual SQL origin, never production authority.
                 let source = BackupSource {
+                    values: Default::default(),
                     project_path: crate::service::project_path_bytes(root.path()),
                     storage_scope: crate::store::temporary_scope(),
                     history_scope: crate::store::temporary_scope(),
@@ -2773,7 +2816,7 @@ mod tests {
                     .inspect(source, crate::store::test_supervisor()?, &cancelled)
                     .await?;
                 ensure!(
-                    inspected.schema_version == 14,
+                    inspected.schema_version == store.schema_version().await?,
                     "copied main schema differs from capture"
                 );
                 let found = inspected
@@ -3015,6 +3058,7 @@ mod tests {
         );
         let mut manifest = BackupManifest::new(
             BackupSource {
+                values: Default::default(),
                 project_path: source_path,
                 storage_scope: scope.clone(),
                 history_scope: scope.clone(),

@@ -206,7 +206,7 @@ pub(crate) async fn fixture_refs(
     result
 }
 
-async fn select(
+pub(super) async fn select(
     connection: &mut MySqlConnection,
     reference: &str,
     expected_head: &str,
@@ -263,7 +263,10 @@ fn selector(value: &str) -> Result<&str> {
     Ok(value)
 }
 
-async fn tables(connection: &mut MySqlConnection, selected: &str) -> Result<Vec<String>> {
+pub(super) async fn tables(
+    connection: &mut MySqlConnection,
+    selected: &str,
+) -> Result<Vec<String>> {
     let query = sqlx::AssertSqlSafe(format!("SHOW TABLES AS OF '{}'", selector(selected)?));
     sqlx::query_scalar(query)
         .fetch_all(Observed(connection))
@@ -271,7 +274,11 @@ async fn tables(connection: &mut MySqlConnection, selected: &str) -> Result<Vec<
         .map_err(Into::into)
 }
 
-async fn schema(connection: &mut MySqlConnection, table: &str, selected: &str) -> Result<String> {
+pub(super) async fn schema(
+    connection: &mut MySqlConnection,
+    table: &str,
+    selected: &str,
+) -> Result<String> {
     let query = sqlx::AssertSqlSafe(format!(
         "SHOW CREATE TABLE {} AS OF '{}'",
         identifier(table)?,

@@ -200,11 +200,14 @@ impl MemoryStore {
 }
 
 impl Removal {
-    fn decode(&self, row: &sqlx::mysql::MySqlRow) -> Result<StateReport> {
+    fn decode(&self, codec: &Values, row: &sqlx::mysql::MySqlRow) -> Result<StateReport> {
         let message = decode_message(
             String::from_utf8(row.try_get("role")?)?,
             &row.try_get::<String, _>("content_format")?,
-            &row.try_get::<String, _>("content")?,
+            &codec.read(
+                Cell::Message(row.try_get("sequence")?),
+                row.try_get("content")?,
+            )?,
         )?;
         let session = String::from_utf8(row.try_get("session_id")?)?;
         Ok(TimedReport::checked(&message, self.mode, &self.identity, Some(&session))?.report)
@@ -212,18 +215,19 @@ impl Removal {
 
     pub(super) async fn apply(
         self,
+        codec: &Values,
         transaction: &mut sqlx::Transaction<'_, sqlx::MySql>,
     ) -> Result<()> {
         let name = self.keys.report_timeline(&self.identity);
         let key = self.keys.state_report(&self.identity);
         let selected = sqlx::query(
-            "SELECT role, content_format, content, session_id FROM messages WHERE namespace = ? AND sequence = ? FOR UPDATE",
+            "SELECT sequence, role, content_format, content, session_id FROM messages WHERE namespace = ? AND sequence = ? FOR UPDATE",
         )
         .bind(name.as_bytes())
         .bind(self.sequence)
         .fetch_optional(Observed(transaction)).await?
         .ok_or(crate::HistoryRefusal::MissingRecord)?;
-        let report = self.decode(&selected)?;
+        let report = self.decode(codec, &selected)?;
         let deleted = sqlx::query("DELETE FROM messages WHERE namespace = ? AND sequence = ?")
             .bind(name.as_bytes())
             .bind(self.sequence)
@@ -249,18 +253,19 @@ impl Removal {
                 .fetch_one(Observed(transaction))
                 .await?;
         ensure!(
-            serde_json::from_str::<Value>(&current)? == report_value(&self.identity, &report)?,
+            serde_json::from_str::<Value>(&codec.read(Cell::State(key.as_bytes()), current)?)?
+                == report_value(&self.identity, &report)?,
             crate::HistoryRefusal::Malformed
         );
         let value = match latest {
-            Some(row) => report_value(&self.identity, &self.decode(&row)?)?,
+            Some(row) => report_value(&self.identity, &self.decode(codec, &row)?)?,
             None => serde_json::to_value(Current {
                 record_format: FORGOTTEN.into(),
                 identity: self.identity,
                 report: Value::Null,
             })?,
         };
-        versioned_state::upsert(transaction, true, encode_state(&[(key, value)])?).await
+        versioned_state::upsert(codec, transaction, true, encode_state(&[(key, value)])?).await
     }
 }
 
@@ -322,7 +327,7 @@ impl MemoryStore {
         }
         // A continuation may complete an interrupted primary later. It
         // cannot make that earlier attempt's reports completed evidence.
-        let at = &page.snapshot.revision;
+        let at = self.pool.values.physical(&page.snapshot.revision);
         migrations::commit_hash(at)?;
         let mut query = sqlx::QueryBuilder::<sqlx::MySql>::new(format!(
             "SELECT turn_id FROM session_public_turns AS OF '{at}' WHERE origin_session_id = "

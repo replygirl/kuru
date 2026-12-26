@@ -8,6 +8,7 @@ use std::{
 
 use crate::pool::{MemoryPool, Observed, PooledSession};
 use crate::project::WorkspaceOrigin;
+use crate::sealing::{Cell, Values};
 use anyhow::{Context, Result, bail, ensure};
 use futures::TryStreamExt;
 use kuru_core::{ContentBlock, MemoryConfig, Message, Mode};
@@ -29,6 +30,8 @@ pub(crate) mod episodes;
 pub(crate) mod history;
 pub(crate) mod items;
 pub(crate) mod layout;
+mod message_insert;
+use message_insert::MessageInsert;
 pub(crate) mod messages;
 pub(crate) mod profile;
 pub(crate) mod provenance;
@@ -76,6 +79,10 @@ use crate::{
 #[cfg(test)]
 #[path = "store/recovery_tests.rs"]
 mod recovery_tests;
+#[cfg(test)]
+mod replay;
+#[cfg(test)]
+mod sealed_tests;
 
 #[cfg(test)]
 #[path = "store/candidate_reconciliation_tests.rs"]
@@ -168,6 +175,7 @@ impl std::error::Error for ReasoningSummaryConflict {}
 #[derive(Clone, Debug)]
 pub struct OpenOptions {
     pub data_dir: PathBuf,
+    pub(crate) sealing: crate::sealing::Access,
     /// Only the authenticated service can admit requests under a pending
     /// decision. Local and attached inspection opens retain a native reader.
     pub(crate) serving: bool,
@@ -288,6 +296,7 @@ impl OpenOptions {
     pub fn new(data_dir: PathBuf, project_scope: String) -> Self {
         Self {
             data_dir,
+            sealing: Default::default(),
             serving: false,
             project_scope,
             config: MemoryConfig::default(),
@@ -1433,7 +1442,10 @@ async fn candidate_heads(
     .await
     .context("candidate branch observation deadline exceeded")??;
     ensure!(rows.len() <= 3, "candidate branch observation is ambiguous");
-    Ok(rows.into_iter().collect())
+    Ok(rows
+        .into_iter()
+        .map(|(name, hash)| (name, pool.values.logical(&hash).to_owned()))
+        .collect())
 }
 
 fn validate_candidate_pair(
@@ -2088,6 +2100,7 @@ impl MemoryStore {
         );
         let (sql_origin_instance, sql_origin_scope) = self.shared.server.sql_origin();
         Ok(crate::backup::BackupSource {
+            values: self.pool.values.clone(),
             project_path,
             storage_scope: self.shared.project_scope.clone(),
             history_scope: self.history_scope().to_owned(),
@@ -2328,7 +2341,10 @@ impl MemoryStore {
         let directory = storage_directory(&options.data_dir, &options.project_scope)?;
         let personal = if options.project_scope.starts_with("personal/") {
             ensure!(
-                options.legacy_source_scope.is_none() && !options.preserve_schema,
+                options.legacy_source_scope.is_none()
+                    && !options.preserve_schema
+                    && !options.sealing.seal_new
+                    && options.sealing.recovery.is_none(),
                 "personal memory cannot import or open a separate project"
             );
             Some(crate::PersonalIdentity::checked(&options.data_dir, &options.project_scope).await?)
@@ -2422,6 +2438,11 @@ impl MemoryStore {
             options.refuse_unwarmed_fixture()?;
             progress.report(MemoryOpenStage::CreatingDatabase);
             open_timeline::stamp(open_timeline::Event::CreateStart);
+            let new_key = if options.sealing.recovery.is_none() {
+                Box::pin(options.sealing.for_creation(&options.data_dir)).await?
+            } else {
+                None
+            };
             let data = options.data_dir.clone();
             let scope = options.project_scope.clone();
             let legacy = if personal.is_some()
@@ -2446,12 +2467,17 @@ impl MemoryStore {
                 &directory,
                 &options.project_scope,
                 legacy.as_deref(),
+                &options.sealing,
                 &make_options,
                 &mut lock,
                 progress,
             )
             .await?;
             progress.milestone(open_timeline::Event::RecoveryChecked);
+            ensure!(
+                recovered.is_some() || options.sealing.recovery.is_none(),
+                "recovery requires an existing sealed store or backup"
+            );
             let new_stage = || {
                 parent.join(format!(
                     "{}.staging-{}",
@@ -2461,7 +2487,9 @@ impl MemoryStore {
             };
             let mut staging = if let Some(staging) = recovered {
                 staging
-            } else if let Some(root) = creation_worker::select(&options, legacy.is_some()) {
+            } else if new_key.is_none()
+                && let Some(root) = creation_worker::select(&options, legacy.is_some())
+            {
                 // A copy of the store template: 2 engine starts, or 3 when
                 // this open builds the template first.
                 let staging = new_stage();
@@ -2505,6 +2533,7 @@ impl MemoryStore {
                             parent,
                             lifecycle_root.as_deref(),
                             &options,
+                            None,
                             legacy.clone(),
                             &mut lock,
                             &mut marker_pause,
@@ -2520,6 +2549,7 @@ impl MemoryStore {
                     parent,
                     lifecycle_root.as_deref(),
                     &options,
+                    new_key,
                     legacy,
                     &mut lock,
                     &mut marker_pause,
@@ -2549,9 +2579,10 @@ impl MemoryStore {
         }
         let history_scope = activation.history_scope;
         progress.report(MemoryOpenStage::OpeningDatabase);
-        let server = Server::open_with_guard(
+        let server = Server::open_authorized(
             make_options(directory.clone(), options.read_only),
-            lock.take().expect("startup lock"),
+            Some(lock.take().expect("startup lock")),
+            &options.sealing,
         )
         .await
         .context("open active memory server")?;
@@ -2600,9 +2631,13 @@ impl MemoryStore {
             migrated?;
             open_timeline::stamp(open_timeline::Event::MigrateEnd);
             progress.report(MemoryOpenStage::OpeningDatabase);
-            let server = Server::open_with_guard(make_options(directory.clone(), false), lock)
-                .await
-                .context("reopen migrated memory server")?;
+            let server = Server::open_authorized(
+                make_options(directory.clone(), false),
+                Some(lock),
+                &options.sealing,
+            )
+            .await
+            .context("reopen migrated memory server")?;
             let pool = match server.pool("main").await.context("open migrated main pool") {
                 Ok(pool) => pool,
                 Err(error) => return Err(close_failed_open(&server, error).await),
@@ -2711,12 +2746,24 @@ impl MemoryStore {
         parent: &Path,
         lifecycle_root: Option<&Path>,
         options: &OpenOptions,
+        new_key: Option<crate::sealing::DirectoryKey>,
         legacy: Option<Arc<LegacyImport>>,
         lock: &mut Option<File>,
         marker_pause: &mut Option<marker_fixture::ReadyMarkerPause>,
         progress: &mut ProgressReporter,
     ) -> Result<StoppedStage> {
         let timeout = Duration::from_secs(options.config.startup_timeout_secs);
+        if let Some(key) = new_key {
+            let stage = staging.to_owned();
+            let scope = options.project_scope.clone();
+            tokio::task::spawn_blocking(move || {
+                let parent =
+                    files::directory(stage.parent().context("missing seal staging directory")?)?;
+                parent.create_private_directory(files::name(&stage)?)?;
+                crate::server::seed_sealed_identity(&stage, &scope, &key)
+            })
+            .await??;
+        }
         let worker = stage_worker::StageWorker {
             make_options,
             stage: staging,
@@ -2736,7 +2783,12 @@ impl MemoryStore {
         // and the job returns it only after that engine has been reaped.
         *lock = Some(
             worker
-                .build_cold(lock.take().expect("startup lock"), marker_pause, progress)
+                .build_cold(
+                    lock.take().expect("startup lock"),
+                    &options.sealing,
+                    marker_pause,
+                    progress,
+                )
                 .await?,
         );
         open_timeline::stamp(open_timeline::Event::ColdCreated);
@@ -2946,7 +2998,10 @@ impl MemoryStore {
             .map(|row| {
                 let sequence: i64 = row.try_get("sequence")?;
                 let role = String::from_utf8(row.try_get::<Vec<u8>, _>("role")?)?;
-                let content: String = row.try_get("content")?;
+                let content = self
+                    .pool
+                    .values
+                    .read(Cell::Message(sequence), row.try_get("content")?)?;
                 let format: String = if version >= 3 {
                     row.try_get("content_format")?
                 } else {
@@ -2999,7 +3054,10 @@ impl MemoryStore {
             .map(|row| {
                 let sequence: i64 = row.try_get("sequence")?;
                 let role = String::from_utf8(row.try_get::<Vec<u8>, _>("role")?)?;
-                let content: String = row.try_get("content")?;
+                let content = self
+                    .pool
+                    .values
+                    .read(Cell::Message(sequence), row.try_get("content")?)?;
                 let format: String = if version >= 3 {
                     row.try_get("content_format")?
                 } else {
@@ -3052,7 +3110,7 @@ impl MemoryStore {
             let mut messages = Vec::new();
             let mut budget = SessionSourceBudget::new(limit);
             while let Some(row) = source.try_next().await? {
-                let sequenced = decode_session_source_row(&row, 0)?;
+                let sequenced = decode_session_source_row(&self.pool.values, &row, 0)?;
                 let row_bytes = serialized_session_source_row_bytes(&sequenced)?;
                 ensure!(
                     !messages.is_empty() || row_bytes <= MAX_SESSION_SOURCE_BYTES,
@@ -3122,7 +3180,7 @@ impl MemoryStore {
             let mut rows = Vec::new();
             let mut budget = SessionSourceBudget::new(limit);
             while let Some(row) = source.try_next().await? {
-                let row = decode_session_source_row(&row, after_exclusive)?;
+                let row = decode_session_source_row(&self.pool.values, &row, after_exclusive)?;
                 let row_bytes = serialized_session_source_row_bytes(&row)?;
                 ensure!(
                     !rows.is_empty() || row_bytes <= MAX_SESSION_SOURCE_BYTES,
@@ -3144,7 +3202,7 @@ impl MemoryStore {
             namespace: namespace.into(),
             session_id: session_id.into(),
             view: self.branch.clone(),
-            revision: captured_revision,
+            revision: self.pool.values.logical(&captured_revision).to_owned(),
             after_exclusive,
             rows,
             total_rows: u64::try_from(total_rows)
@@ -3410,6 +3468,7 @@ impl MemoryStore {
             let result = crate::pool::within(
                 QUERY_TIMEOUT,
                 apply_session_lifecycle(
+                    &store.pool.values,
                     &mut connection,
                     &operation,
                     &label,
@@ -3517,7 +3576,7 @@ impl MemoryStore {
             let mut rows = Vec::new();
             let mut budget = SessionSourceBudget::new(limit);
             while let Some(row) = source.try_next().await? {
-                let row = decode_session_source_row(&row, after_exclusive)?;
+                let row = decode_session_source_row(&self.pool.values, &row, after_exclusive)?;
                 let row_bytes = serialized_session_source_row_bytes(&row)?;
                 ensure!(
                     !rows.is_empty() || row_bytes <= MAX_SESSION_SOURCE_BYTES,
@@ -3778,7 +3837,7 @@ impl MemoryStore {
             let mut records = Vec::new();
             let mut budget = SessionSourceBudget::new(limit);
             while let Some(row) = source.try_next().await? {
-                let record = decode_context_summary_item(&row)?;
+                let record = decode_context_summary_item(&self.pool.values, &row)?;
                 ensure!(
                     record.record.actor_namespace == actor_namespace
                         && record.record.summary_namespace == summary_namespace
@@ -3841,7 +3900,7 @@ impl MemoryStore {
         .await
         .context("memory read deadline exceeded")??;
         rows.into_iter()
-            .map(|row| items::decode(namespace, row, version))
+            .map(|row| items::decode(&self.pool.values, namespace, row, version))
             .collect()
     }
     #[cfg(test)]
@@ -4072,7 +4131,10 @@ impl MemoryStore {
         .await
         .context("memory read deadline exceeded")??;
         value
-            .map(|value| serde_json::from_str(&value).context("stored state contains invalid JSON"))
+            .map(|value| {
+                serde_json::from_str(&self.pool.values.read(Cell::State(key.as_bytes()), value)?)
+                    .context("stored state contains invalid JSON")
+            })
             .transpose()
     }
     pub async fn clear(&self, namespace: &str) -> Result<()> {
@@ -4140,7 +4202,7 @@ impl MemoryStore {
                     &label,
                     mutation,
                     logical.as_ref(),
-                    Some(&store),
+                    &store,
                     #[cfg(test)]
                     pause.as_deref(),
                 ),
@@ -4324,7 +4386,7 @@ impl MemoryStore {
                 QUERY_TIMEOUT,
                 sqlx::query("CALL DOLT_BRANCH(?, ?)")
                     .bind(&created_branch)
-                    .bind(&created_base)
+                    .bind(worker.pool.values.physical(&created_base))
                     .fetch_all(Observed(&mut connection)),
             )
             .await;
@@ -4373,7 +4435,8 @@ impl MemoryStore {
         .await
         .context("candidate creation-base lookup deadline exceeded")??;
         Ok(CandidateLookup::Open(Box::new(
-            self.candidate_from_branch(branch, base).await?,
+            self.candidate_from_branch(branch, self.pool.values.logical(&base).to_owned())
+                .await?,
         )))
     }
 
@@ -4487,6 +4550,7 @@ impl MemoryStore {
             )
             .await
             .context("candidate inventory base lookup deadline exceeded")??;
+            let base = self.pool.values.logical(&base).to_owned();
             let state = if self.revision().await? == base {
                 CandidateRefState::OpenUnchanged
             } else {
@@ -4550,7 +4614,7 @@ impl MemoryStore {
         .context("candidate abandonment base lookup deadline exceeded")
         .context(CandidateFailureStage::RefInspection)?
         .context(CandidateFailureStage::RefInspection)?;
-        if base != expected_base {
+        if self.pool.values.logical(&base) != expected_base {
             return Err(CandidateRefRejected(CandidateRefRefusal::Changed).into());
         }
         let pool = self
@@ -4617,13 +4681,13 @@ impl MemoryStore {
             match crate::pool::within(
                 QUERY_TIMEOUT,
                 sqlx::query_scalar::<_, String>("SELECT DOLT_MERGE_BASE(?, ?)")
-                    .bind(target)
-                    .bind(&current)
+                    .bind(self.pool.values.physical(target))
+                    .bind(self.pool.values.physical(&current))
                     .fetch_one(self.pool.as_ref()),
             )
             .await
             {
-                Ok(Ok(ancestor)) => Some(ancestor == target),
+                Ok(Ok(ancestor)) => Some(self.pool.values.logical(&ancestor) == target),
                 Ok(Err(_)) | Err(_) => None,
             }
         };
@@ -4726,6 +4790,7 @@ impl MemoryStore {
                 .forget();
         }
         for (status, target) in rows {
+            let target = self.pool.values.logical(&target).to_owned();
             let names = CandidateNames::from_status(&status)?;
             let heads = candidate_heads(&self.pool, &names).await?;
             ensure!(
@@ -4757,13 +4822,13 @@ impl MemoryStore {
                 let merge_base: String = crate::pool::within(
                     QUERY_TIMEOUT,
                     sqlx::query_scalar("SELECT DOLT_MERGE_BASE(?, ?)")
-                        .bind(&target)
-                        .bind(&current)
+                        .bind(self.pool.values.physical(&target))
+                        .bind(self.pool.values.physical(&current))
                         .fetch_one(self.pool.as_ref()),
                 )
                 .await
                 .context("candidate ancestry inspection deadline exceeded")??;
-                if merge_base != target {
+                if self.pool.values.logical(&merge_base) != target {
                     continue;
                 }
                 if let Err(error) = cleanup_promoted_candidate(self, &names, &target).await {
@@ -4890,7 +4955,7 @@ impl MemoryStore {
                 .execute(&mut *transaction)
                 .await?;
         }
-        insert_session_catalog(&mut transaction, catalog).await?;
+        insert_session_catalog(&self.pool.values, &mut transaction, catalog).await?;
         sqlx::query("CALL DOLT_COMMIT('-Am', 'public session fixture', '--author', ?)")
             .bind(AUTHOR)
             .fetch_all(&mut *transaction)
@@ -4919,7 +4984,7 @@ async fn validate_session_fork_source(
     let mut connection = pool.acquire().await?;
     let selected = crate::pool::within(
         QUERY_TIMEOUT,
-        load_public_turn(&mut connection, source_node_id),
+        load_public_turn(&pool.values, &mut connection, source_node_id),
     )
     .await
     .context("session fork selected turn lookup stalled")??
@@ -4934,10 +4999,13 @@ async fn validate_session_fork_source(
     let mut reachable = false;
     let mut predecessors = session_read::Predecessors::default();
     while let Some(node_id) = current {
-        let node = crate::pool::within(QUERY_TIMEOUT, load_public_turn(&mut connection, &node_id))
-            .await
-            .context("session fork predecessor lookup stalled")??
-            .context("session fork predecessor turn does not exist")?;
+        let node = crate::pool::within(
+            QUERY_TIMEOUT,
+            load_public_turn(&pool.values, &mut connection, &node_id),
+        )
+        .await
+        .context("session fork predecessor lookup stalled")??
+        .context("session fork predecessor turn does not exist")?;
         ensure!(
             node.node_id == node_id && node.settlement != PublicTurnSettlement::Pending,
             "session fork predecessor chain is invalid"
@@ -5309,11 +5377,12 @@ impl SessionLifecycleMutation {
 }
 
 async fn forget_selected(
+    codec: &Values,
     tx: &mut sqlx::Transaction<'_, sqlx::MySql>,
     namespace: &str,
     sequence: i64,
 ) -> Result<()> {
-    items::transfer::clear_selected(tx, namespace, sequence).await?;
+    items::transfer::clear_selected(codec, tx, namespace, sequence).await?;
     // Only outgoing coverage expires. Younger summaries still name a
     // forgotten source even when it was itself a digest.
     sqlx::query("DELETE FROM digest_sources WHERE digest_sequence = ?")
@@ -5338,24 +5407,22 @@ async fn apply(
     label: &str,
     mutation: Mutation,
     logical: Option<&LogicalReceipt>,
-    owner: Option<&MemoryStore>,
+    owner: &MemoryStore,
     #[cfg(test)] pause: Option<&ApplyPause>,
 ) -> Result<()> {
-    let writes = owner.and_then(|store| store.writes.as_deref());
-    let message = provenance::message(label, operation, writes, Some(&mutation))?;
+    let codec = &owner.pool.values;
+    let writes = owner.writes.as_deref();
+    let message = provenance::message(codec, label, operation, writes, Some(&mutation))?;
     let mut transaction = connection.begin().await?;
     crate::pool::advanced();
     let version: i32 = sqlx::query_scalar("SELECT version FROM kuru_schema WHERE id = 1")
         .fetch_one(Observed(&mut transaction))
         .await?;
     match mutation {
-        Mutation::Reflect(write) => write.apply(&mut transaction).await?,
-        Mutation::Digest(write) => Box::pin(write.apply(&mut transaction)).await?,
-        Mutation::Profile(change) => {
-            Box::pin(change.apply(&mut transaction, owner.context("missing profile owner")?))
-                .await?
-        }
-        Mutation::WriteItem(write) => Box::pin(write.apply(&mut transaction)).await?,
+        Mutation::Reflect(write) => write.apply(codec, &mut transaction).await?,
+        Mutation::Digest(write) => Box::pin(write.apply(codec, &mut transaction)).await?,
+        Mutation::Profile(change) => Box::pin(change.apply(&mut transaction, owner)).await?,
+        Mutation::WriteItem(write) => Box::pin(write.apply(codec, &mut transaction)).await?,
         Mutation::Append {
             namespace,
             session_id,
@@ -5375,26 +5442,18 @@ async fn apply(
                     &content,
                 )
                 .await?;
-            } else if let Some(format) = format {
-                sqlx::query("INSERT INTO messages (namespace, role, content_format, content) VALUES (?, ?, ?, ?)")
-                    .bind(namespace.as_bytes())
-                    .bind(role.as_bytes())
-                    .bind(format)
-                    .bind(content)
-                    .execute(Observed(&mut transaction))
-                    .await?;
             } else {
-                // This path also works for a retained pre-v3 candidate branch.
-                sqlx::query("INSERT INTO messages (namespace, role, content) VALUES (?, ?, ?)")
-                    .bind(namespace.as_bytes())
-                    .bind(role.as_bytes())
-                    .bind(content)
-                    .execute(Observed(&mut transaction))
-                    .await?;
+                MessageInsert {
+                    format,
+                    ..MessageInsert::new(&namespace, &role, &content)
+                }
+                .insert(codec, &mut transaction)
+                .await?;
             }
         }
         Mutation::State(values) => {
             versioned_state::upsert(
+                codec,
                 &mut transaction,
                 version >= migrations::STATE_VERSION,
                 values,
@@ -5407,7 +5466,7 @@ async fn apply(
                 "conditional state requires an upgraded memory view"
             );
             versioned_state::compare(&mut transaction, &expected).await?;
-            versioned_state::upsert(&mut transaction, true, values).await?;
+            versioned_state::upsert(codec, &mut transaction, true, values).await?;
         }
         Mutation::PrivateReasoningSummaries(values) => {
             for (key, value) in values {
@@ -5417,13 +5476,13 @@ async fn apply(
                         .fetch_optional(Observed(&mut transaction))
                         .await?;
                 if let Some(existing) = existing {
-                    if existing != value {
+                    if codec.read(Cell::State(key.as_bytes()), existing)? != value {
                         return Err(ReasoningSummaryConflict.into());
                     }
                 } else {
                     sqlx::query("INSERT INTO state (`key`, value) VALUES (?, ?)")
                         .bind(key.as_bytes())
-                        .bind(value)
+                        .bind(codec.write(Cell::State(key.as_bytes()), &value)?)
                         .execute(Observed(&mut transaction))
                         .await?;
                 }
@@ -5439,6 +5498,7 @@ async fn apply(
         } => {
             if let Some(mode) = mode {
                 apply_session_mode_checkpoint(
+                    codec,
                     &mut transaction,
                     &namespace,
                     session_id
@@ -5451,6 +5511,7 @@ async fn apply(
             }
             if let Some(public_turn) = public_turn {
                 apply_session_turn_checkpoint(
+                    codec,
                     &mut transaction,
                     &namespace,
                     session_id
@@ -5474,16 +5535,16 @@ async fn apply(
                     )
                     .await?;
                 } else {
-                    sqlx::query("INSERT INTO messages (namespace, role, content_format, content) VALUES (?, ?, ?, ?)")
-                        .bind(namespace.as_bytes())
-                        .bind(role.as_bytes())
-                        .bind(TYPED_FORMAT)
-                        .bind(content)
-                        .execute(Observed(&mut transaction))
-                        .await?;
+                    MessageInsert {
+                        format: Some(TYPED_FORMAT),
+                        ..MessageInsert::new(&namespace, &role, &content)
+                    }
+                    .insert(codec, &mut transaction)
+                    .await?;
                 }
             }
             versioned_state::upsert(
+                codec,
                 &mut transaction,
                 version >= migrations::STATE_VERSION,
                 values,
@@ -5500,23 +5561,23 @@ async fn apply(
                 .execute(Observed(&mut transaction))
                 .await?;
         }
-        Mutation::MoveActorLayout(change) => change.apply(&mut transaction).await?,
+        Mutation::MoveActorLayout(change) => change.apply(codec, &mut transaction).await?,
         Mutation::ReviseNote(request) => {
-            Box::pin(layout::revise(&mut transaction, request)).await?
+            Box::pin(layout::revise(codec, &mut transaction, request)).await?
         }
-        Mutation::RevertNotes(plan) => Box::pin(plan.apply(&mut transaction)).await?,
-        Mutation::ForgetReport(change) => change.apply(&mut transaction).await?,
+        Mutation::RevertNotes(plan) => Box::pin(plan.apply(codec, &mut transaction)).await?,
+        Mutation::ForgetReport(change) => change.apply(codec, &mut transaction).await?,
         Mutation::ForgetNote {
             namespace,
             sequence,
             expected,
         } => {
-            layout::check_notes(&mut transaction, &namespace).await?;
+            layout::check_notes(codec, &mut transaction, &namespace).await?;
             ensure!(
                 digests::dependents(&mut transaction, &namespace, sequence).await? == expected,
                 "digest dependents changed before removal"
             );
-            forget_selected(&mut transaction, &namespace, sequence).await?;
+            forget_selected(codec, &mut transaction, &namespace, sequence).await?;
         }
         Mutation::ContextSummary {
             record,
@@ -5527,10 +5588,15 @@ async fn apply(
             let current_revision: String = sqlx::query_scalar("SELECT DOLT_HASHOF('HEAD')")
                 .fetch_one(Observed(&mut transaction))
                 .await?;
-            if current_revision != record.source_revision {
+            if codec.logical(&current_revision) != record.source_revision {
                 ensure!(
-                    context_summary_source_unchanged(&mut transaction, &record, &current_revision)
-                        .await?,
+                    context_summary_source_unchanged(
+                        codec,
+                        &mut transaction,
+                        &record,
+                        &current_revision
+                    )
+                    .await?,
                     ContextSummaryStale
                 );
             }
@@ -5547,7 +5613,7 @@ async fn apply(
                 ContextSummaryStale
             );
             ensure!(
-                context_summary_range_is_bounded(&mut transaction, &record).await?,
+                context_summary_range_is_bounded(codec, &mut transaction, &record).await?,
                 ContextSummaryStale
             );
             for (key, value) in private_reasoning {
@@ -5557,13 +5623,13 @@ async fn apply(
                         .fetch_optional(Observed(&mut transaction))
                         .await?;
                 if let Some(existing) = existing {
-                    if existing != value {
+                    if codec.read(Cell::State(key.as_bytes()), existing)? != value {
                         return Err(ReasoningSummaryConflict.into());
                     }
                 } else {
                     sqlx::query("INSERT INTO state (`key`, value) VALUES (?, ?)")
                         .bind(key.as_bytes())
-                        .bind(value)
+                        .bind(codec.write(Cell::State(key.as_bytes()), &value)?)
                         .execute(Observed(&mut transaction))
                         .await?;
                 }
@@ -5583,7 +5649,7 @@ async fn apply(
                 .bind(record.producer_actor_id.as_ref().map(|value| value.as_bytes()))
                 .bind(record.invocation_id.as_bytes())
                 .bind(record_format)
-                .bind(&record.summary)
+                .bind(codec.write(Cell::Summary(&summary_id),&record.summary)?)
                 .execute(Observed(&mut transaction))
                 .await?;
             if current_cursor.is_some() {
@@ -5631,7 +5697,7 @@ async fn apply(
             .bind(operation)
             .bind(label)
             .bind(&receipt.method)
-            .bind(&receipt.digest)
+            .bind(codec.receipt(operation, &receipt.digest)?)
             .execute(Observed(&mut transaction))
             .await?;
     } else {
@@ -5662,6 +5728,7 @@ async fn apply(
 }
 
 async fn insert_session_catalog(
+    codec: &Values,
     connection: &mut MySqlConnection,
     catalog: &SessionCatalogRecord,
 ) -> Result<()> {
@@ -5669,23 +5736,24 @@ async fn insert_session_catalog(
     sqlx::query("INSERT INTO session_catalog (session_id, mode, label, created_order, updated_order, lifecycle_generation, lifecycle_state, head_node_id, pending_node_id, legacy_prefix, fork_provenance, record_format, workspace_origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
             .bind(catalog.session_id.as_bytes())
             .bind(serde_json::to_value(catalog.mode)?.as_str().context("session mode is not a string")?)
-            .bind(&catalog.label)
+            .bind(codec.write(Cell::Label(&catalog.session_id), &catalog.label)?)
             .bind(i64::try_from(catalog.created_order)?)
             .bind(i64::try_from(catalog.updated_order)?)
             .bind(i64::try_from(catalog.lifecycle_generation)?)
             .bind(session_lifecycle_sql(catalog.lifecycle_state))
             .bind(catalog.head_node_id.as_deref())
             .bind(catalog.pending_node_id.as_deref())
-            .bind(catalog.legacy_prefix.as_ref().map(serde_json::to_string).transpose()?)
-            .bind(catalog.fork_provenance.as_ref().map(serde_json::to_string).transpose()?)
+            .bind(codec.write_json(Cell::Legacy(&catalog.session_id), catalog.legacy_prefix.as_ref())?)
+            .bind(codec.write_json(Cell::Fork(&catalog.session_id), catalog.fork_provenance.as_ref())?)
             .bind(&catalog.record_format)
-            .bind(catalog.workspace_origin.as_ref().map(serde_json::to_string).transpose()?)
+            .bind(codec.write_json(Cell::Workspace(&catalog.session_id), catalog.workspace_origin.as_ref())?)
             .execute(Observed(connection))
             .await?;
     Ok(())
 }
 
 async fn apply_session_lifecycle(
+    codec: &Values,
     connection: &mut MySqlConnection,
     operation: &str,
     label: &str,
@@ -5693,7 +5761,7 @@ async fn apply_session_lifecycle(
     logical: Option<&LogicalReceipt>,
     writes: Option<&WriteProvenance>,
 ) -> Result<SessionLifecycleOutcome> {
-    let message = provenance::message(label, operation, writes, None)?;
+    let message = provenance::message(codec, label, operation, writes, None)?;
     let mut transaction = connection.begin().await?;
     crate::pool::advanced();
     let session_id = mutation.session_id().to_owned();
@@ -5701,7 +5769,7 @@ async fn apply_session_lifecycle(
         .bind(session_id.as_bytes())
         .fetch_optional(Observed(&mut transaction))
         .await?
-        .map(|row| decode_session_catalog_row(&row))
+        .map(|row| decode_session_catalog_row(codec, &row))
         .transpose()?;
     let next_order: i64 = sqlx::query_scalar(session_queries::NEXT_ORDER)
         .fetch_one(Observed(&mut transaction))
@@ -5736,7 +5804,7 @@ async fn apply_session_lifecycle(
                 record_format: catalog_format(workspace_origin.as_deref()).into(),
                 workspace_origin,
             };
-            insert_session_catalog(&mut transaction, &record).await?;
+            insert_session_catalog(codec, &mut transaction, &record).await?;
             record
         }
         SessionLifecycleMutation::Rename {
@@ -5752,7 +5820,8 @@ async fn apply_session_lifecycle(
                 .checked_add(1)
                 .context("session lifecycle generation overflowed")?;
             validate_session_catalog(&record)?;
-            update_session_lifecycle_row(&mut transaction, &record, expected_generation).await?;
+            update_session_lifecycle_row(codec, &mut transaction, &record, expected_generation)
+                .await?;
             record
         }
         SessionLifecycleMutation::Remove {
@@ -5772,7 +5841,8 @@ async fn apply_session_lifecycle(
                 .checked_add(1)
                 .context("session lifecycle generation overflowed")?;
             validate_session_catalog(&record)?;
-            update_session_lifecycle_row(&mut transaction, &record, expected_generation).await?;
+            update_session_lifecycle_row(codec, &mut transaction, &record, expected_generation)
+                .await?;
             record
         }
         SessionLifecycleMutation::Restore {
@@ -5792,7 +5862,8 @@ async fn apply_session_lifecycle(
                 .checked_add(1)
                 .context("session lifecycle generation overflowed")?;
             validate_session_catalog(&record)?;
-            update_session_lifecycle_row(&mut transaction, &record, expected_generation).await?;
+            update_session_lifecycle_row(codec, &mut transaction, &record, expected_generation)
+                .await?;
             record
         }
         SessionLifecycleMutation::Fork {
@@ -5820,7 +5891,7 @@ async fn apply_session_lifecycle(
                 .bind(source_session_id.as_bytes())
                 .fetch_optional(Observed(&mut transaction))
                 .await?
-                .map(|row| decode_session_catalog_row(&row))
+                .map(|row| decode_session_catalog_row(codec, &row))
                 .transpose()?
                 .ok_or(SessionLifecycleRejected(SessionLifecycleRefusal::Missing))?;
             if current_source.lifecycle_generation != expected_source_generation {
@@ -5837,7 +5908,7 @@ async fn apply_session_lifecycle(
                 current_source == validated.source,
                 SessionLifecycleRejected(SessionLifecycleRefusal::GenerationChanged)
             );
-            let selected = load_public_turn(&mut transaction, &source_node_id)
+            let selected = load_public_turn(codec, &mut transaction, &source_node_id)
                 .await?
                 .ok_or(SessionLifecycleRejected(
                     SessionLifecycleRefusal::SourceNodeMissing,
@@ -5871,7 +5942,7 @@ async fn apply_session_lifecycle(
                 record_format: catalog_format(workspace_origin.as_deref()).into(),
                 workspace_origin,
             };
-            insert_session_catalog(&mut transaction, &record).await?;
+            insert_session_catalog(codec, &mut transaction, &record).await?;
             record
         }
     };
@@ -5890,7 +5961,7 @@ async fn apply_session_lifecycle(
             .bind(operation)
             .bind(label)
             .bind(&receipt.method)
-            .bind(&receipt.digest)
+            .bind(codec.receipt(operation, &receipt.digest)?)
             .bind(&result_ref)
             .execute(Observed(&mut transaction))
             .await?;
@@ -5912,6 +5983,7 @@ async fn apply_session_lifecycle(
 }
 
 async fn apply_session_mode_checkpoint(
+    codec: &Values,
     transaction: &mut sqlx::Transaction<'_, sqlx::MySql>,
     namespace: &str,
     session_id: &str,
@@ -5923,7 +5995,7 @@ async fn apply_session_mode_checkpoint(
         .fetch_optional(Observed(transaction))
         .await?
         .context("mode checkpoint session is absent from the catalog")?;
-    let mut catalog = decode_session_catalog_row(&row)?;
+    let mut catalog = decode_session_catalog_row(codec, &row)?;
     ensure!(
         catalog.lifecycle_state == SessionLifecycleState::Active,
         "mode checkpoint session is removed"
@@ -5997,6 +6069,7 @@ fn session_mode_state_key(namespace: &str, session_id: &str) -> Result<String> {
 }
 
 async fn checked_pending_turn(
+    codec: &Values,
     transaction: &mut sqlx::Transaction<'_, sqlx::MySql>,
     catalog: &SessionCatalogRecord,
     session_id: &str,
@@ -6007,7 +6080,7 @@ async fn checked_pending_turn(
         .pending_node_id
         .as_deref()
         .ok_or(SessionTurnRejected(SessionTurnRefusal::PendingTurnMissing))?;
-    let record = load_public_turn(transaction, pending)
+    let record = load_public_turn(codec, transaction, pending)
         .await?
         .ok_or(SessionTurnRejected(SessionTurnRefusal::PendingTurnMissing))?;
     if record.settlement != PublicTurnSettlement::Pending {
@@ -6052,6 +6125,7 @@ async fn touch_pending_turn(
 }
 
 async fn apply_session_turn_checkpoint(
+    codec: &Values,
     transaction: &mut sqlx::Transaction<'_, sqlx::MySql>,
     namespace: &str,
     session_id: &str,
@@ -6063,7 +6137,7 @@ async fn apply_session_turn_checkpoint(
         .fetch_optional(Observed(transaction))
         .await?;
     let catalog = row
-        .map(|row| decode_session_catalog_row(&row))
+        .map(|row| decode_session_catalog_row(codec, &row))
         .transpose()?
         .ok_or(SessionTurnRejected(SessionTurnRefusal::SessionMissing))?;
     if catalog.lifecycle_state != SessionLifecycleState::Active {
@@ -6136,7 +6210,7 @@ async fn apply_session_turn_checkpoint(
             let mut predecessor_node_id = catalog.head_node_id.clone();
             let mut superseded_pending = None;
             if let Some(pending_node_id) = catalog.pending_node_id.as_deref() {
-                let pending = load_public_turn(transaction, pending_node_id)
+                let pending = load_public_turn(codec, transaction, pending_node_id)
                     .await?
                     .ok_or(SessionTurnRejected(SessionTurnRefusal::PendingTurnMissing))?;
                 ensure!(
@@ -6179,7 +6253,10 @@ async fn apply_session_turn_checkpoint(
             {
                 return Err(SessionTurnRejected(SessionTurnRefusal::LabelChanged).into());
             }
-            if load_public_turn(transaction, &node_id).await?.is_some() {
+            if load_public_turn(codec, transaction, &node_id)
+                .await?
+                .is_some()
+            {
                 return Err(SessionTurnRejected(SessionTurnRefusal::TurnAlreadyExists).into());
             }
             // A command is already complete. It advances the public head
@@ -6224,13 +6301,13 @@ async fn apply_session_turn_checkpoint(
                 .bind(if *shell_evidence { "shell_evidence" } else { "primary" })
                 .bind(record.predecessor_node_id.as_deref())
                 .bind(if *shell_evidence { "completed" } else { "pending" })
-                .bind(user_entry)
+                .bind(codec.write(Cell::User(&record.node_id), user_entry)?)
                 .bind(&record.record_format)
                 .execute(Observed(transaction))
                 .await?;
             let updated = if let Some(superseded_pending) = superseded_pending {
                 sqlx::query("UPDATE session_catalog SET label = COALESCE(?, label), head_node_id = ?, pending_node_id = ?, updated_order = ? WHERE session_id = ? AND lifecycle_generation = ? AND lifecycle_state = 'active' AND pending_node_id = ?")
-                    .bind(label.as_deref())
+                    .bind(label.as_deref().map(|text| codec.write(Cell::Label(session_id),text)).transpose()?)
                     .bind(head)
                     .bind(pending)
                     .bind(next_order)
@@ -6241,7 +6318,7 @@ async fn apply_session_turn_checkpoint(
                     .await?
             } else {
                 sqlx::query("UPDATE session_catalog SET label = COALESCE(?, label), head_node_id = ?, pending_node_id = ?, updated_order = ? WHERE session_id = ? AND lifecycle_generation = ? AND lifecycle_state = 'active' AND pending_node_id IS NULL")
-                    .bind(label.as_deref())
+                    .bind(label.as_deref().map(|text| codec.write(Cell::Label(session_id),text)).transpose()?)
                     .bind(head)
                     .bind(pending)
                     .bind(next_order)
@@ -6264,7 +6341,7 @@ async fn apply_session_turn_checkpoint(
                 .pending_node_id
                 .as_deref()
                 .ok_or(SessionTurnRejected(SessionTurnRefusal::PendingTurnMissing))?;
-            let mut record = load_public_turn(transaction, pending)
+            let mut record = load_public_turn(codec, transaction, pending)
                 .await?
                 .ok_or(SessionTurnRejected(SessionTurnRefusal::PendingTurnMissing))?;
             if record.settlement != PublicTurnSettlement::Pending {
@@ -6295,7 +6372,7 @@ async fn apply_session_turn_checkpoint(
             validate_public_turn(&record)?;
             let updated = sqlx::query("UPDATE session_public_turns SET speaker_id = ?, terminal_entries = ? WHERE node_id = ? AND settlement = 'pending' AND speaker_id IS NULL AND terminal_entries IS NULL")
                 .bind(speaker_id.as_bytes())
-                .bind(terminal_entries)
+                .bind(codec.write(Cell::Terminal(&record.node_id),terminal_entries)?)
                 .bind(&record.node_id)
                 .execute(Observed(transaction))
                 .await?;
@@ -6313,7 +6390,7 @@ async fn apply_session_turn_checkpoint(
             .await?;
         }
         EncodedSessionTurnCheckpoint::Resume { legacy, .. } => {
-            let primary = load_public_turn(transaction, &node_id).await?;
+            let primary = load_public_turn(codec, transaction, &node_id).await?;
             let continuation = match primary {
                 Some(primary) => {
                     ensure!(
@@ -6350,6 +6427,7 @@ async fn apply_session_turn_checkpoint(
                         .as_ref()
                         .ok_or(SessionTurnRejected(SessionTurnRefusal::PendingTurnMissing))?;
                     validate_legacy_resume_binding(
+                        codec,
                         transaction,
                         namespace,
                         session_id,
@@ -6373,7 +6451,7 @@ async fn apply_session_turn_checkpoint(
                 {
                     return Err(SessionTurnRejected(SessionTurnRefusal::PendingTurnExists).into());
                 }
-                let existing = load_public_turn(transaction, &continuation_id).await?;
+                let existing = load_public_turn(codec, transaction, &continuation_id).await?;
                 if let Some(mut continuation) = existing {
                     ensure!(
                         continuation.kind == kind
@@ -6450,7 +6528,8 @@ async fn apply_session_turn_checkpoint(
             ..
         } => {
             let mut record =
-                checked_pending_turn(transaction, &catalog, session_id, turn_id, &node_id).await?;
+                checked_pending_turn(codec, transaction, &catalog, session_id, turn_id, &node_id)
+                    .await?;
             ensure!(
                 record.node_id == *expected_node_id
                     && record.additions().len() == *expected_count as usize,
@@ -6470,7 +6549,7 @@ async fn apply_session_turn_checkpoint(
             record.record_format = turn_inputs::FORMAT.into();
             validate_public_turn(&record)?;
             let updated = sqlx::query("UPDATE session_public_turns SET terminal_entries = ?, record_format = ? WHERE node_id = ? AND settlement = 'pending'")
-                .bind(turn_inputs::encode(&record)?)
+                .bind(codec.write_owned(Cell::Terminal(&record.node_id), turn_inputs::encode(&record)?)?)
                 .bind(&record.record_format)
                 .bind(&record.node_id)
                 .execute(Observed(transaction))
@@ -6481,14 +6560,17 @@ async fn apply_session_turn_checkpoint(
             );
             // Question answers never came from the composer.
             for input in inputs.iter().filter(|input| input.question.is_none()) {
-                sqlx::query("INSERT INTO messages (namespace, session_id, role, content_format, content) VALUES (?, ?, ?, ?, ?)")
-                    .bind(composer_namespace.as_bytes())
-                    .bind(session_id.as_bytes())
-                    .bind(composer::ROLE.as_bytes())
-                    .bind(TYPED_FORMAT)
-                    .bind(encode_typed_message(&Message::text(composer::ROLE, &input.text))?)
-                    .execute(Observed(transaction))
-                    .await?;
+                MessageInsert {
+                    session: Some(session_id),
+                    format: Some(TYPED_FORMAT),
+                    ..MessageInsert::new(
+                        composer_namespace,
+                        composer::ROLE,
+                        &encode_typed_message(&Message::text(composer::ROLE, &input.text))?,
+                    )
+                }
+                .insert(codec, transaction)
+                .await?;
             }
             touch_pending_turn(
                 transaction,
@@ -6506,7 +6588,8 @@ async fn apply_session_turn_checkpoint(
             ..
         } => {
             let mut record =
-                checked_pending_turn(transaction, &catalog, session_id, turn_id, &node_id).await?;
+                checked_pending_turn(codec, transaction, &catalog, session_id, turn_id, &node_id)
+                    .await?;
             let mut appended_entries: Vec<Message> = serde_json::from_str(terminal_entries)
                 .context("encoded public terminal entries are malformed")?;
             record.settlement = *settlement;
@@ -6523,7 +6606,7 @@ async fn apply_session_turn_checkpoint(
                     }
                 })
                 .bind(speaker_id.as_bytes())
-                .bind(&combined_terminal_entries)
+                .bind(codec.write(Cell::Terminal(&record.node_id), &combined_terminal_entries)?)
                 .bind(&record.node_id)
                 .execute(Observed(transaction))
                 .await?;
@@ -6549,6 +6632,7 @@ async fn apply_session_turn_checkpoint(
 }
 
 async fn validate_legacy_resume_binding(
+    codec: &Values,
     transaction: &mut sqlx::Transaction<'_, sqlx::MySql>,
     namespace: &str,
     session_id: &str,
@@ -6592,7 +6676,10 @@ async fn validate_legacy_resume_binding(
             .fetch_optional(Observed(transaction))
             .await?;
     ensure!(
-        retained.as_deref() == Some(expected.as_str()),
+        codec
+            .optional(Cell::State(proof.journal_key.as_bytes()), retained)?
+            .as_deref()
+            == Some(expected.as_str()),
         SessionTurnRejected(SessionTurnRefusal::LegacyJournalChanged)
     );
     Ok(())
@@ -6610,12 +6697,13 @@ fn checked_session_lifecycle_record(
 }
 
 async fn update_session_lifecycle_row(
+    codec: &Values,
     transaction: &mut sqlx::Transaction<'_, sqlx::MySql>,
     record: &SessionCatalogRecord,
     expected_generation: u64,
 ) -> Result<()> {
     let updated = sqlx::query("UPDATE session_catalog SET label = ?, updated_order = ?, lifecycle_generation = ?, lifecycle_state = ? WHERE session_id = ? AND lifecycle_generation = ?")
-        .bind(&record.label)
+        .bind(codec.write(Cell::Label(&record.session_id), &record.label)?)
         .bind(i64::try_from(record.updated_order)?)
         .bind(i64::try_from(record.lifecycle_generation)?)
         .bind(session_lifecycle_sql(record.lifecycle_state))
@@ -7184,12 +7272,18 @@ fn session_lifecycle_sql(state: SessionLifecycleState) -> &'static str {
     }
 }
 
-fn decode_session_catalog_row(row: &sqlx::mysql::MySqlRow) -> Result<SessionCatalogRecord> {
+fn decode_session_catalog_row(
+    codec: &Values,
+    row: &sqlx::mysql::MySqlRow,
+) -> Result<SessionCatalogRecord> {
+    let session_id = String::from_utf8(row.try_get::<Vec<u8>, _>("session_id")?)
+        .context("stored session identity is not UTF-8")?;
     let workspace_origin = match row.try_get::<Option<String>, _>("workspace_origin") {
         // Historical schemas predate workspace metadata. Format validation
         // below still refuses a v2 record with no origin.
         Err(sqlx::Error::ColumnNotFound(_)) => None,
-        value => value?
+        value => codec
+            .optional(Cell::Workspace(&session_id), value?)?
             .map(|raw| serde_json::from_str(&raw))
             .transpose()
             .context("stored session workspace origin is malformed")?,
@@ -7199,12 +7293,15 @@ fn decode_session_catalog_row(row: &sqlx::mysql::MySqlRow) -> Result<SessionCata
     let created_order: i64 = row.try_get("created_order")?;
     let updated_order: i64 = row.try_get("updated_order")?;
     let lifecycle_generation: i64 = row.try_get("lifecycle_generation")?;
+    let (label, legacy) = codec.catalog(
+        &session_id,
+        row.try_get("label")?,
+        row.try_get("legacy_prefix")?,
+    )?;
     let record = SessionCatalogRecord {
-        session_id: String::from_utf8(row.try_get::<Vec<u8>, _>("session_id")?)
-            .context("stored session identity is not UTF-8")?,
         mode: serde_json::from_value(Value::String(mode))
             .context("stored session mode is unsupported")?,
-        label: row.try_get("label")?,
+        label,
         created_order: u64::try_from(created_order)
             .context("stored session creation order is negative")?,
         updated_order: u64::try_from(updated_order)
@@ -7218,17 +7315,20 @@ fn decode_session_catalog_row(row: &sqlx::mysql::MySqlRow) -> Result<SessionCata
         },
         head_node_id: row.try_get("head_node_id")?,
         pending_node_id: row.try_get("pending_node_id")?,
-        legacy_prefix: row
-            .try_get::<Option<String>, _>("legacy_prefix")?
+        legacy_prefix: legacy
             .map(|value| serde_json::from_str(&value))
             .transpose()
             .context("stored legacy transcript prefix is malformed")?,
-        fork_provenance: row
-            .try_get::<Option<String>, _>("fork_provenance")?
+        fork_provenance: codec
+            .optional(
+                Cell::Fork(&session_id),
+                row.try_get::<Option<String>, _>("fork_provenance")?,
+            )?
             .map(|value| serde_json::from_str(&value))
             .transpose()
             .context("stored session fork provenance is malformed")?,
         workspace_origin,
+        session_id,
         record_format: row.try_get("record_format")?,
     };
     validate_session_catalog(&record)?;
@@ -7321,6 +7421,7 @@ fn decode_public_turn_settlement(settlement: &str) -> Result<PublicTurnSettlemen
 }
 
 async fn load_public_turn(
+    codec: &Values,
     transaction: &mut MySqlConnection,
     node_id: &str,
 ) -> Result<Option<PublicTurnRecord>> {
@@ -7329,18 +7430,21 @@ async fn load_public_turn(
         .bind(node_id)
         .fetch_optional(Observed(transaction))
         .await?;
-    row.as_ref().map(decode_public_turn_row).transpose()
+    row.as_ref()
+        .map(|row| decode_public_turn_row(codec, row))
+        .transpose()
 }
 
-fn decode_public_turn_row(row: &sqlx::mysql::MySqlRow) -> Result<PublicTurnRecord> {
+fn decode_public_turn_row(codec: &Values, row: &sqlx::mysql::MySqlRow) -> Result<PublicTurnRecord> {
     let settlement: String = row.try_get("settlement")?;
     let record_kind: String = row.try_get("record_kind")?;
-    let user_entry: Option<String> = row.try_get("user_entry")?;
-    let body: Option<String> = row.try_get("terminal_entries")?;
+    let node_id: String = row.try_get("node_id")?;
+    let user_entry = codec.optional(Cell::User(&node_id), row.try_get("user_entry")?)?;
+    let body = codec.optional(Cell::Terminal(&node_id), row.try_get("terminal_entries")?)?;
     let record_format: String = row.try_get("record_format")?;
     let (added_inputs, terminal_entries) = turn_inputs::decode(&record_format, body.as_deref())?;
     let record = PublicTurnRecord {
-        node_id: row.try_get("node_id")?,
+        node_id,
         origin_session_id: String::from_utf8(row.try_get::<Vec<u8>, _>("origin_session_id")?)
             .context("stored public turn origin session is not UTF-8")?,
         turn_id: String::from_utf8(row.try_get::<Vec<u8>, _>("turn_id")?)
@@ -8078,7 +8182,10 @@ pub(crate) fn validate_context_summary_confirmation(
 
 const CURRENT_SUMMARIES: &str = "SELECT s.summary_id, s.actor_namespace, s.session_id, s.source_namespace, s.summary_namespace, s.source_view, s.source_revision, s.after_sequence, s.through_sequence, s.turn_id, s.operation_id, s.producer_actor_id, s.invocation_id, s.record_format, s.summary FROM context_summary_cursors c JOIN context_summaries s ON s.summary_id = c.summary_id AND s.actor_namespace = c.actor_namespace AND s.session_id = c.session_id AND s.source_namespace = c.source_namespace";
 
-fn decode_context_summary_item(row: &sqlx::mysql::MySqlRow) -> Result<ContextSummaryItem> {
+fn decode_context_summary_item(
+    codec: &Values,
+    row: &sqlx::mysql::MySqlRow,
+) -> Result<ContextSummaryItem> {
     let utf8 = |column| -> Result<String> {
         String::from_utf8(row.try_get(column)?)
             .with_context(|| format!("context summary {column} is not UTF-8"))
@@ -8105,7 +8212,7 @@ fn decode_context_summary_item(row: &sqlx::mysql::MySqlRow) -> Result<ContextSum
         operation_id: optional_utf8("operation_id")?,
         producer_actor_id: optional_utf8("producer_actor_id")?,
         invocation_id: utf8("invocation_id")?,
-        summary: row.try_get("summary")?,
+        summary: codec.read(Cell::Summary(&summary_id), row.try_get("summary")?)?,
     };
     validate_context_summary(&record)?;
     ensure!(
@@ -8116,6 +8223,7 @@ fn decode_context_summary_item(row: &sqlx::mysql::MySqlRow) -> Result<ContextSum
 }
 
 fn decode_session_source_row(
+    codec: &Values,
     row: &sqlx::mysql::MySqlRow,
     after_exclusive: i64,
 ) -> Result<SequencedMessage> {
@@ -8126,7 +8234,7 @@ fn decode_session_source_row(
     );
     let role = String::from_utf8(row.try_get::<Vec<u8>, _>("role")?)?;
     let format: String = row.try_get("content_format")?;
-    let content: String = row.try_get("content")?;
+    let content = codec.read(Cell::Message(sequence), row.try_get("content")?)?;
     Ok(SequencedMessage {
         sequence,
         message: decode_message(role, &format, &content)
@@ -8171,6 +8279,7 @@ impl SessionSourceBudget {
 }
 
 async fn context_summary_range_is_bounded(
+    codec: &Values,
     transaction: &mut sqlx::Transaction<'_, sqlx::MySql>,
     record: &ContextSummaryRecord,
 ) -> Result<bool> {
@@ -8186,7 +8295,7 @@ async fn context_summary_range_is_bounded(
     let mut budget = SessionSourceBudget::new(MAX_SESSION_SOURCE_ROWS);
     let mut observed_through = None;
     while let Some(row) = source.try_next().await? {
-        let row = decode_session_source_row(&row, record.after_sequence)?;
+        let row = decode_session_source_row(codec, &row, record.after_sequence)?;
         let row_bytes = serialized_session_source_row_bytes(&row)?;
         if !budget.try_include(row_bytes)? {
             return Ok(false);
@@ -8201,6 +8310,7 @@ async fn context_summary_range_is_bounded(
 // depends on the selected actor/session rows and prior summary still matching.
 // All comparisons run before the checkpoint mutation in its short transaction.
 async fn context_summary_source_unchanged(
+    codec: &Values,
     transaction: &mut sqlx::Transaction<'_, sqlx::MySql>,
     record: &ContextSummaryRecord,
     current_revision: &str,
@@ -8215,26 +8325,27 @@ async fn context_summary_source_unchanged(
     {
         return Ok(false);
     }
+    let source = codec.physical(&record.source_revision);
     let merge_base: Option<String> = sqlx::query_scalar("SELECT DOLT_MERGE_BASE(?, ?)")
-        .bind(&record.source_revision)
+        .bind(source)
         .bind(current_revision)
         .fetch_one(Observed(transaction))
         .await?;
-    if merge_base.as_deref() != Some(record.source_revision.as_str()) {
+    if merge_base.as_deref() != Some(source) {
         return Ok(false);
     }
-    let historical = format!("AS OF '{}'", record.source_revision);
+    let historical = format!("AS OF '{source}'");
     let (old_rows, new_rows) = (
-        context_summary_source_rows(transaction, record, &historical).await?,
-        context_summary_source_rows(transaction, record, "").await?,
+        context_summary_source_rows(codec, transaction, record, &historical).await?,
+        context_summary_source_rows(codec, transaction, record, "").await?,
     );
     if old_rows != new_rows
         || old_rows.last().map(|row| row.sequence) != Some(record.through_sequence)
     {
         return Ok(false);
     }
-    let old_prior = context_summary_prior_state(transaction, record, &historical).await?;
-    let new_prior = context_summary_prior_state(transaction, record, "").await?;
+    let old_prior = context_summary_prior_state(codec, transaction, record, &historical).await?;
+    let new_prior = context_summary_prior_state(codec, transaction, record, "").await?;
     Ok(old_prior == new_prior
         && old_prior
             .0
@@ -8245,6 +8356,7 @@ async fn context_summary_source_unchanged(
 }
 
 async fn context_summary_source_rows(
+    codec: &Values,
     transaction: &mut sqlx::Transaction<'_, sqlx::MySql>,
     record: &ContextSummaryRecord,
     as_of: &str,
@@ -8262,7 +8374,7 @@ async fn context_summary_source_rows(
     let mut rows = Vec::new();
     let mut budget = SessionSourceBudget::new(MAX_SESSION_SOURCE_ROWS);
     while let Some(row) = source.try_next().await? {
-        let row = decode_session_source_row(&row, record.after_sequence)?;
+        let row = decode_session_source_row(codec, &row, record.after_sequence)?;
         let row_bytes = serialized_session_source_row_bytes(&row)?;
         if !budget.try_include(row_bytes)? {
             return Ok(Vec::new());
@@ -8273,6 +8385,7 @@ async fn context_summary_source_rows(
 }
 
 async fn context_summary_prior_state(
+    codec: &Values,
     transaction: &mut sqlx::Transaction<'_, sqlx::MySql>,
     record: &ContextSummaryRecord,
     as_of: &str,
@@ -8310,7 +8423,7 @@ async fn context_summary_prior_state(
         .bind(&cursor.summary_id)
         .fetch_optional(Observed(transaction))
         .await?
-        .map(|row| decode_context_summary_item(&row))
+        .map(|row| decode_context_summary_item(codec, &row))
         .transpose()?;
     ensure!(
         summary.as_ref().is_some_and(|item| {
@@ -8585,7 +8698,11 @@ async fn operation_receipt_matches(pool: &MemoryPool, expected: &LogicalReceipt)
     match row {
         None => Ok(false),
         Some((1, Some(method), Some(digest)))
-            if method == expected.method && digest == expected.digest =>
+            if method == expected.method
+                && digest
+                    == pool
+                        .values
+                        .receipt(&expected.physical_id, &expected.digest)? =>
         {
             Ok(true)
         }
@@ -8593,6 +8710,15 @@ async fn operation_receipt_matches(pool: &MemoryPool, expected: &LogicalReceipt)
     }
 }
 async fn revision(pool: &MemoryPool) -> Result<String> {
+    Ok(pool
+        .values
+        .logical(&native_revision(pool).await?)
+        .to_owned())
+}
+
+/// Only engine validation, migration and backup compare native hashes.
+/// Ordinary surfaces retain the project's original revision coordinates.
+async fn native_revision(pool: &MemoryPool) -> Result<String> {
     Ok(crate::pool::within(
         QUERY_TIMEOUT,
         sqlx::query_scalar("SELECT DOLT_HASHOF('HEAD')").fetch_one(pool),
@@ -8656,14 +8782,17 @@ async fn import(pool: &MemoryPool, legacy: &LegacyImport) -> Result<()> {
         .bind(message.sequence)
         .bind(message.namespace.as_bytes())
         .bind(message.role.as_bytes())
-        .bind(&message.content)
+        .bind(
+            pool.values
+                .write(Cell::Message(message.sequence), &message.content)?,
+        )
         .execute(&mut *transaction)
         .await?;
     }
     for (key, value) in &legacy.state {
         sqlx::query("INSERT INTO state (`key`, value) VALUES (?, ?)")
             .bind(key.as_bytes())
-            .bind(value)
+            .bind(pool.values.write(Cell::State(key.as_bytes()), value)?)
             .execute(&mut *transaction)
             .await?;
     }
@@ -8681,7 +8810,10 @@ async fn import(pool: &MemoryPool, legacy: &LegacyImport) -> Result<()> {
             row.try_get::<i64, _>("sequence")? == original.sequence
                 && row.try_get::<Vec<u8>, _>("namespace")? == original.namespace.as_bytes()
                 && row.try_get::<Vec<u8>, _>("role")? == original.role.as_bytes()
-                && row.try_get::<String, _>("content")? == original.content,
+                && pool
+                    .values
+                    .read(Cell::Message(original.sequence), row.try_get("content")?)?
+                    == original.content,
             "imported message differs from preserved snapshot"
         );
     }
@@ -8695,7 +8827,10 @@ async fn import(pool: &MemoryPool, legacy: &LegacyImport) -> Result<()> {
     for (row, (key, value)) in rows.iter().zip(&legacy.state) {
         ensure!(
             row.try_get::<Vec<u8>, _>("key")? == key.as_bytes()
-                && row.try_get::<String, _>("value")? == *value,
+                && pool
+                    .values
+                    .read(Cell::State(key.as_bytes()), row.try_get("value")?)?
+                    == *value,
             "imported state differs from preserved snapshot"
         );
     }
@@ -8717,6 +8852,7 @@ async fn recover_staging(
     directory: &Path,
     scope: &str,
     legacy: Option<&LegacyImport>,
+    access: &crate::sealing::Access,
     options: &impl Fn(PathBuf, bool) -> ServerOptions,
     startup_lock: &mut Option<File>,
     progress: &mut ProgressReporter,
@@ -8788,9 +8924,10 @@ async fn recover_staging(
             // opener retains the startup lock before its first await.
             let inspection = activation.is_some();
             progress.report(MemoryOpenStage::OpeningDatabase);
-            let server = Server::open_with_guard(
+            let server = Server::open_authorized(
                 options(stage.clone(), inspection),
-                startup_lock.take().expect("startup lock"),
+                Some(startup_lock.take().expect("startup lock")),
+                access,
             )
             .await?;
             let pool = if inspection {
@@ -8802,6 +8939,10 @@ async fn recover_staging(
                 None
             };
             let checked = async {
+                ensure!(
+                    !access.seal_new || server.sealed(),
+                    "recover the previous unsealed stage before requesting sealing"
+                );
                 if let (Some(activation), Some(pool)) = (&activation, &pool) {
                     migrations::validate_ready(pool).await?;
                     ensure!(
@@ -9206,6 +9347,7 @@ pub(crate) use tests::{hold_startup_lock, released_v1};
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate as kuru_memory;
     use crate::service::rpc::ViewOperation;
     use crate::service::{self, ServiceCall, ServiceValue};
     use serde_json::json;
@@ -11012,7 +11154,19 @@ mod tests {
 
     #[tokio::test]
     async fn session_turn_checkpoint_admits_and_settles_once_with_runtime_state() -> Result<()> {
-        let store = MemoryStore::temporary().await?;
+        Box::pin(check_turn(MemoryStore::temporary().await?)).await
+    }
+
+    #[tokio::test]
+    async fn sealed_public_checkpoint_includes_composer_inputs_and_exact_retry() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            sealed_tests::exercise("first question", check_turn).await
+        })
+        .await
+    }
+
+    async fn check_turn(store: MemoryStore) -> Result<()> {
+        let transcript = format!("{}/transcript/turn-session", store.history_scope());
         store
             .create_session_catalog("turn-session", Mode::Ifs, "")
             .await?;
@@ -11027,7 +11181,7 @@ mod tests {
             store.with_logical_receipt(admission_id, "view.checkpoint_session", b"admit turn-1");
         admitted
             .checkpoint_session_turn(
-                "project/transcript/turn-session",
+                &transcript,
                 "turn-session",
                 &[Message::text("user", "question")],
                 &[("turn-journal".into(), json!({"state": "started"}))],
@@ -11037,7 +11191,7 @@ mod tests {
         let admitted_revision = store.revision().await?;
         admitted
             .checkpoint_session_turn(
-                "project/transcript/turn-session",
+                &transcript,
                 "turn-session",
                 &[Message::text("user", "question")],
                 &[("turn-journal".into(), json!({"state": "started"}))],
@@ -11058,13 +11212,13 @@ mod tests {
                     && record.user_entry == Some(Message::text("user", "question"))
         ));
         assert_eq!(
-            store.history("project/transcript/turn-session", 16).await?,
+            store.history(&transcript, 16).await?,
             [Message::text("user", "question")]
         );
 
         store
             .checkpoint_session_turn(
-                "project/transcript/turn-session",
+                &transcript,
                 "turn-session",
                 &[Message::text("kuru-interruption", "interrupted")],
                 &[("turn-journal".into(), json!({"state": "interrupted"}))],
@@ -11098,13 +11252,7 @@ mod tests {
         };
         let messages = [Message::text("user", "correction")];
         let append = || {
-            store.checkpoint_session_turn(
-                "project/transcript/turn-session",
-                "turn-session",
-                &messages,
-                &[],
-                &addition,
-            )
+            store.checkpoint_session_turn(&transcript, "turn-session", &messages, &[], &addition)
         };
         append().await?;
         let stale_revision = store.revision().await?;
@@ -11122,7 +11270,7 @@ mod tests {
         assert_eq!(store.revision().await?, stale_revision);
         let stale = store
             .checkpoint_session_turn(
-                "project/transcript/turn-session",
+                &transcript,
                 "turn-session",
                 &[Message::text("assistant", "answer")],
                 &[("turn-journal".into(), json!({"state": "ended"}))],
@@ -11153,7 +11301,7 @@ mod tests {
             store.with_logical_receipt(Uuid::new_v4(), "view.checkpoint_session", b"settle turn-1");
         settled
             .checkpoint_session_turn(
-                "project/transcript/turn-session",
+                &transcript,
                 "turn-session",
                 &[Message::text("assistant", "answer")],
                 &[("turn-journal".into(), json!({"state": "ended"}))],
@@ -11187,7 +11335,7 @@ mod tests {
             Some(json!({"state": "ended"}))
         );
         assert_eq!(
-            store.history("project/transcript/turn-session", 16).await?,
+            store.history(&transcript, 16).await?,
             [
                 Message::text("user", "question"),
                 Message::text("kuru-interruption", "interrupted"),
@@ -11196,10 +11344,31 @@ mod tests {
             ]
         );
 
+        let find = |permitted| search::Read {
+            actor: Some(Box::new(search::Principal {
+                project: store.history_scope().into(),
+                mode: Mode::Ifs,
+                actor: "part-a".into(),
+                session: "turn-session".into(),
+                history: false,
+                transcript: permitted,
+                notes: false,
+                timeline: false,
+                cross_session: false,
+                profile: None,
+                items: None,
+            })),
+            request: search::SearchRequest::Find {
+                query: search::SearchQuery::new("correction".into()),
+            },
+        };
+        ensure!(store.search(find(false)).await?.hits.is_empty());
+        let turn_matches = store.search(find(true)).await?;
+        ensure!(turn_matches.hits.len() == 1 && turn_matches.hits[0].excerpt == "correction");
         let revision = store.revision().await?;
         let late = store
             .checkpoint_session_turn(
-                "project/transcript/turn-session",
+                &transcript,
                 "turn-session",
                 &[Message::text("kuru-interruption", "late")],
                 &[("turn-journal".into(), json!({"state": "interrupted"}))],
@@ -14211,7 +14380,7 @@ mod tests {
                 mode: None,
             },
             None,
-            None,
+            &store,
             None,
         )
         .await
@@ -14236,7 +14405,7 @@ mod tests {
                     mode: None,
                 },
                 None,
-                None,
+                &store,
                 None,
             )
             .await

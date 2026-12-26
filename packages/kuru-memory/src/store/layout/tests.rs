@@ -467,8 +467,11 @@ async fn another_driver_pending_candidate_or_orphan_blocks_and_a_dropped_transac
         let mut disconnected = write_session(&store.pool).await?;
         {
             let mut tx = disconnected.0.begin().await?;
-            change.clone().apply(&mut tx).await?;
-            assert_eq!(read_layout(&mut tx, SCOPE, Mode::Ifs).await?, change.target);
+            change.clone().apply(&store.pool.values, &mut tx).await?;
+            assert_eq!(
+                read_layout(&store.pool.values, &mut tx, SCOPE, Mode::Ifs).await?,
+                change.target
+            );
         }
         let id = disconnected.1;
         drop(disconnected);
