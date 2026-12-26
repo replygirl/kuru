@@ -11,10 +11,10 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
 use kuru_core::{
-    Completion, CompletionRequest, Config, ContentBlock, ContextBudget, ContextEstimate,
-    ContextSizing, ContextSourceKind, ContextSourceSize, Message, ModelInfo, ModelMetadata,
-    ModelRoute, ProviderModels, ProviderRoute, TokenizerEncoding, Usage, advertised_metadata,
-    estimated_tokens_for_bytes, tokenizer_for_model,
+    AttemptOutcome, Completion, CompletionRequest, Config, ContentBlock, ContextBudget,
+    ContextEstimate, ContextSizing, ContextSourceKind, ContextSourceSize, Message, ModelInfo,
+    ModelMetadata, ModelRoute, ProviderModels, ProviderRoute, TokenizerEncoding, Usage,
+    advertised_metadata, estimated_tokens_for_bytes, tokenizer_for_model,
 };
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -41,6 +41,8 @@ mod destination;
 pub use destination::ContextDestination;
 mod diagnostics;
 pub(crate) use diagnostics::TransportKind;
+mod pool;
+pub use pool::{MAX_ROUTE_SENDS, ProviderRejection};
 mod search;
 pub use search::{WebSearch, WebSearchFailure};
 mod sse;
@@ -464,12 +466,22 @@ pub trait ProviderSink: Send {
     /// silence on the next attempt. Never conveys generated output.
     fn request_progress(&mut self, _retry_wait: Duration) {}
 
+    /// Skip retry waits, reserve credentials and authentication replays
+    /// after a stricter enclosing inference allowance has been exhausted.
+    /// The final check remains at attempt_started.
+    fn send_limit_reached(&self) -> bool {
+        false
+    }
+
     /// Reserve and time one transport attempt immediately before sending it.
     /// A refusal stops the dispatch, including an auth replay or retry.
     fn attempt_started(&mut self) -> Result<()> {
         Ok(())
     }
     fn attempt_finished(&mut self) {}
+    fn attempt_result(&mut self, _outcome: AttemptOutcome) {
+        self.attempt_finished();
+    }
 
     fn emit<'a>(
         &'a mut self,
@@ -556,6 +568,12 @@ impl ProviderSink for CompletionCollector<'_> {
         }
     }
 
+    fn send_limit_reached(&self) -> bool {
+        self.observer
+            .as_deref()
+            .is_some_and(ProviderSink::send_limit_reached)
+    }
+
     fn attempt_started(&mut self) -> Result<()> {
         if let Some(observer) = &mut self.observer {
             observer.attempt_started()?;
@@ -566,6 +584,12 @@ impl ProviderSink for CompletionCollector<'_> {
     fn attempt_finished(&mut self) {
         if let Some(observer) = &mut self.observer {
             observer.attempt_finished();
+        }
+    }
+
+    fn attempt_result(&mut self, outcome: AttemptOutcome) {
+        if let Some(observer) = &mut self.observer {
+            observer.attempt_result(outcome);
         }
     }
 
@@ -658,27 +682,49 @@ async fn provider_with_auth(
         ProviderRoute::Messages {
             api_base,
             api_key_env,
-        } => Ok(Arc::new(messages::MessagesProvider::new(
-            api_base,
-            api_key_env,
-            config.provider_models().clone(),
-        )?)),
+        } => {
+            // Only the advertised model features belong to the connection.
+            // Each credential owns its own private tool continuations.
+            let features = Arc::default();
+            pool::configured(config, Some(api_key_env), |variable| {
+                Ok(Arc::new(messages::MessagesProvider::new(
+                    api_base,
+                    variable.context("missing Messages key variable")?,
+                    config.provider_models().clone(),
+                    Arc::clone(&features),
+                )?))
+            })
+        }
         ProviderRoute::ChatCompletions {
             api_base,
             api_key_env,
-        } => Ok(Arc::new(chat::ChatProvider::new(
-            api_base,
-            api_key_env,
-            config.provider_models().clone(),
-        )?)),
+        } => {
+            // One catalog per configured endpoint. Every credential measures
+            // and sends the same schema even when another key listed models.
+            let strict = Arc::default();
+            pool::configured(config, api_key_env, |variable| {
+                Ok(Arc::new(chat::ChatProvider::new(
+                    api_base,
+                    variable,
+                    config.provider_models().clone(),
+                    Arc::clone(&strict),
+                )?))
+            })
+        }
         ProviderRoute::Responses {
             api_base,
             api_key_env,
-        } => {
-            let mut provider = ResponsesProvider::new(api_base, api_key_env)?;
+        } => pool::configured(config, Some(api_key_env), |variable| {
+            let mut provider = ResponsesProvider::new(
+                api_base,
+                variable.context("missing Responses key variable")?,
+            )?;
             provider.models = config.provider_models().clone();
+            if config.provider != "responses" {
+                provider.alias = Some(config.provider.clone());
+            }
             Ok(Arc::new(provider))
-        }
+        }),
     }
 }
 
@@ -837,6 +883,7 @@ struct Pending {
 /// runtime can separately provide eligible historical groups on dispatch.
 pub struct ResponsesProvider {
     base: String,
+    alias: Option<String>,
     models: ProviderModels,
     auth: Authentication,
     client: reqwest::Client,
@@ -858,6 +905,7 @@ impl ResponsesProvider {
         http::endpoint(base).map_err(|_| diagnostics::invalid_endpoint())?;
         Ok(Self {
             base: base.trim_end_matches('/').into(),
+            alias: None,
             auth: Authentication::Environment(key_env.into()),
             models: ProviderModels::default(),
             client: provider_client()?,
@@ -877,6 +925,7 @@ impl ResponsesProvider {
         let base = manager.test_subscription_base().unwrap_or(base);
         Ok(Self {
             base,
+            alias: None,
             auth: Authentication::Subscription { manager, initial },
             models: ProviderModels::default(),
             client: provider_client()?,
@@ -1116,7 +1165,11 @@ async fn send_http(
         if response.status().is_success() {
             return Ok(response);
         }
+        let at_limit = sink
+            .as_deref()
+            .is_some_and(ProviderSink::send_limit_reached);
         if response.status() == reqwest::StatusCode::UNAUTHORIZED
+            && !at_limit
             && !rotated
             && !policy.recovering
             && let (Some(current), Some((manager, initial))) =
@@ -1124,7 +1177,7 @@ async fn send_http(
         {
             drop(response);
             if let Some(observer) = &mut sink {
-                observer.attempt_finished();
+                observer.attempt_result(AttemptOutcome::Rejected);
             }
             let allowance = budget.begin_rotation(crate::IO_TIMEOUT)?;
             let refreshed = manager.refresh_with_allowance(current, allowance).await?;
@@ -1141,14 +1194,28 @@ async fn send_http(
             }
         })
         .await;
+        let outcome = match rejected.outcome {
+            AttemptOutcome::RateLimited | AttemptOutcome::Unavailable if policy.recovering => {
+                AttemptOutcome::Rejected
+            }
+            outcome => outcome,
+        };
         if let Some(observer) = &mut sink {
-            observer.attempt_finished();
+            observer.attempt_result(outcome);
         }
-        if !rejected.retryable || policy.recovering {
+        if !matches!(
+            outcome,
+            AttemptOutcome::RateLimited | AttemptOutcome::Unavailable
+        ) {
             tracing::info!(target: "kuru.provider", operation = operation.tracing_label(), attempt = budget.provider_attempts(), status = status, elapsed_ms = started.elapsed().as_millis() as u64, "provider retry terminal");
             return Err(rejected.error);
         }
-        match budget.retry_delay(retry_after.as_ref(), std::time::SystemTime::now()) {
+        let decision = if at_limit {
+            RetryDecision::Exhausted
+        } else {
+            budget.retry_delay(retry_after.as_ref(), std::time::SystemTime::now())
+        };
+        match decision {
             RetryDecision::Delay(delay) => {
                 tracing::info!(target: "kuru.provider", operation = operation.tracing_label(), attempt = budget.provider_attempts(), status = status, delay_ms = delay.as_millis() as u64, elapsed_ms = started.elapsed().as_millis() as u64, "provider retry scheduled");
                 if let Some(observer) = sink.as_mut() {
@@ -1158,7 +1225,12 @@ async fn send_http(
             }
             RetryDecision::Exhausted => {
                 tracing::info!(target: "kuru.provider", operation = operation.tracing_label(), attempt = budget.provider_attempts(), status = status, elapsed_ms = started.elapsed().as_millis() as u64, "provider retry exhausted");
-                return Err(retry::exhausted(operation, budget.provider_attempts()));
+                return Err(ProviderRejection::exhausted(
+                    operation,
+                    outcome,
+                    budget.provider_attempts(),
+                    retry_after.as_ref(),
+                ));
             }
         }
     }
@@ -2029,7 +2101,7 @@ impl ResponsesProvider {
             sink,
         )
         .await;
-        sink.attempt_finished();
+        sink.attempt_result(diagnostics::stream_outcome(&response));
         response
     }
 

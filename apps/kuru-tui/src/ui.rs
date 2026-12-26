@@ -1230,6 +1230,11 @@ impl View {
             ),
             Event::Mcp { actor, detail } => ("mcp".into(), actor, detail),
             Event::LanguageServer { actor, detail } => ("lsp".into(), actor, detail),
+            Event::ProviderMoved { actor, detail } => {
+                self.transcript.push(("kuru".into(), detail));
+                self.show_scene = false;
+                ("provider-moved".into(), actor, String::new())
+            }
             Event::ContinuityReset => {
                 self.transcript
                     .push(("kuru".into(), Event::ContinuityReset.detail()));
@@ -3283,6 +3288,7 @@ enum LoopWake {
     Mention(Option<mentions::Finished>),
     Approval(Option<ApprovalRequest>),
     Question(question::Next),
+    Provider(Option<crate::authentication::routes::Review>),
     Context(Result<(), watch::error::RecvError>),
     ToolCards(Result<kuru_runtime::ToolCardUpdate, broadcast::error::RecvError>),
     ToolPreview(String, kuru_connectors::ShellPreviewSnapshot),
@@ -4032,6 +4038,7 @@ where
     let mut context = harness.subscribe_context();
     let tool_feed = harness.tool_card_feed();
     let tool_read_control = harness.tool_read_control();
+    let routed = harness.config.has_provider_routes();
     let mut jobs = jobs::Local::new(&harness);
     let mut checkins = tokio::task::JoinSet::<Result<String>>::new();
     let metrics = harness.metrics();
@@ -4051,6 +4058,7 @@ where
     let mut approval_rx: Option<mpsc::Receiver<ApprovalRequest>> = None;
     let mut pending_approval: Option<ApprovalRequest> = None;
     let mut questions = question::Channel::default();
+    let mut reviews = accounts::Reviews::default();
     let mut quit_pending = false;
     let mut closing_notice = None;
     let mut generation = 0u64;
@@ -4237,14 +4245,15 @@ where
                 let harness=harness.clone();
                 let tx=tx.clone();
                 let respondent=own.then(||questions.start(None));
-                job=Some(tokio::spawn(async move {
+                let review=(local && routed).then(||reviews.start());
+                job=Some(tokio::spawn(crate::authentication::routes::scoped(review, async move {
                     let mut harness=harness.lock().await;
                     let id=turn.id().to_string();
                     let result=turn.run_with_attachments(&mut harness,expanded.as_deref(),images.as_ref().map(|images|&images.group),respondent).await;
                     let result=attachments::outcome(&harness,&id,images,result).await;
                     drop(harness);
                     let _=tx.send((generation,result)).await;
-                }));
+                })));
                 dirty=true;
                 continue;
             }
@@ -4264,6 +4273,7 @@ where
                 ready=surface.host.ready(), if !quit_pending && view.ready_for_input()=>{ready?;continue;},
                 request = next_request(&mut approval_rx) => LoopWake::Approval(request),
                 request = questions.next(), if questions.enabled() => LoopWake::Question(request),
+                request = reviews.next(), if reviews.enabled() => LoopWake::Provider(request),
                 update = context.changed(), if context_open => LoopWake::Context(update),
                 update = tool_updates.recv(), if tool_cards_open => LoopWake::ToolCards(update),
                 (id, preview) = tool_cards::next_preview(&view.tool_cards) => LoopWake::ToolPreview(id, preview),
@@ -4305,6 +4315,11 @@ where
             }};
 
             let wake = match wake {
+                LoopWake::Provider(request) => {
+                    reviews.show(&mut view, request);
+                    dirty = true;
+                    continue;
+                }
                 LoopWake::Question(next) => {
                     questions.present(&mut view, next);
                     dirty = true;
@@ -4530,6 +4545,7 @@ where
                         }
                         continue;
                     }
+                    reviews.answer(&mut view);
                     view.send_selection(&mut io::stdout(), terminal_signals.clipboard);
                     if released != view.mouse_released && let Some(session) = terminal_signals.session.as_deref() {
                         session.set_mouse_capture(&mut io::stdout(), !view.mouse_released)?;
@@ -4559,6 +4575,7 @@ where
                         }
                         view.accept_context(context.borrow_and_update().clone());
                         questions.close(&mut view);
+                        reviews.close(&mut view);
                         pending_approval = None;
                         approval_rx = None;
                         view.permission_prompt = None;
@@ -4844,6 +4861,7 @@ where
                     dirty = true;
                 } else if command_id == Some(CommandId::Quit) && no_args {
                     speech.stop(&mut view).await;
+                    reviews.close(&mut view);
                     let turn=view.active_operation_id.as_deref().and_then(|id|id.parse().ok());
                     if !surface.client.quit_terminal(turn){
                         detach=true;
@@ -5056,7 +5074,8 @@ where
                     let (approval_tx, receiver) = mpsc::channel(1);
                     approval_rx = Some(receiver);
                     let respondent = mcp_input.as_ref().map(|_| questions.start(Some(operation_cancellation.clone())));
-                    job = Some(tokio::spawn(async move {
+                    let review = routed.then(||reviews.start());
+                    job = Some(tokio::spawn(crate::authentication::routes::scoped(review, async move {
                         let approval = ApprovalSender::new(approval_tx);
                         let result = if direct_shell {
                             harness.lock().await.run_user_shell(
@@ -5087,12 +5106,13 @@ where
                             ).await
                         };
                         let _ = tx.send((generation, result)).await;
-                    }));
+                    })));
                 }
             }
         }
     }
     .await;
+    drop(reviews);
     speech.stop(&mut view).await;
     // Blocking checked reads retain private directory handles. Await the one
     // owned read before final shutdown can release the fixture/project root.
@@ -5512,12 +5532,24 @@ async fn dispatch_command(
             )
             .await?
         }
-        command @ (CommandId::Model | CommandId::Effort)
-            if args.starts_with('@') && harness.config.provider == "codex" =>
-        {
+        command @ (CommandId::Model | CommandId::Effort) if args.starts_with('@') => {
+            if harness.config.provider != "codex" && harness.config.part_models.is_empty() {
+                let setting = if command == CommandId::Model {
+                    "model"
+                } else {
+                    "effort"
+                };
+                anyhow::bail!(
+                    "Per-part {setting} changes require Codex. Use =@ for a literal value."
+                );
+            }
             return models::change(harness, models, command, args).await;
         }
         CommandId::Model => {
+            ensure!(
+                args != "clear",
+                "Use /model @PART clear to clear a part choice or =clear for the model ID."
+            );
             let args = models::literal(args);
             ensure!(!args.is_empty(), "model ID required");
             config::select(
@@ -5528,6 +5560,10 @@ async fn dispatch_command(
             .await?
         }
         CommandId::Effort => {
+            ensure!(
+                args != "clear",
+                "Use /effort @PART clear to clear a part choice or /effort default for the project."
+            );
             let effort = if args == "default" {
                 None
             } else {
@@ -6943,6 +6979,61 @@ mod tests {
         assert_eq!(view.key(key(KeyCode::Right)), None);
         assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some("/auth"));
         assert!(view.input.is_empty() && view.transcript.is_empty());
+    }
+
+    #[test]
+    fn part_models_require_a_fresh_decision_after_cancel_or_incomplete_render() {
+        use crate::authentication::routes::Review;
+        let mut view = fixture();
+        let mut reviews = accounts::Reviews::default();
+        let ask = |view: &mut View, reviews: &mut accounts::Reviews| {
+            let (confirm, answer) = tokio::sync::oneshot::channel();
+            reviews.show(
+                view,
+                Some(Review {
+                    target: "private-provider".into(),
+                    confirm,
+                }),
+            );
+            answer
+        };
+        view.busy = true;
+        let mut lost = ask(&mut view, &mut reviews);
+        assert!(view.account.reviewing);
+        view.targets.account_review = true;
+        assert_eq!(view.key(key(KeyCode::Right)), None);
+        assert_eq!(
+            view.account.review_details(),
+            Some(("private-provider", true))
+        );
+        reviews.close(&mut view);
+        assert_eq!(
+            lost.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        );
+        assert!(view.account.review_details().is_none() && !view.targets.account_review);
+
+        let mut hidden = ask(&mut view, &mut reviews);
+        assert_eq!(view.key(key(KeyCode::Right)), None);
+        assert_eq!(view.key(key(KeyCode::Enter)), None);
+        reviews.answer(&mut view);
+        assert!(!hidden.try_recv().unwrap());
+        view.busy = false;
+        let mut stale = ask(&mut view, &mut reviews);
+        assert_eq!(
+            stale.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        );
+        assert!(view.account.review_details().is_none() && !view.account.routing);
+
+        view.busy = true;
+        let mut detached = ask(&mut view, &mut reviews);
+        assert!(view.account.reviewing);
+        drop(reviews);
+        assert_eq!(
+            detached.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        );
     }
 
     #[tokio::test]

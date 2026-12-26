@@ -1,6 +1,7 @@
 use std::{fmt, time::Duration};
 
 use anyhow::{Error, Result, ensure};
+use kuru_core::AttemptOutcome;
 use reqwest::{Response, StatusCode};
 use serde_json::Value;
 
@@ -150,6 +151,29 @@ pub(super) fn transport(operation: Operation, error: reqwest::Error) -> Error {
     })
 }
 
+#[derive(Debug)]
+pub(super) struct StreamCutOff(pub &'static str);
+
+impl fmt::Display for StreamCutOff {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+pub(super) fn stream_outcome<T>(result: &Result<T>) -> AttemptOutcome {
+    match result {
+        Ok(_) => AttemptOutcome::Accepted,
+        Err(error)
+            if error.is::<TransportFailure>()
+                || error.is::<crate::ProviderSilence>()
+                || error.is::<StreamCutOff>() =>
+        {
+            AttemptOutcome::Unconfirmed
+        }
+        Err(_) => AttemptOutcome::Failed,
+    }
+}
+
 pub(super) async fn successful(response: Response, operation: Operation) -> Result<Response> {
     if response.status().is_success() {
         Ok(response)
@@ -184,7 +208,7 @@ impl std::error::Error for CatalogUnavailable {}
 
 pub(super) struct Rejected {
     pub error: Error,
-    pub retryable: bool,
+    pub outcome: AttemptOutcome,
 }
 
 pub(super) async fn rejected(
@@ -194,24 +218,43 @@ pub(super) async fn rejected(
 ) -> Rejected {
     let status = response.status();
     let body = diagnostic_body(&mut response, operation, progress).await;
-    let retry_denied = operation.is_messages()
-        && response
-            .headers()
-            .get("x-should-retry")
-            .is_some_and(|value| value == "false");
-    let retryable = !retry_denied
-        && match status {
-            status if operation.is_messages() && status.as_u16() == 529 => true,
-            StatusCode::INTERNAL_SERVER_ERROR | StatusCode::SERVICE_UNAVAILABLE => true,
-            StatusCode::TOO_MANY_REQUESTS => {
-                if operation.is_messages() {
-                    !spend_limit(body.as_ref())
-                } else {
-                    !operation.is_configured_api() || !is_responses_quota(body.as_ref())
-                }
-            }
-            _ => false,
+    let retryable = if operation.is_messages() {
+        // HTTP 500 can also report a timeout after processing began.
+        // An absent or unreadable error cannot distinguish the two.
+        let kind = body
+            .as_ref()
+            .and_then(|b| b.pointer("/error/type"))
+            .and_then(Value::as_str);
+        let inconclusive = match (status.as_u16(), kind) {
+            (504, _) | (_, Some("timeout_error")) => Some("timed out during processing"),
+            (500, kind) if kind != Some("api_error") => Some("has an unconfirmed outcome"),
+            _ => None,
         };
+        if let Some(reason) = inconclusive {
+            return Rejected {
+                outcome: AttemptOutcome::Unconfirmed,
+                error: Error::msg(format!("{operation} {reason} (HTTP {})", status.as_u16())),
+            };
+        }
+        matches!(status.as_u16(), 429 | 500 | 503 | 529)
+            && body.as_ref().is_some_and(|b| b["error"].is_object())
+            && !spend_limit(body.as_ref())
+            && response
+                .headers()
+                .get_all("x-should-retry")
+                .iter()
+                .all(|value| value != "false")
+    } else {
+        matches!(status.as_u16(), 429 | 500 | 503)
+            && (!operation.is_configured_api() || !is_responses_quota(body.as_ref()))
+    };
+    let outcome = if !retryable {
+        AttemptOutcome::Rejected
+    } else if status == StatusCode::TOO_MANY_REQUESTS {
+        AttemptOutcome::RateLimited
+    } else {
+        AttemptOutcome::Unavailable
+    };
     let error = if matches!(operation, Operation::ChatCatalog)
         && matches!(status.as_u16(), 404 | 405 | 501)
     {
@@ -233,7 +276,7 @@ pub(super) async fn rejected(
             _ => Error::msg(message),
         }
     };
-    Rejected { error, retryable }
+    Rejected { error, outcome }
 }
 
 /// A definite protocol rejection only. Neither prose nor a truncated,
@@ -426,7 +469,7 @@ fn status_message(operation: Operation, status: StatusCode, body: Option<&Value>
             "{operation} selected model is unavailable or access is denied (HTTP {status})"
         );
     }
-    if operation.is_messages() && (status == 402 || (status == 429 && spend_limit(body))) {
+    if operation.is_messages() && (status == 402 || spend_limit(body)) {
         return format!("{operation} is blocked by a billing or spending limit (HTTP {status})");
     }
     if api && !operation.is_messages() && status == 429 && is_responses_quota(body) {
@@ -457,17 +500,20 @@ fn is_responses_quota(body: Option<&Value>) -> bool {
     let kind = body
         .and_then(|body| body.pointer("/error/type"))
         .and_then(Value::as_str);
-    kind == Some("insufficient_quota")
-        || matches!(
-            code,
+    [kind, code].into_iter().any(|entry| {
+        matches!(
+            entry,
             Some(
                 "insufficient_quota"
+                    | "billing_hard_limit_reached"
+                    | "billing_not_active"
                     | "credit_balance_exhausted"
                     | "organization_usage_limit_exceeded"
                     | "organization_spend_limit_exceeded"
                     | "project_spend_limit_exceeded"
             )
         )
+    })
 }
 
 async fn diagnostic_body(
@@ -493,18 +539,53 @@ mod tests {
 
     #[tokio::test]
     async fn messages_respects_the_do_not_retry_header_on_an_overload() {
-        for (operation, retryable) in [
-            (Operation::MessagesCompletion, false),
-            (Operation::MessagesCatalog, false),
-            (Operation::ResponsesCompletion, true),
+        for (operation, expected) in [
+            (Operation::MessagesCompletion, AttemptOutcome::Rejected),
+            (Operation::MessagesCatalog, AttemptOutcome::Rejected),
+            (Operation::ResponsesCompletion, AttemptOutcome::Unavailable),
         ] {
             let response = axum::http::Response::builder()
                 .status(503)
                 .header("x-should-retry", "false")
-                .body("private reply")
+                .body(r#"{"error":{"type":"overloaded_error","message":"private reply"}}"#)
                 .unwrap();
             let denial = rejected(Response::from(response), operation, || {}).await;
-            assert_eq!(denial.retryable, retryable);
+            assert_eq!(denial.outcome, expected);
+            assert!(!denial.error.to_string().contains("private reply"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_messages_500_requires_an_explicit_service_error_to_replay() {
+        for (body, expected) in [
+            (
+                r#"{"error":{"type":"api_error"}}"#,
+                AttemptOutcome::Unavailable,
+            ),
+            (
+                r#"{"error":{"type":"timeout_error"}}"#,
+                AttemptOutcome::Unconfirmed,
+            ),
+            (
+                r#"{"error":{"type":"private reply"}}"#,
+                AttemptOutcome::Unconfirmed,
+            ),
+            (
+                r#"{"error":{"type":"api_error"#,
+                AttemptOutcome::Unconfirmed,
+            ),
+        ] {
+            let response = axum::http::Response::builder()
+                .status(500)
+                .body(body)
+                .unwrap();
+            let denial = rejected(
+                Response::from(response),
+                Operation::MessagesCompletion,
+                || {},
+            )
+            .await;
+            assert_eq!(denial.outcome, expected);
             assert!(!denial.error.to_string().contains("private reply"));
         }
     }

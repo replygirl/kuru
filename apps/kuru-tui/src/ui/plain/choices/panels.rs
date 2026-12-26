@@ -48,10 +48,7 @@ impl Choices {
             m.cancel = Some(Deny);
             targets.decision = Some(KeyContext::Approval);
         } else if let Some((target, share)) = view.account.review_details() {
-            m.tell(
-                "Share this project's conversations and memory with ChatGPT account",
-                target,
-            );
+            m.tell("Share this project's conversations and memory with", target);
             if share {
                 m.key("Confirm sharing", AcceptAccount);
                 m.key("Change selection to No", Withhold);

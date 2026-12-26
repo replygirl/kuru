@@ -400,6 +400,11 @@ Internal work never opts you into an exercise.
 
 ## Choose a model for one part
 
+With [part assignments](configuration.md#assign-a-provider-to-a-part),
+`/model @` shows each part's current provider and the source of its
+choice. To change a file assignment, edit `part_models`. Use `/cost`
+to see which services actually answered, including earlier choices.
+
 For a Codex session, `/model @` or `/effort @` lists each current pair and
 where it came from. Use `/model @Reality` to open a picker for Reality in
 Freudian mode. Use `/effort @Reality` to pick an effort on that model.
@@ -408,7 +413,9 @@ For spaces, use `/model @"New Planner"` or the ID from `/parts`. Use a
 relationship's own ID to set its pair. A change applies on the next call.
 
 `/effort @Reality default` asks the provider to choose the effort. To remove
-the saved pair, choose **Clear saved choice** or use `/model @Reality clear`.
+the saved pair, choose **Clear saved choice**, `/model @Reality clear` or
+`/effort @Reality clear`. `clear` requires a part. Use `/effort default` to
+clear the explicit project effort.
 A higher-priority file can still supply a pair. See [configuration
 precedence](configuration.md#codex-choices-by-part). Omit `@PART` for the
 project-wide setting. Prefix a literal reserved value with `=`, for example
@@ -613,6 +620,22 @@ choice can differ from the one that incurred a cost. Provider time adds each
 send attempt, including retries, and excludes permit waits, context preparation
 and retry delays. Parallel calls can add up to more than elapsed wall time.
 Older calls without timing leave an unknown or incomplete total.
+The provider name comes from the recorded invocation. When a part used
+multiple services or a request was rejected or left unconfirmed, a row
+for each service shows its answered calls, sends and rejections. A retry
+or a move between [pool keys](configuration.md#ordered-api-keys) counts as
+another attempt. An unknown transport outcome remains unconfirmed.
+
+When a [fallback chain](configuration.md#choose-a-fallback-provider)
+moves a part, Kuru displays a notice naming the part, both entries and
+the reason. Check `/cost` for the failed attempts and the service that
+answered. The move lasts through this turn. The next turn starts from the
+ordinary choice. The notice stays out of model context.
+
+In a script, look for `provider-moved` in `run --json` events or the
+status phase of a streaming run. Kuru also writes a short message to
+standard error. If an alternative needs confirmation, the command stops
+with status 3. Open the project interactively to review that destination.
 
 If configured, the [draft tier](configuration.md#codex-deliberation-tier)
 appears above the part rows. A row marked `project` uses this tier for
@@ -1275,18 +1298,26 @@ sign-in queue automatically. Cancellation, failure or an account change
 returns them unsent. If discovery fails, `/model` retries the subscription
 listing without requiring another login.
 
-Kuru remembers the first ChatGPT destination of a new, empty project. It
-asks before sending existing conversations or project memory to an unknown
-account, including on resume, in a new session, after restore or when an
-older store has no destination record. Check the account, then press Right
+Kuru remembers the first destination of a new, empty project. It asks
+before sending existing conversations or project memory to a new recipient,
+including on resume, in a new session, after restore or when an older store
+has no destination record.
+
+For an API connection, check the project, provider name, protocol, origin
+and endpoint fingerprint before the session starts. Type `1` and press Enter
+to share with this destination. Enter alone cancels without contacting it.
+An exit dream can only use a recognized destination.
+
+For ChatGPT, check the account, then press Right
 and Enter to approve it for this project. Enter alone or Esc declines.
 The conversation stays readable. Use `/auth` to review again.
 
 An unconfirmed headless run exits with code 3. After any memory startup
 notices, its final stderr line is a JSON object containing
-`error: chatgpt_destination_unconfirmed` and the next step. Open `kuru`
-with the same project and data directory and review the account there.
-Signing in and listing models do not send a conversation.
+an `error` of `chatgpt_destination_unconfirmed` or
+`provider_destination_unconfirmed` and the next step. Open `kuru` with the
+same project, data directory and provider settings to review sharing.
+Signing in and listing models neither send a conversation nor grant consent.
 
 `/auth` shows local authentication, account, expiry, sign-in storage and API-key availability.
 `kuru auth` and the doctor's subscription check use `credential_location` to

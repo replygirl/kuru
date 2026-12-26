@@ -165,7 +165,7 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::Effort,
         name: "/effort",
-        usage: "/effort [@PART] [LEVEL|default|clear]",
+        usage: "/effort [LEVEL|default|@PART [LEVEL|default|clear]]",
         summary: "Choose reasoning effort",
     },
     CommandSpec {
@@ -303,7 +303,7 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::Model,
         name: "/model",
-        usage: "/model [@PART] [ID|clear]",
+        usage: "/model [ID|@PART [ID|clear]]",
         summary: "Choose a model",
     },
     CommandSpec {

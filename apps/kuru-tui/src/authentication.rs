@@ -16,6 +16,7 @@ use kuru_core::ModelInfo;
 use kuru_platform::fs::DirectoryExclusion;
 
 pub(crate) mod destinations;
+pub(crate) mod routes;
 pub(crate) mod session;
 
 pub(crate) async fn run(

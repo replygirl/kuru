@@ -451,6 +451,34 @@ url="https://example.test/guide"
 }
 
 #[test]
+fn real_pty_part_arguments_never_replace_a_project_choice() -> Result<()> {
+    let sandbox = Sandbox::new()?;
+    let mut terminal = Terminal::spawn(sandbox.command("demo"), 36, 118)?;
+    terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
+    for (command, expected) in [
+        ("/model clear", "Use /model @PART clear"),
+        ("/effort clear", "Use /effort @PART clear"),
+        (
+            "/model @Reality wrong",
+            "Per-part model changes require Codex",
+        ),
+        (
+            "/effort @Reality wrong",
+            "Per-part effort changes require Codex",
+        ),
+        ("/model =clear", "Model: clear"),
+        ("/model =@literal", "Model: @literal"),
+        ("/effort =clear", "Effort: clear"),
+    ] {
+        terminal.command(command, None)?;
+        terminal.wait_composer_frame(&[expected], READY_TIMEOUT)?;
+    }
+    terminal.send(b"/quit\r")?;
+    terminal.wait_exit(EXIT_TIMEOUT)?;
+    terminal.assert_restored()
+}
+
+#[test]
 fn real_pty_config_set_reports_file_live_choice_and_picker_precedence() -> Result<()> {
     let sandbox = Sandbox::new()?;
     let local = sandbox.project.join(".kuru/config.local.toml");
@@ -3865,6 +3893,12 @@ async fn cli_and_pty_session_actions_share_catalog_identity_and_public_transcrip
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 48, 120)?;
+        terminal.wait_text_with_timeout(
+            &["Share this project", "Responses at", "Choice [2]:"],
+            &["CLI-PARITY-ORIGIN"],
+            sandbox.startup_timeout,
+        )?;
+        terminal.send(b"1\r")?;
         terminal.wait_composer_frame(&["CLI-PARITY-ORIGIN", "↵ send"], sandbox.startup_timeout)?;
         inspect_help(
             &mut terminal,
@@ -4837,6 +4871,85 @@ fn parse_component_tokens(screen: &str, label: &str) -> Result<u64> {
         .trim()
         .parse::<u64>()
         .with_context(|| format!("{label:?} token count unparsable: {screen}"))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_pty_cost_distinguishes_rejected_attempts_from_answers() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let sandbox = Sandbox::warmed().await?;
+        let app = Router::new()
+            .route(
+                "/v1/models",
+                get(|| async { Json(json!({"data":[{"id":"fixture"}]})) }),
+            )
+            .route(
+                "/v1/responses",
+                post(
+                    |headers: axum::http::HeaderMap, body: Json<Value>| async move {
+                        match headers
+                            .get("authorization")
+                            .and_then(|key| key.to_str().ok())
+                        {
+                            Some("Bearer first-private") => {
+                                (axum::http::StatusCode::TOO_MANY_REQUESTS, "private error")
+                                    .into_response()
+                            }
+                            Some("Bearer second-private") => priced_complete(body).await,
+                            _ => axum::http::StatusCode::UNAUTHORIZED.into_response(),
+                        }
+                    },
+                ),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let config = sandbox.root.path().join("pooled-provider.toml");
+        let settings = format!(
+            "max_rounds=1\n[providers.team]\nprotocol='responses'\n\
+             api_base='http://{}/v1'\napi_key_pool=['KURU_FIRST','KURU_SECOND']\n",
+            listener.local_addr()?
+        );
+        std::fs::write(&config, settings)?;
+        let _server = Server(tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap()
+        }));
+        let mut command = sandbox.command("team");
+        command
+            .args(["--model", "fixture", "--config"])
+            .arg(config)
+            .env("KURU_FIRST", "first-private")
+            .env("KURU_SECOND", "second-private")
+            .env("KURU_REDUCED_MOTION", "1");
+        let mut terminal = Terminal::spawn(command, 46, 120)?;
+        terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
+        terminal.submit("pool evidence")?;
+        terminal.wait_composer_frame(&["PRICED_RESPONSE_MARKER", "↵ send"], READY_TIMEOUT)?;
+        terminal.command("/cost", None)?;
+        terminal.wait_composer_frame(
+            &[
+                "Session usage",
+                "team ·",
+                "answered",
+                "3 rejections",
+                "↵ send",
+            ],
+            READY_TIMEOUT,
+        )?;
+        let transcript = String::from_utf8_lossy(&terminal.output);
+        let private = [
+            "first-private",
+            "second-private",
+            "private error",
+            "KURU_FIRST",
+            "KURU_SECOND",
+        ];
+        ensure!(
+            !private.iter().any(|s| transcript.contains(s)),
+            "credential or remote text appeared in terminal"
+        );
+        terminal.send(b"/quit\r")?;
+        terminal.wait_exit(EXIT_TIMEOUT)?;
+        terminal.assert_restored()
+    })
+    .await
 }
 
 #[derive(Clone, Copy)]

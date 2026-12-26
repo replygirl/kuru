@@ -239,18 +239,6 @@ async fn headless_pool_returns_only_current_tool_results_and_never_stores_privat
         server.spawn(async move { axum::serve(listener, app).await.unwrap() });
         std::fs::write(sandbox.project.join("proof.txt"), RECEIPT).unwrap();
         configure(&sandbox, &base, MODEL).await;
-        let scope = kuru_runtime::project_scope(&sandbox.project).unwrap();
-        let options = kuru_memory::test_support::warmed_open_options(sandbox.data.clone(), scope)
-            .await
-            .unwrap();
-        let memory = MemoryStore::open_managed_observed(
-            options,
-            sandbox.project.canonicalize().unwrap(),
-            PathBuf::from(env!("CARGO_BIN_EXE_kuru")),
-        )
-        .1
-        .await
-        .unwrap();
         let run =
             tokio::task::block_in_place(|| invoke(&sandbox, &["run", "read proof.txt", "--json"]));
         let report = format!("{} {}", text(&run.stdout), text(&run.stderr));
@@ -310,6 +298,20 @@ async fn headless_pool_returns_only_current_tool_results_and_never_stores_privat
                 .contains("denied")
         );
         let reply: Value = serde_json::from_slice(&run.stdout).unwrap();
+        // Let the CLI bind this unused project to its first destination.
+        // Inspect the resulting private rows only after the driver exits.
+        let scope = kuru_runtime::project_scope(&sandbox.project).unwrap();
+        let options = kuru_memory::test_support::warmed_open_options(sandbox.data.clone(), scope)
+            .await
+            .unwrap();
+        let memory = MemoryStore::open_managed_observed(
+            options,
+            sandbox.project.canonicalize().unwrap(),
+            PathBuf::from(env!("CARGO_BIN_EXE_kuru")),
+        )
+        .1
+        .await
+        .unwrap();
         let totals = memory
             .usage_ledger()
             .unwrap()

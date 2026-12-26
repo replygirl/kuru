@@ -274,6 +274,14 @@ impl Message {
         }
     }
 
+    pub fn is_tool_result(&self) -> bool {
+        self.role == "tool"
+            || self
+                .blocks
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
+    }
+
     pub fn has_images(&self) -> bool {
         self.blocks
             .iter()
@@ -590,6 +598,18 @@ pub struct CompletionRequest {
     pub model: String,
     pub effort: Option<String>,
     pub tools: Vec<ToolSpec>,
+}
+
+impl CompletionRequest {
+    /// Only a result in the active input suffix requires live issuer affinity.
+    /// Historical tool evidence cannot manufacture that authority.
+    pub fn continues_tool(&self) -> bool {
+        self.messages
+            .iter()
+            .rev()
+            .take(self.current_message_count.unwrap_or_default())
+            .any(Message::is_tool_result)
+    }
 }
 
 /// Provider observations, with absence distinct from an observed zero.
