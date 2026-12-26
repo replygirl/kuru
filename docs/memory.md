@@ -107,7 +107,9 @@ When it is `mode`, the entry gives the mode and the first 12 hexadecimal
 digits of the profile digest. Use the full revision hash to identify the
 write. `unrecorded` means no version was recorded, including ordinary
 revisions from older releases. Kuru never substitutes the currently selected
-mode. `no_mode` identifies known storage operations such as schema upgrades.
+mode. `no_mode` identifies known storage operations, including schema
+upgrades, imports from preserved SQLite snapshots and merges that bring
+live changes into a dream. Each underlying write keeps its own evidence.
 Backup and restore retain the recorded evidence, including when the original
 store's history moves to a different checked project.
 
@@ -264,6 +266,9 @@ Copy two full hashes from `kuru memory history`. Run
 `kuru memory diff FROM TO` to see what changed going from the first
 revision to the second. Reversing the arguments reverses additions and
 removals. You can inspect the existing store without a provider or session.
+A revision with no schema record or an unsupported version cannot be used
+for comparison, origin lookup or revert. A database read error or a timeout
+leaves the version unknown.
 
 The JSON result groups changes by mode and owner across the project.
 Use `kuru --mode jungian memory diff FROM TO --owner ID` for one part or
