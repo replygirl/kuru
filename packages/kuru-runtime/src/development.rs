@@ -116,7 +116,46 @@ impl Harness {
     }
 
     pub(crate) async fn development_record(&self, memory: &MemoryStore) -> Result<Record> {
-        let Some(value) = memory.get(&key(&self.scope, self.profile.mode)).await? else {
+        self.decode_development(memory.get(&key(&self.scope, self.profile.mode)).await?)
+    }
+
+    /// A decision must never take an earlier value from the candidate's
+    /// own proposed change. Accept uses live inputs under the dream lease.
+    /// Reject checks the same inputs where the dream originally began.
+    pub(crate) async fn reviewed_development(
+        &self,
+        session: &str,
+        rejection: Option<&kuru_memory::CandidateRefStatus>,
+    ) -> Result<(Record, experience::Versions)> {
+        let mode = self.profile.mode;
+        let keys = [
+            key(&self.scope, mode),
+            experience::cursor(&self.scope, mode, session),
+        ];
+        let rows = if let Some(selected) = rejection {
+            self.memory
+                .candidate_development(selected, &self.scope, mode, session)
+                .await?
+        } else {
+            self.memory.get_many(&keys).await?
+        };
+        let [(record, prior), (observed, cursor)] = <[_; 2]>::try_from(rows)
+            .map_err(|_| anyhow::anyhow!("incomplete earlier development"))?;
+        ensure!(
+            [record, observed] == keys,
+            "earlier development scope mismatch"
+        );
+        Ok((
+            self.decode_development(prior)?,
+            cursor
+                .map(serde_json::from_value)
+                .transpose()?
+                .unwrap_or_default(),
+        ))
+    }
+
+    fn decode_development(&self, value: Option<Value>) -> Result<Record> {
+        let Some(value) = value else {
             return Ok(Record {
                 scope: self.scope.clone(),
                 mode: self.profile.mode,

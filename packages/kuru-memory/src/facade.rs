@@ -3860,6 +3860,36 @@ impl MemoryStore {
         Ok(record)
     }
 
+    /// Only the development record and observation cursor at the original
+    /// base of this exact open candidate, in that order.
+    pub async fn candidate_development(
+        &self,
+        selected: &crate::CandidateRefStatus,
+        scope: &str,
+        mode: Mode,
+        session: &str,
+    ) -> Result<Vec<(String, Option<Value>)>> {
+        match &self.backend {
+            Backend::Local(store) => {
+                store
+                    .candidate_development(selected, scope, mode, session)
+                    .await
+            }
+            Backend::Remote(remote) => match remote
+                .call(ViewOperation::CandidateDevelopment {
+                    selected: selected.clone(),
+                    scope: scope.into(),
+                    mode,
+                    session: session.into(),
+                })
+                .await?
+            {
+                ServiceValue::StoredValues(rows) => Ok(rows),
+                _ => bail!("memory service returned the wrong development evidence"),
+            },
+        }
+    }
+
     /// Resolve a previously sent candidate Begin without issuing it again.
     /// A missing/resolved exact ref leaves the shared mutation fence in place.
     pub async fn recover_candidate_begin(&self) -> Result<Option<Candidate>> {
