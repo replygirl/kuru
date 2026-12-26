@@ -71,7 +71,7 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/mode ifs` | Change the current framework |
 | `/model [@PART] [MODEL_ID]` | Pick a model and its advertised default effort |
 | `/effort [@PART] [LEVEL]` | Pick provider reasoning effort |
-| `/focus NAME_OR_ID` | Temporarily select the speaking identity |
+| `/focus NAME_OR_ID` | Focus a part or relationship under the mode's rules |
 | `/focus auto` | Return to contextual speaker selection |
 | `/relate KIND ID,ID` | Activate an admitted relationship, for example `/relate alliance ID,ID` |
 | `/memory NAME_OR_ID` | Inspect an identity's stored memory |
@@ -108,11 +108,13 @@ whole dream and **r** asks to discard it with its summaries. F2 confirms
 undo or rejection and Esc cancels. On an unresolved outcome F2 checks the
 original decision. See [candidate recovery](memory.md#pending-dream-candidates).
 
-The four reference profiles support `protection`, `polarization` and
+The original four frameworks support `protection`, `polarization` and
 `alliance` among two to four distinct active parts. Other modes can
 name their own kinds and set their own group sizes.
-By default a relationship speaks for three completed
-turns. Use `/focus auto` to release it early. Activating the same kind with
+Relationship focus normally lasts three completed turns. Use `/focus auto`
+to release it early. In IFS, focus gives members a place in the discussion.
+Only an alliance with matching current bids can answer as a group.
+Address a member to hear from that individual. Activating the same kind with
 the same members in another order reuses the relationship and its history.
 A framework may assign sides in the order you give, restrict messages while
 the relationship is active or change focus on a cue or a current state report.
@@ -266,8 +268,9 @@ not ask the provider for an update.
 
 On a wide terminal, Activity shows how the mode starts a turn. **All**
 asks the active pool unless you target one part. **Shortlist** asks up to
-the mode's limit. **Facing only** goes straight to a speaker. The four
-reference modes start with all. A skipped part receives no draft request.
+the mode's limit. **Facing only** goes straight to a speaker. IFS starts
+with up to three peers or goes directly to an addressed part.
+A skipped part receives no draft request.
 It keeps its identity, private memory and messages. When the mode allows,
 a message, a new relationship or a peer task can bring it in later.
 The activity entry names the cause and leaves the private text out.

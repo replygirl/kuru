@@ -75,6 +75,12 @@ impl Harness {
             .effective_focus()
             .filter(|f| f.remaining > 0 && available(&f.id))
             .map(|f| f.id.as_str());
+        let focused_group = self
+            .topology
+            .relationships
+            .iter()
+            .find(|edge| Some(edge.id.as_str()) == focus)
+            .map(|edge| edge.members.as_slice());
         let mut shape = shape;
         let mut reason = reason;
         if invitation.direct {
@@ -120,17 +126,11 @@ impl Harness {
                         .cloned()
                         .collect::<BTreeSet<_>>()
                 });
-            let focused_members = self
-                .topology
-                .relationships
-                .iter()
-                .find(|edge| Some(edge.id.as_str()) == focus)
-                .map_or(&[][..], |edge| edge.members.as_slice());
             let order = self.profile.roles.authored_order();
             let input = Selection {
                 target,
                 focus,
-                focused_members,
+                focused_members: focused_group.unwrap_or_default(),
                 previous: if opening.is_some() {
                     None
                 } else {
@@ -163,6 +163,20 @@ impl Harness {
         } else {
             initial.iter().cloned().collect()
         };
+        // A focused group can have more members than the opening has places.
+        // Leaving its focus unanswered invites the others between waves.
+        let answered = target.is_some()
+            || focused_group.is_none_or(|members| {
+                members
+                    .iter()
+                    .all(|id| asked.contains(id) || !available(id))
+            });
+        let previous_focus = self
+            .topology
+            .focus
+            .as_ref()
+            .filter(|_| answered)
+            .map(|focus| focus.id.clone());
         if let Some(index) = cue {
             self.apply_task(index, None);
         }
@@ -178,7 +192,7 @@ impl Harness {
         Ok(Plan {
             shape,
             asked,
-            previous_focus: self.topology.focus.as_ref().map(|f| f.id.clone()),
+            previous_focus,
             task_candidates,
         })
     }

@@ -32,7 +32,7 @@ async fn added_input_follows_the_flow_without_expanding_its_budget() {
         ] {
             let project = tempfile::tempdir().unwrap();
             let memory = MemoryStore::temporary().await.unwrap();
-            let mut profile = ModeProfile::builtin(Mode::Ifs);
+            let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
             if let Some(change) = change {
                 profile.flow = Arc::new(AlternateFlow { base: profile.flow.clone(), change });
             }

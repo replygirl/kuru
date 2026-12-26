@@ -222,13 +222,19 @@ pub async fn public_pool(
     } else {
         None
     };
-    let (parts, relationships, changes) = match record {
-        Some(row) => (row.parts, row.relationships, row.changes),
-        None => (profile.roles.seeds(), Vec::new(), BTreeMap::new()),
+    let (parts, relationships, changes, first_members) = match record {
+        Some(row) => (row.parts, row.relationships, row.changes, row.first_members),
+        None => (
+            profile.roles.seeds(),
+            Vec::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        ),
     };
     let topology = Topology {
         parts,
         relationships,
+        first_members,
         changes,
         states: BTreeMap::new(),
         focus: None,

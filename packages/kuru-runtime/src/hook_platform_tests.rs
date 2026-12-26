@@ -188,7 +188,8 @@ async fn speaker_stop_preserves_the_selected_peer_before_speaking_dispatch() -> 
             ensure!(!live.iter().any(|event| matches!(event, Event::SpeakerSelection { .. })));
             ensure!(harness.session.last_completed_speaker.is_none());
             let requests = provider.requests.lock().unwrap().clone();
-            ensure!(requests.len() == 1 && requests[0].instructions.contains("Phase: deliberate"));
+            // A selected IFS peer skips drafting, so refusal prevents every dispatch.
+            ensure!(requests.is_empty());
             ensure!(std::fs::read(project.path().join("speaker-hook-ran"))? == b"x");
             ensure!(serde_json::to_value(&harness.topology)? == original);
             ensure!(harness.history().await?.iter().any(|message|
@@ -235,7 +236,7 @@ async fn speaker_observe_keeps_the_validated_peer_and_its_speaking_dispatch() ->
             ensure!(observed["payload"]["reason"].as_str().is_some_and(|reason| !reason.is_empty()));
             ensure!(serde_json::to_value(&harness.topology)? == original);
             let requests = provider.requests.lock().unwrap().clone();
-            ensure!(requests.len() == 2 && requests.iter().any(|request|
+            ensure!(requests.len() == 1 && requests.iter().any(|request|
                 request.instructions.contains("Phase: speak") && request.actor.contains(&target)));
             ensure!(hook_seen(&output.events, "speaker_selected", "observed", None));
             ensure!(harness.hook_host().in_flight_hooks() == 0);
@@ -305,10 +306,7 @@ async fn speaker_hook_cannot_rewrite_or_substitute_the_selected_peer() -> Result
                     ensure!(error.to_string().contains("hook"), "{error:#}");
                     ensure!(serde_json::to_value(&harness.topology)? == original);
                     let requests = provider.requests.lock().unwrap().clone();
-                    ensure!(
-                        requests.len() == 1
-                            && requests[0].instructions.contains("Phase: deliberate")
-                    );
+                    ensure!(requests.is_empty());
                     ensure!(
                         harness.history().await?.iter().any(|message| message
                             == &Message::text("user", "address the selected peer"))
@@ -609,12 +607,12 @@ async fn pre_turn_rewrite_reaches_the_provider_without_its_durable_hook_provenan
             .await
             .unwrap();
         let requests = provider.requests.lock().unwrap().clone();
-        assert!(requests[..first_turn].iter().any(|request| {
-            request
-                .messages
-                .iter()
-                .any(|message| message == &Message::text("user", "platform rewrite"))
-        }));
+        let rewritten_input = |message: &Message| {
+            message.role == "user"
+                && message.text_projection().starts_with("User request: platform rewrite\n")
+        };
+        assert_eq!(first_turn, 1);
+        assert!(requests[0].messages.iter().any(rewritten_input));
         // Every later public-transcript projection — the non-participant's later
         // turn, the resumed session and the fork — carries the rewritten input in
         // place of the original.
@@ -651,7 +649,7 @@ async fn pre_turn_rewrite_reaches_the_provider_without_its_durable_hook_provenan
         let private = harness.memory_for(&target).await.unwrap();
         let rewritten = private
             .iter()
-            .position(|message| message == &Message::text("user", "platform rewrite"))
+            .position(rewritten_input)
             .expect("the rewritten current input was not retained");
         let provenance = rewritten
             .checked_sub(1)
@@ -698,7 +696,7 @@ async fn pre_tool_tool_substitution_is_refused_before_dispatch() {
             )],
             ..LifecycleHooks::default()
         };
-        let mut harness = Harness::new(
+        let mut harness = Harness::with_reference_profile(
             config(hooks),
             project.path(),
             MemoryStore::temporary().await.unwrap(),
@@ -814,7 +812,7 @@ async fn lost_post_hook_reply_keeps_private_annotations_and_exact_retry_without_
             ],
             ..LifecycleHooks::default()
         };
-        let mut harness = Harness::new(config(hooks), &project_path, memory.clone(), provider.clone(), None).await?;
+        let mut harness = Harness::with_reference_profile(config(hooks), &project_path, memory.clone(), provider.clone(), None).await?;
         let target = harness.topology.parts[0].id.clone();
         let other = harness.topology.parts[1].id.clone();
         let namespace = harness.namespace(&target);

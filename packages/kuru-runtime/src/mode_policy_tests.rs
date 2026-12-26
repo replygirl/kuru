@@ -13,9 +13,9 @@ use async_trait::async_trait;
 use kuru_connectors::{Provider, ProviderEvent, ProviderSink};
 use kuru_core::{
     Completion, CompletionRequest, Config, ContentBlock, Contribution, FacingDecision, FacingInput,
-    FacingPolicy, FlowPolicy, Mode, ModeProfile, ModelInfo, NativeTool, Part, PeeringPolicy,
-    PermissionAction, PermissionRule, PermissionSelector, Relationship, RelationshipKind,
-    RelationshipOrigin, RolesPolicy, ToolCall,
+    FacingPolicy, FlowPolicy, Mode, ModelInfo, NativeTool, Part, PeeringPolicy, PermissionAction,
+    PermissionRule, PermissionSelector, Relationship, RelationshipKind, RelationshipOrigin,
+    RolesPolicy, ToolCall,
 };
 use kuru_memory::MemoryStore;
 use serde_json::json;
@@ -323,7 +323,7 @@ async fn alternate_roles_seed_fresh_topology_and_preserve_required_role_on_reope
     kuru_memory::test_support::closing(async {
         let project = tempfile::tempdir().unwrap();
         let memory = MemoryStore::temporary().await.unwrap();
-        let mut profile = ModeProfile::builtin(Mode::Ifs);
+        let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
         let mut seeds = profile.roles.seeds();
         seeds[0].id = "alternate-required-seed".into();
         seeds[0].name = "Alternate Required".into();
@@ -404,7 +404,7 @@ async fn alternate_flow_changes_actual_first_provider_and_valid_facing_changes_s
     kuru_memory::test_support::closing(async {
         let project = tempfile::tempdir().unwrap();
         let memory = MemoryStore::temporary().await.unwrap();
-        let mut profile = ModeProfile::builtin(Mode::Ifs);
+        let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
         let seeds = profile.roles.seeds();
         profile.flow = Arc::new(AlternateFlow {
             base: profile.flow.clone(),
@@ -435,7 +435,7 @@ async fn alternate_flow_changes_actual_first_provider_and_valid_facing_changes_s
 
         let project = tempfile::tempdir().unwrap();
         let memory = MemoryStore::temporary().await.unwrap();
-        let mut profile = ModeProfile::builtin(Mode::Ifs);
+        let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
         profile.facing = Arc::new(AlternateFacing {
             base: profile.facing.clone(),
             change: FacingChange::SecondDraft,
@@ -491,7 +491,7 @@ async fn flow_may_pause_next_round_and_omit_drafts_without_losing_pending_mail()
     kuru_memory::test_support::closing(async {
         let project = tempfile::tempdir().unwrap();
         let memory = MemoryStore::temporary().await.unwrap();
-        let mut profile = ModeProfile::builtin(Mode::Ifs);
+        let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
         let ids = profile.roles.authored_order();
         profile.flow = Arc::new(AlternateFlow {
             base: profile.flow.clone(),
@@ -538,7 +538,7 @@ async fn flow_may_pause_next_round_and_omit_drafts_without_losing_pending_mail()
 
         let project = tempfile::tempdir().unwrap();
         let memory = MemoryStore::temporary().await.unwrap();
-        let mut profile = ModeProfile::builtin(Mode::Ifs);
+        let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
         profile.flow = Arc::new(AlternateFlow {
             base: profile.flow.clone(),
             change: FlowChange::OmitContributions,
@@ -587,7 +587,7 @@ async fn denied_direct_edge_and_suppressed_consultation_have_no_delivery() {
     kuru_memory::test_support::closing(async {
         let project = tempfile::tempdir().unwrap();
         let memory = MemoryStore::temporary().await.unwrap();
-        let mut profile = ModeProfile::builtin(Mode::Ifs);
+        let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
         let ids = profile.roles.authored_order();
         profile.peering = Arc::new(SelectivePeering {
             base: profile.peering.clone(),
@@ -621,7 +621,7 @@ async fn denied_direct_edge_and_suppressed_consultation_have_no_delivery() {
 
         let project = tempfile::tempdir().unwrap();
         let memory = MemoryStore::temporary().await.unwrap();
-        let mut profile = ModeProfile::builtin(Mode::Ifs);
+        let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
         profile.flow = Arc::new(AlternateFlow {
             base: profile.flow.clone(),
             change: FlowChange::NoConsultation,
@@ -660,7 +660,7 @@ async fn policy_cannot_substitute_an_active_canonical_relationship_excluding_its
     kuru_memory::test_support::closing(async {
         let project = tempfile::tempdir().unwrap();
         let memory = MemoryStore::temporary().await.unwrap();
-        let mut profile = ModeProfile::builtin(Mode::Ifs);
+        let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
         let ids = profile.roles.authored_order();
         profile.peering = Arc::new(SubstituteRelationship {
             members: vec![ids[1].clone(), ids[2].clone()],
@@ -713,7 +713,7 @@ async fn alternate_facing_still_refuses_a_denied_file_tool_before_any_effect() {
         let project = tempfile::tempdir().unwrap();
         let marker = project.path().join("alternate-policy-must-not-write.txt");
         let memory = MemoryStore::temporary().await.unwrap();
-        let mut profile = ModeProfile::builtin(Mode::Ifs);
+        let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
         profile.facing = Arc::new(AlternateFacing {
             base: profile.facing.clone(),
             change: FacingChange::SecondDraft,
@@ -790,7 +790,7 @@ async fn invalid_flow_and_facing_outputs_stop_before_unrelated_provider_dispatch
         ] {
             let project = tempfile::tempdir().unwrap();
             let memory = MemoryStore::temporary().await.unwrap();
-            let mut profile = ModeProfile::builtin(Mode::Ifs);
+            let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
             let ids = profile.roles.authored_order();
             profile.flow = Arc::new(AlternateFlow {
                 base: profile.flow.clone(),
@@ -853,7 +853,7 @@ async fn invalid_flow_and_facing_outputs_stop_before_unrelated_provider_dispatch
         for facing_change in [FacingChange::Ineligible, FacingChange::RedirectTarget] {
             let project = tempfile::tempdir().unwrap();
             let memory = MemoryStore::temporary().await.unwrap();
-            let mut profile = ModeProfile::builtin(Mode::Ifs);
+            let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
             let ids = profile.roles.authored_order();
             profile.facing = Arc::new(AlternateFacing {
                 base: profile.facing.clone(),

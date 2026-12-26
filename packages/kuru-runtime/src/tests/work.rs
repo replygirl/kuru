@@ -25,7 +25,7 @@ async fn direct_selection_does_not_invent_a_draft_or_activation() -> Result<()> 
     kuru_memory::test_support::closing(async {
         let project = tempfile::tempdir()?;
         let memory = MemoryStore::temporary().await?;
-        let mut profile = ModeProfile::builtin(Mode::Ifs);
+        let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
         profile.work.order = TurnOrder::Direct;
         profile.activation.source = ActivationSource::ReportOrDraft(0.9);
         let ids = profile.roles.authored_order();
@@ -599,7 +599,7 @@ async fn delegated_mail_obeys_withdrawal_and_preserves_private_attribution() -> 
             let project = tempfile::tempdir()?;
             let memory = MemoryStore::temporary().await?;
             let ids = ModeProfile::builtin(Mode::Ifs).roles.authored_order();
-            let mut source = ModeDeclaration::builtin(Mode::Ifs);
+            let mut source = ModeDeclaration::reference(Mode::Ifs);
             let result_rule = if denied { "receive" } else { "attribution" };
             source.statements.insert("visibility.withhold".into(), Statement::Value(json!([
                 {"id":"anonymous-request","actor":ids[1],"source":{"kind":"attribution","sender":ids[0],"flow":"mail"}},

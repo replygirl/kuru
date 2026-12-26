@@ -185,6 +185,18 @@ impl Provider for Peer {
                 arguments: json!({"kind":"alliance","members":self.members}),
             });
         }
+        // A proposal belongs to its originating peer. Only after the
+        // relationship exists may both members independently bid together.
+        if self.members.iter().any(|id| request.actor.ends_with(id))
+            && request.tools.iter().any(|tool| tool.name == "joint_bid")
+        {
+            let relationship = Relationship::new(RelationshipKind::Alliance, self.members.clone())?;
+            calls.push(ToolCall {
+                id: "joint".into(),
+                name: "joint_bid".into(),
+                arguments: json!({"relationship":relationship.id,"statement":"Shared public answer","level":0.9}),
+            });
+        }
         let text = if request.instructions.contains("Phase: speak") {
             "Shared public answer"
         } else {
@@ -231,11 +243,14 @@ async fn native_pool_panels_keep_draft_and_release_activity_reads() -> Result<()
                 &CancellationToken::new(),
             )
             .await?;
-        let id = output.relationship.unwrap().id;
+        ensure!(output.relationship.is_none());
         let second = harness.new_session().await?;
-        harness
+        let id = harness
             .relate(RelationshipKind::Alliance, members.clone())
-            .await?;
+            .await?
+            .id;
+        let shared = Box::pin(harness.run("What do both members want to say?")).await?;
+        ensure!(shared.speaker == id);
         harness.shutdown(false).await?;
         drop(harness);
         let layout = profile.locations(&scope, &id)?;

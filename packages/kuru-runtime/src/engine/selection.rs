@@ -25,6 +25,9 @@ pub(super) struct TurnActivation {
     /// Members who have yet to hear that their joint bid no longer counts.
     pub(super) withdrawn: BTreeSet<String>,
     pub(super) trials: BTreeMap<String, trial::Trial>,
+    /// The matters of stored links that had no record when the turn began.
+    /// Engaging a link opens its matter.
+    pub(super) unopened: BTreeMap<String, kuru_core::interaction::Conflict>,
     /// An unavailable draft is different from a deliberate choice not to ask.
     pub(super) failed_drafts: BTreeSet<String>,
     pub(super) changed: bool,
@@ -490,9 +493,10 @@ impl Harness {
                     && let Some(part) = self.topology.parts.iter().find(|p| p.id == sender)
                 {
                     item["name"] = json!(part.name);
-                    if let Some(side) =
-                        rule.side(&part.id, edges::first_member(edge, self.effective_focus()))
-                    {
+                    if let Some(side) = rule.side(
+                        &part.id,
+                        self.topology.first_member(edge, self.effective_focus()),
+                    ) {
                         item["side"] = json!(side);
                     }
                 }

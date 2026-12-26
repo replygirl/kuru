@@ -20,15 +20,19 @@ fn reference_profiles_keep_all_identifiers_and_choices() -> Result<()> {
         let explicit = reference.resolve(32)?;
         let implicit = ModeDeclaration::empty(mode).resolve(32)?;
         let current = ModeProfile::builtin(mode);
+        assert_eq!(explicit.activation, implicit.activation);
+        assert_eq!(explicit.flow.participation(), implicit.flow.participation());
         for reference in [&explicit, &implicit] {
             assert_eq!(reference.roles.seeds(), current.roles.seeds());
-            assert_eq!(reference.activation, current.activation);
-            assert_eq!(reference.flow.participation(), current.flow.participation());
             assert_eq!(reference.facing.public_id(), current.facing.public_id());
             assert!(reference.roles.registers().is_empty());
             assert!(reference.flow.opening().is_none());
         }
-        assert_eq!(explicit.version([5; 32]), current.version([5; 32]));
+        if mode == Mode::Ifs {
+            assert_ne!(explicit.version([5; 32]), current.version([5; 32]));
+        } else {
+            assert_eq!(explicit.version([5; 32]), current.version([5; 32]));
+        }
     }
     Ok(())
 }

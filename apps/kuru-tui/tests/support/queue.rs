@@ -638,3 +638,65 @@ async fn native_added_input_joins_once_before_the_separate_turn_and_exact_retry(
     })
     .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_ifs_recovers_a_protective_voice_after_switching_back() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = SERIAL.lock().await;
+        let sandbox = Sandbox::warmed().await?;
+        let (mut terminal, mut requests, _server) = launch(&sandbox).await?;
+        terminal.resize(48, 128)?;
+        terminal.send(b"/mode ifs\r")?;
+        frame(&mut terminal, &["Mode: ifs", "IFS F4", "↵ send"])?;
+        let prompt = "The migration failed halfway through. I promised the team we’d ship today. \
+                      Help me decide whether to roll back.";
+        terminal.send(format!("{prompt}\r").as_bytes())?;
+        let response = next_request(&mut terminal, &mut requests, prompt, "fixture")?;
+        let instructions = response.body["instructions"]
+            .as_str()
+            .context("speaker instructions")?;
+        ensure!(
+            instructions.contains("You are Guardian (role manager,")
+                && instructions.contains("a quick fix"),
+            "unexpected speaker or working guidance"
+        );
+        let reply = "First preserve the new writes.";
+        response.finish.send(Some(reply)).unwrap();
+        frame(&mut terminal, &[reply, "Guardian", "IFS F4", "↵ send"])?;
+        for (rows, cols) in [(48, 128), (24, 80)] {
+            if cols == 80 {
+                terminal.resize(rows, cols)?;
+                frame(&mut terminal, &[reply, "IFS F4", "↵ send"])?;
+            }
+            if let Some(dir) = std::env::var_os("KURU_VISUAL_ARTIFACTS") {
+                std::fs::create_dir_all(&dir)?;
+                let path = std::path::PathBuf::from(dir).join(format!("ifs-{cols}.txt"));
+                std::fs::write(path, terminal.screen())?;
+            }
+        }
+        terminal.send(b"/mode jungian\r")?;
+        frame(&mut terminal, &["Jungian F4", "↵ send"])?;
+        terminal.send(b"/mode ifs\r")?;
+        frame(&mut terminal, &["IFS F4", "↵ send"])?;
+        terminal.send(b"Check the rollback.\r")?;
+        let request = next_request(
+            &mut terminal,
+            &mut requests,
+            "Check the rollback.",
+            "fixture",
+        )?;
+        ensure!(
+            request.body["instructions"]
+                .as_str()
+                .is_some_and(|s| s.contains("You are Guardian (role manager,"))
+        );
+        request.finish.send(Some("Check the copy first.")).unwrap();
+        frame(
+            &mut terminal,
+            &["Check the copy first.", "IFS F4", "↵ send"],
+        )?;
+        quit(&mut terminal)
+    })
+    .await
+}

@@ -2974,7 +2974,10 @@ coverage gate and its CI partitions. The [safety specification](../openspec/spec
 maps each scenario to its test.
 
 Each case compares a synthetic prompt with ordinary input in all four built-in
-modes and a pool with a dream-authored peer. Scripted providers give the same
+modes and a pool with a dream-authored peer. Both runs start at the same
+point in the mode’s rotation. The tests compare actual requests with the
+declared participation plan and check that skipped peers have no copy of
+the disclosure in their private messages. Scripted providers give the same
 answer. The tests inspect actual requests, private history boundaries, turn
 events, settled output, terminal presentation and persisted records. A marked
 disclosure also exercises resume, public export, explicit note forget and

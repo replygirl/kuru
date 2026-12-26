@@ -126,9 +126,10 @@ available for inspection.
 
 When Kuru chooses a speaker automatically, it compares reports made during
 this turn. Stored reports remain available for inspection. They never decide a
-later turn on their own. The built-ins use the previous completed speaker to
-break a tie at the highest current score and use [framework order](./frameworks.md#who-speaks)
-when no peer reports. An explicit target and active focus still take precedence.
+later turn on their own. An explicit target has priority. The
+[framework](./frameworks.md#who-speaks) decides how to use an active focus
+and how to settle ties. In IFS, focus can break a tie at the highest
+current score. Without a bid, authored order decides.
 The trace shows the reason for each selection and the score when one exists.
 
 You can resume from a script too:

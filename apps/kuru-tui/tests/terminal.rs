@@ -849,7 +849,11 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
                         let text = request.to_string();
                         let instructions = request["instructions"].as_str().unwrap();
                         let actor = instructions.split(", ID ").nth(1).unwrap().split(')').next().unwrap();
-                        let session = if text.contains("FIRST_PRIVATE_SENTINEL") { "FIRST" } else { "SECOND" };
+                        let session = if text.contains("FIRST_PRIVATE_SENTINEL") || text.contains("FIRST_FOLLOWUP") {
+                            "FIRST"
+                        } else {
+                            "SECOND"
+                        };
                         let output = if instructions.contains("Phase: deliberate:") {
                             format!("LIVE_PRIVATE_{session}_{actor}")
                         } else if text.contains("_FOLLOWUP") {
@@ -921,6 +925,8 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
 
         first.submit("FIRST_PRIVATE_SENTINEL")?;
         second.submit("SECOND_PRIVATE_SENTINEL")?;
+        first.wait_composer_frame(&["esc cancel", "FIRST_PRIVATE_SENTINEL"], READY_TIMEOUT)?;
+        second.wait_composer_frame(&["esc cancel", "SECOND_PRIVATE_SENTINEL"], READY_TIMEOUT)?;
         let overlapping = tokio::time::timeout(READY_TIMEOUT, async {
             let mut seen = BTreeSet::new();
             while seen.len() != 2 {
@@ -937,7 +943,7 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
         second.wait_composer_frame(&["COUNTED_SESSION_ANSWER", "↵ send"], READY_TIMEOUT)?;
         {
             let captured = requests.lock().unwrap();
-            ensure!(captured.len() >= 2);
+            ensure!(captured.len() == 8, "expected three drafts and a reply per session");
             ensure!(captured.iter().all(|request| {
                 let text = request.to_string();
                 !(text.contains("FIRST_PRIVATE_SENTINEL") && text.contains("SECOND_PRIVATE_SENTINEL"))
@@ -950,6 +956,8 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
             .await?
             .context("membership absent")?;
         let parts = membership["parts"].as_array().context("membership parts absent")?;
+        ensure!(parts.len() == 7);
+        let opened = |part: &Value| matches!(part["name"].as_str(), Some("Self" | "Planner" | "Witness"));
         let mut seen = BTreeSet::new();
         let mut submitting_sessions = BTreeMap::new();
         for id in &ids {
@@ -977,11 +985,7 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
             };
             submitting_sessions.insert(id.clone(), if owns_first { "FIRST" } else { "SECOND" });
             seen.insert(own);
-            let mut private_seen = false;
-            for part in membership["parts"]
-                .as_array()
-                .context("membership parts absent")?
-            {
+            for part in parts {
                 let actor = part["id"].as_str().context("part identity absent")?;
                 let namespace = profile.memory.identity_namespace(&scope, Mode::Ifs, actor);
                 let private = inspector.session_history_window(&namespace, id, 64).await?;
@@ -991,15 +995,10 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
                         .is_some_and(|text| text.contains(foreign))),
                     "unrelated raw private history crossed sessions"
                 );
-                private_seen |= private
-                    .messages
-                    .iter()
+                let private_seen = private.messages.iter()
                     .any(|message| message.plain_text().is_some_and(|text| text.contains(own)));
+                ensure!(private_seen == opened(part), "incorrect private admission for {actor}");
             }
-            ensure!(
-                private_seen,
-                "own submitted context was not persisted for any participant"
-            );
         }
         ensure!(seen.len() == 2);
         // These continuity records come from a synthetic prior session, not
@@ -1072,6 +1071,10 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
         })
         .await
         .with_context(|| format!("synthetic summary driver EOF was not observed: {last_live:?}"))??;
+        // Keep one returning actor while the shortlist rotates the other
+        // two. Only the returning actor has a private draft from turn one.
+        first.command("/focus Self", None)?;
+        second.command("/focus Self", None)?;
         first.submit("FIRST_FOLLOWUP")?;
         second.submit("SECOND_FOLLOWUP")?;
         first.wait_composer_frame(&["COUNTED_FOLLOWUP_ANSWER", "↵ send"], READY_TIMEOUT)?;
@@ -1088,6 +1091,7 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
         }
         {
             let captured = requests.lock().unwrap();
+            ensure!(captured.len() == 16, "unexpected extra or missing follow-up requests");
             for session in ["FIRST", "SECOND"] {
                 let foreign = if session == "FIRST" { "SECOND" } else { "FIRST" };
                 for part in parts {
@@ -1096,12 +1100,23 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
                         request["instructions"].as_str().is_some_and(|instructions|
                             instructions.contains(&format!(", ID {actor})")) && instructions.contains("Phase: deliberate:"))
                             && request["input"].to_string().contains(&format!("{session}_FOLLOWUP"))
-                    }).context("part omitted an actual second-turn HTTP request")?;
+                    });
+                    if !matches!(part["name"].as_str(), Some("Self" | "Guardian" | "Responder")) {
+                        ensure!(request.is_none(), "omitted part made a second-turn HTTP request");
+                        continue;
+                    }
+                    let request = request.context("admitted part omitted a second-turn HTTP request")?;
                     let input = request["input"].to_string();
                     let complete = request.to_string();
-                    for required in [format!("{session}_PRIVATE_SENTINEL"), format!("LIVE_PRIVATE_{session}_{actor}"), format!("APPROVED_CONTINUITY_{actor}")] {
-                        ensure!(input.contains(&required), "actual {session}/{actor} context omitted {required}");
+                    let original = format!("{session}_PRIVATE_SENTINEL");
+                    ensure!(request["instructions"].as_str().is_some_and(|text| text.contains(&original)),
+                        "current public transcript missing from {session}/{actor}");
+                    for private in [original, format!("LIVE_PRIVATE_{session}_{actor}")] {
+                        ensure!(input.contains(&private) == opened(part),
+                            "private history lost or invented for {session}/{actor}");
                     }
+                    ensure!(input.contains(&format!("APPROVED_CONTINUITY_{actor}")),
+                        "approved continuity missing from {session}/{actor}");
                     ensure!(!complete.contains(&format!("{foreign}_PRIVATE_SENTINEL")), "foreign live user row leaked");
                     for other in parts {
                         let other = other["id"].as_str().context("part id")?;
@@ -3722,6 +3737,9 @@ async fn real_pty_lifecycle_hooks_rewrite_and_annotate_without_exposing_hook_out
         config.api_base = format!("http://{}/v1", listener.local_addr()?);
         config.api_key_env = "KURU_FIXTURE_KEY".into();
         config.max_rounds = 1;
+        // The annotation joins the speaker's own history. All three Freudian
+        // parts draft on every turn, so the next one includes that speaker.
+        config.mode = Mode::Freudian;
         let config_path = sandbox.root.path().join("lifecycle-hooks.toml");
         let nested_marker = sandbox.root.path().join("nested-tools-ran");
         config.hooks = LifecycleHooks {

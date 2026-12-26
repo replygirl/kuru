@@ -1,4 +1,5 @@
-//! Reviewed built-in behavior through the current engine loops.
+//! Reviewed original behavior through the current engine loops. Keep
+//! reference decisions separate from the shipped mappings in tests/builtins.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -16,6 +17,28 @@ use kuru_memory::MemoryStore;
 use serde_json::{Value, json};
 
 use crate::{Harness, StateReport};
+use kuru_core::declaration::ModeDeclaration;
+
+/// Policies tested in isolation need the ordinary all-peer draft, direct
+/// relationship address and continuity defaults, independent of current casts.
+pub(crate) fn reference(mode: Mode) -> kuru_core::ModeProfile {
+    ModeDeclaration::reference(mode).resolve(32).unwrap()
+}
+
+impl Harness {
+    pub(crate) async fn with_reference_profile(
+        config: Config,
+        cwd: &std::path::Path,
+        memory: MemoryStore,
+        provider: Arc<dyn Provider>,
+        resume: Option<&str>,
+    ) -> Result<Self> {
+        let profile = reference(config.mode);
+        Self::new_with_test_profile(config, cwd, memory, provider, resume, profile).await
+    }
+}
+
+const ORIGINAL: [Mode; 4] = [Mode::Ifs, Mode::Polyvagal, Mode::Freudian, Mode::Jungian];
 
 #[derive(Default)]
 struct Scripted {
@@ -90,12 +113,12 @@ impl Provider for RelationshipConsult {
 }
 
 #[tokio::test]
-async fn all_four_modes_allow_one_hop_speaking_consultation_with_a_relationship() {
+async fn all_four_reference_modes_allow_one_hop_speaking_consultation_with_a_relationship() {
     kuru_memory::test_support::closing(async {
-        for mode in Mode::ALL {
+        for mode in ORIGINAL {
             let project = tempfile::tempdir().unwrap();
             let provider = Arc::new(RelationshipConsult::default());
-            let mut harness = Harness::new(
+            let mut harness = Harness::with_reference_profile(
                 config(mode),
                 project.path(),
                 MemoryStore::temporary().await.unwrap(),
@@ -207,15 +230,15 @@ impl Provider for Scripted {
 }
 
 #[tokio::test]
-async fn all_four_modes_keep_direct_peer_routes_and_round_budget() {
+async fn all_four_reference_modes_keep_direct_peer_routes_and_round_budget() {
     kuru_memory::test_support::closing(async {
-        for mode in Mode::ALL {
+        for mode in ORIGINAL {
             let project = tempfile::tempdir().unwrap();
             let provider = Arc::new(Scripted::default());
             let mut settings = config(mode);
             settings.max_rounds = 1;
             settings.max_tool_calls = 64;
-            let mut harness = Harness::new(
+            let mut harness = Harness::with_reference_profile(
                 settings,
                 project.path(),
                 MemoryStore::temporary().await.unwrap(),
@@ -351,7 +374,10 @@ async fn two_project_prefixes_change_requests_without_changing_the_mode_generati
                 let boundary = request.shared_instruction_prefix_bytes.unwrap();
                 let (shared, private) = request.instructions.split_at(boundary);
                 assert!(shared.ends_with(&format!("{project_rules}\n")));
-                assert!(private.starts_with("You are "));
+                let actor = request.actor.rsplit('/').next().unwrap();
+                let guidance = &harness.profile.roles.registers()[actor];
+                assert!(!shared.contains(guidance));
+                assert!(private.starts_with(&format!("{guidance}\nYou are ")));
                 let bytes = serde_json::to_string(request)?;
                 for forbidden in [&version.profile_sha256, &version.prompts_sha256] {
                     assert!(!bytes.contains(forbidden));
@@ -375,12 +401,12 @@ fn selection(output: &crate::TurnOutput) -> String {
 }
 
 #[tokio::test]
-async fn all_four_modes_select_on_current_reports_and_preserve_request_boundaries() {
+async fn all_four_reference_modes_select_on_current_reports_and_preserve_request_boundaries() {
     kuru_memory::test_support::closing(async {
-        for mode in Mode::ALL {
+        for mode in ORIGINAL {
             let project = tempfile::tempdir().unwrap();
             let provider = Arc::new(Scripted::default());
-            let mut harness = Harness::new(
+            let mut harness = Harness::with_reference_profile(
                 config(mode),
                 project.path(),
                 MemoryStore::temporary().await.unwrap(),

@@ -1,8 +1,8 @@
 use super::*;
 use crate::Event;
 use kuru_core::{
-    ActivationFade, ActivationPolicy, ActivationSource, DirectionPriority, ModeProfile,
-    SilentChoice, SpeakerPassing,
+    ActivationFade, ActivationPolicy, ActivationSource, DirectionPriority, SilentChoice,
+    SpeakerPassing,
 };
 use kuru_memory::{MemoryStore, PublicTranscriptEntry};
 
@@ -132,7 +132,7 @@ async fn active_declaration_reports_names_without_exposing_the_human_account() -
 async fn fading_counts_completed_turns_of_one_session_only() -> Result<()> {
     kuru_memory::test_support::closing(async {
         for (duration, carried) in [(1, false), (3, true)] {
-            let mut profile = ModeProfile::builtin(Mode::Ifs);
+            let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
             profile.activation.history = Some(ActivationFade {
                 weight: 0.75,
                 turns: duration,
@@ -209,7 +209,7 @@ async fn target_focus_and_silence_respect_the_profile() -> Result<()> {
         ] {
             let project = tempfile::tempdir()?;
             let memory = MemoryStore::temporary().await?;
-            let mut profile = ModeProfile::builtin(Mode::Ifs);
+            let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
             let ids = profile.roles.authored_order();
             let (target, focus) = (&ids[0], &ids[1]);
             profile.activation = ActivationPolicy {
@@ -312,7 +312,7 @@ async fn a_report_can_pass_the_voice_without_the_old_actors_receipts_or_budget()
 async fn exercise_handoff(passing: bool, stop: bool) -> Result<()> {
     let project = tempfile::tempdir()?;
     let memory = MemoryStore::temporary().await?;
-    let mut profile = ModeProfile::builtin(Mode::Ifs);
+    let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
     if passing {
         profile.activation.passing = SpeakerPassing::AfterReport;
     }

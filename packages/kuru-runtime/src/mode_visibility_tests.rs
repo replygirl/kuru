@@ -481,7 +481,7 @@ async fn relationship_request_never_reads_member_private_context() {
             memory.clone(),
             provider.clone(),
             None,
-            ModeProfile::builtin(Mode::Ifs),
+            crate::mode_baseline_tests::reference(Mode::Ifs),
         )
         .await
         .unwrap();
@@ -638,7 +638,7 @@ async fn visibility_delivery_veto_has_truthful_refusal_and_no_mail_or_recipient_
     kuru_memory::test_support::closing(async {
         let project = tempfile::tempdir().unwrap();
         let memory = MemoryStore::temporary().await.unwrap();
-        let mut profile = ModeProfile::builtin(Mode::Ifs);
+        let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
         let ids = profile.roles.authored_order();
         let mut visibility = SelectedVisibility::new(profile.visibility.clone());
         visibility.deny_delivery = true;

@@ -294,7 +294,7 @@ the session and select the saved text.
 | `/mode ifs`                                  | Select `ifs`, `polyvagal`, `freudian`, or `jungian`                                                                 |
 | `/model [@PART] [MODEL_ID]`                  | Select a model and its advertised default effort                                                                    |
 | `/effort [@PART] [LEVEL]`                    | Pick effort or use `default` to clear an explicit value                                                             |
-| `/focus NAME_OR_ID`                          | Select a speaking identity                                                                                          |
+| `/focus NAME_OR_ID`                          | Focus a part or relationship under the mode's rules                                                                 |
 | `/focus auto`                                | Return to contextual speaker selection                                                                              |
 | `/relate KIND ID,ID`                         | Activate protection, polarization, or alliance among 2–4 members                                                    |
 | `/memory NAME_OR_ID`                         | Inspect an identity's stored memory                                                                                 |
@@ -372,7 +372,7 @@ Kuru accepts a new effort unless the selected model advertises a nonempty list w
 
 ## Session and part costs
 
-On wide terminals, Activity shows how a turn starts. **All** asks the pool unless you target one part. **Shortlist** asks up to a declared limit. **Facing only** starts directly with a speaker. The four reference modes use all. Skipped parts keep their messages, private memory and identities. Activity marks any later join without showing the private draft.
+On wide terminals, Activity shows how a turn starts. **All** asks the pool unless you target one part. **Shortlist** asks up to a declared limit. **Facing only** starts directly with a speaker. [IFS](../concepts/frameworks#ifs) starts with up to three peers or goes directly to an addressed part. Skipped parts keep their messages, private memory and identities. Activity marks any later join without showing the private draft.
 
 `/cost` lists the optional [draft tier](./configuration#codex-deliberation-tier) separately from current part choices. It applies only to project choices during deliberation. A change in model or effort also changes the cache key. Compare cached input and the total estimate together.
 

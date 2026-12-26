@@ -66,6 +66,7 @@ fn catalog() -> Vec<ModelInfo> {
 struct Probe {
     requests: Mutex<Vec<CompletionRequest>>,
     peer: Mutex<Option<String>>,
+    joint: Mutex<Option<kuru_core::Relationship>>,
 }
 
 impl Probe {
@@ -101,6 +102,10 @@ impl Provider for Probe {
                 },
             ]);
         }
+        calls.extend(crate::tests::joint_offer(
+            &request,
+            self.joint.lock().unwrap().as_ref(),
+        ));
         let mut response = Completion::from_legacy("answer", calls, 100, 100);
         response.usage = Usage {
             input_tokens: Some(100),
@@ -525,14 +530,32 @@ async fn choices_survive_mode_and_membership_changes_without_following_retired_n
         harness
             .set_part_model(&relation.id, Some(pair("relation", "future")))
             .await?;
-        let output = harness.run_for("shared", Some(&relation.id)).await?;
+        // A configured model grants no right to speak for either member.
+        assert!(harness.run_for("shared", Some(&relation.id)).await.is_err());
+        assert!(provider.take().is_empty());
+        *provider.joint.lock().unwrap() = Some(relation.clone());
+        let output = harness.run("shared").await?;
+        *provider.joint.lock().unwrap() = None;
         assert_eq!(output.speaker, relation.id);
-        assert!(
-            provider
-                .take()
-                .iter()
-                .all(|r| r.model == "relation" && r.effort.as_deref() == Some("future"))
-        );
+        let requests = provider.take();
+        let joint: Vec<_> = requests
+            .iter()
+            .filter(|r| r.actor.ends_with(&relation.id))
+            .collect();
+        assert_eq!(joint.len(), 1);
+        assert_eq!(joint[0].model, "relation");
+        assert_eq!(joint[0].effort.as_deref(), Some("future"));
+        for member in &relation.members {
+            let draft = requests.iter().find(|r| r.actor.ends_with(member)).unwrap();
+            assert_eq!(
+                draft.model,
+                if member == &planner.id {
+                    "personal"
+                } else {
+                    "pool"
+                }
+            );
+        }
         // An already stored membership may predate the impersonation screen.
         // Read it through real turn admission and check the new holder's wire pair.
         let membership = checked_state_keys(&harness.scope, &harness.profile)?.membership;

@@ -15,6 +15,8 @@ pub(crate) const MEMBERSHIP_FORMAT: &str = "membership.v1";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct MembershipRecord {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub first_members: BTreeMap<String, String>,
     #[serde(default)]
     pub record_format: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -27,6 +29,7 @@ impl MembershipRecord {
     pub fn from_topology(topology: &Topology) -> Self {
         Self {
             record_format: MEMBERSHIP_FORMAT.into(),
+            first_members: topology.first_members.clone(),
             changes: topology.changes.clone(),
             parts: topology.parts.clone(),
             relationships: topology.relationships.clone(),
@@ -76,6 +79,7 @@ impl TopologySnapshot {
             .map(|row| MembershipRecord::decode(row.value, false))
             .transpose()?
             .unwrap_or_else(|| MembershipRecord {
+                first_members: Default::default(),
                 changes: Default::default(),
                 record_format: MEMBERSHIP_FORMAT.into(),
                 parts: profile.roles.seeds(),
@@ -100,6 +104,7 @@ impl TopologySnapshot {
             }
         }
         let mut topology = Topology {
+            first_members: members.first_members,
             changes: members.changes,
             parts: members.parts,
             relationships: members.relationships,
@@ -205,6 +210,7 @@ pub(crate) async fn load(
                 .map(|row| serde_json::from_value(row.value))
                 .transpose()?
                 .unwrap_or_else(|| Topology {
+                    first_members: Default::default(),
                     changes: Default::default(),
                     parts: profile.roles.seeds(),
                     relationships: vec![],

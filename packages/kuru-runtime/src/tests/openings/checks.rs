@@ -124,8 +124,23 @@ async fn observed() -> Result<()> {
     let slower = h.run("slow down").await?;
     assert_eq!(cues(&slower), [("pool", 1, None)]);
     assert_eq!(slower.speaker, "b");
-    let token = CancellationToken::new();
+    // The first blocked check reaches a peer already due to return.
+    // It cannot invite the same actor twice. On later checks that peer
+    // starts outside the shortlist and can join through the task cue.
     take(&provider);
+    let returned = h.run("work one").await?;
+    assert_eq!(plan(&returned).1, ["a", "c"]);
+    assert!(!admitted(&returned));
+    assert_eq!(returned.speaker, "c");
+    let requests = visible_only_to_caller(&provider)?;
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| actor(r) == "c" && drafting(r) && current(r) == "work one")
+            .count(),
+        1
+    );
+    let token = CancellationToken::new();
     for (prompt, id) in [("work one", "order1"), ("work two", "order2")] {
         let answer = h.run_controlled(prompt, None, id, &token).await?;
         assert_eq!(plan(&answer).1, ["a", "b"]);
@@ -154,7 +169,13 @@ async fn observed() -> Result<()> {
     let directed = h.run_for("work one", Some("a")).await?;
     assert_eq!(directed.speaker, "a");
     assert!(!admitted(&directed));
-    for (prompt, last) in [("work switch", "b"), ("work speaking", "a")] {
+    // Before any words the same failure can pass to the returning
+    // participant. Once the answer starts it must stay with its author.
+    for (prompt, last) in [
+        ("work switch", "c"),
+        ("work switch", "b"),
+        ("work speaking", "a"),
+    ] {
         let reply = h.run(prompt).await?;
         assert_eq!(cues(&reply), [("a", 3, Some(Observation::Blocked))]);
         assert_eq!(reply.speaker, last);
