@@ -390,6 +390,75 @@ pub fn configuration_with(root: &Path, cache: &Path) -> anyhow::Result<PathBuf> 
     Ok(directory)
 }
 
+/// Seed already confirmed loopback recipients when a fixture builds project
+/// history directly in memory before its first CLI launch. Use create_new so
+/// the fixture cannot replace a decision established by the application.
+#[allow(
+    dead_code,
+    reason = "shared across independently compiled test targets"
+)]
+pub fn confirmed_responses(
+    data: &Path,
+    scope: &str,
+    memory: &kuru_memory::MemoryStore,
+    bases: &[&str],
+) -> anyhow::Result<()> {
+    use kuru_connectors::{Provider, ResponsesProvider};
+    let mut recipients = Vec::new();
+    for base in bases {
+        let recipient = ResponsesProvider::new(base, "KURU_FIXTURE_KEY")?
+            .destination()
+            .context("fixture destination")?;
+        recipients.push((*base, recipient));
+    }
+    confirmed_api_routes(data, scope, memory, &recipients)
+}
+
+pub fn confirmed_api_routes(
+    data: &Path,
+    scope: &str,
+    memory: &kuru_memory::MemoryStore,
+    recipients: &[(&str, kuru_connectors::ContextDestination)],
+) -> anyhow::Result<()> {
+    confirmed_fixture(data, scope, memory, |project| {
+        recipients
+            .iter()
+            .map(|(base, recipient)| {
+                anyhow::ensure!(
+                    base.starts_with("http://127.0.0.1:"),
+                    "loopback fixture only"
+                );
+                recipient
+                    .approval_key(project)
+                    .context("fixture destination")
+            })
+            .collect()
+    })
+}
+
+pub fn confirmed_fixture(
+    data: &Path,
+    scope: &str,
+    memory: &kuru_memory::MemoryStore,
+    keys: impl FnOnce(&str) -> anyhow::Result<Vec<[u8; 32]>>,
+) -> anyhow::Result<()> {
+    use kuru_platform::fs::{Directory, seal_private};
+    use sha2::{Digest, Sha256};
+    use std::{ffi::OsStr, io::Write};
+
+    let instance = memory.store_instance(scope)?;
+    let hex = |bytes: [u8; 32]| bytes.map(|byte| format!("{byte:02x}")).concat();
+    let project = hex(Sha256::digest(format!("kuru/project/v1/{instance}/{scope}")).into());
+    let approved: Vec<_> = keys(&project)?.into_iter().map(hex).collect();
+    let directory = Directory::ensure_private(&data.join("destinations"))?;
+    let mut record = directory.create_new(OsStr::new(&format!("{project}.json")))?;
+    record.write_all(&serde_json::to_vec(&serde_json::json!({
+        "version": 1, "project": project, "initial": null, "approved": approved,
+    }))?)?;
+    seal_private(&record, false)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

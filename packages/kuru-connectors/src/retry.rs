@@ -7,7 +7,7 @@ use anyhow::{Result, ensure};
 use reqwest::header::HeaderValue;
 
 const MAX_APPLICATION_SENDS: u8 = 4;
-const MAX_PROVIDER_SENDS: u8 = 3;
+pub(crate) const MAX_PROVIDER_SENDS: u8 = 3;
 const MAX_REFRESH_SENDS: u8 = 2;
 const MAX_DELAYS: u8 = 2;
 const MAX_RETRY_AFTER_BYTES: usize = 128;
@@ -122,10 +122,8 @@ impl OperationBudget {
             Duration::from_secs(1)
         };
         let jitter = equal_jitter(base, &mut state.random);
-        let minimum = match retry_after.map(|value| parse_retry_after(value, wall_now)) {
-            Some(RetryAfter::Unfit) => return RetryDecision::Exhausted,
-            Some(RetryAfter::Valid(value)) => value,
-            Some(RetryAfter::Invalid) | None => Duration::ZERO,
+        let Some(minimum) = minimum(retry_after, wall_now) else {
+            return RetryDecision::Exhausted;
         };
         let delay = jitter.max(minimum);
         // Both the retry and the following actor silence window need a
@@ -198,6 +196,16 @@ impl RefreshAllowance {
 
     pub(crate) fn retry_delay(&self) -> RetryDecision {
         self.budget.retry_delay(None, SystemTime::now())
+    }
+}
+
+/// A move to a configured alternative also honors the final server minimum.
+/// None means that the clock cannot represent that wait.
+pub(crate) fn minimum(header: Option<&HeaderValue>, wall_now: SystemTime) -> Option<Duration> {
+    match header.map(|value| parse_retry_after(value, wall_now)) {
+        Some(RetryAfter::Unfit) => None,
+        Some(RetryAfter::Valid(value)) => Some(value),
+        Some(RetryAfter::Invalid) | None => Some(Duration::ZERO),
     }
 }
 

@@ -177,7 +177,7 @@ async fn native_palette_narrows_fills_and_runs_only_the_selected_command() -> Re
             &[
                 "/mode [NAME|@ID]",
                 "Choose a framework mode",
-                "/model [@PART] [ID|clear]",
+                "/model [ID|@PART [ID|clear]]",
                 "Choose a model",
                 "/modes [NAME|@ID]",
                 "1/3",
@@ -187,7 +187,7 @@ async fn native_palette_narrows_fills_and_runs_only_the_selected_command() -> Re
         draft(
             &mut terminal,
             "/model",
-            &["1/1", "/model [@PART] [ID|clear]"],
+            &["1/1", "/model [ID|@PART [ID|clear]]"],
         )?;
         ensure!(!terminal.screen().contains("Choose a framework mode"));
         press(&mut terminal, KeyCode::Backspace)?;

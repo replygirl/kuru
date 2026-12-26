@@ -4836,6 +4836,25 @@ impl UsageLedger {
         outcome: InvocationOutcome,
         provider_attempt_us: Option<Vec<u64>>,
     ) -> Result<()> {
+        self.settle_attempts(
+            invocation_id,
+            outcome,
+            provider_attempt_us.map(|timings| {
+                timings
+                    .into_iter()
+                    .map(kuru_core::ProviderAttempt::Legacy)
+                    .collect()
+            }),
+        )
+        .await
+    }
+
+    pub async fn settle_attempts(
+        &self,
+        invocation_id: &str,
+        outcome: InvocationOutcome,
+        provider_attempt_us: Option<Vec<kuru_core::ProviderAttempt>>,
+    ) -> Result<()> {
         match &self.backend {
             LedgerBackend::Local(ledger) => {
                 ledger
@@ -9463,7 +9482,19 @@ mod tests {
                     },
                 )
                 .await?;
-            ledger.settle_with_timing(&id, outcome, attempts).await?;
+            if index == 0 {
+                use kuru_core::{AttemptOutcome, ProviderAttempt::Measured};
+                let observed = vec![
+                    Measured(10, AttemptOutcome::Unavailable),
+                    Measured(12, AttemptOutcome::Unconfirmed),
+                ];
+                ledger
+                    .settle_attempts(&id, outcome, Some(observed.clone()))
+                    .await?;
+                ledger.settle_attempts(&id, outcome, Some(observed)).await?;
+            } else {
+                ledger.settle_with_timing(&id, outcome, attempts).await?;
+            }
         }
         let totals = ledger.session(session).await?;
         let breakdown = ledger.breakdown(session).await?;
@@ -9475,6 +9506,13 @@ mod tests {
             archived.provider_time_complete
                 && archived.provider_attempts == 4
                 && archived.known_provider_us == Some(83)
+        );
+        let route = &archived.providers["codex"];
+        ensure!(
+            route.answered == 1
+                && route.rejections == 1
+                && route.unconfirmed == 1
+                && route.incomplete
         );
         ensure!(!pair.provider_time_complete && pair.known_provider_us.is_none());
         ensure!(

@@ -443,7 +443,11 @@ fn draw_account(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &mut Ta
         Paragraph::new(lines.join("\n"))
             .block(panel(
                 &view.theme,
-                " ChatGPT ",
+                if view.account.routing {
+                    " Provider "
+                } else {
+                    " ChatGPT "
+                },
                 if view.account.reviewing { AMBER } else { MINT },
             ))
             .style(style(&view.theme, TEXT)),

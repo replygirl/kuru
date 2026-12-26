@@ -355,12 +355,19 @@ impl Harness {
         cancellation.check()
     }
 
-    pub(crate) fn inherited(&self, grant: &Arc<NamespaceGrant>) -> Option<ParentInput> {
+    pub(crate) fn inherited(
+        &self,
+        grant: &Arc<NamespaceGrant>,
+        provider: &dyn Provider,
+    ) -> Option<ParentInput> {
         let parents = self.parents.as_ref()?;
         if parents.snapshots.is_empty() {
             return None;
         }
-        let destination = parents.destination.clone()?;
+        let destination = parents
+            .destination
+            .clone()
+            .filter(|target| provider.destination().as_ref() == Some(target))?;
         Some(ParentInput {
             destination,
             grant: grant.clone(),

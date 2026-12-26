@@ -896,3 +896,42 @@ The shell command `kuru config set` SHALL write a mode, model or effort to the e
 
 - **WHEN** a new project-local file is not already ignored by Git
 - **THEN** Kuru adds a path-specific private exclude rule for that worktree or reports the failure while keeping the file. Tracked ignore files and global settings remain untouched.
+
+### Requirement: Check the exit dream recipient
+
+The independent exit dream SHALL recheck the captured provider destination against the actual project and attached store before any provider dispatch. A background process MUST NOT establish an initial destination, grant approval or substitute another provider.
+
+#### Scenario: The approved route remains in place
+- **WHEN** the independent worker reacquires the unchanged session and recognizes its destination
+- **THEN** the worker can finish consolidation using the captured configuration.
+
+#### Scenario: Missing approval
+- **WHEN** the same worker cannot prove destination recognition
+- **THEN** it closes its session admission without sending project context.
+
+### Requirement: Review and inspect a configured actor destination
+
+Kuru MUST request a local sharing decision before contacting a previously unconfirmed assigned destination with project work. The decision SHALL bind the current project store to the exact recipient and be reusable for the same recipient across sessions. The terminal SHALL show effective provider and source and distinguish file assignments from changes to remembered Codex choices.
+
+#### Scenario: Withhold or confirm
+- **WHEN** an actor first needs a new destination
+- **THEN** no, cancellation or an unavailable reviewer leaves that destination untouched and sends no request elsewhere on that actor's behalf
+- **AND** an affirmative local answer permits that destination and avoids a second review after restart or resume
+
+#### Scenario: Inspect selections and usage
+- **WHEN** the person inspects part choices or the cost report
+- **THEN** the current assignment and its source can be distinguished from the provider that handled earlier requests
+- **AND** a Codex model change cannot silently modify another provider's settings
+
+### Requirement: Review and display provider changes
+
+The local foreground terminal SHALL require the same project destination decision for a provider reached by fallback as for direct selection. The conversation MUST show one notice per move, naming the actor, rejected and replacement entries and rejection category. The notice MUST NOT become actor input.
+
+#### Scenario: The person declines
+- **WHEN** a chain reaches a new destination and the person declines, cancels or loses the review
+- **THEN** the service receives no request and this chain stops without bypassing it
+
+#### Scenario: The person accepts
+- **WHEN** the person confirms that destination and retained memory has the same project identity
+- **THEN** the next admitted move may proceed after one visible notice
+- **AND** subsequent use in a resumed or new session reuses the same confirmation without a new prompt
