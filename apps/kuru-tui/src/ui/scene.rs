@@ -28,14 +28,14 @@ fn themed(theme: &Theme, role: Role) -> Color {
     theme.color(role).unwrap_or(Color::Reset)
 }
 
-pub(super) struct Identity {
-    pub title: &'static str,
+pub(super) struct Identity<'a> {
+    pub title: &'a str,
     pub description: &'static str,
     pub symbol: &'static str,
     pub accent: Role,
 }
 
-pub(super) fn identity(mode: &str) -> Identity {
+pub(super) fn identity<'a>(view: &'a View, mode: &'a str) -> Identity<'a> {
     match mode {
         "polyvagal" => Identity {
             title: "Polyvagal",
@@ -54,6 +54,17 @@ pub(super) fn identity(mode: &str) -> Identity {
             description: "Patterns, shadow, shared memory",
             symbol: "✧",
             accent: LILAC,
+        },
+        id if id.starts_with('@') => Identity {
+            title: id
+                .parse()
+                .ok()
+                .map(|mode| view.modes.title(mode))
+                .filter(|s| !s.is_empty())
+                .unwrap_or(id),
+            description: "Authored mode",
+            symbol: "◇",
+            accent: BLUE,
         },
         _ => Identity {
             title: "IFS",
@@ -195,11 +206,13 @@ pub(super) fn draw(frame: &mut Frame<'_>, view: &View, area: Rect) {
     } else {
         0.0
     };
-    let accent = themed(theme, identity(&view.mode).accent);
+    let accent = themed(theme, identity(view, &view.mode).accent);
     match view.mode.as_str() {
         "polyvagal" => flowing_traces(theme, &mut canvas, phase, accent),
         "freudian" => triangle(theme, &mut canvas, phase, accent),
         "jungian" => rosette(theme, &mut canvas, phase, accent),
+        // File-backed modes use their actual members and links alone.
+        id if id.starts_with('@') => {}
         _ => orbit(theme, &mut canvas, phase, accent),
     }
     let positions = positions(view, &canvas);
@@ -538,6 +551,7 @@ mod tests {
                     turns: 0,
                     mode: mode.to_string(),
                     mode_version: None,
+                    modes: Default::default(),
                     model: "demo".into(),
                     effort: "default".into(),
                     parts: framework

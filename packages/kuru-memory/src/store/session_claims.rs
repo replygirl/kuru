@@ -370,6 +370,9 @@ impl MemoryStore {
             // This operation derives both names from project, mode and
             // identity. Neither location can identify a session record.
             Mutation::ForgetReport(_) => Ok(()),
+            Mutation::Profile(change) => {
+                change.check(&self.shared.project_scope, self.writes.as_deref())
+            }
             Mutation::Clear(namespace) | Mutation::ForgetNote { namespace, .. } => {
                 self.check_transcript_claim(namespace)
             }

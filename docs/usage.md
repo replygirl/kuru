@@ -68,7 +68,8 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/exercise [NAME]` | List available exercises or opt into one in this session |
 | `/exercise exit` | Leave the exercise and cancel any running turn |
 | `/procedure [stop]` | Show or stop a mode's shared internal work |
-| `/mode ifs` | Change the current framework |
+| `/mode ifs` | Change the current framework by name or exact file ID such as `@workshop` |
+| `/modes [NAME]` | Inspect the mode catalog or one declaration and its defaults |
 | `/model [@PART] [MODEL_ID]` | Pick a model and its advertised default effort |
 | `/effort [@PART] [LEVEL]` | Pick provider reasoning effort |
 | `/focus NAME_OR_ID` | Focus a part or relationship under the mode's rules |
@@ -81,7 +82,7 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/memory-candidate-abandon BRANCH BASE HEAD` | Explicitly abandon the exact inspected candidate |
 | `/memory-status` | Inspect the project's managed memory status |
 | `/parents [stop\|allow\|approve N]` | List [parent stores](memory.md#parent-directories), limit inheritance or approve a displayed parent for this destination |
-| `/personal [on\|off\|approve]` | Choose [personal memory](memory.md#choose-personal-memory-here) for this project and its worktrees, or review a recipient |
+| `/personal [on\|off\|approve\|profile]` | Choose [personal memory](memory.md#choose-personal-memory-here), review its recipient or confirm [profile entries](memory.md#personal-profile) |
 | `/memory-history [HASH]` | [Browse changes, trace origins and preview note reverts](memory.md#compare-memory-revisions) while idle, or inspect a full hash for writers, versions and instructions |
 | `/cost` | Inspect session and part usage, estimated prices and provider time |
 | `/metrics [json]` | Show settled operation counts and durations in this invocation |
@@ -760,12 +761,14 @@ before adding `--apply TOKEN`. Later notes stay current and absent notes
 stay forgotten unless selected individually.
 
 For [personal records](memory.md#inspect-remove-and-recover-personal-records),
-use `kuru memory --personal` before `status`, `history`, `notes`, `forget`,
+use `kuru memory --personal` before `profile`, `status`, `history`, `notes`, `forget`,
 `export`, `backup`, `verify`, `restore` or `purge`. Use an exact owner ID or
 `store/NAME` with the selected mode. Personal controls default to `ifs` and
 do not load workspace settings. Project purge leaves personal records in place.
 The project choice and the current recipient must both permit personal
 context before a mode can use it. A2A and MCP clients have no such permission.
+Use [personal profile controls](memory.md#personal-profile) to list, add,
+correct and forget preferences and standing requests independently of a mode.
 
 `memory edit` changes one note and retains the original wording. Summaries,
 other dream notes and conversations stay unchanged and can still reflect it.

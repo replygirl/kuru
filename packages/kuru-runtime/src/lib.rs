@@ -30,14 +30,15 @@ pub use engine::{
     EditNoteResult, ExerciseProgress, ExerciseStatus, ExpressionNotice, ForgetNoteResult,
     HOOK_ANNOTATION_UNRESOLVED_AFTER_ANSWER, Harness, HarnessAdmission, INTERRUPTION_ROLE,
     INTERRUPTION_TEXT, InputOutcome, InputTicket, InstructionEvidence, InstructionWording,
-    NoteEditHistory, NotesView, OlderActivity, PartModel, PartReview, PoolReview,
+    NoteEditHistory, NotesView, OfflineMode, OlderActivity, PartModel, PartReview, PoolReview,
     RelationshipActivity, RelationshipContent, RelationshipPage, RelationshipProposer,
     RelationshipReview, RelationshipRow, RelationshipStream, ResponseOutcome, RevertReceipt,
-    RevisionDetail, Session, SessionSummary, SessionWorkspace, Showing, Submission, Topology,
-    TurnInbox, TurnInputMismatch, TurnOutput, UnitChange, UserShellEvidence, WordingComparison,
-    WorkspaceStatus, apply_revert, compare_revisions, compare_wording, edit_note, forget_note,
-    forget_report, inspect_revision, preview_revert, project_scope, public_pool, read_note_edits,
-    read_notes, read_notes_page, read_timeline, record_origin, turn_was_cancelled,
+    RevisionDetail, Session, SessionSummary, SessionWorkspace, Showing, Submission,
+    SupersededDefinition, Topology, TurnInbox, TurnInputMismatch, TurnOutput, UnitChange,
+    UserShellEvidence, WordingComparison, WorkspaceStatus, apply_revert, compare_revisions,
+    compare_wording, edit_note, forget_note, forget_report, inspect_revision, preview_revert,
+    project_scope, public_pool, read_note_edits, read_notes, read_notes_page, read_timeline,
+    record_origin, turn_was_cancelled,
 };
 pub use event::{
     ActorAction, ActorLoss, ActorNotice, CompactionNotice, Consent, ConversationNotice, Event,
@@ -49,13 +50,16 @@ pub use metrics::{OperationMetric, OperationMetrics};
 pub use parents::{
     DestinationDecision, ParentApprovals, ParentCommand, ParentDecision, ParentReport, ParentState,
 };
-pub use personal::{PersonalApprovals, PersonalCommand, PersonalReport, PersonalState};
+pub use personal::{
+    PersonalApprovals, PersonalCommand, PersonalReport, PersonalState, ProfileReview,
+};
 pub use progress::{ContextSnapshot, FacingProgress, RequestContext};
 pub use prompts::mode_version;
 pub use tool_cards::{
     MAX_TOOL_CARD_BYTES, MAX_TOOL_CARDS, ToolCard, ToolCardFeed, ToolCardState, ToolCardUpdate,
     ToolReadControl,
 };
+pub use topology_state::FileRoster;
 
 #[cfg(test)]
 fn test_receipt(message: &kuru_core::Message) -> anyhow::Result<serde_json::Value> {

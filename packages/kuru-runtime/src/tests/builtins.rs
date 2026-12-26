@@ -588,3 +588,62 @@ async fn settle_stored_link() -> Result<()> {
     }
     Ok(())
 }
+
+/// Settling a conflict or offering joint words is an ordinary action. The
+/// words beside it are the author's draft or answer and must survive.
+#[tokio::test]
+async fn text_beside_a_relationship_action_stays_a_draft_or_an_answer() -> Result<()> {
+    kuru_memory::test_support::closing(Box::pin(companion_text())).await
+}
+
+async fn companion_text() -> Result<()> {
+    const DRAFT: &str = "Draft beside the settlement.";
+    const REPLY: &str = "Keep the copy and pause the migration.";
+    let ids = cast(Mode::Ifs);
+    let pair = vec![ids["Guardian"].clone(), ids["Restorer"].clone()];
+    let link = kuru_core::Relationship::new(RelationshipKind::Polarization, pair.clone())?;
+    let speaker = pair[0].clone();
+    let provider = Fake::new({
+        let (id, speaker) = (link.id.clone(), speaker.clone());
+        move |r| {
+            if actor(r) != speaker {
+                return answer("done");
+            }
+            let settle = call(
+                "end_conflict",
+                json!({"relationship":id,"ending":"agreement","terms":{"kind":"condition","condition":SAFETY}}),
+            );
+            if drafting(r) {
+                return if current(r) == REPAIR {
+                    answer(DRAFT).with_calls(vec![bid(0.9, "Settle this first."), settle])
+                } else {
+                    answer("")
+                };
+            }
+            // One completion answers and acts. The next has nothing to add.
+            if current(r).contains(DRAFT) || current(r).contains("answer now") {
+                answer(REPLY).with_calls(vec![settle])
+            } else {
+                answer("")
+            }
+        }
+    });
+    let (_project, mut h) = fixture(Mode::Ifs, provider.clone()).await;
+    h.relate(link.kind, pair).await?;
+    h.focus(None).await?;
+    let deliberated = h.run(REPAIR).await?;
+    assert_eq!(deliberated.speaker, speaker);
+    assert_eq!(deliberated.text, REPLY);
+    assert!(
+        take(&provider)
+            .iter()
+            .any(|r| actor(r) == speaker && !drafting(r) && current(r).contains(DRAFT))
+    );
+    let direct = h.run_for("answer now", Some("Guardian")).await?;
+    assert_eq!(direct.text, REPLY);
+    assert_eq!(offered(&direct, "end_conflict").len(), 1);
+    // The private history keeps the call without the words beside it.
+    let history = h.memory_for(&speaker).await?;
+    assert!(!serde_json::to_string(&history)?.contains(REPLY));
+    h.shutdown(false).await
+}

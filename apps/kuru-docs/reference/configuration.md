@@ -156,6 +156,8 @@ CLI flags and an explicit configuration file override saved preferences for that
 
 `--resume SESSION_ID` restores the conversation's framework even if a mode was supplied. It leaves the framework preference for future fresh conversations unchanged.
 
+A [mode file](/reference/authored-modes) is selected by ID, for example `mode = "@workshop"`. Installing a project definition or editing its contents changes the workspace approval. Use `kuru modes` to see file errors and unavailable IDs.
+
 ## Codex choices by part
 
 To give Reality its own pair in Freudian mode, substitute a model and effort from `kuru models`.

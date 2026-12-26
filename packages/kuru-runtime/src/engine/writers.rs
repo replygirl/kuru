@@ -88,7 +88,7 @@ impl Harness {
     pub(super) fn session_memory(&self, mode: Mode, session: &str) -> Result<MemoryStore> {
         let mut writes = generation(&self.memory)?;
         if writes.version.mode != mode {
-            writes.version = crate::mode_version(&self.profile_for(mode));
+            writes.version = crate::mode_version(&self.profile_for(mode)?);
         }
         writes.session_id = Some(session.to_owned());
         writes.turn_id = None;

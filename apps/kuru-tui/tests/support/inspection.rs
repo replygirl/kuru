@@ -21,6 +21,8 @@ use std::sync::{
 
 #[path = "dreams.rs"]
 mod dreams;
+#[path = "profile.rs"]
+mod profile;
 #[path = "versions.rs"]
 mod versions;
 

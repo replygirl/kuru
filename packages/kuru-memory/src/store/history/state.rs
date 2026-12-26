@@ -134,7 +134,12 @@ impl<'a> Snapshot<'a> {
         let mut records = Records::new();
         let mut layouts = BTreeMap::new();
         let split = cut.version >= 10;
-        for mode in Mode::ALL {
+        let modes = if split {
+            crate::store::layout::stored_modes(memory, cut.hash).await?
+        } else {
+            Mode::ALL.to_vec()
+        };
+        for mode in modes {
             let mut budget = MAX_STATE_BATCH_BYTES;
             let prefix = format!("{scope}/{mode}/");
             let members = if split { "membership" } else { "topology" };

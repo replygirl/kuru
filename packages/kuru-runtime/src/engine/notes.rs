@@ -25,7 +25,7 @@ pub struct NoteEditHistory {
 pub async fn read_notes_page(
     memory: &MemoryStore,
     cwd: &Path,
-    mode: Mode,
+    mode: impl OfflineMode,
     identity: &str,
     cursor: Option<kuru_memory::MessageCursor>,
     limit: usize,
@@ -41,8 +41,9 @@ pub async fn read_notes_page(
         (1..=1000).contains(&limit),
         "notes limit must be between 1 and 1000"
     );
-    let (identity, project) =
-        retained_identity(memory, cwd, &ModeProfile::builtin(mode), identity).await?;
+    let profile = mode.offline_profile()?;
+    let mode = profile.mode;
+    let (identity, project) = retained_identity(memory, cwd, &profile, identity).await?;
     let scope = MessageScope {
         namespace: MessageNamespace {
             history_scope: memory.history_scope(&project)?.into(),
@@ -98,14 +99,15 @@ pub async fn read_notes_page(
 pub async fn read_note_edits(
     memory: &MemoryStore,
     cwd: &Path,
-    mode: Mode,
+    mode: impl OfflineMode,
     identity: &str,
     sequence: i64,
     limit: usize,
 ) -> Result<NoteEditHistory> {
+    let profile = mode.offline_profile()?;
+    let mode = profile.mode;
     let (identity, namespace, _) =
-        resolve_notes_namespace_with_profile(memory, cwd, &ModeProfile::builtin(mode), identity)
-            .await?;
+        resolve_notes_namespace_with_profile(memory, cwd, &profile, identity).await?;
     let edits = memory.note_edits(&namespace, sequence, limit).await?;
     Ok(NoteEditHistory {
         mode,
@@ -118,7 +120,7 @@ pub async fn read_note_edits(
 pub async fn edit_note(
     memory: &MemoryStore,
     cwd: &Path,
-    mode: Mode,
+    mode: impl OfflineMode,
     identity: &str,
     sequence: i64,
     text: &str,
@@ -126,7 +128,7 @@ pub async fn edit_note(
     edit_selected(
         memory,
         cwd,
-        &ModeProfile::builtin(mode),
+        &mode.offline_profile()?,
         identity,
         sequence,
         None,

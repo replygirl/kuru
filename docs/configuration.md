@@ -164,6 +164,13 @@ what memory a part can read.
 
 ## Remembered choices
 
+For [authored modes](../apps/kuru-docs/reference/authored-modes.md), use an
+exact `@ID` in `mode`, `--mode` or `/mode`. User definitions are captured
+under the user configuration directory's `kuru/modes`. The project's
+`.kuru/modes` files join the workspace manifest before use. A saved session
+always keeps its mode ID. Inspect the reviewed catalog and diagnostics with
+`kuru modes`, or request its resolved policy with `kuru modes @ID`.
+
 Mode, model and effort choices made in the terminal with F2/F3/F4 or the matching
 slash commands are saved immediately. Relaunching from the same canonical directory
 and data store restores those choices in a new conversation. A symlink to that

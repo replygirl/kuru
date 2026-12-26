@@ -68,6 +68,7 @@ pub use crate::metrics::MetricsFormat;
 
 mod help;
 mod legacy;
+pub(crate) mod modes;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -91,7 +92,7 @@ pub struct Cli {
     /// Choose ChatGPT (codex), an API key (responses) or the offline demo.
     #[arg(long, global = true, value_parser = Config::PROVIDERS)]
     pub provider: Option<String>,
-    /// Choose a computational framework for the project.
+    /// Choose a built-in framework or an authored @ID from `kuru modes`.
     #[arg(long, global = true, value_parser = help::ModeParser, ignore_case = true)]
     pub mode: Option<Mode>,
     /// Use a provider model ID. List advertised IDs with `kuru models`.
@@ -198,6 +199,12 @@ pub enum Command {
         /// Model to use for the bounded no-tool request.
         #[arg(long)]
         model: Option<String>,
+    },
+    /// List mode files and built-ins, or inspect one policy and its defaults.
+    Modes {
+        /// Built-in mode name or exact @ID of a reviewed file.
+        #[arg(value_parser = help::ModeParser)]
+        target: Option<Mode>,
     },
     /// Discover provider models and supported reasoning efforts.
     Models,
@@ -664,7 +671,7 @@ pub fn doctor_exit_code(error: &anyhow::Error) -> Option<i32> {
 const MEMORY_CONTROLS: &str = "\
 Memory and chat do not expire automatically.
 By default commands cover this project only. Parent stores and personal memory are excluded.
-Use --personal for status, history, notes, forget, export, backup, verify, restore or purge.
+Use --personal for profile, status, history, notes, forget, export, backup, verify, restore or purge.
 Personal notes use an exact owner ID or store/NAME. Use --mode before memory (default ifs).
   kuru memory history --limit 5                    List the five latest revisions
 
@@ -676,6 +683,7 @@ Personal notes use an exact owner ID or store/NAME. Use --mode before memory (de
   kuru memory parents                              Inspect parent directories
   kuru memory parents stop                         Stop discovery above this directory
   kuru memory parents allow                        Allow discovery above this directory
+  kuru memory --personal profile list              Review personal facts, preferences and requests
   kuru memory export --format json --output PATH   Export every record from one snapshot
   kuru memory edit ID --note SEQUENCE --text TEXT  Correct one note and retain the original
   kuru memory edits ID --note SEQUENCE             Inspect prior wording and authors
@@ -704,6 +712,11 @@ pub enum MemoryCommand {
     },
     /// Show the active project, engine version and revision.
     Status,
+    /// Manage facts, preferences and standing requests with --personal.
+    Profile {
+        #[command(subcommand)]
+        action: personal::ProfileAction,
+    },
     /// Inspect parent stores, or stop or allow discovery above this directory.
     Parents {
         /// Stop or allow discovery above this directory, or omit to inspect parent stores.
@@ -1208,7 +1221,7 @@ async fn memory_json(value: impl serde::Serialize + Send + 'static) -> Result<()
     .await?
 }
 
-fn memory_cursor(value: &str) -> Result<kuru_memory::MessageCursor> {
+fn memory_cursor<T: serde::de::DeserializeOwned>(value: &str) -> Result<T> {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     ensure!(value.len() <= 16_384, "memory cursor too long");
     let bytes = URL_SAFE_NO_PAD
@@ -1217,7 +1230,7 @@ fn memory_cursor(value: &str) -> Result<kuru_memory::MessageCursor> {
     serde_json::from_slice(&bytes).context("invalid memory cursor")
 }
 
-fn next_memory_cursor(cursor: Option<kuru_memory::MessageCursor>) -> Result<Option<String>> {
+fn next_memory_cursor<T: serde::Serialize>(cursor: Option<T>) -> Result<Option<String>> {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     Ok(cursor
         .map(|item| serde_json::to_vec(&item))
@@ -1320,6 +1333,18 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         let (input, signal) = crate::headless::read_input(prompt.take()).await?;
         *prompt = Some(input);
         invocation_signal = Some(signal);
+    }
+    if let Some(Command::Memory {
+        personal,
+        command: MemoryCommand::Profile { action },
+        ..
+    }) = &mut cli.command
+    {
+        ensure!(
+            *personal,
+            "use `kuru memory --personal profile` to manage the personal profile"
+        );
+        invocation_signal = action.prepare().await?;
     }
     #[cfg(unix)]
     if !matches!(cli.command, Some(Command::Update { .. })) {
@@ -1900,7 +1925,8 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     if memory_control && !exists {
         bail!("this project has no memory yet; start a conversation first");
     }
-    let legacy = legacy_present(&data).await?;
+    let legacy =
+        !matches!(cli.command, Some(Command::Modes { .. })) && legacy_present(&data).await?;
     let migrate = legacy && !exists;
     if !purge && (writer || migrate) {
         let _retained_data = retain_data()?;
@@ -1987,8 +2013,13 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         } else {
             ProjectPreferences::default()
         };
-        let config = snapshot.finalize(&preferences)?;
+        let mut config = snapshot.finalize(&preferences)?;
         match &cli.command {
+            Some(Command::Modes {target}) => {
+                let report = Box::pin(modes::report(&config, existing_memory.as_ref(), &scope, *target)).await?;
+                println!("{}",serde_json::to_string_pretty(&report)?);
+                return Ok(());
+            }
             Some(Command::Sessions { command, .. }) => {
                 let Some(command) = command else {
                     let sessions = if let Some(memory) = &existing_memory {
@@ -2083,7 +2114,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                     .as_ref()
                     .context("this project has no memory yet; start a conversation first")?;
                 match command {
-                    MemoryCommand::Inventory | MemoryCommand::Import { .. } | MemoryCommand::Parents { .. } => {
+                    MemoryCommand::Inventory | MemoryCommand::Import { .. } | MemoryCommand::Parents { .. } | MemoryCommand::Profile { .. } => {
                         unreachable!("independent memory command returned before ordinary memory open")
                     }
                     MemoryCommand::Backup { target } => {
@@ -2103,7 +2134,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                         println!("{}", serde_json::to_string_pretty(&memory.status().await?)?)
                     }
                     MemoryCommand::History { check_wording: true, .. } => {
-                        let comparison = kuru_runtime::compare_wording(memory, &cwd, config.mode).await?;
+                        let comparison = kuru_runtime::compare_wording(memory, &cwd, &config).await?;
                         println!("{}", serde_json::to_string_pretty(&comparison)?);
                     }
                     MemoryCommand::History { limit, revision, .. } => {
@@ -2123,7 +2154,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                         println!("{}", serde_json::to_string_pretty(&origin)?);
                     }
                     MemoryCommand::Revert { identity, to, apply, keep, restore, forget } => {
-                        let profile = kuru_core::ModeProfile::builtin(config.mode);
+                        let profile = config.mode_profile(config.mode)?;
                         let plan = kuru_runtime::preview_revert(memory, &cwd, &profile, identity, to).await?;
                         if let Some(token) = apply {
                             let choices = kuru_memory::RevertChoices {
@@ -2198,26 +2229,26 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                             next: Option<String>,
                         }
                         let cursor = cursor.as_deref().map(memory_cursor).transpose()?;
-                        let (data, snapshot, next) = read_notes_page(memory, &cwd, config.mode, identity, cursor, *limit).await?;
+                        let (data, snapshot, next) = read_notes_page(memory, &cwd, &config, identity, cursor, *limit).await?;
                         memory_json(Page { data, snapshot, next: next_memory_cursor(next)? }).await?;
                     }
                     MemoryCommand::Timeline { identity, limit, cursor } => {
                         let cursor = cursor.as_deref().map(memory_cursor).transpose()?;
-                        let page = kuru_runtime::read_timeline(memory, &cwd, config.mode, identity, cursor, *limit).await?;
+                        let page = kuru_runtime::read_timeline(memory, &cwd, &config, identity, cursor, *limit).await?;
                         write_rows(page.snapshot, page.rows, page.next).await?;
                     }
                     MemoryCommand::Edit { identity, note, text } => {
-                        let receipt = edit_note(memory, &cwd, config.mode, identity, *note, text).await?;
+                        let receipt = edit_note(memory, &cwd, &config, identity, *note, text).await?;
                         println!("{}", serde_json::to_string_pretty(&receipt)?);
                     }
                     MemoryCommand::Edits { identity, note, limit } => {
-                        let history = read_note_edits(memory, &cwd, config.mode, identity, *note, *limit).await?;
+                        let history = read_note_edits(memory, &cwd, &config, identity, *note, *limit).await?;
                         println!("{}", serde_json::to_string_pretty(&history)?);
                     }
                     MemoryCommand::Forget { identity, note, report } => {
                         let result = match (note, report) {
-                            (Some(sequence), None) => forget_note(memory, &cwd, config.mode, identity, *sequence).await?,
-                            (None, Some(sequence)) => kuru_runtime::forget_report(memory, &cwd, config.mode, identity, *sequence).await?,
+                            (Some(sequence), None) => forget_note(memory, &cwd, &config, identity, *sequence).await?,
+                            (None, Some(sequence)) => kuru_runtime::forget_report(memory, &cwd, &config, identity, *sequence).await?,
                             _ => bail!("choose one note or state report"),
                         };
                         memory_json(result).await?;
@@ -2280,6 +2311,13 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             );
             return Ok(());
         }
+        if cli.resume.is_none() && !cli.continue_session
+            && matches!(config.mode, Mode::Authored(_))
+            && let Err(error) = config.mode_profile(config.mode)
+        {
+            if !interactive {return Err(error);}
+            if !modes::choose(&mut config, &error).await? {return Ok(())}
+        }
         let retained_data = Arc::new(retain_data()?);
         let memory = match existing_memory {
             Some(memory) => memory,
@@ -2296,7 +2334,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             drop(project_maintenance.take());
             project_startup = Some(project_lease(&data, &project, true).await?);
         }
-        let resume = if cli.continue_session {
+        let mut resume = if cli.continue_session {
             Some(Harness::continuation_session(&memory, &cwd).await?)
         } else {
             cli.resume.clone()
@@ -2305,6 +2343,15 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             Some(id) => session::Destination::lookup(&memory, &project, id).await?,
             None => None,
         };
+        if interactive && destination.is_none()
+            && let Some(id) = &resume
+            && let Some(row) = memory.session_catalog_record(id).await?
+            && matches!(row.mode, Mode::Authored(_))
+            && let Err(error) = config.mode_profile(row.mode)
+        {
+            if !modes::choose(&mut config, &error).await? {return Ok(())}
+            resume = None;
+        }
         let mut launcher = session::Launcher {
             metrics: Default::default(),
             cli, sources, data: retained_data.clone(), exclusion: exclusion.clone(),
@@ -2520,7 +2567,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 .as_ref()
                 .expect("retained foreground memory")
                 .handoff_generation()?;
-            background = Some(plan.launch(&root, &retained_data, login_provider.login_binding(), generation).await?);
+            background = plan.launch(&root, &retained_data, login_provider.login_binding(), generation).await?;
         }
         Ok::<_, anyhow::Error>(())
     }
@@ -2784,6 +2831,7 @@ pub(crate) fn all_claim_categories() -> std::collections::BTreeSet<AuthorityClai
         Category::ProjectSkillMaterial,
         Category::ProjectCommands,
         Category::ProjectProfiles,
+        Category::ProjectModes,
         Category::ToolPermissions,
         Category::LifecycleHooks,
     ]
@@ -2801,9 +2849,12 @@ fn command_claim_categories(
             ..
         }) => &[],
         Some(Command::Auth) => &[Category::ResponsesRoute],
-        Some(Command::Sessions { .. } | Command::Memory { .. } | Command::UndoDream) => {
-            &[Category::MemoryDoltBinary, Category::MemoryCacheDir]
-        }
+        Some(
+            Command::Modes { .. }
+            | Command::Sessions { .. }
+            | Command::Memory { .. }
+            | Command::UndoDream,
+        ) => &[Category::MemoryDoltBinary, Category::MemoryCacheDir],
         Some(Command::File {
             command: FileCommand::Undo { .. },
         }) => &[Category::WorkspaceWrite, Category::ToolPermissions],
@@ -2890,6 +2941,30 @@ fn command_claim_categories(
         )
     ) {
         categories.insert(Category::ProjectProfiles);
+        categories.insert(Category::ProjectModes);
+    }
+    if matches!(
+        command,
+        Some(
+            Command::Dream
+                | Command::UndoDream
+                | Command::Modes { .. }
+                | Command::Memory {
+                    command: MemoryCommand::Notes { .. }
+                        | MemoryCommand::Timeline { .. }
+                        | MemoryCommand::Revert { .. }
+                        | MemoryCommand::History {
+                            check_wording: true,
+                            ..
+                        }
+                        | MemoryCommand::Edit { .. }
+                        | MemoryCommand::Edits { .. }
+                        | MemoryCommand::Forget { .. },
+                    ..
+                }
+        )
+    ) {
+        categories.insert(Category::ProjectModes);
     }
     categories
 }

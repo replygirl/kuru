@@ -1,0 +1,19 @@
+version = 1
+id = "workshop"
+title = "Design workshop"
+
+[[parts]]
+id = "maker"
+name = "Maker"
+role = "builder"
+instruction = "Suggest the smallest change that could test the idea."
+
+[[parts]]
+id = "reader"
+name = "Reader"
+role = "reviewer"
+instruction = "Trace the user's experience and ask what could go wrong."
+
+[statements]
+"peering.direct" = { none = true }
+"facing.eligible" = { value = { only = [{ role = "reviewer" }] } }

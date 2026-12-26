@@ -42,21 +42,25 @@ impl TypedValueParser for ModeParser {
     }
 
     fn possible_values(&self) -> Option<Box<dyn Iterator<Item = PossibleValue> + '_>> {
-        Some(Box::new(Mode::ALL.into_iter().map(|mode| {
+        Some(Box::new(Mode::ALL.iter().filter_map(|mode| {
             let framework = match mode {
                 Mode::Ifs => "Internal Family Systems",
                 Mode::Polyvagal => "Polyvagal",
                 Mode::Freudian => "Freudian",
                 Mode::Jungian => "Jungian",
+                Mode::Authored(_) => return None,
             };
             let mut roles = Vec::new();
-            for part in Framework::builtin(mode).parts {
+            for part in Framework::builtin(*mode).parts {
                 if !roles.contains(&part.role) {
                     roles.push(part.role);
                 }
             }
             let names = roles.join(", ").replace('_', " ");
-            PossibleValue::new(mode.as_str()).help(format!("{framework} roles include {names}"))
+            Some(
+                PossibleValue::new(mode.as_str())
+                    .help(format!("{framework} roles include {names}")),
+            )
         })))
     }
 }

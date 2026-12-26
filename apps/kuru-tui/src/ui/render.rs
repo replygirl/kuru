@@ -1142,7 +1142,7 @@ fn draw_welcome(frame: &mut Frame<'_>, view: &View, area: Rect) {
     if area.width == 0 || area.height == 0 {
         return;
     }
-    let identity = scene::identity(&view.mode);
+    let identity = scene::identity(view, &view.mode);
     let tall = area.height >= 23 && area.width >= 46;
     let total = area.height.min(if tall { 31 } else { 17 });
     let body = Rect::new(
@@ -1421,7 +1421,7 @@ fn dock_controls(view: &View, width: u16) -> Vec<Line<'static>> {
             style(theme, MINT),
         ))];
     }
-    let identity = scene::identity(&view.mode);
+    let identity = scene::identity(view, &view.mode);
     let chip = |symbol: &str, value: String, key: &str, color: Role| {
         vec![
             Span::styled(format!("{symbol} "), style(theme, color)),
@@ -1741,7 +1741,7 @@ fn draw_status(frame: &mut Frame<'_>, view: &View, area: Rect) {
     if area.height == 0 {
         return;
     }
-    let identity = scene::identity(&view.mode);
+    let identity = scene::identity(view, &view.mode);
     let error = view.status.starts_with("Failed") || view.status.starts_with("error");
     let cancelled = view.status.starts_with("Cancelled");
     if view.notice.is_none()
@@ -2044,7 +2044,7 @@ fn draw_composer(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &mut T
     if area.height == 0 || area.width == 0 {
         return;
     }
-    let accent = scene::identity(&view.mode).accent;
+    let accent = scene::identity(view, &view.mode).accent;
     frame.render_widget(
         Block::default().style(bg(theme, style(theme, TEXT), SURFACE)),
         area,
@@ -2562,7 +2562,7 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
             };
             let compact;
             let value = if modes {
-                scene::identity(label).title
+                scene::identity(view, label).title
             } else if view.picker == Some(Picker::Sessions)
                 && columns[0].width < 70
                 && let Some((id, rest)) = label.split_once(" · ")
@@ -2605,7 +2605,7 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
             *preview_area,
         );
         if let Some(mode) = options.get(view.selected) {
-            let identity = scene::identity(mode);
+            let identity = scene::identity(view, mode);
             let mut preview = view.clone();
             preview.mode.clone_from(mode);
             preview.busy = false;
@@ -2614,8 +2614,12 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
             preview.routes.clear();
             preview.speaker_id.clear();
             if mode != &view.mode {
-                preview.parts = kuru_core::Framework::builtin(mode.parse().expect("built-in mode"))
-                    .parts
+                preview.parts = mode
+                    .parse()
+                    .ok()
+                    .and_then(|mode| view.modes.profile(mode).ok())
+                    .map(|profile| profile.roles.seeds())
+                    .unwrap_or_default()
                     .into_iter()
                     .map(|part| (part.id, format!("{} · {}", part.name, part.role)))
                     .collect();
@@ -2636,7 +2640,9 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
                 Line::from(Span::styled(identity.description, style(theme, MUTED)))
                     .alignment(Alignment::Center),
                 Line::from(Span::styled(
-                    if mode == &view.mode {
+                    if mode.starts_with('@') {
+                        mode.as_str()
+                    } else if mode == &view.mode {
                         "Current parts"
                     } else {
                         "Framework preview"

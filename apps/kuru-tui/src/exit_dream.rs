@@ -7,13 +7,16 @@ mod launch;
 use crate::cli::{finish, project_startup_lease};
 use anyhow::{Context, Result, ensure};
 use kuru_connectors::{ToolHost, provider_for_private_state};
-use kuru_core::{Config, PermissionSelector};
+use kuru_core::{
+    Config, PermissionSelector,
+    authored::{Catalog, Handoff},
+};
 use kuru_memory::{MemoryStore, OpenOptions, SessionCatalogRecord, project::Project};
 use kuru_platform::fs::{Directory, DirectoryExclusion, NameRetention, Privacy};
-use kuru_runtime::{CancellationToken, Harness, turn_was_cancelled};
+use kuru_runtime::{CancellationToken, Harness, SupersededDefinition, turn_was_cancelled};
 use serde::{Deserialize, Serialize};
 use std::{ffi::OsString, io::IsTerminal, path::Path, sync::Arc};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use uuid::Uuid;
 
 pub(crate) use control::cancel;
@@ -24,6 +27,8 @@ pub(crate) type Sender = tokio::sync::oneshot::Sender<Plan>;
 #[serde(deny_unknown_fields)]
 pub(crate) struct Plan {
     config: Config,
+    /// The configuration never serializes its captured mode files.
+    modes: Handoff,
     session: SessionCatalogRecord,
     instructions: String,
 }
@@ -74,6 +79,7 @@ pub(crate) async fn shutdown(
         config.hooks.speaker_selected.clear();
         sender
             .send(Plan {
+                modes: config.modes.handoff(config.mode),
                 config,
                 session,
                 instructions,
@@ -102,7 +108,8 @@ impl Request {
         state: &Arc<Directory>,
         exclusion: Arc<DirectoryExclusion>,
     ) -> Result<Harness> {
-        let plan = self.plan;
+        let mut plan = self.plan;
+        plan.config.modes = Catalog::receive(plan.modes, plan.config.mode, plan.config.max_parts)?;
         let admission =
             Harness::admit_session(memory, root.path(), Some(&plan.session.session_id)).await?;
         let setup = async {
@@ -132,7 +139,7 @@ impl Request {
             Ok(setup) => setup,
             Err(error) => return finish(Err(error), admission.close().await, "session admission"),
         };
-        let mut harness = Harness::with_admission_and_instructions(
+        let mut harness = Harness::continue_with_admission(
             plan.config,
             root.path(),
             plan.instructions,
@@ -143,6 +150,22 @@ impl Request {
         .await?;
         crate::parents::bind(&mut harness, state.clone(), false)?;
         Ok(harness)
+    }
+}
+
+/// Another launch can adopt an edited mode file after the handoff was prepared.
+/// Tell the foreground that no dream is owed, which is not a failed exit.
+async fn still_owed(
+    admitted: Result<Harness>,
+    output: &mut (impl AsyncWrite + Unpin),
+) -> Result<Option<Harness>> {
+    match admitted {
+        Err(error) if error.is::<SupersededDefinition>() => {
+            output.write_all(Uuid::nil().as_bytes()).await?;
+            output.flush().await?;
+            Ok(None)
+        }
+        admitted => admitted.map(Some),
     }
 }
 
@@ -194,9 +217,10 @@ pub async fn worker(data: Option<OsString>) -> Result<()> {
     let result = async {
         let id = Uuid::new_v4();
         let mut listener = control::Listener::bind(id)?;
-        let mut harness = request
-            .admit(memory.clone(), root, &state, exclusion)
-            .await?;
+        let admitted = request.admit(memory.clone(), root, &state, exclusion).await;
+        let Some(mut harness) = still_owed(admitted, &mut tokio::io::stdout()).await? else {
+            return Ok(());
+        };
         let ready = async {
             let mut output = tokio::io::stdout();
             output.write_all(id.as_bytes()).await?;
@@ -264,7 +288,16 @@ mod tests {
                 let _spawning = crate::spawn_gate::spawning().await;
                 MemoryStore::temporary().await?
             };
+            let folder = project.path().join(".kuru/modes");
+            std::fs::create_dir_all(&folder)?;
+            let source = folder.join("team.toml");
+            std::fs::write(
+                &source,
+                include_str!("../../kuru-docs/public/workshop.toml"),
+            )?;
             let config = Config {
+                mode: "@workshop".parse()?,
+                modes: Config::load(None, project.path(), None)?.modes,
                 provider: "demo".into(),
                 model: "demo".into(),
                 dream_every: 0,
@@ -297,6 +330,8 @@ mod tests {
             ensure!(
                 !plan.config.allow_shell && !plan.config.allow_write && plan.config.mcp.is_empty()
             );
+            // The worker must run the reviewed bytes, not what is on disk now.
+            std::fs::remove_file(source)?;
             let session = plan.session.clone();
             let encoded = serde_json::to_vec(&Request {
                 plan,
@@ -321,6 +356,13 @@ mod tests {
                     .admit(memory.clone(), root.clone(), &state, exclusion.clone())
                     .await
             };
+            let mut changed: serde_json::Value = serde_json::from_slice(&encoded)?;
+            changed["plan"]["modes"]["generation"] = "another definition".into();
+            let mode = admit(serde_json::from_value(changed)?)
+                .await
+                .err()
+                .context("changed mode accepted")?;
+            ensure!(mode.to_string().contains("file.generation"), "{mode}");
             let winner =
                 Harness::admit_session(memory.clone(), root.path(), Some(&answer.session)).await?;
             ensure!(winner.matches_session(&session));
@@ -357,6 +399,105 @@ mod tests {
             );
             memory.close().await?;
             Ok(())
+        })
+        .await
+    }
+
+    /// Two launches of one mode file, and a third that adopted an edited one.
+    /// Neither an older plan nor an older exit may put the first one back.
+    #[tokio::test]
+    async fn exit_dream_never_restores_a_superseded_mode_definition() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            let project = tempfile::tempdir()?;
+            let private = tempfile::tempdir()?;
+            // An admitted harness requires the canonical workspace.
+            let root = Arc::new(Directory::open(
+                &project.path().canonicalize()?,
+                Privacy::Inherited,
+                NameRetention::Movable,
+            )?);
+            let state = Arc::new(Directory::ensure_private(&private.path().join("state"))?);
+            let exclusion = Arc::new(DirectoryExclusion::new(state.path())?);
+            let memory = {
+                let _spawning = crate::spawn_gate::spawning().await;
+                MemoryStore::temporary().await?
+            };
+            let folder = project.path().join(".kuru/modes");
+            std::fs::create_dir_all(&folder)?;
+            let example = include_str!("../../kuru-docs/public/workshop.toml");
+            let reviewed = |text: &str| -> Result<Config> {
+                std::fs::write(folder.join("team.toml"), text)?;
+                Ok(Config {
+                    mode: "@workshop".parse()?,
+                    modes: Config::load(None, project.path(), None)?.modes,
+                    provider: "demo".into(),
+                    model: "demo".into(),
+                    dream_every: 0,
+                    ..Config::default()
+                })
+            };
+            let launch = async |config: Config| {
+                Harness::new(
+                    config,
+                    root.path(),
+                    memory.clone(),
+                    Arc::new(kuru_connectors::DemoProvider),
+                    None,
+                )
+                .await
+            };
+            let first = reviewed(example)?;
+            let mut planned = launch(first.clone()).await?;
+            planned.run("Complete one turn").await?;
+            let mut leaving = launch(first.clone()).await?;
+            leaving.run("Complete another turn").await?;
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            shutdown(&mut planned, true, Some(sender), &CancellationToken::new()).await?;
+            let plan = receiver.await?;
+
+            let edited = reviewed(&example.replace("the smallest change", "one clear change"))?;
+            launch(edited.clone()).await?.shutdown(false).await?;
+            let adopted = async || -> Result<bool> {
+                let stored = kuru_runtime::compare_wording(&memory, root.path(), &edited).await?;
+                Ok(stored.stored_pool && stored.changed_parts.is_empty())
+            };
+            ensure!(adopted().await?, "the edited file was not adopted");
+
+            let request = Request {
+                plan,
+                workspace: root.identity().to_bytes(),
+                state: state.identity().to_bytes(),
+                login: None,
+                generation: "fixture".into(),
+            };
+            // The definition changed after the handoff was prepared. The worker
+            // says that nothing is owed, and the foreground exits cleanly with
+            // its answer still to deliver.
+            let (mut to_worker, mut request_in) = tokio::io::duplex(64);
+            let (mut to_foreground, mut answer_in) = tokio::io::duplex(64);
+            let foreground =
+                launch::hand_over(b"request", &mut to_worker, &mut answer_in, &root, &state);
+            let worker = async {
+                let mut bytes = vec![0; request_in.read_u32().await? as usize];
+                request_in.read_exact(&mut bytes).await?;
+                let admitted = request
+                    .admit(memory.clone(), root.clone(), &state, exclusion)
+                    .await;
+                still_owed(admitted, &mut to_foreground).await
+            };
+            let (handed_over, owed) = tokio::try_join!(foreground, worker)?;
+            ensure!(adopted().await?, "an older plan restored its definition");
+            ensure!(
+                handed_over.is_none() && owed.is_none(),
+                "an older plan was admitted"
+            );
+
+            // The older session still exits cleanly, with nothing to hand over.
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            shutdown(&mut leaving, true, Some(sender), &CancellationToken::new()).await?;
+            ensure!(receiver.await.is_err(), "an older exit prepared a dream");
+            ensure!(adopted().await?, "an older exit restored its definition");
+            memory.close().await
         })
         .await
     }

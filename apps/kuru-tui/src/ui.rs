@@ -337,6 +337,7 @@ pub struct RuntimeSnapshot {
     pub procedure: Option<kuru_runtime::ExerciseProgress>,
     pub turns: usize,
     pub mode: String,
+    pub modes: kuru_core::authored::Catalog,
     pub mode_version: Option<kuru_core::ModeVersion>,
     pub model: String,
     pub effort: String,
@@ -384,6 +385,7 @@ pub struct View {
     edits: edit::Edits,
     recall: Option<Recall>,
     pub mode: String,
+    modes: kuru_core::authored::Catalog,
     mode_version: Option<kuru_core::ModeVersion>,
     pub model: String,
     pub effort: String,
@@ -513,6 +515,7 @@ impl View {
             edits: edit::Edits::default(),
             recall: None,
             mode: runtime.mode,
+            modes: runtime.modes,
             profile: runtime.profile,
             exercise: runtime.exercise,
             mode_version: runtime.mode_version,
@@ -734,6 +737,7 @@ impl View {
         self.exercise = runtime.exercise;
         self.procedure = runtime.procedure;
         self.mode = runtime.mode;
+        self.modes = runtime.modes;
         self.mode_version = runtime.mode_version;
         self.model = runtime.model;
         self.effort = runtime.effort;
@@ -801,7 +805,11 @@ impl View {
                 }
                 efforts
             }
-            Picker::Modes => Mode::ALL.into_iter().map(|mode| mode.to_string()).collect(),
+            Picker::Modes => self
+                .modes
+                .available()
+                .map(|mode| mode.to_string())
+                .collect(),
             Picker::NoteOwners => self
                 .parts
                 .iter()
@@ -832,7 +840,14 @@ impl View {
         let query = self.query.to_lowercase();
         options
             .into_iter()
-            .filter(|option| option.to_lowercase().contains(&query))
+            .filter(|option| {
+                option.to_lowercase().contains(&query)
+                    || (picker == Picker::Modes
+                        && scene::identity(self, option)
+                            .title
+                            .to_lowercase()
+                            .contains(&query))
+            })
             .collect()
     }
 
@@ -1582,7 +1597,8 @@ impl View {
                         }
                         Some(Picker::Models) => "/model",
                         Some(Picker::Efforts) => "/effort",
-                        Some(Picker::Modes) => "/mode",
+                        // Only model and effort arguments escape leading @ signs.
+                        Some(Picker::Modes) => return value.map(|id| format!("/mode {id}")),
                         Some(Picker::NoteOwners) => "/notes",
                         Some(Picker::Sessions) => {
                             let selected = value.as_deref()?;
@@ -2439,6 +2455,7 @@ pub fn project_runtime_snapshot(harness: &Harness) -> RuntimeSnapshot {
         exercise: harness.session.running_exercise().cloned(),
         procedure: harness.session.running_procedure().cloned(),
         mode: harness.config.mode.to_string(),
+        modes: harness.config.modes.clone(),
         mode_version: harness
             .memory()
             .provenance()
@@ -4869,7 +4886,8 @@ async fn dispatch_command(
     if matches!(
         request.id,
         CommandId::Parts | CommandId::Relationships | CommandId::Dreams | CommandId::UndoDream
-    ) {
+    ) || (request.id == CommandId::Personal && request.args.trim() == "profile")
+    {
         let panel = inspection::Panel::open(harness, request, inspection, cancellation).await;
         return Ok(DispatchOutcome::Review(Box::new(panel)));
     }
@@ -4927,6 +4945,18 @@ async fn dispatch_command(
         CommandId::Exercise => return conversation::exercise(harness, args).await,
         CommandId::Procedure => {
             return Box::pin(conversation::procedure(harness, args)).await;
+        }
+        CommandId::Modes => {
+            let target = (!args.is_empty())
+                .then(|| args.parse::<Mode>())
+                .transpose()?;
+            Box::pin(crate::cli::modes::terminal(
+                &harness.config,
+                harness.memory(),
+                &harness.workspace_project().scope(),
+                target,
+            ))
+            .await?
         }
         CommandId::Mode => {
             harness.set_mode(args.parse::<Mode>()?).await?;
@@ -5475,6 +5505,7 @@ mod tests {
             turns: 0,
             mode: "ifs".into(),
             mode_version: None,
+            modes: Default::default(),
             model: "model".into(),
             effort: "default".into(),
             parts: vec![("stable-speaker".into(), "Stable · role".into())],
@@ -6050,6 +6081,7 @@ mod tests {
             turns: 2,
             mode: "ifs".into(),
             mode_version: None,
+            modes: Default::default(),
             model: "demo".into(),
             effort: "default".into(),
             parts: framework
@@ -9939,6 +9971,7 @@ mod tests {
             turns: 9,
             mode: "freudian".into(),
             mode_version: None,
+            modes: Default::default(),
             model: "next-model".into(),
             effort: "high".into(),
             parts: next_framework

@@ -2811,8 +2811,10 @@ for requests and for the nested wire enums they carry: content blocks, turn
 transitions, transcript positions, usage proofs, price terms and export cursor
 phases. Every optional field in a sample is populated. The revision record
 also has a projection fixture. Other response and
-unit-valued enums are pinned only by their variant names, and a
-free-form JSON value shows only its sampled shape. The handshake hello is
+unit-valued enums are pinned by their variant names. The mode pin also
+records the grammar for `@` file identities. It tests canonical built-in
+names, reserved names and both ID length limits without loading local files.
+A free-form JSON value shows only its sampled shape. The handshake hello is
 pinned with its optional starter token populated. Shared `kuru-core` types that
 travel on the wire are included. When the pin fails, bump `PROTOCOL_MINOR`.
 Older owners then refuse the newer client at the handshake, which is clearer

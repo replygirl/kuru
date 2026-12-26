@@ -442,6 +442,7 @@ pub enum AuthorityClaimCategory {
     LifecycleHooks,
     // Claim ordinals feed the trust digest. Keep new variants at the end.
     ProjectProfiles,
+    ProjectModes,
 }
 
 impl AuthorityClaimCategory {
@@ -461,6 +462,7 @@ impl AuthorityClaimCategory {
             Self::ProjectSkillMaterial => "selected project skill material",
             Self::ProjectCommands => "project commands",
             Self::ProjectProfiles => "project conversation profiles",
+            Self::ProjectModes => "project mode definitions",
             Self::LifecycleHooks => "lifecycle hooks",
         }
     }
@@ -801,6 +803,8 @@ pub struct UpdateConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub mode: Mode,
+    #[serde(skip)]
+    pub modes: crate::authored::Catalog,
     pub provider: String,
     pub model: String,
     pub effort: Option<String>,
@@ -854,6 +858,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             mode: Mode::Ifs,
+            modes: Default::default(),
             provider: "codex".into(),
             model: "auto".into(),
             effort: None,
@@ -2030,6 +2035,8 @@ impl ConfigSnapshot {
         self.model_settings.check_tier(&config)?;
         config.model_settings.clone_from(&self.model_settings);
         config.model_settings.load_remembered(preferences)?;
+        config.modes =
+            crate::authored::Catalog::resolve(&self.prompt_catalog.modes, config.max_parts);
         config.initial_profile.clone_from(&preferences.profile);
         Ok(config)
     }
@@ -2259,7 +2266,11 @@ impl Config {
         bounded(
             "max_parts",
             self.max_parts,
-            Framework::builtin(self.mode).parts.len(),
+            if matches!(self.mode, Mode::Authored(_)) {
+                1
+            } else {
+                Framework::builtin(self.mode).parts.len()
+            },
             128,
         )?;
         endpoint("api_base", &self.api_base)?;
@@ -3262,6 +3273,31 @@ fn derive_manifest(
                 .iter()
                 .map(|document| &document.source.path),
             project_documents.len(),
+        )?;
+    }
+    let modes = prompt_catalog
+        .modes
+        .iter()
+        .filter(|file| file.source.project)
+        .collect::<Vec<_>>();
+    if !modes.is_empty() {
+        let entries = modes
+            .iter()
+            .map(|file| {
+                (
+                    source_digest(file.source.path.as_os_str().as_encoded_bytes()),
+                    file.source.directory_identity,
+                    file.source.file_identity,
+                    source_digest(&file.bytes),
+                )
+            })
+            .collect::<Vec<_>>();
+        push_prompt_sources_claim(
+            &mut claims,
+            AuthorityClaimCategory::ProjectModes,
+            &entries,
+            modes.iter().map(|file| &file.source.path),
+            modes.len(),
         )?;
     }
     let project_material = selected_material

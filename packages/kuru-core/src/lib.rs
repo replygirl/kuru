@@ -5,6 +5,7 @@
 
 mod accounting;
 mod activation;
+pub mod authored;
 mod config;
 mod context;
 pub mod conversation;
@@ -41,7 +42,7 @@ pub use context::{
     MAX_CONFIGURED_OUTPUT_RESERVE_TOKENS, estimated_tokens_for_bytes,
 };
 pub use framework::{
-    Framework, Mode, Part, PublicPart, PublicPool, PublicRelationship, Relationship,
+    AuthoredId, Framework, Mode, Part, PublicPart, PublicPool, PublicRelationship, Relationship,
     RelationshipKind, canonical_peer_instruction, screen_dream_addition,
 };
 pub use model_catalog::{
@@ -60,10 +61,11 @@ pub use policy::{
     ActorLocations, ActorPhase, ConsolidationPlan, ContextSource, Contribution, DeclaredMemory,
     DigestPolicy, DigestTrigger, DurableLocation, FacingDecision, FacingInput, FacingPolicy,
     FlowPolicy, MemoryLayout, MemoryPolicy, MemoryScope, MemoryScopeKind, ModeProfile, ModeVersion,
-    NoteRevision, PeeringPolicy, PersonalMemory, RelationshipOrigin, RolesPolicy, StateKeys,
-    VisibilityPolicy, validate_consolidation_plan, validate_context_sources,
-    validate_contributions, validate_facing, validate_identity_namespace, validate_peer_edge,
-    validate_recipients, validate_relationship_members,
+    NoteRevision, PeeringPolicy, PersonalMemory, ProfileAccess, ProfilePolicy, ProfileRead,
+    ProfileReaders, RelationshipOrigin, RolesPolicy, StateKeys, VisibilityPolicy,
+    validate_consolidation_plan, validate_context_sources, validate_contributions, validate_facing,
+    validate_identity_namespace, validate_peer_edge, validate_recipients,
+    validate_relationship_members,
 };
 pub use policy::{
     arrangement, attention, condition, development, edges, expression, interaction, items, opening,

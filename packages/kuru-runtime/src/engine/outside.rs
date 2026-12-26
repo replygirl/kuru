@@ -123,7 +123,21 @@ impl HarnessAdmission {
             return Ok(session.clone());
         }
 
-        let profile = ModeProfile::builtin(config.mode);
+        // A delivery can target a file mode, even when this launch defaults
+        // to a built-in. Mail may use a reviewed pool but cannot adopt a
+        // different definition or migrate its layout on the owner's behalf.
+        let profile = config.mode_profile(config.mode)?;
+        if matches!(config.mode, Mode::Authored(_))
+            && matches!(&self.target, SessionDriverTarget::Catalog(_))
+            && let Some(value) = memory.get(&format!("{scope}/session/{session}")).await?
+        {
+            let saved = Session::deserialize(&value)?;
+            saved.check_binding(None)?;
+            ensure!(
+                saved.mode == config.mode && saved.id == *session,
+                "MCP conversation differs from its saved state"
+            );
+        }
         let topology = read_topology_with_profile(memory, scope, &profile).await?;
         validate_topology_with_profile(&topology, &config, &profile)?;
         let recipient = match &mail.recipient {
@@ -141,6 +155,14 @@ impl HarnessAdmission {
         let namespace = namespaces
             .get(&recipient)
             .context("recipient has no active history")?;
+        if matches!(config.mode, Mode::Authored(_)) {
+            let storage = profile.mode;
+            let layout = memory.mode_layout(scope, storage).await?;
+            ensure!(
+                layout.resolve(scope, storage, &recipient)?.history == *namespace,
+                "Stored history layout changed. Reopen this mode before delivering mail"
+            );
+        }
         let message = Message::text(
             ROLE,
             serde_json::to_string(&Outside {

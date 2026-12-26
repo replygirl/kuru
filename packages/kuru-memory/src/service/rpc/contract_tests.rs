@@ -560,6 +560,19 @@ pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
             namespace: "notes".into(),
             sequence: 1,
         },
+        ViewOperation::ProfilePage {
+            query: crate::store::profile::Query::Inspect {
+                limit: 10,
+                cursor: Some(profile_cursor()),
+            },
+        },
+        ViewOperation::ChangeProfile {
+            change: crate::store::profile::Change::Suggest {
+                value: profile_value(),
+                corrects: Some("target".into()),
+                read: kuru_core::ProfileRead::Confirmed,
+            },
+        },
         ViewOperation::EpisodeWindow {
             history: message_scope().namespace,
             session: "session".into(),
@@ -1050,6 +1063,8 @@ const CLASSIFICATION: &[(&str, bool, Option<&str>)] = &[
     ("view.digest_window", false, None),
     ("view.consolidate", true, Some("view.consolidate")),
     ("view.digest_dependents", false, None),
+    ("view.profile_page", false, None),
+    ("view.change_profile", true, Some("view.change_profile")),
     ("view.episode_window", false, None),
     ("view.reflect", true, Some("view.reflect")),
     ("view.write_item", true, Some("view.write_item")),
@@ -1257,8 +1272,71 @@ fn unknown_unit() -> Value {
     Value::String(UNKNOWN_VARIANT.into())
 }
 
+/// Mode is an open string type. The built-in parser reads Mode::ALL,
+/// while file IDs share a bounded grammar independent of the local catalog.
+fn wire_modes() -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    for mode in Mode::ALL {
+        let name = mode.as_str();
+        ensure!(serde_json::to_value(mode)? == json!(name));
+        ensure!(serde_json::from_value::<Mode>(json!(name))? == mode);
+        ensure!(serde_json::from_value::<Mode>(json!(format!("@{name}"))).is_err());
+        names.push(name.to_owned());
+    }
+    for id in ["a", "a0123456789-bcd"] {
+        let mode = Mode::authored(id)?;
+        let wire = json!(format!("@{id}"));
+        ensure!(serde_json::to_value(mode)? == wire);
+        ensure!(serde_json::from_value::<Mode>(wire)? == mode);
+    }
+    for invalid in [
+        UNKNOWN_VARIANT,
+        "IFS",
+        " ifs",
+        "@",
+        "@1",
+        "@A",
+        "@a/b",
+        "@a0123456789-bcde",
+        "@transactional",
+        "@dialogical",
+    ] {
+        ensure!(
+            serde_json::from_value::<Mode>(json!(invalid)).is_err(),
+            "accepted invalid wire mode {invalid}"
+        );
+    }
+    names.push("@[a-z][a-z0-9-]{0,14} except reserved names".into());
+    names.sort();
+    Ok(names)
+}
+
 fn wire_enums() -> Result<Vec<(&'static str, Vec<String>)>> {
     Ok(vec![
+        (
+            "profile_query",
+            serde_variants::<crate::store::profile::Query>("Query", unknown_tag("kind"))?,
+        ),
+        (
+            "profile_change",
+            serde_variants::<crate::store::profile::Change>("Change", unknown_tag("action"))?,
+        ),
+        (
+            "profile_kind",
+            serde_variants::<crate::ProfileKind>("ProfileKind", unknown_unit())?,
+        ),
+        (
+            "profile_read",
+            serde_variants::<kuru_core::ProfileRead>("ProfileRead", unknown_unit())?,
+        ),
+        (
+            "profile_author",
+            serde_variants::<crate::ProfileAuthor>("ProfileAuthor", unknown_tag("source"))?,
+        ),
+        (
+            "profile_status",
+            serde_variants::<crate::ProfileStatus>("ProfileStatus", unknown_tag("state"))?,
+        ),
         (
             "session_driver_target",
             serde_variants::<crate::SessionDriverTarget>(
@@ -1304,7 +1382,7 @@ fn wire_enums() -> Result<Vec<(&'static str, Vec<String>)>> {
             "content_block",
             serde_variants::<kuru_core::ContentBlock>("ContentBlock", unknown_tag("type"))?,
         ),
-        ("mode", serde_variants::<Mode>("Mode", unknown_unit())?),
+        ("mode", wire_modes()?),
         (
             "message_read",
             serde_variants::<MessageRead>("MessageRead", unknown_tag("read"))?,
@@ -1771,8 +1849,52 @@ fn sampled(
     Ok(())
 }
 
+fn profile_value() -> crate::ProfileValue {
+    crate::ProfileValue {
+        kind: crate::ProfileKind::Preference,
+        text: "text".into(),
+    }
+}
+
+fn profile_cursor() -> crate::ProfileCursor {
+    serde_json::from_value(json!({"scope":"scope","revision":"revision","before":3})).unwrap()
+}
+
+fn profile_author() -> crate::ProfileAuthor {
+    crate::ProfileAuthor::Part {
+        project: "project".into(),
+        mode: Mode::Ifs,
+        actor: "part".into(),
+        session: "session".into(),
+        turn: "turn".into(),
+    }
+}
+
+fn profile_shapes(lines: &mut Vec<String>) -> Result<()> {
+    let page = crate::ProfilePage {
+        revision: "revision".into(),
+        total: 2,
+        next: Some(profile_cursor()),
+        entries: vec![crate::ProfileEntry {
+            sequence: 1,
+            reference: "reference".into(),
+            record: crate::ProfileRecord {
+                value: profile_value(),
+                author: profile_author(),
+                status: crate::ProfileStatus::Direct,
+            },
+        }],
+    };
+    lines.push(format!(
+        "reply profile_page {}",
+        shape(&serde_json::to_value(ServiceValue::ProfilePage(page))?)
+    ));
+    Ok(())
+}
+
 fn wire_surface() -> Result<String> {
     use crate::store::items::transfer::{Action, Step};
+    use crate::store::profile::{Change, Query};
     use kuru_core::items::{Disposition, Gate, Transfer};
     let enums = wire_enums()?;
     let variants = |name: &str| -> Result<&[String]> {
@@ -1793,6 +1915,67 @@ fn wire_surface() -> Result<String> {
     }
     lines.push(String::new());
     let sets = [
+        (
+            "profile_query",
+            internal(
+                &[
+                    Query::Inspect {
+                        limit: 10,
+                        cursor: Some(profile_cursor()),
+                    },
+                    Query::Recall {
+                        access: kuru_core::ProfileRead::Confirmed,
+                    },
+                ],
+                "kind",
+            )?,
+        ),
+        (
+            "profile_change",
+            internal(
+                &[
+                    Change::Add {
+                        value: profile_value(),
+                    },
+                    Change::Suggest {
+                        value: profile_value(),
+                        corrects: Some("target".into()),
+                        read: kuru_core::ProfileRead::Confirmed,
+                    },
+                    Change::Correct {
+                        sequence: 1,
+                        value: profile_value(),
+                    },
+                    Change::Forget { sequence: 1 },
+                    Change::Confirm {
+                        sequence: 1,
+                        revision: "head".into(),
+                        project: "project".into(),
+                    },
+                ],
+                "action",
+            )?,
+        ),
+        (
+            "profile_author",
+            internal(&[crate::ProfileAuthor::Person, profile_author()], "source")?,
+        ),
+        (
+            "profile_status",
+            internal(
+                &[
+                    crate::ProfileStatus::Confirmed,
+                    crate::ProfileStatus::Direct,
+                    crate::ProfileStatus::Pending {
+                        corrects: Some("target".into()),
+                    },
+                    crate::ProfileStatus::CorrectedByPerson {
+                        suggestion: Some(Box::new(profile_author())),
+                    },
+                ],
+                "state",
+            )?,
+        ),
         (
             "session_driver_target",
             internal(&driver_targets(), "expectation")?,
@@ -2178,6 +2361,7 @@ fn wire_surface() -> Result<String> {
             vec![2]
         ))?)
     ));
+    profile_shapes(&mut lines)?;
     lines.push(format!(
         "reply episode_window {}",
         shape(&serde_json::to_value(ServiceValue::EpisodeWindow(Some(

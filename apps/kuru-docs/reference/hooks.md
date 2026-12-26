@@ -102,6 +102,8 @@ Commands run in declaration order within each event. A rewrite supplies the comp
 
 A pre-turn rewrite changes the text sent to providers, including later context, resumes and forks. The public transcript keeps the original. Separate private records preserve rewrite provenance. Post-tool annotations can enter the actor's next request alongside the unchanged receipt. Post-turn annotations are eligible for later context. Context limits can omit annotations, and none begin a new turn.
 
+Configured tool hooks can see [personal profile](../concepts/memory#personal-profile) arguments, including rewritten wording. For `remember_profile`, Kuru records hook outcomes and withholds free-form denial reasons and post-tool annotations from project history. A hook can still copy its input outside Kuru.
+
 Post hooks for parallel reads can overlap and finish in different orders. Kuru rejoins the results in call order. A standalone dream runs only tool events for its `dream_suggest` calls. Dream annotations stay with the candidate and disappear on abandonment. Conversations through `run`, `serve` and the terminal support all five events. Inspection commands and direct `kuru tool` calls run none.
 
 ## Limits and failures

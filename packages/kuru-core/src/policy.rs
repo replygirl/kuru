@@ -27,10 +27,12 @@ const MAX_PROPOSALS: usize = 2;
 pub mod development;
 pub mod items;
 mod layout;
+mod profile;
 pub use layout::{
     ActorLocations, DurableLocation, MemoryLayout, MemoryScope, MemoryScopeKind, NoteRevision,
     PersonalMemory,
 };
+pub use profile::{ProfileAccess, ProfilePolicy, ProfileRead, ProfileReaders};
 pub mod visibility;
 use visibility::{SharedStore, VisibilityRule, VisibilityRules};
 
@@ -289,6 +291,9 @@ pub trait MemoryPolicy: Send + Sync {
         &[]
     }
     fn personal(&self) -> Option<&PersonalMemory> {
+        None
+    }
+    fn profile(&self) -> Option<&ProfilePolicy> {
         None
     }
     fn layout(&self) -> MemoryLayout {
@@ -649,6 +654,9 @@ impl RolesPolicy for ReferenceRoles {
     fn required_roles(&self) -> BTreeSet<String> {
         self.required.clone()
     }
+    fn accepts_role(&self, role: &str) -> bool {
+        self.seeds.iter().any(|part| part.role == role)
+    }
 }
 
 struct ReferencePeering {
@@ -903,6 +911,8 @@ pub struct DeclaredMemory {
     pub timeline: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub personal: Option<PersonalMemory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<ProfilePolicy>,
     #[serde(default)]
     pub layout: MemoryLayout,
     #[serde(default)]
@@ -944,6 +954,9 @@ impl MemoryPolicy for DeclaredMemory {
     }
     fn personal(&self) -> Option<&PersonalMemory> {
         self.personal.as_ref()
+    }
+    fn profile(&self) -> Option<&ProfilePolicy> {
+        self.profile.as_ref()
     }
     fn layout(&self) -> MemoryLayout {
         self.layout.clone()

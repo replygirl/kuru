@@ -44,6 +44,7 @@ pub(crate) enum CommandId {
     Metrics,
     Mode,
     Model,
+    Modes,
     New,
     Notes,
     Parents,
@@ -270,7 +271,7 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::Mode,
         name: "/mode",
-        usage: "/mode ifs|polyvagal|freudian|jungian",
+        usage: "/mode [NAME|@ID]",
         summary: "Choose a framework mode",
     },
     CommandSpec {
@@ -278,6 +279,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         name: "/model",
         usage: "/model [@PART] [ID|clear]",
         summary: "Choose a model",
+    },
+    CommandSpec {
+        id: CommandId::Modes,
+        name: "/modes",
+        usage: "/modes [NAME|@ID]",
+        summary: "List modes or inspect a definition and defaults",
     },
     CommandSpec {
         id: CommandId::New,
@@ -318,8 +325,8 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::Personal,
         name: "/personal",
-        usage: "/personal [on|off|approve]",
-        summary: "Choose personal memory for this project and review its recipient",
+        usage: "/personal [on|off|approve|profile]",
+        summary: "Review personal memory access, recipient and profile",
     },
     CommandSpec {
         id: CommandId::Procedure,
@@ -514,6 +521,7 @@ impl CommandRequest<'_> {
             | MemoryHistory
             | MemoryStatus
             | Mode
+            | Modes
             | Model
             | Notes
             | Relate

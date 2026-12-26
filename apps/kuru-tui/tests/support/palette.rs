@@ -35,6 +35,77 @@ pub(super) fn draft(terminal: &mut Terminal, text: &str, expected: &[&str]) -> R
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn authored_mode_picker_searches_by_title_and_displays_the_file_identity() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = SERIAL.lock().await;
+        let sandbox = Sandbox::warmed().await?;
+        let modes = config_path(&sandbox)
+            .with_file_name("config")
+            .join("kuru/modes");
+        std::fs::create_dir_all(&modes)?;
+        std::fs::write(
+            modes.join("example.toml"),
+            include_bytes!("../../../kuru-docs/public/workshop.toml"),
+        )?;
+        let (mut terminal, requests, _server) = launch(&sandbox).await?;
+        terminal.send(b"/mode\r")?;
+        #[cfg(unix)]
+        terminal.wait_text(&["Modes", "Design workshop", "↵ selects"], &[])?;
+        #[cfg(windows)]
+        terminal.text(&["Modes", "Design workshop", "↵ selects"], READY)?;
+        terminal.send(b"Design")?;
+        let preview = [
+            "◇ Design workshop",
+            "Authored mode",
+            "@workshop",
+            "↵ selects",
+        ];
+        #[cfg(unix)]
+        terminal.wait_text(&preview, &[])?;
+        #[cfg(windows)]
+        terminal.text(&preview, READY)?;
+        capture_mode(&terminal, "picker")?;
+        press(&mut terminal, KeyCode::Enter)?;
+        frame(
+            &mut terminal,
+            &["Mode: @workshop", "Design workshop", "◇", "↵ send"],
+        )?;
+        capture_mode(&terminal, "active")?;
+        terminal.send(b"/modes\r")?;
+        frame(
+            &mut terminal,
+            &[
+                "/modes ID for policy",
+                "@workshop",
+                "example.toml",
+                "↵ send",
+            ],
+        )?;
+        capture_mode(&terminal, "list")?;
+        terminal.send(b"/mode ifs\r")?;
+        frame(&mut terminal, &["Mode: ifs", "↵ send"])?;
+        terminal.send(b"/mode @workshop\r")?;
+        frame(&mut terminal, &["Design workshop", "◇", "↵ send"])?;
+        quit(&mut terminal)?;
+        ensure!(requests.is_empty());
+        Ok(())
+    })
+    .await
+}
+
+fn capture_mode(terminal: &Terminal, label: &str) -> Result<()> {
+    if let Some(path) = std::env::var_os("KURU_VISUAL_ARTIFACTS") {
+        std::fs::create_dir_all(&path)?;
+        std::fs::write(
+            std::path::PathBuf::from(path).join(format!("authored-{label}.txt")),
+            terminal.screen(),
+        )?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_palette_narrows_fills_and_runs_only_the_selected_command() -> Result<()> {
     kuru_memory::test_support::closing(async {
         #[cfg(windows)]
@@ -46,11 +117,12 @@ async fn native_palette_narrows_fills_and_runs_only_the_selected_command() -> Re
             &mut terminal,
             "/mod",
             &[
-                "/mode ifs|polyvagal|freudian|jungian",
+                "/mode [NAME|@ID]",
                 "Choose a framework mode",
                 "/model [@PART] [ID|clear]",
                 "Choose a model",
-                "1/2",
+                "/modes [NAME|@ID]",
+                "1/3",
             ],
         )?;
         terminal.send(b"el")?;
@@ -61,7 +133,7 @@ async fn native_palette_narrows_fills_and_runs_only_the_selected_command() -> Re
         )?;
         ensure!(!terminal.screen().contains("Choose a framework mode"));
         press(&mut terminal, KeyCode::Backspace)?;
-        draft(&mut terminal, "/mode", &["1/2"])?;
+        draft(&mut terminal, "/mode", &["1/3"])?;
         press(&mut terminal, KeyCode::Enter)?;
         #[cfg(unix)]
         terminal.wait_text(&["Modes", "↵ selects"], &[])?;
@@ -76,11 +148,7 @@ async fn native_palette_narrows_fills_and_runs_only_the_selected_command() -> Re
         press(&mut terminal, KeyCode::Esc)?;
         draft(&mut terminal, "/mode", &["↵ send"])?;
         terminal.send(b" po")?;
-        draft(
-            &mut terminal,
-            "/mode po",
-            &["ifs|polyvagal|freudian|jungian", "0/1"],
-        )?;
+        draft(&mut terminal, "/mode po", &["[NAME|@ID]", "0/1"])?;
         press(&mut terminal, KeyCode::Down)?;
         draft(&mut terminal, "/mode po", &["› polyvagal", "1/1"])?;
         press(&mut terminal, KeyCode::Enter)?;
@@ -149,6 +217,49 @@ async fn native_palette_partial_quit_and_first_escape_leave_queued_work_intact()
         ensure!(requests.is_empty());
         terminal.send(b"\x03")?;
         finish(&mut terminal)
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn missing_authored_mode_requires_an_explicit_new_session_choice() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = SERIAL.lock().await;
+        for accept in [false, true] {
+            let sandbox = Sandbox::warmed().await?;
+            let args = ["--mode", "@missing"];
+            #[cfg(unix)]
+            let mut terminal = {
+                let mut command = sandbox.command("demo");
+                command.args(args);
+                Terminal::spawn(command, 34, 100)?
+            };
+            #[cfg(windows)]
+            let mut terminal = sandbox.start("choose-mode", "app", &args, true, "demo", &[])?;
+            let notice = ["@missing", "file.missing", "Mode ID (blank to exit)"];
+            #[cfg(unix)]
+            terminal.wait_text(&notice, &[])?;
+            #[cfg(windows)]
+            terminal.text(&notice, READY)?;
+            ensure!(!terminal.screen().contains("↵ send"));
+            if accept {
+                terminal.send(b"jungian\r")?;
+                #[cfg(unix)]
+                terminal.wait_composer_frame(&["Jungian", "↵ send"], sandbox.startup_timeout)?;
+                #[cfg(windows)]
+                terminal.frame_text(&["Jungian", "↵ send"], sandbox.startup)?;
+                quit(&mut terminal)?;
+            } else {
+                terminal.send(b"\r")?;
+                #[cfg(unix)]
+                terminal.wait_exit(EXIT)?;
+                #[cfg(windows)]
+                assert_eq!(terminal.finish(EXIT)?["status"], 0);
+                ensure!(!sandbox.data.join("memory").exists());
+            }
+        }
+        Ok(())
     })
     .await
 }

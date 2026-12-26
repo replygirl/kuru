@@ -126,7 +126,7 @@ impl ParentDirectories {
         .await?
     }
 
-    /// Explicit enablement is the sole caller allowed to initialize. The
+    /// Only explicit enablement can initialize on a project's behalf. The
     /// switch is recorded separately, after rechecking the reviewed target.
     pub async fn prepare_personal(
         &self,
@@ -172,6 +172,62 @@ impl ParentDirectories {
             return Err(error);
         }
         Ok(access)
+    }
+
+    async fn review_store<'a>(&self, access: &'a PersonalAccess) -> Result<&'a PersonalStore> {
+        ensure!(
+            Arc::ptr_eq(&self.data, &access.tree.data)
+                && self.project.scope() == access.tree.project.scope(),
+            "personal profile belongs to another project"
+        );
+        access.check().await?;
+        Ok(&access.store)
+    }
+
+    /// Privileged review needs the authorizing project as well as the
+    /// attachment. An actor is given only the latter.
+    pub async fn inspect_profile(
+        &self,
+        access: &PersonalAccess,
+        limit: usize,
+        cursor: Option<crate::ProfileCursor>,
+    ) -> Result<crate::ProfilePage> {
+        self.review_store(access)
+            .await?
+            .profile(limit, cursor)
+            .await
+    }
+
+    pub async fn profile_target(
+        &self,
+        access: &PersonalAccess,
+        revision: &str,
+        reference: &str,
+    ) -> Result<Option<crate::ProfileEntry>> {
+        let cursor =
+            crate::ProfileCursor::for_target(access.selection().scope(), revision, reference)?;
+        Ok(self
+            .inspect_profile(access, 1, Some(cursor))
+            .await?
+            .entries
+            .into_iter()
+            .find(|entry| entry.reference == reference))
+    }
+
+    pub async fn confirm_profile(
+        &self,
+        access: &PersonalAccess,
+        sequence: i64,
+        revision: String,
+    ) -> Result<()> {
+        self.review_store(access)
+            .await?
+            .change_profile(crate::store::profile::Change::Confirm {
+                sequence,
+                revision,
+                project: self.project.scope(),
+            })
+            .await
     }
 
     async fn attach_personal(

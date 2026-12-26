@@ -24,7 +24,7 @@ pub(crate) async fn terminal(
         "on" => PersonalCommand::On { recipient_shown },
         "off" => PersonalCommand::Off,
         "approve" => PersonalCommand::Approve { recipient_shown },
-        _ => bail!("Use /personal [on|off|approve]"),
+        _ => bail!("Use /personal [on|off|approve|profile]"),
     };
     let report = harness.personal_command(action).await?;
     let mut message = format!("{} in this project and its worktrees.", status(&report));
@@ -45,7 +45,7 @@ pub(crate) async fn terminal(
         PersonalState::Unavailable =>
             "\nCheck the private project and destination settings.",
         PersonalState::On =>
-            "\nOnly mode-selected records can be shared. Use /personal off to disable access here.",
+            "\nOnly mode-selected records can be shared. Review /personal profile or use /personal off to disable access here.",
     });
     Ok(message)
 }

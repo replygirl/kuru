@@ -428,6 +428,11 @@ before any launch, budget charge or observation. The event payloads are
   same bounded credential-projected result used by runtime observations
 - `post_turn`: `{ "answer": string, "outcome": "text" | "empty" }`
 
+Configured tool hooks receive the arguments of `remember_profile`,
+including the rewritten value at dispatch. The tool name cannot change.
+Kuru keeps hook outcome metadata but withholds free-form denial reasons
+and post-tool annotations for this call. They can repeat private text.
+
 Dream `dream_suggest` calls use `pre_tool` and `post_tool` with their real
 actor, invocation, and call IDs and no `turn_id`. Dreams have no `pre_turn`,
 `post_turn`, or `speaker_selected` event. A dream rewrite cannot add another
@@ -781,6 +786,12 @@ Pass an earlier MCP `session` or omit it to open a conversation for the
 delivery. A successful result contains only `delivered: true` and the
 `session`. Use that session with `ask_pool` for a follow-up. Delivery
 itself calls no model and makes no promise that a note will be kept.
+
+For a file-defined mode, open the reviewed mode in Kuru before the first
+delivery. An existing conversation keeps its saved mode even if the launch
+default changes. If a definition is missing or has changed, restore the
+reviewed files or reopen the mode to check its roster before sending new
+mail. Delivery cannot adopt a new definition or move private history.
 
 The recipient sees an untrusted outside message with the client's
 self-reported name. Private history and full memory exports retain both.

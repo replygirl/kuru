@@ -22,8 +22,8 @@ mod store;
 pub use backup::{BackupCancellation, BackupResult, RestoreResult};
 
 pub use facade::{
-    ActiveExportSnapshot, ActiveTransfer, ActorMemory, Candidate, CandidateReconciliation,
-    CandidateReconciliationRecovery, CandidateReconciliationResolution,
+    ActiveExportSnapshot, ActiveTransfer, ActorMemory, ActorProfile, Candidate,
+    CandidateReconciliation, CandidateReconciliationRecovery, CandidateReconciliationResolution,
     CandidateTransitionRecovery, CandidateTransitionResolution, CandidateUnitRecovery, DigestDraft,
     DreamLease, DriverPresence, ExportCursor, ExportPage, ItemNote, ItemNotes, LegacyImportOutcome,
     LegacyInventoryScope, LegacyProjectInventory, LegacyScopeStatus, MemoryStore, MemoryView,
@@ -50,6 +50,10 @@ pub use store::messages::{
     AddressedMessage, CandidateRecord, MAX_CANDIDATE_RECONCILIATIONS, MessageCursor,
     MessageDirection, MessageId, MessageLookup, MessageNamespace, MessagePage, MessageRefusal,
     MessageScope, MessageSnapshot, MessageStart, MessageStream, StagedParent,
+};
+pub use store::profile::{
+    ProfileAuthor, ProfileCursor, ProfileEntry, ProfileKind, ProfilePage, ProfileRecord,
+    ProfileStatus, ProfileValue,
 };
 pub use store::purge::PurgeOutcome;
 pub use store::reports::{
