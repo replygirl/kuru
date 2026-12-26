@@ -39,8 +39,36 @@ async fn respond(State(provider): State<Arc<Provider>>, Json(request): Json<Valu
             .iter()
             .any(|item| item["type"] == "function_call_output")
     });
-    provider.requests.lock().unwrap().push(request);
-    let output = if speaking && let Reply::Checked { write } = provider.reply {
+    let prior = request["input"]
+        .as_array()
+        .is_some_and(|items| items.iter().any(|item| item["type"] == "reasoning"));
+    let ordinal = {
+        let mut requests = provider.requests.lock().unwrap();
+        requests.push(request);
+        requests.len()
+    };
+    let output = if matches!(provider.reply, Reply::Continuity) {
+        if prior && provider.decline.swap(false, Ordering::SeqCst) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":{
+                    "code":"invalid_encrypted_content","message":"PRIVATE_CONTINUATION_SENTINEL"
+                }})),
+            )
+                .into_response();
+        }
+        let text = if speaking {
+            "PUBLIC_HTTP_ANSWER"
+        } else {
+            "PRIVATE_COGNITIVE_SENTINEL"
+        };
+        json!([
+            {"type":"reasoning","id":format!("rs_hidden_{ordinal}"),
+              "encrypted_content":format!("PRIVATE_CONTINUATION_SENTINEL_{ordinal}"),
+              "summary":[{"type":"summary_text","text":"PRIVATE_REASONING_SENTINEL"}]},
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}
+        ])
+    } else if speaking && let Reply::Checked { write } = provider.reply {
         if write && provider.writes.fetch_add(1, Ordering::SeqCst) == 0 {
             json!([{"type":"function_call","call_id":"checked-effect","name":"file_write",
                 "arguments":json!({"path":"effect.txt","content":provider.reply.body()}).to_string()}])
@@ -82,7 +110,11 @@ async fn respond(State(provider): State<Arc<Provider>>, Json(request): Json<Valu
                 provider.release.notified().await;
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
-            Reply::Answer | Reply::Denied | Reply::Guidance | Reply::Checked { .. } => {}
+            Reply::Answer
+            | Reply::Denied
+            | Reply::Guidance
+            | Reply::Continuity
+            | Reply::Checked { .. } => {}
         }
         json!([
             {"id":"reasoning","type":"reasoning","summary":[{"type":"summary_text","text":"PRIVATE_REASONING_SENTINEL"}],"encrypted_content":"PRIVATE_COGNITIVE_SENTINEL"},
@@ -120,6 +152,7 @@ enum Reply {
     #[default]
     Answer,
     Guidance,
+    Continuity,
     Checked {
         write: bool,
     },
@@ -146,6 +179,7 @@ impl Reply {
 #[derive(Default)]
 struct Provider {
     reply: Reply,
+    decline: std::sync::atomic::AtomicBool,
     #[cfg(windows)]
     dispatched: tokio::sync::Notify,
     #[cfg(windows)]
@@ -201,10 +235,17 @@ impl Fixture {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
         let config = sandbox.root.path().join("headless.toml");
+        // All three contributors return on an ordinary second turn. A
+        // rotating shortlist can have no overlap at all between turns.
+        let mode = if matches!(reply, Reply::Continuity) {
+            "mode='freudian'\n"
+        } else {
+            ""
+        };
         fs::write(
             &config,
             format!(
-                "api_base='http://{address}/v1'\napi_key_env='KURU_FIXTURE_KEY'\nmax_rounds=1\n"
+                "{mode}api_base='http://{address}/v1'\napi_key_env='KURU_FIXTURE_KEY'\nmax_rounds=1\n"
             ),
         )?;
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -250,6 +291,8 @@ fn check_output(args: &[&str], input: &[u8], exit: i32, output: &Output) -> Resu
             "PRIVATE_TOOL_BODY_SENTINEL",
             "PRIVATE_COGNITIVE_SENTINEL",
             "PRIVATE_REASONING_SENTINEL",
+            "PRIVATE_CONTINUATION_SENTINEL",
+            "rs_hidden_",
             "PRIVATE_PROVIDER_ERROR_SENTINEL",
             "PRIVATE_TASK_SENTINEL",
         ] {
@@ -272,6 +315,10 @@ fn check_output(args: &[&str], input: &[u8], exit: i32, output: &Output) -> Resu
                     || (args.contains(&"--resume")
                         && line.starts_with("Resuming in ")
                         && line.ends_with(". Tools use this directory."))
+                    || (args.starts_with(&["memory", "export"])
+                        && ((line.starts_with("Project directory \"") && line.ends_with('"'))
+                            || line == "Parent stores and personal memory are excluded."))
+                    || line == kuru_runtime::Event::ContinuityReset.detail()
                     || line.starts_with("Memory is ready at ")),
             "{args:?} unexpected stderr: {stderr}"
         );
@@ -1185,6 +1232,226 @@ async fn headless_windows_interruption_and_broken_stdout_settle_before_exit() ->
             fixture.assert_no_replay(contacts)?;
         }
         Ok(())
+    })
+    .await
+}
+
+/// The issuer numbers its outputs by the exact request it accepted. A
+/// resumed caller must rejoin the original actor, body and linked summary.
+fn continuity_proof(provider: &Provider, boundary: usize, expect_past: bool) -> Result<()> {
+    fn owner(request: &Value) -> Result<&str> {
+        request["instructions"]
+            .as_str()
+            .and_then(|prompt| prompt.split_once(" (role "))
+            .and_then(|(_, role)| role.split_once("). "))
+            .map(|(identity, _)| identity)
+            .context("missing private issuer identity")
+    }
+    let requests = provider.requests.lock().unwrap();
+    let mut prior = std::collections::BTreeSet::new();
+    for (index, current) in requests.iter().enumerate().skip(boundary) {
+        let entries = current["input"].as_array().context("missing input")?;
+        let mut seen = std::collections::BTreeSet::new();
+        for (position, entry) in entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry["type"] == "reasoning")
+        {
+            let origin: usize = entry["encrypted_content"]
+                .as_str()
+                .and_then(|value| value.strip_prefix("PRIVATE_CONTINUATION_SENTINEL_"))
+                .context("missing opaque item")?
+                .parse()?;
+            ensure!(origin > 0 && origin <= index && seen.insert(origin));
+            ensure!(
+                entry["id"] == format!("rs_hidden_{origin}")
+                    && entry["summary"][0]["text"] == "PRIVATE_REASONING_SENTINEL"
+            );
+            let original = &requests[origin - 1];
+            ensure!(
+                owner(original)? == owner(current)?,
+                "reasoning crossed actor boundary"
+            );
+            let companion = if original["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("Phase: speak and act")
+            {
+                ANSWER
+            } else {
+                "PRIVATE_COGNITIVE_SENTINEL"
+            };
+            ensure!(
+                entries
+                    .get(position + 1)
+                    .is_some_and(|entry| entry["content"][0]["text"] == companion)
+            );
+            if origin <= boundary {
+                prior.insert(origin);
+            }
+        }
+    }
+    let expected = if expect_past { boundary } else { 0 };
+    ensure!(
+        prior.len() == expected,
+        "restored prior requests {prior:?}, expected {expected} of {boundary}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_continuity_survives_process_exit_reuse_and_is_absent_on_a_fork() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let fixture = Fixture::new(Reply::Continuity).await?;
+        let output = fixture
+            .invoke(
+                &[
+                    "--no-dream",
+                    "run",
+                    "initial",
+                    "--turn-id",
+                    "first",
+                    "--json",
+                ],
+                b"",
+                0,
+            )
+            .await?;
+        let source = Format::Json
+            .completed_session(&output, false)?
+            .context("missing session")?;
+        let start = fixture.provider.requests.lock().unwrap().len();
+        ensure!(start > 0);
+        let contacts = fixture.provider.contacts();
+        let reused = fixture
+            .invoke(
+                &[
+                    "--no-dream",
+                    "--resume",
+                    &source,
+                    "run",
+                    "initial",
+                    "--turn-id",
+                    "first",
+                ],
+                b"",
+                0,
+            )
+            .await?;
+        Format::Plain.completed_session(&reused, true)?;
+        ensure!(contacts == fixture.provider.contacts());
+        let output = fixture
+            .invoke(
+                &[
+                    "--no-dream",
+                    "--continue",
+                    "run",
+                    "follow up",
+                    "--output-format",
+                    "stream-json",
+                ],
+                b"",
+                0,
+            )
+            .await?;
+        ensure!(
+            Format::Stream.completed_session(&output, false)?.as_deref() == Some(source.as_str())
+        );
+        continuity_proof(&fixture.provider, start, true)?;
+        let settled = fixture.provider.requests.lock().unwrap().len();
+        let contacts = fixture.provider.contacts();
+        for format in ["markdown", "jsonl"] {
+            let public = fixture
+                .invoke(&["sessions", "export", &source, "--format", format], b"", 0)
+                .await?;
+            ensure!(std::str::from_utf8(&public.stdout)?.contains(ANSWER));
+        }
+        let private = fixture.sandbox.root.path().join("export.json");
+        fixture
+            .invoke(
+                &[
+                    "memory",
+                    "export",
+                    "--output",
+                    private.to_str().context("path")?,
+                ],
+                b"",
+                0,
+            )
+            .await?;
+        let full = fs::read_to_string(private)?;
+        let bundle: Value = serde_json::from_str(&full)?;
+        ensure!(bundle["manifest"]["provenance"]["excluded_native_continuations"] == settled);
+        ensure!(full.contains("native continuations"));
+        ensure!(!full.contains("PRIVATE_CONTINUATION_SENTINEL") && !full.contains("rs_hidden_"));
+        ensure!(full.contains("PRIVATE_REASONING_SENTINEL"));
+        let node = kuru_memory::public_turn_node_id(&source, "first")?;
+        let child = "00000000-0000-4000-8000-000000000011";
+        fixture
+            .invoke(
+                &["sessions", "fork", &source, &node, "--child-id", child],
+                b"",
+                0,
+            )
+            .await?;
+        ensure!(fixture.provider.contacts() == contacts);
+        let fresh = fixture
+            .invoke(
+                &["--no-dream", "--resume", child, "run", "fresh context"],
+                b"",
+                0,
+            )
+            .await?;
+        Format::Plain.completed_session(&fresh, false)?;
+        continuity_proof(&fixture.provider, settled, false)
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_continuity_in_a_live_terminal_recovers_once_without_disclosure() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        use super::{EXIT_TIMEOUT, READY_TIMEOUT, Terminal};
+        let fixture = Fixture::new(Reply::Continuity).await?;
+        tokio::task::block_in_place(|| -> Result<()> {
+            let mut command = fixture.sandbox.command("responses");
+            command
+                .args(["--debug", "--model", fixture.model, "--config"])
+                .arg(&fixture.config)
+                .env("KURU_FIXTURE_KEY", "fixture")
+                .env("KURU_REDUCED_MOTION", "1");
+            let mut terminal = Terminal::spawn(command, 35, 120)?;
+            terminal.wait_composer_frame(&["KURU", "↵ send"], fixture.sandbox.startup_timeout)?;
+            terminal.submit("initial")?;
+            terminal.wait_composer_frame(&[ANSWER, "↵ send"], READY_TIMEOUT)?;
+            let boundary = fixture.provider.requests.lock().unwrap().len();
+            fixture.provider.decline.store(true, Ordering::SeqCst);
+            terminal.submit("follow up")?;
+            terminal.wait_composer_frame(
+                &[ANSWER, "provider declined saved reasoning", "↵ send"],
+                READY_TIMEOUT,
+            )?;
+            ensure!(
+                terminal
+                    .screen()
+                    .matches("provider declined saved reasoning")
+                    .count()
+                    == 1
+            );
+            terminal.send(b"/quit\r")?;
+            terminal.wait_exit(EXIT_TIMEOUT)?;
+            terminal.assert_restored()?;
+            let raw = String::from_utf8_lossy(&terminal.output);
+            ensure!(!raw.contains("PRIVATE_CONTINUATION_SENTINEL") && !raw.contains("rs_hidden_"));
+            let ring = super::diagnostics(&fixture.sandbox.data)?;
+            ensure!(
+                !ring.is_empty()
+                    && !ring.contains("PRIVATE_CONTINUATION_SENTINEL")
+                    && !ring.contains("rs_hidden_")
+            );
+            continuity_proof(&fixture.provider, boundary, true)
+        })
     })
     .await
 }

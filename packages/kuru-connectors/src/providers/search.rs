@@ -114,7 +114,7 @@ impl ResponsesProvider {
         );
         let payload = request.payload(self.model_route())?;
         let response = self
-            .response_stream(payload, &OperationBudget::new(), sink)
+            .response_stream(payload, &OperationBudget::new(), sink, None)
             .await
             .map_err(|error| {
                 if error.is::<diagnostics::RequestRejected>() {

@@ -40,6 +40,7 @@ pub use migration::{LegacyImportRefusal, LegacyImportRejected, LegacyInventoryRe
 pub use personal::{PersonalIdentity, PersonalRefusal};
 pub use progress::{MemoryOpenProgress, MemoryOpenStage};
 pub use store::composer::{ComposerHistory, ComposerPrompt, MAX_COMPOSER_INPUT_BYTES};
+pub use store::continuation::{NativeCompletion, NativeRecord, Window as NativeWindow};
 pub use store::episodes::{
     Derived as DerivedRecord, Endpoint as EpisodeEndpoint, Span as EpisodeSpan,
 };

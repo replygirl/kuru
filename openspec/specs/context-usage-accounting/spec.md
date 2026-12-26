@@ -59,19 +59,16 @@ Session totals SHALL fold per-invocation records, summing reported input and out
 
 ### Requirement: Effective-request context fit
 
-Before each inference dispatch, Kuru SHALL estimate the selected effective connector request after native pending continuation and current receipts are assembled.
-
-#### Scenario: Check context at dispatch
-- **WHEN** a provider request is prepared for transmission
-- **THEN** For a route/model with a sourced supported tokenizer and fully represented text, Kuru SHALL derive a labelled local tokenizer estimate from the final serialized request with a documented allowance for provider structure.
-- **AND** When that route has saved native output, Kuru SHALL estimate every retained native output-item range across successive pending hops with the labelled byte heuristic while tokenizing the remaining final serialized body, without changing the transmitted request.
-- **AND** Unknown/custom routes and unsupported mappings SHALL retain a visibly labelled historical byte heuristic plus the structural allowance. Kuru MUST NOT describe any estimate as an exact provider token count or a guaranteed upper bound. Instructions, tool schemas, current user input, required receipt/call chain and native pending bytes SHALL be mandatory.
-- **AND** It MAY omit only older optional history rows as whole units, without mutating durable history, and SHALL report actual omitted row counts and source labels. If mandatory material plus output reserve exceeds the selected model window, it MUST refuse before network dispatch.
-- **AND** Unknown model windows SHALL use a documented, visibly labelled conservative assumption rather than block inference solely for missing metadata. Byte transport limits remain independently enforced. Normal inference SHALL NOT call a remote token-count endpoint to decide fit.
+Before each inference dispatch, Kuru SHALL estimate the actual effective request with its output reserve, including pending continuations, receipts and eligible historical native groups. Enforce the model window and independent transport limits. Label estimates, sources and actual omission counts. Preserve required input and durable history. Never count remotely or describe a local estimate as an exact provider count or guaranteed upper bound.
 
 #### Scenario: Oversized native continuation
 - **WHEN** encrypted pending continuation and matching tool results exceed a small configured window even though visible messages alone appear to fit
 - **THEN** the connector refuses before HTTP, preserves the actor-private continuation, and neither tool results nor opaque bytes are silently dropped.
+
+#### Scenario: Remaining space for saved items
+- **WHEN** normal compaction and history selection have prepared an ordinary request
+- **THEN** the live continuation stays mandatory and earlier private groups are optional
+- **AND** the connector adds only complete groups matching the selected history that also fit the final request with its original reserve
 
 #### Scenario: Optional history is omitted
 - **WHEN** old visible history must be reduced to fit a request
@@ -84,6 +81,24 @@ Before each inference dispatch, Kuru SHALL estimate the selected effective conne
 #### Scenario: Unsupported or opaque request
 - **WHEN** the selected request uses an unmapped model, custom Responses base or opaque pending output items
 - **THEN** the preflight labels its whole-body byte fallback or mapped-route mixed native estimate respectively, without deleting transmitted pending bytes, changing model choice or adding a remote counting call.
+
+#### Scenario: Optional native groups
+
+- **WHEN** an admitted historical group would exceed the remaining request allocation
+- **THEN** Kuru may omit that whole group while retaining ordinary history and SHALL measure and report the actual selected groups and omissions
+- **AND** historical groups yield before any older optional history row and never replace required instructions, tool schemas, current user input, live calls, pending bytes or receipts
+
+#### Scenario: Known and unknown model limits
+
+- **WHEN** the window is unknown
+- **THEN** a documented, visibly labelled conservative assumption allows inference
+- **AND** when mandatory material plus the output reserve exceeds the selected window Kuru refuses before network dispatch
+
+#### Scenario: Native ranges in a mapped request
+
+- **WHEN** the selected connector retains prior output items across pending hops or eligible historical groups
+- **THEN** each native range uses the labelled byte heuristic and all remaining serialized text uses the verified local tokenizer plus a structural allowance without modifying the actual request
+- **AND** unmapped or custom routes retain a whole-body byte heuristic plus the same allowance
 
 ### Requirement: Compaction invocation fit and accounting
 

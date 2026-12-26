@@ -25,6 +25,7 @@ use uuid::Uuid;
 pub(crate) mod backup_validation;
 mod candidate_reconciliation;
 pub(crate) mod composer;
+pub(crate) mod continuation;
 pub(crate) mod digests;
 pub(crate) mod episodes;
 pub(crate) mod history;
@@ -3138,13 +3139,31 @@ impl MemoryStore {
         after_exclusive: i64,
         limit: usize,
     ) -> Result<SessionHistoryWindowAfter> {
+        Ok(self
+            .window_after(namespace, session_id, after_exclusive, limit, false)
+            .await?
+            .history)
+    }
+
+    pub(crate) async fn window_after(
+        &self,
+        namespace: &str,
+        session_id: &str,
+        after_exclusive: i64,
+        limit: usize,
+        native: bool,
+    ) -> Result<continuation::Window> {
         self.readable()?;
         validate_session_history_after_request(namespace, session_id, after_exclusive, limit)?;
+        let version = self.schema_version().await?;
         ensure!(
-            self.schema_version().await? >= 5,
+            version >= 5,
             "session cursor history requires an upgraded memory view"
         );
         let _guard = self.shared.write.lock().await;
+        let mut private = native
+            .then(|| self.continuation_reader(namespace, session_id, version))
+            .transpose()?;
         let mut transaction = self.pool.begin().await?;
         let captured_revision: String = crate::pool::within(
             QUERY_TIMEOUT,
@@ -3163,7 +3182,12 @@ impl MemoryStore {
         .await
         .context("session cursor history count deadline exceeded")??;
         let mut rows = crate::pool::within(QUERY_TIMEOUT, async {
-            let mut source = sqlx::query(session_queries::HISTORY_AFTER)
+            let query = if private.as_ref().is_some_and(|reader| reader.supported()) {
+                session_queries::NATIVE_HISTORY_AFTER
+            } else {
+                session_queries::HISTORY_AFTER
+            };
+            let mut source = sqlx::query(query)
                 .bind(namespace.as_bytes())
                 .bind(session_id.as_bytes())
                 .bind(after_exclusive)
@@ -3175,8 +3199,8 @@ impl MemoryStore {
             let mut rows = Vec::new();
             let mut budget = SessionSourceBudget::new(limit);
             while let Some(row) = source.try_next().await? {
-                let row = decode_session_source_row(&self.pool.values, &row, after_exclusive)?;
-                let row_bytes = serialized_session_source_row_bytes(&row)?;
+                let message = decode_session_source_row(&self.pool.values, &row, after_exclusive)?;
+                let row_bytes = serialized_session_source_row_bytes(&message)?;
                 ensure!(
                     !rows.is_empty() || row_bytes <= MAX_SESSION_SOURCE_BYTES,
                     "stored session history row exceeds the response byte bound"
@@ -3184,24 +3208,39 @@ impl MemoryStore {
                 if !budget.try_include(row_bytes)? {
                     break;
                 }
-                rows.push(row);
+                if let Some(reader) = &mut private {
+                    reader.select(message.sequence, &row)?;
+                }
+                rows.push(message);
             }
             rows.reverse();
             Ok::<_, anyhow::Error>(rows)
         })
         .await
         .context("session cursor history window deadline exceeded")??;
+        let records = match private {
+            Some(reader) => crate::pool::within(
+                QUERY_TIMEOUT,
+                reader.load(&self.pool.values, &mut transaction),
+            )
+            .await
+            .context("private continuation history made no progress")??,
+            None => Vec::new(),
+        };
         transaction.commit().await?;
         rows.shrink_to_fit();
-        Ok(SessionHistoryWindowAfter {
-            namespace: namespace.into(),
-            session_id: session_id.into(),
-            view: self.branch.clone(),
-            revision: self.pool.values.logical(&captured_revision).to_owned(),
-            after_exclusive,
-            rows,
-            total_rows: u64::try_from(total_rows)
-                .context("session cursor history count is negative")?,
+        Ok(continuation::Window {
+            records,
+            history: SessionHistoryWindowAfter {
+                namespace: namespace.into(),
+                session_id: session_id.into(),
+                view: self.branch.clone(),
+                revision: self.pool.values.logical(&captured_revision).to_owned(),
+                after_exclusive,
+                rows,
+                total_rows: u64::try_from(total_rows)
+                    .context("session cursor history count is negative")?,
+            },
         })
     }
 
@@ -3980,6 +4019,7 @@ impl MemoryStore {
         self.mutate(
             "checkpoint",
             Mutation::Checkpoint {
+                native: None,
                 namespace: namespace.into(),
                 session_id: None,
                 messages: encoded_messages,
@@ -4103,6 +4143,7 @@ impl MemoryStore {
         self.mutate(
             "session checkpoint",
             Mutation::Checkpoint {
+                native: None,
                 namespace: namespace.into(),
                 session_id: Some(session_id.into()),
                 messages: encoded_messages,
@@ -5252,6 +5293,7 @@ enum Mutation {
     },
     PrivateReasoningSummaries(Vec<(String, String)>),
     Checkpoint {
+        native: Option<Box<continuation::Encoded>>,
         namespace: String,
         session_id: Option<String>,
         messages: Vec<(String, String)>,
@@ -5425,26 +5467,17 @@ async fn apply(
             content,
             format,
         } => {
-            if let Some(session_id) = session_id {
-                let format = format.context("session message format is missing")?;
-                episodes::append(
-                    &mut transaction,
-                    owner,
-                    &namespace,
-                    &session_id,
-                    &role,
-                    format,
-                    &content,
-                )
-                .await?;
-            } else {
-                MessageInsert {
-                    format,
-                    ..MessageInsert::new(&namespace, &role, &content)
-                }
-                .insert(codec, &mut transaction)
-                .await?;
+            ensure!(
+                session_id.is_none() || format.is_some(),
+                "session message format is missing"
+            );
+            MessageInsert {
+                format,
+                ..MessageInsert::new(&namespace, &role, &content)
             }
+            .attributed(owner, session_id.as_deref())
+            .insert(codec, &mut transaction)
+            .await?;
         }
         Mutation::State(values) => {
             versioned_state::upsert(
@@ -5464,26 +5497,10 @@ async fn apply(
             versioned_state::upsert(codec, &mut transaction, true, values).await?;
         }
         Mutation::PrivateReasoningSummaries(values) => {
-            for (key, value) in values {
-                let existing: Option<String> =
-                    sqlx::query_scalar("SELECT value FROM state WHERE `key` = ? FOR UPDATE")
-                        .bind(key.as_bytes())
-                        .fetch_optional(Observed(&mut transaction))
-                        .await?;
-                if let Some(existing) = existing {
-                    if codec.read(Cell::State(key.as_bytes()), existing)? != value {
-                        return Err(ReasoningSummaryConflict.into());
-                    }
-                } else {
-                    sqlx::query("INSERT INTO state (`key`, value) VALUES (?, ?)")
-                        .bind(key.as_bytes())
-                        .bind(codec.write(Cell::State(key.as_bytes()), &value)?)
-                        .execute(Observed(&mut transaction))
-                        .await?;
-                }
-            }
+            continuation::write_summaries(codec, &mut transaction, &values).await?;
         }
         Mutation::Checkpoint {
+            native,
             namespace,
             session_id,
             messages,
@@ -5517,26 +5534,22 @@ async fn apply(
                 )
                 .await?;
             }
+            if let Some(private) = &native {
+                ensure!(
+                    messages.len() == 1 && version >= migrations::CONTINUATION_VERSION,
+                    "native continuation requires one message on current memory"
+                );
+                continuation::write_summaries(codec, &mut transaction, &private.summaries).await?;
+            }
             for (role, content) in messages {
-                if let Some(session_id) = &session_id {
-                    episodes::append(
-                        &mut transaction,
-                        owner,
-                        &namespace,
-                        session_id,
-                        &role,
-                        TYPED_FORMAT,
-                        &content,
-                    )
-                    .await?;
-                } else {
-                    MessageInsert {
-                        format: Some(TYPED_FORMAT),
-                        ..MessageInsert::new(&namespace, &role, &content)
-                    }
-                    .insert(codec, &mut transaction)
-                    .await?;
+                MessageInsert {
+                    format: Some(TYPED_FORMAT),
+                    continuation: native.as_ref().map(|value| value.payload.as_str()),
+                    ..MessageInsert::new(&namespace, &role, &content)
                 }
+                .attributed(owner, session_id.as_deref())
+                .insert(codec, &mut transaction)
+                .await?;
             }
             versioned_state::upsert(
                 codec,
@@ -5611,24 +5624,7 @@ async fn apply(
                 context_summary_range_is_bounded(codec, &mut transaction, &record).await?,
                 ContextSummaryStale
             );
-            for (key, value) in private_reasoning {
-                let existing: Option<String> =
-                    sqlx::query_scalar("SELECT value FROM state WHERE `key` = ? FOR UPDATE")
-                        .bind(key.as_bytes())
-                        .fetch_optional(Observed(&mut transaction))
-                        .await?;
-                if let Some(existing) = existing {
-                    if codec.read(Cell::State(key.as_bytes()), existing)? != value {
-                        return Err(ReasoningSummaryConflict.into());
-                    }
-                } else {
-                    sqlx::query("INSERT INTO state (`key`, value) VALUES (?, ?)")
-                        .bind(key.as_bytes())
-                        .bind(codec.write(Cell::State(key.as_bytes()), &value)?)
-                        .execute(Observed(&mut transaction))
-                        .await?;
-                }
-            }
+            continuation::write_summaries(codec, &mut transaction, &private_reasoning).await?;
             sqlx::query("INSERT INTO context_summaries (summary_id, actor_namespace, session_id, source_namespace, summary_namespace, source_view, source_revision, after_sequence, through_sequence, turn_id, operation_id, producer_actor_id, invocation_id, record_format, summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
                 .bind(&summary_id)
                 .bind(record.actor_namespace.as_bytes())
@@ -14380,6 +14376,7 @@ mod tests {
             &operation,
             "receipt",
             Mutation::Checkpoint {
+                native: None,
                 namespace: "turn".into(),
                 session_id: None,
                 messages: vec![(
@@ -14405,6 +14402,7 @@ mod tests {
                 &rejected_operation,
                 &"x".repeat(129),
                 Mutation::Checkpoint {
+                    native: None,
                     namespace: "turn".into(),
                     session_id: None,
                     messages: vec![(

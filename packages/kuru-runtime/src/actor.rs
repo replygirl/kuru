@@ -10,8 +10,8 @@ use std::{
 use anyhow::{Context, Result, anyhow, ensure};
 use kuru_connectors::images::RequestLimit;
 use kuru_connectors::{
-    ContextDestination, Provider, ProviderEvent, ProviderReasoningSummary, ProviderSilence,
-    ProviderSink, STREAM_IDLE_TIMEOUT, ToolResultBudget, collect_completion_for,
+    ContextDestination, Continuity, Provider, ProviderEvent, ProviderReasoningSummary,
+    ProviderSilence, ProviderSink, STREAM_IDLE_TIMEOUT, ToolResultBudget, collect_completion_for,
     largest_fitting_context_prefix, measure_provider_context, measure_provider_context_for,
 };
 use kuru_core::{
@@ -135,6 +135,10 @@ impl Drop for ProgressWindow<'_> {
 }
 
 impl ProviderSink for ProgressWindow<'_> {
+    fn continuity(&mut self) -> Option<&mut Continuity> {
+        self.observer.continuity()
+    }
+
     fn dispatch_check(&mut self) -> Option<futures::future::BoxFuture<'_, Result<()>>> {
         Some(Box::pin(self.personal?.dispatch_check()))
     }
@@ -546,6 +550,7 @@ struct CompactionOutcome {
 }
 
 struct AccountingObserver {
+    continuity: Option<Box<Continuity>>,
     ledger: UsageLedger,
     metrics: OperationMetrics,
     invocation_id: String,
@@ -566,6 +571,10 @@ struct AccountingObserver {
 }
 
 impl ProviderSink for AccountingObserver {
+    fn continuity(&mut self) -> Option<&mut Continuity> {
+        self.continuity.as_deref_mut()
+    }
+
     fn retry(&mut self, outcome: kuru_connectors::ProviderRetryOutcome, elapsed: Duration) {
         self.metrics
             .record(Operation::ProviderRetry, outcome.into(), elapsed);
@@ -641,6 +650,10 @@ impl ProviderSink for AccountingObserver {
                         omitted_public_rows: self.omitted_public_rows,
                         omitted_summary_rows: self.omitted_summary_rows,
                         omitted_private_rows: self.omitted_private_rows,
+                        omitted_native_groups: self
+                            .continuity
+                            .as_deref()
+                            .map_or(0, Continuity::omitted),
                         omitted_note_rows: self.omitted_note_rows,
                     };
                     self.context.send_modify(|snapshot| {
@@ -767,14 +780,33 @@ impl WorkerSource {
                     let repeated = |message: &Message| {
                         already_attached && message.role == "user" && message.has_images()
                     };
-                    let dedup_attachment = |private: &mut Vec<Message>| {
-                        if already_attached
-                            && let Some(input) = required.iter().find(|input| repeated(input))
-                            && let Some(index) = private.iter().rposition(|entry| entry == input)
-                        {
-                            private.remove(index);
-                        }
-                    };
+                    let attachment = required.iter().find(|input| repeated(input));
+                    let mut continuity = work
+                        .turn_id
+                        .as_ref()
+                        .filter(|_| {
+                            provider.supports_continuity()
+                                && !work.manual_compaction
+                                && !work.digest_only
+                                && matches!(
+                                    work.invocation.phase,
+                                    UsagePhase::Deliberate
+                                        | UsagePhase::Consult
+                                        | UsagePhase::Speak
+                                )
+                        })
+                        .map(|turn| {
+                            let mut context = Box::new(Continuity::new(
+                                work.invocation.session_id.clone(),
+                                turn.clone(),
+                                work.invocation.invocation_id.clone(),
+                            ));
+                            if work.invocation.phase == UsagePhase::Consult {
+                                context
+                                    .separate_channel(&namespace, consultation_channel(&namespace));
+                            }
+                            context
+                        });
                     let saved_receipts = if work.tool_batches.is_some() {
                         required
                             .iter()
@@ -802,6 +834,8 @@ impl WorkerSource {
                                 &work.memory,
                                 older_limit,
                                 &saved_receipts,
+                                attachment,
+                                continuity.as_deref_mut(),
                                 &work.cancellation,
                             )
                             .await?;
@@ -919,7 +953,6 @@ impl WorkerSource {
                     #[cfg(test)]
                     work.step_timings
                         .mark(format!("{identity}: notes and public transcript read"));
-                    dedup_attachment(&mut optional_private);
                     let (full_request, _) = ordinary_request(
                         &work,
                         &namespace,
@@ -1006,6 +1039,8 @@ impl WorkerSource {
                                     &work.memory,
                                     older_limit,
                                     &saved_receipts,
+                                    attachment,
+                                    continuity.as_deref_mut(),
                                     &work.cancellation,
                                 )
                                 .await?;
@@ -1013,7 +1048,6 @@ impl WorkerSource {
                             optional_shared_summaries = shared;
                             omitted_summary_rows = omitted_shared;
                             optional_private = messages;
-                            dedup_attachment(&mut optional_private);
                             omitted_private_rows = omitted;
                         }
                     }
@@ -1043,6 +1077,7 @@ impl WorkerSource {
                     work.step_timings
                         .mark(format!("{identity}: prompt inputs appended"));
                     let mut observer = AccountingObserver {
+                        continuity,
                         ledger: work.ledger.clone(),
                         metrics: work.metrics.clone(),
                         invocation_id: work.invocation.invocation_id.clone(),
@@ -1166,6 +1201,9 @@ impl WorkerSource {
                                     "{identity}: usage ledger admitted the invocation"
                                 ));
                             }
+                            if let Some(continuity) = observer.continuity() {
+                                continuity.admit(optional_private.len());
+                            }
                             let result = work
                                 .cancellation
                                 .wait(bounded_completion_for(
@@ -1217,6 +1255,13 @@ impl WorkerSource {
                         }
                     }
                     .await;
+                    if observer
+                        .continuity
+                        .as_deref()
+                        .is_some_and(Continuity::refused)
+                    {
+                        let _ = work.events.send(crate::Event::ContinuityReset);
+                    }
                     // A provider may have emitted its settled private sidecar just before a
                     // caller cancels. Recheck before settling: cancellation is terminal for
                     // this invocation and must not make that buffered sidecar durable.
@@ -1264,6 +1309,13 @@ impl WorkerSource {
                         drop_text(&mut completion.blocks);
                         observer.settled_reasoning_summaries.clear();
                     }
+                    let calls = completion.calls();
+                    validate_call_ids(&calls)?;
+                    let message = Message {
+                        role: "assistant".into(),
+                        blocks: durable_completion_blocks(&completion, privacy, &work.tools)?,
+                    };
+                    let mut native = None;
                     if let Some(turn_id) = &work.turn_id {
                         // Successful ledger settlement is the terminal cutoff for this
                         // completion. Do not observe cancellation again while publishing
@@ -1284,7 +1336,25 @@ impl WorkerSource {
                                 text: summary.text.clone(),
                             })
                             .collect::<Vec<_>>();
-                        if !records.is_empty() {
+                        // A saved reasoning item names the exact summary count. Never
+                        // remove a single blank element and shift later positions.
+                        let usable = records.iter().all(|row| !row.text.trim().is_empty());
+                        if usable
+                            && !isolated
+                            && let Some(material) = observer
+                                .continuity()
+                                .and_then(|continuity| continuity.material(&message))
+                        {
+                            native = Some(kuru_memory::NativeCompletion {
+                                turn_id: turn_id.clone(),
+                                invocation_id: work.invocation.invocation_id.clone(),
+                                material,
+                                summaries: records,
+                            });
+                        } else if usable
+                            && work.invocation.phase == UsagePhase::Speak
+                            && !records.is_empty()
+                        {
                             work.memory
                                 .authored(&work.writer)?
                                 .put_reasoning_summaries(&records)
@@ -1292,17 +1362,11 @@ impl WorkerSource {
                                 .map_err(MemoryFailure)?;
                         }
                     }
-                    let calls = completion.calls();
-                    validate_call_ids(&calls)?;
-                    let durable_blocks =
-                        durable_completion_blocks(&completion, privacy, &work.tools)?;
-                    if !isolated && !durable_blocks.is_empty() {
-                        work.cancellation.check()?;
-                        let message = Message {
-                            role: "assistant".into(),
-                            blocks: durable_blocks,
-                        };
-                        if let Some(batches) = &work.tool_batches
+                    if !isolated && !message.blocks.is_empty() {
+                        if native.is_none() {
+                            work.cancellation.check()?;
+                        }
+                        let marker = if let Some(batches) = &work.tool_batches
                             && !calls.is_empty()
                         {
                             // Only the connector can measure a pending native
@@ -1328,14 +1392,16 @@ impl WorkerSource {
                                 &[],
                                 &empty,
                             )?;
-                            let required = work
-                                .cancellation
-                                .wait(measure_provider_context_for(
-                                    provider.as_ref(),
-                                    &next,
-                                    parents.destination.as_ref(),
-                                ))
-                                .await?;
+                            let estimate = measure_provider_context_for(
+                                provider.as_ref(),
+                                &next,
+                                parents.destination.as_ref(),
+                            );
+                            let required = if native.is_some() {
+                                estimate.await?
+                            } else {
+                                work.cancellation.wait(estimate).await?
+                            };
                             // Automatic compaction before the continuation can produce a
                             // new mandatory summary after all receipts have settled.
                             let summary_growth = compaction_source
@@ -1381,17 +1447,23 @@ impl WorkerSource {
                                         }),
                                 },
                             )?;
-                            work.memory
-                                .authored(&work.writer)?
+                            Some(marker)
+                        } else {
+                            None
+                        };
+                        let authored = work.memory.authored(&work.writer)?;
+                        if let Some(completion) = native {
+                            authored
+                                .checkpoint_native(message, marker, completion)
+                                .await
+                                .map_err(MemoryFailure)?;
+                        } else if let Some(marker) = marker {
+                            authored
                                 .checkpoint_tools(&[message], marker)
                                 .await
                                 .map_err(MemoryFailure)?;
                         } else {
-                            work.memory
-                                .authored(&work.writer)?
-                                .append(&message)
-                                .await
-                                .map_err(MemoryFailure)?;
+                            authored.append(&message).await.map_err(MemoryFailure)?;
                         }
                         work.cancellation.check()?;
                     }
@@ -1909,6 +1981,8 @@ async fn read_private_context(
     memory: &ActorMemory,
     limit: usize,
     saved_receipts: &BTreeSet<&str>,
+    attachment: Option<&Message>,
+    continuity: Option<&mut Continuity>,
     cancellation: &CancellationToken,
 ) -> Result<(
     Option<Message>,
@@ -1972,7 +2046,7 @@ async fn read_private_context(
             ));
         }
     }
-    let window = read_session_window_after(
+    let (window, records) = read_session_window_after(
         memory,
         source.after_exclusive,
         // Mandatory receipts are carried separately, even when their durable
@@ -1980,6 +2054,7 @@ async fn read_private_context(
         limit
             .saturating_add(saved_receipts.len())
             .min(kuru_memory::MAX_SESSION_SOURCE_ROWS),
+        continuity.is_some(),
         cancellation,
     )
     .await?;
@@ -1995,21 +2070,25 @@ async fn read_private_context(
     // Pre-turn rewrite provenance stays in private history only. Remove it
     // here, once, so context-fit omission only ever drops a projected row;
     // these records were never budget-omitted and are not counted as such.
-    let mut messages: Vec<_> = window
+    let mut rows: Vec<_> = window
         .rows
         .into_iter()
-        .map(|row| historical_message(row.message))
-        .filter(|message| !crate::engine::is_pre_turn_rewrite_record(message))
-        .map(crate::engine::outside::for_provider)
+        .filter(|row| !crate::engine::is_pre_turn_rewrite_record(&row.message))
+        .map(|row| {
+            (
+                row.sequence,
+                crate::engine::outside::for_provider(historical_message(row.message)),
+            )
+        })
         .collect();
     // A continuation carries its own mandatory receipts in proposal order.
     // Their durable copies may be in settlement order, interleaved with hook
     // annotations or a consultation this actor answered in the meantime. Only
     // the suffix of the message that proposed them belongs to the continuation.
     if !saved_receipts.is_empty() {
-        let start = messages
+        let start = rows
             .iter()
-            .rposition(|message| {
+            .rposition(|(_, message)| {
                 message.role == "assistant"
                     && message.blocks.iter().any(|block| {
                         matches!(block, ContentBlock::ToolUse { id, .. }
@@ -2018,11 +2097,39 @@ async fn read_private_context(
             })
             .map_or(0, |index| index + 1);
         let mut index = 0;
-        messages.retain(|message| {
+        rows.retain(|(_, message)| {
             index += 1;
             index <= start || message.role != "tool"
         });
     }
+    if let Some(input) = attachment
+        && let Some(index) = rows.iter().rposition(|(_, entry)| entry == input)
+    {
+        rows.remove(index);
+    }
+    if let Some(continuity) = continuity {
+        continuity.clear_history();
+        for record in records {
+            if let Ok(index) = rows.binary_search_by_key(&record.sequence, |(seq, _)| *seq) {
+                continuity.push(
+                    rows.len() - index,
+                    record.completion.map(|saved| {
+                        (
+                            saved.turn_id,
+                            saved.invocation_id,
+                            saved.material,
+                            saved
+                                .summaries
+                                .into_iter()
+                                .map(|record| record.text)
+                                .collect(),
+                        )
+                    }),
+                );
+            }
+        }
+    }
+    let messages = rows.into_iter().map(|(_, message)| message).collect();
     revalidate_compaction_source(memory, &source, cancellation).await?;
     if let Some(shared_proof) = shared_proof {
         let current_shared = cancellation
@@ -2137,7 +2244,7 @@ fn ordinary_request(
     // compaction, a consultation is outside its recipient's own exchange and
     // must neither use nor end the continuation that recipient waits on.
     let actor = if work.invocation.phase == UsagePhase::Consult {
-        format!("{namespace}#consult")
+        consultation_channel(namespace)
     } else {
         namespace.into()
     };
@@ -2156,6 +2263,10 @@ fn ordinary_request(
         },
         inventory,
     ))
+}
+
+fn consultation_channel(namespace: &str) -> String {
+    format!("{namespace}#consult")
 }
 
 /// Only capacity refusals can be remedied by reducing optional context.
@@ -2232,6 +2343,7 @@ impl AccountingObserver {
         metrics: OperationMetrics,
     ) -> Self {
         Self {
+            continuity: None,
             ledger,
             metrics,
             invocation_id: invocation.invocation_id.clone(),
@@ -2470,6 +2582,7 @@ async fn run_context_compaction(
         &[],
     )?;
     let mut observer = AccountingObserver {
+        continuity: None,
         ledger: work.ledger.clone(),
         metrics: work.metrics.clone(),
         invocation_id: invocation_id.clone(),
@@ -2584,13 +2697,25 @@ async fn read_session_window_after(
     memory: &ActorMemory,
     after_exclusive: i64,
     limit: usize,
+    native: bool,
     cancellation: &CancellationToken,
-) -> Result<kuru_memory::SessionHistoryWindowAfter> {
+) -> Result<(
+    kuru_memory::SessionHistoryWindowAfter,
+    Vec<kuru_memory::NativeRecord>,
+)> {
     cancellation
         .wait(async {
+            if native {
+                let window = memory
+                    .native_after(after_exclusive, limit)
+                    .await
+                    .map_err(MemoryFailure)?;
+                return Ok((window.history, window.records));
+            }
             memory
                 .after(after_exclusive, limit)
                 .await
+                .map(|window| (window, vec![]))
                 .map_err(MemoryFailure)
                 .map_err(Into::into)
         })

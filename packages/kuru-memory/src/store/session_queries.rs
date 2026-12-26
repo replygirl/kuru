@@ -15,6 +15,10 @@ pub(super) const HISTORY_AFTER_COUNT: &str = "SELECT COUNT(*) FROM messages \
 pub(super) const HISTORY_AFTER: &str = "SELECT sequence, role, content_format, content FROM messages \
     WHERE namespace = ? AND session_id = ? AND sequence > ? ORDER BY namespace DESC, session_id DESC, sequence DESC LIMIT ?";
 
+// Size the optional private column before retrieving any of its values.
+pub(super) const NATIVE_HISTORY_AFTER: &str = "SELECT sequence, role, content_format, content, OCTET_LENGTH(continuation) AS native_bytes FROM messages \
+    WHERE namespace = ? AND session_id = ? AND sequence > ? ORDER BY namespace DESC, session_id DESC, sequence DESC LIMIT ?";
+
 // These reads and export need the whole row from the exact validated schema.
 // Historical v7–10 views do not have the v11 workspace_origin column.
 pub(super) const SESSION: &str = "SELECT session_catalog.* FROM session_catalog \

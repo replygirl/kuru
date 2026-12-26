@@ -45,7 +45,7 @@ impl SubscriptionSession {
 
         let operation = Operation::ChatgptDictation;
         let response = provider
-            .send(request, operation, &OperationBudget::new(), None)
+            .send(request, operation, &OperationBudget::new(), None, None)
             .await
             .map_err(|_| {
                 anyhow::anyhow!("ChatGPT dictation failed. Check your sign-in or type a message")

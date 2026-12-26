@@ -36,7 +36,7 @@ cache boundaries.
 
 ### Requirement: Explicit projections without new product surfaces
 
-Kuru SHALL derive answers and CLI and TUI text from intended text blocks while preserving joining, final-answer authority and TurnOutput fields. Raw or encrypted reasoning MUST NOT enter durable history, public transcripts, semantic events or export. Unsupported input MUST fail before HTTP. Image blocks MAY carry verified pixels to subscription requests. No block SHALL fetch remote media automatically.
+Kuru SHALL derive answers and CLI and TUI text from intended text blocks while preserving joining, final-answer authority and TurnOutput fields. Raw or encrypted reasoning MUST NOT enter message blocks, public transcripts, semantic events or export. Only the private continuation may retain encrypted items. Unsupported input MUST fail before HTTP. Image blocks MAY carry verified pixels to subscription requests. No block SHALL fetch remote media automatically.
 
 #### Scenario: Unsupported request media
 

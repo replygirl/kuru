@@ -75,6 +75,10 @@ impl Provider for SubscriptionSession {
         }
     }
 
+    fn supports_continuity(&self) -> bool {
+        true
+    }
+
     fn web_search_destination(&self, model: &str) -> Option<ContextDestination> {
         self.0
             .try_read()

@@ -7826,6 +7826,7 @@ mod tests {
                 later.summary_index = 1;
                 later.text = "later settled private summary".into();
                 memory.put_reasoning_summaries(&[later]).await?;
+                Box::pin(native_lost_reply(&memory, &sibling, &options.project_scope)).await?;
                 driver.close().await?;
                 memory.close().await?;
                 sibling.close().await?;
@@ -7846,6 +7847,82 @@ mod tests {
             )
             .await;
         root.release(outcome)
+    }
+
+    async fn native_lost_reply(
+        memory: &MemoryStore,
+        sibling: &MemoryStore,
+        scope: &str,
+    ) -> Result<()> {
+        use kuru_core::{ActorPhase, ModeProfile, visibility::Request};
+        let (writes, packet) = store::continuation::tests::fixture(scope, "session")?;
+        let profile = ModeProfile::builtin(Mode::Ifs);
+        let actor = profile.roles.seeds()[0].id.clone();
+        let grant = Arc::new(profile.grant(Request {
+            scope,
+            session: "session",
+            view: "main",
+            actor: &actor,
+            phase: ActorPhase::Speak,
+            completed_turns: 1,
+        })?);
+        let writer = Arc::new(memory.with_provenance(writes).for_actor(grant.clone())?);
+        ensure!(
+            sibling
+                .for_actor(grant.clone())?
+                .native_after(0, 1)
+                .await
+                .is_err()
+        );
+        let marker = ActorMemory::tool_batch_key(&grant)?;
+        let key = store::reasoning_summary_key(&packet.completion.summaries[0])?;
+        let Backend::Remote(remote) = &memory.backend else {
+            bail!("expected managed memory")
+        };
+        let pause = Arc::new(service::rpc::ReplyPause::default());
+        remote
+            .attachment
+            .lock()
+            .await
+            .pause_after_next_send(pause.clone());
+        let sending = tokio::spawn({
+            let writer = writer.clone();
+            let marker = marker.clone();
+            async move {
+                writer
+                    .checkpoint_native(
+                        packet.message,
+                        Some((marker, Value::Bool(true))),
+                        packet.completion,
+                    )
+                    .await
+            }
+        });
+        let _cleanup = AbortOnDrop(sending.abort_handle());
+        tokio::time::timeout(OWNER_COMMIT_WITHIN, async {
+            pause.sent.notified().await;
+            while sibling.get(&marker).await? != Some(Value::Bool(true)) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            ensure!(sibling.get(&key).await?.is_some());
+            Ok::<_, anyhow::Error>(())
+        })
+        .await
+        .context("native checkpoint never settled")??;
+        sending.abort();
+        ensure!(sending.await.is_err_and(|error| error.is_cancelled()));
+        ensure!(memory.reconcile().await? == Some(true));
+        let proof = writer.native_after(0, 1).await?;
+        ensure!(proof.history.total_rows == 1 && proof.records.len() == 1);
+        let saved = proof.records[0]
+            .completion
+            .as_ref()
+            .context("missing native proof")?;
+        ensure!(
+            saved.material == store::continuation::tests::PRIVATE && saved.summaries.len() == 3
+        );
+        ensure!(writer.after(0, 1).await? == proof.history);
+        Ok(())
     }
 
     #[tokio::test]

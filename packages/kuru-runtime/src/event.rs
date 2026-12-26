@@ -489,6 +489,8 @@ impl ConversationNotice {
 /// compatible `{kind, actor, detail}` wire adapter.
 #[derive(Debug, Clone)]
 pub enum Event {
+    /// Fixed local notice. Never carry a provider's rejection body.
+    ContinuityReset,
     Expression {
         actor: String,
         notice: Box<crate::ExpressionNotice>,
@@ -642,6 +644,7 @@ impl Event {
 
     pub fn kind(&self) -> &str {
         match self {
+            Self::ContinuityReset => "continuity-reset",
             Self::Expression { .. } => "expression",
             Self::Item { .. } => "item",
             Self::Condition { .. } => "condition",
@@ -679,6 +682,7 @@ impl Event {
 
     pub fn actor(&self) -> &str {
         match self {
+            Self::ContinuityReset => "kuru",
             Self::Expression { actor, .. }
             | Self::Condition { actor, .. }
             | Self::Item { actor, .. }
@@ -717,6 +721,9 @@ impl Event {
 
     pub fn detail(&self) -> String {
         match self {
+            Self::ContinuityReset => {
+                "The provider declined saved reasoning for this request.".into()
+            }
             Self::UnitChanged {
                 cause, standing, ..
             } => wire_json(&(cause, standing)),
@@ -769,6 +776,7 @@ impl Event {
     pub fn projected(self) -> Self {
         let actor = project_detail(self.actor().into());
         match self {
+            Self::ContinuityReset => Self::ContinuityReset,
             Self::UnitChanged {
                 cause, standing, ..
             } => Self::UnitChanged {
@@ -1015,6 +1023,7 @@ impl Event {
 
     pub fn from_wire_v1(kind: String, actor: String, detail: String) -> Self {
         let event = match kind.as_str() {
+            "continuity-reset" => Self::ContinuityReset,
             "active" => Self::Active { actor, detail },
             "idle" => Self::Idle { actor, detail },
             "speaker-selection" => Self::SpeakerSelection {

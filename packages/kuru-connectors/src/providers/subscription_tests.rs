@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{future::Future, pin::Pin};
 use tokio::sync::{mpsc, oneshot};
 
-mod vision_input;
+pub(super) mod vision_input;
 mod web_search;
 
 #[derive(Default)]
@@ -155,7 +155,9 @@ async fn subscription(peer: &Peer) -> (ResponsesProvider, AuthManager, tempfile:
     subscription_at(&peer.url).await
 }
 
-async fn subscription_at(base: &str) -> (ResponsesProvider, AuthManager, tempfile::TempDir) {
+pub(super) async fn subscription_at(
+    base: &str,
+) -> (ResponsesProvider, AuthManager, tempfile::TempDir) {
     let directory = tempfile::tempdir().unwrap();
     let project = directory.path().join("project");
     std::fs::create_dir(&project).unwrap();

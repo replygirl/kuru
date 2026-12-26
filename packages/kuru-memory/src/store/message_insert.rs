@@ -12,6 +12,7 @@ pub(super) struct MessageInsert<'a> {
     pub(super) turn: Option<&'a str>,
     pub(super) origin: Option<&'a str>,
     pub(super) derived: Option<&'a str>,
+    pub(super) continuation: Option<&'a str>,
 }
 
 impl<'a> MessageInsert<'a> {
@@ -25,7 +26,14 @@ impl<'a> MessageInsert<'a> {
             turn: None,
             origin: None,
             derived: None,
+            continuation: None,
         }
+    }
+
+    pub(super) fn attributed(mut self, store: &'a MemoryStore, session: Option<&'a str>) -> Self {
+        self.session = session;
+        self.turn = session.and_then(|id| store.origin_turn(self.namespace, id, self.role));
+        self
     }
 
     pub(super) async fn insert(self, codec: &Values, tx: &mut MySqlConnection) -> Result<i64> {
@@ -49,6 +57,9 @@ impl<'a> MessageInsert<'a> {
         if direct && self.derived.is_some() {
             query.push(", derived");
         }
+        if direct && self.continuation.is_some() {
+            query.push(", continuation");
+        }
         query.push(") VALUES (");
         let mut values = query.separated(", ");
         values
@@ -71,6 +82,9 @@ impl<'a> MessageInsert<'a> {
             if let Some(derived) = self.derived {
                 values.push_bind(derived);
             }
+            if let Some(continuation) = self.continuation {
+                values.push_bind(continuation);
+            }
         }
         values.push_unseparated(")");
         let inserted = query.build().execute(Observed(tx)).await?;
@@ -89,6 +103,11 @@ impl<'a> MessageInsert<'a> {
                 update
                     .push(", derived = ")
                     .push_bind(codec.write(Cell::Derived(sequence), derived)?);
+            }
+            if let Some(continuation) = self.continuation {
+                update
+                    .push(", continuation = ")
+                    .push_bind(codec.write(Cell::Continuation(sequence), continuation)?);
             }
             let result = update
                 .push(" WHERE sequence = ")

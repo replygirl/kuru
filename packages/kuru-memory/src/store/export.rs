@@ -20,6 +20,9 @@ pub struct ExportProvenance {
     pub revision: String,
     pub schema_version: i32,
     pub message_count: u64,
+    /// Private payloads excluded from all export pages.
+    #[serde(default)]
+    pub excluded_native_continuations: u64,
     pub state_count: u64,
     pub context_summary_count: u64,
     pub context_cursor_count: u64,
@@ -113,7 +116,19 @@ impl MemoryStore {
             "commit-qualified export pool did not resolve to the captured revision"
         );
         let schema_version = migrations::validate_historical(&pool).await?;
-        let message_count = count(&pool, "messages").await?;
+        let (message_count, excluded_native_continuations) =
+            if schema_version >= migrations::CONTINUATION_VERSION {
+                let (messages, private): (i64, i64) = crate::pool::within(
+                    QUERY_TIMEOUT,
+                    sqlx::query_as("SELECT COUNT(*), COUNT(continuation) FROM messages")
+                        .fetch_one(pool.as_ref()),
+                )
+                .await
+                .context("export message count deadline exceeded")??;
+                (u64::try_from(messages)?, u64::try_from(private)?)
+            } else {
+                (count(&pool, "messages").await?, 0)
+            };
         let state_count = count(&pool, "state").await?;
         let context_summary_count = if schema_version >= 5 {
             count(&pool, "context_summaries").await?
@@ -144,6 +159,7 @@ impl MemoryStore {
                 revision: captured_revision,
                 schema_version,
                 message_count,
+                excluded_native_continuations,
                 state_count,
                 context_summary_count,
                 context_cursor_count,
@@ -473,10 +489,10 @@ async fn state(pool: &MemoryPool, after: Option<Vec<u8>>) -> Result<Vec<StorageR
             let raw = pool
                 .values
                 .read(Cell::State(key.as_bytes()), row.try_get("value")?)?;
-            Ok(StorageRecord::State {
-                key,
-                value: serde_json::from_str(&raw).context("export state contains invalid JSON")?,
-            })
+            let mut value =
+                serde_json::from_str(&raw).context("export state contains invalid JSON")?;
+            super::continuation::project_summary(&key, &mut value);
+            Ok(StorageRecord::State { key, value })
         })
         .collect()
 }

@@ -168,6 +168,7 @@ fn prepared_context_status_is_bounded_and_keeps_the_composer_at_practical_sizes(
         omitted_public_rows: 2,
         omitted_summary_rows: 0,
         omitted_private_rows: 1,
+        omitted_native_groups: 0,
         omitted_note_rows: 0,
     });
     for (width, height) in [(40, 18), (80, 24), (120, 35)] {

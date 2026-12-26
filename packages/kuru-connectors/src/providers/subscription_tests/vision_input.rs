@@ -3,7 +3,7 @@ use crate::images::PreparedImage;
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
 use std::io::Cursor;
 
-async fn picture(side: u32) -> ContentBlock {
+pub(in crate::providers) async fn picture(side: u32) -> ContentBlock {
     let pixels = RgbImage::from_fn(side, side, |x, y| {
         let pixel = (x + y * side).wrapping_mul(0x7f4a7c15).to_le_bytes();
         Rgb([pixel[1], pixel[2], pixel[3]])
@@ -18,7 +18,7 @@ async fn picture(side: u32) -> ContentBlock {
         .block()
 }
 
-fn uri(picture: &ContentBlock) -> String {
+pub(in crate::providers) fn uri(picture: &ContentBlock) -> String {
     let ContentBlock::Image {
         media_type,
         data_base64,

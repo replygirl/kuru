@@ -248,7 +248,7 @@ fn manifest(provenance: &ExportProvenance) -> serde_json::Value {
         "format": FORMAT_VERSION,
         "snapshot": "committed active main",
         "provenance": provenance,
-        "excludes": ["previous revisions", "candidate branches", "uncommitted working rows", "operations and schema tables"],
+        "excludes": ["previous revisions", "candidate branches", "uncommitted working rows", "operations and schema tables", "native continuations"],
     })
 }
 
@@ -586,6 +586,7 @@ mod render_tests {
                 revision: "revision".into(),
                 schema_version: 3,
                 message_count: 1,
+                excluded_native_continuations: 0,
                 state_count: 0,
                 context_summary_count: 0,
                 context_cursor_count: 0,

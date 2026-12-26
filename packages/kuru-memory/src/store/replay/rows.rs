@@ -330,6 +330,7 @@ impl Transform<'_> {
                 };
                 field(data, "content", Cell::Message(seq))?;
                 field(data, "derived", Cell::Derived(seq))?;
+                field(data, "continuation", Cell::Continuation(seq))?;
                 field(data, "item_origin", Cell::Origin(seq))?;
             }
             "state" => {

@@ -289,15 +289,7 @@ impl ActorMemory {
 
     /// A batch checkpoint cannot replace any other actor or session's marker.
     pub fn tool_batch_key(grant: &NamespaceGrant) -> Result<String> {
-        use sha2::{Digest, Sha256};
-        let identity = Sha256::digest(serde_json::to_vec(&(
-            grant.namespace(),
-            grant.request().session,
-        ))?)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-        Ok(format!("tool-batch/{identity}"))
+        store::continuation::marker_key(grant.namespace(), grant.request().session)
     }
 
     pub async fn checkpoint_tools(
@@ -309,14 +301,7 @@ impl ActorMemory {
             marker.0 == Self::tool_batch_key(&self.grant)?,
             "invalid actor tool marker"
         );
-        let mut store = self.store.clone();
-        if let Some(mut writes) = store.provenance().cloned()
-            && writes.writer != crate::Writer::Runtime
-        {
-            writes.attribute_state(&marker.0, crate::Writer::Runtime);
-            store = store.with_provenance(writes);
-        }
-        store
+        self.marker_store(&marker.0)
             .checkpoint_session(
                 self.grant.namespace(),
                 self.grant.request().session,
@@ -324,6 +309,53 @@ impl ActorMemory {
                 &[marker],
             )
             .await
+    }
+
+    fn marker_store(&self, key: &str) -> MemoryStore {
+        let mut store = self.store.clone();
+        if let Some(mut writes) = store.provenance().cloned()
+            && writes.writer != crate::Writer::Runtime
+        {
+            writes.attribute_state(key, crate::Writer::Runtime);
+            store = store.with_provenance(writes);
+        }
+        store
+    }
+
+    /// Publish a successful native call with its original assistant row.
+    /// An optional marker attributes the state change to the runtime.
+    pub async fn checkpoint_native(
+        &self,
+        message: Message,
+        marker: Option<(String, Value)>,
+        completion: crate::NativeCompletion,
+    ) -> Result<()> {
+        self.check_reasoning(&completion.summaries)?;
+        let store = match &marker {
+            Some((key, _)) => self.marker_store(key),
+            None => self.store.clone(),
+        };
+        let write = store::continuation::Write {
+            namespace: self.grant.namespace().into(),
+            session: self.grant.request().session.into(),
+            message,
+            marker,
+            completion,
+        };
+        match &store.backend {
+            Backend::Local(local) => local.checkpoint_native(write).await,
+            Backend::Remote(remote) => {
+                write.validate()?;
+                remote.ensure_writable()?;
+                unit(
+                    remote
+                        .call(ViewOperation::CheckpointNative {
+                            write: Box::new(write),
+                        })
+                        .await?,
+                )
+            }
+        }
     }
 
     pub async fn note(&self, role: &str, text: &str) -> Result<()> {
@@ -797,6 +829,42 @@ impl ActorMemory {
         self.store
             .context_summary_cursor(actor, self.grant.request().session, actor)
             .await
+    }
+
+    /// Only ordinary, turn-bound requests on the producing actor's live
+    /// history may request the private attachments at the same revision.
+    pub async fn native_after(
+        &self,
+        after_exclusive: i64,
+        limit: usize,
+    ) -> Result<crate::NativeWindow> {
+        let namespace = self.history()?;
+        let session_id = self.grant.request().session;
+        store::validate_session_history_after_request(
+            namespace,
+            session_id,
+            after_exclusive,
+            limit,
+        )?;
+        match &self.store.backend {
+            Backend::Local(store) => {
+                store
+                    .window_after(namespace, session_id, after_exclusive, limit, true)
+                    .await
+            }
+            Backend::Remote(remote) => match remote
+                .call(ViewOperation::NativeHistory {
+                    namespace: namespace.into(),
+                    session_id: session_id.into(),
+                    after_exclusive,
+                    limit,
+                })
+                .await?
+            {
+                ServiceValue::NativeWindow(window) => Ok(*window),
+                _ => bail!("memory service returned the wrong native history response"),
+            },
+        }
     }
 
     pub async fn summaries(

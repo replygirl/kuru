@@ -225,7 +225,7 @@ impl MemoryStore {
     // The authorized runtime can supply an input or a tool receipt. An
     // assistant reply must carry its own identity's writer, including when
     // it is checkpointed together with a pending tool marker.
-    fn origin_turn(&self, namespace: &str, session: &str, role: &str) -> Option<&str> {
+    pub(super) fn origin_turn(&self, namespace: &str, session: &str, role: &str) -> Option<&str> {
         let writes = self.writes.as_deref()?;
         let turn = writes.turn_id.as_deref()?;
         let (history, mode, owner) = layout::private_owner(namespace)?;
@@ -452,24 +452,4 @@ impl Write {
         }
         Ok(())
     }
-}
-
-pub(super) async fn append(
-    tx: &mut Transaction<'_, MySql>,
-    store: &MemoryStore,
-    namespace: &str,
-    session: &str,
-    role: &str,
-    format: &str,
-    content: &str,
-) -> Result<()> {
-    MessageInsert {
-        session: Some(session),
-        format: Some(format),
-        turn: store.origin_turn(namespace, session, role),
-        ..MessageInsert::new(namespace, role, content)
-    }
-    .insert(&store.pool.values, tx)
-    .await?;
-    Ok(())
 }

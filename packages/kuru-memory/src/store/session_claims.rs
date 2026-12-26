@@ -231,7 +231,7 @@ impl MemoryStore {
 
     // The caller holds Shared.write. A claim's own catalog updates do not
     // invalidate its identity; catalog generation is checked at selection.
-    fn check_session_claim(&self, session: &str) -> Result<()> {
+    pub(super) fn check_session_claim(&self, session: &str) -> Result<()> {
         let Some(caller) = &self.session_caller else {
             return Ok(());
         };
@@ -347,6 +347,7 @@ impl MemoryStore {
             }
             Mutation::PrivateReasoningSummaries(records) => self.check_reasoning_claims(records),
             Mutation::Checkpoint {
+                native,
                 namespace,
                 session_id,
                 values,
@@ -356,6 +357,9 @@ impl MemoryStore {
                     self.check_session_claim(session)?;
                 }
                 self.check_transcript_claim(namespace)?;
+                if let Some(private) = native {
+                    self.check_reasoning_claims(&private.summaries)?;
+                }
                 self.check_state_claims(values)
             }
             Mutation::ContextSummary {

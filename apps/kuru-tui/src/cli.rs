@@ -2632,6 +2632,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                             | tokio::sync::broadcast::error::TryRecvError::Closed) => break,
                         };
                         let report = match event {
+                            Event::ContinuityReset => Some(event.detail()),
                             Event::LanguageServer { detail, .. } => Some(detail),
                             Event::Hook { observation, .. }
                                 if observation.event == "post_turn" =>
