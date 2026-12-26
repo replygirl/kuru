@@ -90,13 +90,39 @@ impl Telegram {
     /// Telegram can restart the sequence at a lower number after inactivity.
     /// Only confirm a settled update with its immediately following offset.
     pub async fn poll(&self, offset: u64) -> Result<Vec<Update>> {
+        self.read_page(offset, POLL_SECONDS, BATCH).await
+    }
+
+    pub(super) async fn held(&self) -> Result<crate::Held> {
+        // Offsets above zero acknowledge earlier updates. A wakeup must leave
+        // ordinary questions and stop commands available for the live inbox.
+        const PAGE: usize = 100;
+        let page = self.read_page(0, 0, PAGE).await?;
+        let mut complete = page.len() < PAGE;
+        let mut withdrawals = Vec::new();
+        for update in page {
+            match update.message {
+                Ok(Some(input)) if crate::checkins::withdrawal(&input.body).is_some() => {
+                    withdrawals.push(input)
+                }
+                Ok(_) => {}
+                Err(_) => complete = false,
+            }
+        }
+        Ok(crate::Held::Page {
+            withdrawals,
+            complete,
+        })
+    }
+
+    async fn read_page(&self, offset: u64, timeout: u64, limit: usize) -> Result<Vec<Update>> {
         let page = self
             .bot
             .read(
                 "getUpdates",
                 &json!({
-                    "limit": BATCH,
-                    "timeout": POLL_SECONDS,
+                    "limit": limit,
+                    "timeout": timeout,
                     "offset": offset,
                     "allowed_updates": ["message"]
                 }),
@@ -105,7 +131,7 @@ impl Telegram {
             .await?;
         let values = page["result"]
             .as_array()
-            .filter(|rows| rows.len() <= BATCH)
+            .filter(|rows| rows.len() <= limit)
             .ok_or(Issue::Invalid)?;
         let mut next = offset;
         let mut updates = Vec::with_capacity(values.len());

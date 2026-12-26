@@ -15,6 +15,18 @@ pub enum Gateway {
     Slack(Slack),
 }
 
+/// What a short-lived sender can inspect without consuming pending replies.
+pub enum Held {
+    /// The normal event stream cannot be replayed offline.
+    Unavailable,
+    /// A full or malformed page may hide another stop. Do not send until
+    /// the ordinary gateway has processed the backlog.
+    Page {
+        withdrawals: Vec<Incoming>,
+        complete: bool,
+    },
+}
+
 pub enum Inbox {
     Telegram(TelegramInbox),
     Discord(DiscordInbox),
@@ -66,6 +78,44 @@ impl Gateway {
             Channel::Telegram => Ok(Self::telegram(Telegram::fixture(token, endpoint).await?)),
             Channel::Discord => Ok(Self::discord(Discord::fixture(token, endpoint).await?)),
             Channel::Slack => Ok(Self::slack(Slack::fixture(token, endpoint).await?)),
+        }
+    }
+
+    /// Authenticate for a single outbound operation, without taking any
+    /// messages from the receiver or starting a socket reader.
+    pub async fn sender(channel: Channel, token: Zeroizing<String>) -> Result<Self> {
+        match channel {
+            Channel::Telegram => Ok(Self::Telegram(Arc::new(Telegram::connect(token).await?))),
+            Channel::Discord => Ok(Self::Discord(Discord::sender(token, None).await?)),
+            Channel::Slack => Ok(Self::Slack(Slack::sender(&token, None).await?)),
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub async fn fixture_sender(
+        channel: Channel,
+        token: Zeroizing<String>,
+        endpoint: std::net::SocketAddr,
+    ) -> Result<Self> {
+        if !endpoint.ip().is_loopback() || endpoint.port() == 0 {
+            return Err(Issue::Invalid);
+        }
+        match channel {
+            Channel::Telegram => Ok(Self::Telegram(Arc::new(
+                Telegram::fixture(token, endpoint).await?,
+            ))),
+            Channel::Discord => Ok(Self::Discord(Discord::sender(token, Some(endpoint)).await?)),
+            Channel::Slack => Ok(Self::Slack(Slack::sender(&token, Some(endpoint)).await?)),
+        }
+    }
+
+    /// Only with the receiver lease held and the normal inbox closed.
+    /// Each candidate still needs the usual sender, grant and time checks.
+    pub async fn held(&self) -> Result<Held> {
+        match self {
+            Self::Telegram(bot) => bot.held().await,
+            Self::Discord(_) | Self::Slack(_) => Ok(Held::Unavailable),
         }
     }
 

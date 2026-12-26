@@ -109,6 +109,32 @@ impl Discord {
         Ok((connection, inbox))
     }
 
+    pub(super) async fn sender(
+        token: Zeroizing<String>,
+        fixture: Option<SocketAddr>,
+    ) -> Result<Self> {
+        let bot = Self::bot(token, fixture).await?;
+        let user = bot.get("users/@me").await?;
+        let adapter = Adapter::identify(Channel::Discord, &user).map_err(|_| Issue::Invalid)?;
+        Ok(Self {
+            bot,
+            adapter: Arc::new(adapter),
+        })
+    }
+
+    async fn bot(token: Zeroizing<String>, fixture: Option<SocketAddr>) -> Result<Arc<Bot>> {
+        if !crate::credentials_valid(Channel::Discord, token.as_bytes())
+            || token.contains(['\r', '\n'])
+        {
+            return Err(Issue::Credentials);
+        }
+        Ok(Arc::new(Bot {
+            client: http::client(fixture.is_none(), Duration::from_secs(20))?,
+            token,
+            transport: crate::socket::Transport::prepare(fixture).await?,
+        }))
+    }
+
     pub fn installation(&self) -> &Installation {
         self.adapter.installation()
     }

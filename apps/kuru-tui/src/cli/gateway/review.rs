@@ -36,14 +36,7 @@ enum Command {
     Invalid,
 }
 
-pub(super) fn off(body: &Body) -> Option<bool> {
-    let Body::Text(text) = body else { return None };
-    match text.trim().to_ascii_lowercase().as_str() {
-        "off" | "kuru off" | "kuru checkins off" => Some(false),
-        "off all" | "kuru off all" | "kuru checkins off all" => Some(true),
-        _ => None,
-    }
-}
+pub(super) use kuru_gateway::checkins::withdrawal as off;
 
 fn parse(body: &Body) -> Option<Command> {
     let Body::Text(text) = body else { return None };
