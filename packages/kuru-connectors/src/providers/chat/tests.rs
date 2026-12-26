@@ -95,6 +95,70 @@ impl ProviderSink for Events {
 }
 
 #[tokio::test]
+async fn advertised_answer_format_is_model_specific_and_independent_of_strict_tools() -> Result<()>
+{
+    let server = HttpFixture::new(vec![
+        Reply::json(json!({"data":[
+            {"id":"future-model","capabilities":{"structured_outputs":true}},
+            {"id":"other","capabilities":{"strict_tools":true}}
+        ]})),
+        answer(),
+        answer(),
+        answer(),
+        answer(),
+        Reply::json(
+            json!({"data":[{"id":"future-model","capabilities":{"structured_outputs":false}}]}),
+        ),
+        answer(),
+    ])
+    .await;
+    let provider = provider(&server);
+    provider.models().await?;
+    let schema = json!({"type":"object","properties":{"count":{"type":"integer"}},
+        "required":["count"],"additionalProperties":false});
+    let mut req = input();
+    req.tools[0].parameters["additionalProperties"] = json!(false);
+    req.response_schema = Some(Box::new(schema.clone()));
+    let estimate = provider.estimate_context(&req).await?;
+    provider.complete(req.clone()).await?;
+    let mut other = req.clone();
+    other.model = "other".into();
+    provider.complete(other).await?;
+    let mut incompatible = req.clone();
+    incompatible.response_schema = Some(Box::new(json!({"type":"string"})));
+    provider.complete(incompatible).await?;
+    provider.complete(input()).await?;
+    provider.models().await?;
+    provider.complete(req).await?;
+    let rows = server.requests.lock().await;
+    let body = &rows[1].body;
+    assert_eq!(
+        estimate.final_body_bytes,
+        serde_json::to_vec(body)?.len() as u64
+    );
+    assert_eq!(
+        body["response_format"],
+        json!({"type":"json_schema","json_schema":{"name":"kuru_answer","strict":true,"schema":schema}})
+    );
+    assert_eq!(body["messages"][0]["content"], input().instructions);
+    assert_eq!(body["reasoning_effort"], "future-effort");
+    assert!(body["tools"][0]["function"].get("strict").is_none());
+    assert_eq!(rows[2].body["tools"][0]["function"]["strict"], true);
+    for index in [2, 3, 4, 6] {
+        let row = &rows[index].body;
+        assert!(row.get("response_format").is_none());
+        assert_eq!(
+            row["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("Return the final answer"),
+            index != 4
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn ollama_unkeyed_stream_and_reasoning_round_trip_measure_the_sent_body() {
     let server = HttpFixture::new(vec![
         rejected(404),
@@ -549,7 +613,7 @@ async fn a_pool_shares_the_endpoint_catalog_and_never_an_actors_pending_messages
         &primary.base,
         None,
         ProviderModels::default(),
-        Arc::clone(&primary.strict),
+        Arc::clone(&primary.features),
     )
     .unwrap();
     primary.models().await.unwrap();

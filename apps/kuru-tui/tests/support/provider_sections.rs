@@ -66,8 +66,11 @@ async fn serve(
         body: payload.clone(),
     });
     match uri.path() {
-        "/v1/messages" => messages::reply(&payload["model"]),
-        "/v1/models" if headers.contains_key("x-api-key") => Json(json!({"has_more":false, "data":[{"id":"east-model","type":"model"},{"id":"west-model","type":"model"}]})).into_response(),
+        "/v1/messages" => messages::reply(&payload),
+        "/v1/models" if headers.contains_key("x-api-key") => Json(json!({"has_more":false, "data":[
+            {"id":"east-model","type":"model","capabilities":{"structured_outputs":{"supported":true}}},
+            {"id":"west-model","type":"model"}
+        ]})).into_response(),
         "/v1/models" => Json(json!({
             "data":[{"id":"fixture"},{"id":"east-model"},{"id":"west-model"}]
         }))

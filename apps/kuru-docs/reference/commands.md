@@ -973,9 +973,12 @@ Kuru reads a regular file of up to 64 KiB relative to the launch directory
 and compiles it before opening configuration or memory. Use local references
 such as `#/$defs/item`. Kuru rejects external references, nesting over 32
 levels and patterns outside the bounded Rust regex engine. The answering
-provider receives the schema, so keep secrets out of it. The Responses
-connector requests a strict JSON result when the schema fits the supported
-subset and gives an explicit JSON instruction otherwise.
+provider receives the schema, so keep secrets out of it. Responses requests
+a strict JSON result for supported schemas. Messages and Chat Completions
+also request native formatting when the selected model advertises structured
+outputs and the schema fits the connector's supported subset. Other requests
+use a JSON instruction. Strict tool support alone does not enable answer
+formatting.
 
 Kuru checks the entire answer locally before stream redaction or truncation.
 The same speaker can correct an invalid answer twice within the remaining
