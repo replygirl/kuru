@@ -532,7 +532,9 @@ actor and records the withheld source kind and rule in its JSON detail.
 It omits the withheld content. If a batch fails or is interrupted before an
 answer is committed, Kuru attempts to write a report with `status`,
 `settlement` and a `tools` array. Entries contain `actor`, `call_id`, `name`
-and `outcome` only. Outcomes are `ok`, `error`, `denied`, `cancelled`,
+and `outcome`. Identified MCP calls also carry `mcp.alias` and
+`mcp.original_name` in those entries, tool event details and stream statuses.
+Outcomes are `ok`, `error`, `denied`, `cancelled`,
 `not_started` or `unknown`. Check the exit code before reading the answer.
 An unknown effect needs inspection before another attempt.
 

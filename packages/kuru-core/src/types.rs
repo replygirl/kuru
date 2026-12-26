@@ -89,6 +89,9 @@ pub enum ContentBlock {
         id: String,
         name: String,
         arguments: Value,
+        /// From the checked offer, for storage and human inspection only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mcp: Option<Box<McpToolIdentity>>,
     },
     ToolResult {
         call_id: String,
@@ -171,13 +174,36 @@ impl Message {
         }
     }
 
+    pub fn without_tool_metadata(mut self) -> Self {
+        for block in &mut self.blocks {
+            if let ContentBlock::ToolUse { mcp, .. } = block {
+                *mcp = None;
+            }
+        }
+        self
+    }
+
+    /// History and direct provider requests use the same projection. Ordinary
+    /// messages can be borrowed without cloning their potentially large blocks.
+    pub fn prompt_blocks(&self) -> std::borrow::Cow<'_, [ContentBlock]> {
+        if self
+            .blocks
+            .iter()
+            .any(|b| matches!(b, ContentBlock::ToolUse { mcp: Some(_), .. }))
+        {
+            std::borrow::Cow::Owned(self.clone().without_tool_metadata().blocks)
+        } else {
+            std::borrow::Cow::Borrowed(&self.blocks)
+        }
+    }
+
     /// Keep the established prompt envelope for text while exposing structured
     /// records as blocks rather than flattening them into apparent prose.
     pub fn prompt_projection(&self) -> Value {
         if let Some(content) = self.plain_text() {
             serde_json::json!({"role": self.role, "content": content})
         } else {
-            serde_json::json!({"role": self.role, "blocks": self.blocks})
+            serde_json::json!({"role": self.role, "blocks": self.prompt_blocks()})
         }
     }
 
@@ -191,7 +217,17 @@ impl Message {
                     id,
                     name,
                     arguments,
-                } => format!("[tool use: {name} id={id}] {}", bounded_json(arguments)),
+                    mcp,
+                } => {
+                    let label = mcp
+                        .as_ref()
+                        .map(|tool| format!(" ({tool})"))
+                        .unwrap_or_default();
+                    format!(
+                        "[tool use: {name}{label} id={id}] {}",
+                        bounded_json(arguments)
+                    )
+                }
                 ContentBlock::ToolResult {
                     call_id,
                     output,
@@ -227,10 +263,25 @@ fn bounded_json(value: &Value) -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct McpToolIdentity {
+    pub alias: String,
+    pub original_name: String,
+}
+
+impl std::fmt::Display for McpToolIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.alias, self.original_name)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ToolSpec {
     pub name: String,
     pub description: String,
     pub parameters: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<McpToolIdentity>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -416,6 +467,7 @@ impl Completion {
             vec![ContentBlock::Text { text }]
         };
         blocks.extend(calls.into_iter().map(|call| ContentBlock::ToolUse {
+            mcp: None,
             id: call.id,
             name: call.name,
             arguments: call.arguments,
@@ -450,6 +502,7 @@ impl Completion {
                     id,
                     name,
                     arguments,
+                    ..
                 } => Some(ToolCall {
                     id: id.clone(),
                     name: name.clone(),
@@ -469,6 +522,7 @@ impl Completion {
 
     pub fn push_call(&mut self, call: ToolCall) {
         self.blocks.push(ContentBlock::ToolUse {
+            mcp: None,
             id: call.id,
             name: call.name,
             arguments: call.arguments,
@@ -497,6 +551,22 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn mcp_metadata_survives_storage_but_not_prompt_projection() {
+        let legacy = json!({"role":"assistant","blocks":[{"type":"tool_use","id":"c","name":"opaque","arguments":{}}]});
+        let ordinary = serde_json::from_value::<Message>(legacy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&ordinary).unwrap(), legacy);
+        let mut record = legacy.clone();
+        record["blocks"][0]["mcp"] = json!({"alias":"checked","original_name":"inspect"});
+        let message = serde_json::from_value::<Message>(record.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&message).unwrap(), record);
+        assert!(message.text_projection().contains("checked/inspect"));
+        assert_eq!(message.prompt_projection(), legacy);
+        assert_eq!(message.without_tool_metadata(), ordinary);
+        record["blocks"][0]["mcp"]["extra"] = json!(true);
+        assert!(serde_json::from_value::<Message>(record).is_err());
+    }
+
+    #[test]
     fn typed_blocks_keep_order_and_legacy_json_looking_text_is_exact() {
         let message = Message {
             role: "future-role".into(),
@@ -505,6 +575,7 @@ mod tests {
                     text: "before".into(),
                 },
                 ContentBlock::ToolUse {
+                    mcp: None,
                     id: "c1".into(),
                     name: "file_read".into(),
                     arguments: json!({"path":"東京.txt"}),
@@ -552,12 +623,14 @@ mod tests {
             blocks: vec![
                 ContentBlock::Text { text: "a".into() },
                 ContentBlock::ToolUse {
+                    mcp: None,
                     id: "c1".into(),
                     name: "one".into(),
                     arguments: json!({}),
                 },
                 ContentBlock::Text { text: "b".into() },
                 ContentBlock::ToolUse {
+                    mcp: None,
                     id: "c2".into(),
                     name: "two".into(),
                     arguments: json!({"x":1}),

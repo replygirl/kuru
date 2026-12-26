@@ -9,7 +9,9 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use kuru_connectors::ToolResultBudget;
-use kuru_core::{InvocationStart, Message, ToolCall, visibility::NamespaceGrant};
+use kuru_core::{
+    ContentBlock, InvocationStart, McpToolIdentity, Message, ToolCall, visibility::NamespaceGrant,
+};
 use kuru_memory::{ActorMemory, MemoryStore};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -19,6 +21,7 @@ use crate::tool_cards::ToolCardBinding;
 #[derive(Clone)]
 pub(crate) struct OutstandingCall {
     pub call: ToolCall,
+    mcp: Option<Box<McpToolIdentity>>,
     pub card: Option<ToolCardBinding>,
     // Kept only in this harness for a receipt recovered after a dropped turn.
     pub started: Option<tokio::time::Instant>,
@@ -68,7 +71,7 @@ impl ToolBatches {
         grant: &Arc<NamespaceGrant>,
         writer: &kuru_memory::Writer,
         invocation: &InvocationStart,
-        calls: Vec<ToolCall>,
+        blocks: &[ContentBlock],
         budget: ToolResultBudget,
     ) -> Result<(String, Value)> {
         let mut batches = self.lock();
@@ -87,17 +90,24 @@ impl ToolBatches {
             invocation: invocation.invocation_id.clone(),
             key: ActorMemory::tool_batch_key(grant)?,
             budget,
-            pending: calls
-                .into_iter()
-                .map(|mut call| {
+            pending: blocks
+                .iter()
+                .filter_map(|block| {
+                    let ContentBlock::ToolUse { id, name, mcp, .. } = block else {
+                        return None;
+                    };
                     // Only the final, admitted call can expose checked arguments.
-                    call.arguments = Value::Null;
-                    OutstandingCall {
-                        call,
+                    Some(OutstandingCall {
+                        call: ToolCall {
+                            id: id.clone(),
+                            name: name.clone(),
+                            arguments: Value::Null,
+                        },
+                        mcp: mcp.clone(),
                         card: None,
                         started: None,
                         effect: None,
-                    }
+                    })
                 })
                 .collect(),
             admitted: 0,
@@ -121,6 +131,19 @@ impl ToolBatches {
                 format!("{}:{}", batch.invocation, call.id).as_bytes(),
             ),
         }
+    }
+
+    pub(crate) fn mcp_identity(&self, actor: &str, call: &ToolCall) -> Option<McpToolIdentity> {
+        if !call.name.starts_with("mcp_") {
+            return None;
+        }
+        let batches = self.lock();
+        let batch = batches.get(actor)?;
+        let entry = batch.pending.get(batch.admitted)?;
+        if entry.call.id != call.id || entry.call.name != call.name {
+            return None;
+        }
+        entry.mcp.as_deref().cloned()
     }
 
     pub(crate) fn admit(
@@ -150,7 +173,12 @@ impl ToolBatches {
         flag
     }
 
-    pub(crate) fn record(&self, actor: &str, card: Option<&ToolCardBinding>, message: Message) {
+    pub(crate) fn record(
+        &self,
+        actor: &str,
+        card: Option<&ToolCardBinding>,
+        message: Message,
+    ) -> Option<Box<McpToolIdentity>> {
         let mut batches = self.lock();
         let batch = batches
             .get_mut(actor)
@@ -161,9 +189,10 @@ impl ToolBatches {
             .take(batch.admitted)
             .position(|pending| pending.card.as_ref().map(|c| &c.id) == card.map(|c| &c.id))
             .expect("tool settlement lacks its admission");
-        batch.pending.remove(index);
+        let pending = batch.pending.remove(index);
         batch.admitted -= 1;
         batch.receipts.push(message);
+        pending.and_then(|entry| entry.mcp)
     }
 
     pub(crate) async fn flush(&self, memory: &MemoryStore, actor: &str) -> Result<()> {

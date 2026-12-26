@@ -462,12 +462,12 @@ impl HookHost {
 
     pub(crate) fn with_mcp_selectors(
         mut self: Arc<Self>,
-        selectors: BTreeMap<String, PermissionSelector>,
+        selectors: &BTreeMap<String, PermissionSelector>,
     ) -> Arc<Self> {
         if (!selectors.is_empty() || !self.mcp_selectors.is_empty())
             && (self.configured(HookEvent::PreTool) || self.configured(HookEvent::PostTool))
         {
-            Arc::make_mut(&mut self).mcp_selectors = selectors;
+            Arc::make_mut(&mut self).mcp_selectors.clone_from(selectors);
         }
         self
     }

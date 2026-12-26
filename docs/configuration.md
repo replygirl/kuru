@@ -551,8 +551,9 @@ See [serving a pool](protocols.md#serve-a-pool-over-stdio) for an example.
 
 Selectors use exact native names (`file_read`, `file_list`, `grep`, `glob`,
 `file_write`, `file_delete`, `shell`, `web_fetch`), an MCP configuration alias and original server tool
-name, or an outbound A2A configuration alias. MCP's provider-facing hashed tool
-name is not a permission selector. File patterns are anchored to the validated
+name, or an outbound A2A configuration alias. To write an MCP rule, copy
+`mcp.alias` and `mcp.original_name` from `kuru tools` into the selector's
+`alias` and `tool` fields. File patterns are anchored to the validated
 project-relative path; they cannot authorize an outside or protected target.
 Shell commands and MCP arguments do not have pattern matching.
 `file_edit` is an exact-context mutation and uses the same `file_write` native
@@ -814,6 +815,16 @@ harness access to its filtered tools after trust;
 permission rules can then ask or deny individual calls. Kuru's built-in
 `allow_write` and `allow_shell` fallbacks govern only its own tools. Call approval
 does not replace the separate trust check before MCP startup.
+
+Server list-change notices refresh that alias before the next model
+request. Existing allow and deny filters still apply. Streamable HTTP
+servers advertising tool-list changes can receive a separate listening GET.
+No new configuration is required.
+
+After a rejected catalog refresh, `/tools` can show a live alias with a
+warning. Its last complete listing remains callable on the same session
+under the same authority and permission checks. A lost session or a change
+in credentials prevents this reuse.
 
 Successful discovery writes bounded, versioned metadata to Kuru's owner-private
 data directory. When a later live discovery fails, a valid

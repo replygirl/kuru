@@ -1029,7 +1029,8 @@ fn provider_text(message: &Message) -> Result<String> {
         )),
         "Responses provider does not support image or cache content blocks"
     );
-    serde_json::to_string(&message.blocks).context("encode typed message for Responses provider")
+    serde_json::to_string(&message.prompt_blocks())
+        .context("encode typed message for Responses provider")
 }
 
 fn text_message(message: &Message) -> Result<Value> {
@@ -1376,6 +1377,7 @@ fn completion(value: &Value, operation: diagnostics::Operation) -> Result<Comple
                 )
                 .map_err(|_| diagnostics::function_arguments(operation))?;
                 blocks.push(ContentBlock::ToolUse {
+                    mcp: None,
                     id: id.into(),
                     name: name.into(),
                     arguments,
@@ -2003,9 +2005,21 @@ mod tests {
         let provider = ResponsesProvider::new(&peer.url, "").unwrap();
         let mut first = request();
         first.model = "gpt-5.6-sol".into();
-        first.messages = vec![Message::text("user", "こんにちは fn main() {}")];
+        first.messages = vec![
+            Message {
+                role: "assistant".into(),
+                blocks: vec![ContentBlock::ToolUse {
+                    id: "old".into(),
+                    name: "alpha".into(),
+                    arguments: json!({}),
+                    mcp: None,
+                }],
+            },
+            Message::text("user", "こんにちは fn main() {}"),
+        ];
         first.current_message_count = Some(1);
         first.tools.push(kuru_core::ToolSpec {
+            mcp: None,
             name: "alpha".into(),
             description: "First".into(),
             parameters: json!({"type":"object"}),
@@ -2013,12 +2027,23 @@ mod tests {
         let mut second = first.clone();
         second.actor = "other/part".into();
         second.tools.reverse();
+        let label = kuru_core::McpToolIdentity {
+            alias: "private-label".into(),
+            original_name: "original".into(),
+        };
+        second.tools[0].mcp = Some(label.clone());
+        let ContentBlock::ToolUse { mcp, .. } = &mut second.messages[0].blocks[0] else {
+            unreachable!()
+        };
+        *mcp = Some(Box::new(label));
         let mut first_events = Events::default();
         provider.stream(first, &mut first_events).await.unwrap();
         let mut second_events = Events::default();
         provider.stream(second, &mut second_events).await.unwrap();
         let sent = peer.requests.lock().await;
         assert_eq!(sent[0].body["tools"], sent[1].body["tools"]);
+        assert_eq!(sent[0].body["input"], sent[1].body["input"]);
+        assert!(!sent[1].body.to_string().contains("private-label"));
         assert_eq!(sent[0].body["tools"][0]["name"], "alpha");
         for (recorded, events) in sent.iter().zip([first_events, second_events]) {
             let Some(ProviderEvent::ContextMeasured(measured)) = events.0.first() else {

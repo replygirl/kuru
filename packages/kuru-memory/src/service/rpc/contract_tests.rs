@@ -1661,6 +1661,10 @@ fn content_block_samples() -> Vec<kuru_core::ContentBlock> {
         ContentBlock::ToolUse {
             id: "call".into(),
             name: "tool".into(),
+            mcp: Some(Box::new(kuru_core::McpToolIdentity {
+                alias: "files".into(),
+                original_name: "read".into(),
+            })),
             arguments: json!({"path": "file"}),
         },
         ContentBlock::ToolResult {

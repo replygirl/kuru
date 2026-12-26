@@ -295,6 +295,7 @@ async fn human_matches_decoded_words_and_requested_tool_results_once() -> Result
                     id: "call".into(),
                     name: "remember".into(),
                     arguments: json!({"note":"hidden argument"}),
+                    mcp: None,
                 },
             ],
         };

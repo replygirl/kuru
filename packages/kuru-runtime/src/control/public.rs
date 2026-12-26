@@ -97,6 +97,15 @@ pub fn public_selection(event: &Event) -> Option<Value> {
     Some(choice)
 }
 
+pub fn tool_status(mut record: Value, mcp: Option<&kuru_core::McpToolIdentity>) -> Value {
+    if let (Some(name), Some(identity)) = (record["name"].as_str(), mcp)
+        && kuru_connectors::valid_mcp_identity(name, identity)
+    {
+        record["mcp"] = json!(identity);
+    }
+    record
+}
+
 // Never serialize a runtime event directly to an attached client.
 pub fn public_status(event: &Event) -> Option<Value> {
     Some(match event {
@@ -141,11 +150,19 @@ pub fn public_status(event: &Event) -> Option<Value> {
         Event::SpeakerSelection { .. } => {
             json!({"phase":"selecting","selection":public_selection(event)})
         }
-        Event::ToolStarted { call_id, name, .. } => json!({"tool":"started",
+        Event::ToolStarted {
+            call_id, name, mcp, ..
+        } => tool_status(
+            json!({"tool":"started",
                 "call_id": public_text(call_id, 256).0, "name":public_text(name, 256).0}),
-        Event::ToolSettled { observation, .. } => json!({"tool":"settled",
+            mcp.as_ref(),
+        ),
+        Event::ToolSettled { observation, .. } => tool_status(
+            json!({"tool":"settled",
                 "call_id":public_text(&observation.call_id,256).0,
                 "name":public_text(&observation.name,256).0, "outcome":observation.outcome}),
+            observation.mcp.as_deref(),
+        ),
         Event::Budget { reason, .. } => json!({"phase":"limited", "reason":reason}),
         Event::Response { .. } => json!({"phase":"response-ready"}),
         Event::Error { .. } => json!({"phase":"error"}),

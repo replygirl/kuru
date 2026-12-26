@@ -20,7 +20,7 @@ use kuru_connectors::is_permission_denied;
 use kuru_runtime::control::public::public_actor;
 pub(crate) use kuru_runtime::control::public::public_text;
 use kuru_runtime::control::public::{
-    TEXT_LIMIT, public_interaction, public_selection, public_status,
+    TEXT_LIMIT, public_interaction, public_selection, public_status, tool_status,
 };
 use kuru_runtime::{
     CancellationToken, ControlledTurnOutput, Event, FacingProgress, Harness, TurnInputMismatch,
@@ -616,12 +616,15 @@ impl Delivery {
             let tools = harness
                 .settled_tools()
                 .map(|(actor, observation)| {
-                    json!({
-                        "actor": public_text(actor, 256).0,
-                        "call_id": public_text(&observation.call_id, 256).0,
-                        "name": public_text(&observation.name, 256).0,
-                        "outcome": observation.outcome,
-                    })
+                    tool_status(
+                        json!({
+                            "actor": public_text(actor, 256).0,
+                            "call_id": public_text(&observation.call_id, 256).0,
+                            "name": public_text(&observation.name, 256).0,
+                            "outcome": observation.outcome,
+                        }),
+                        observation.mcp.as_deref(),
+                    )
                 })
                 .collect::<Vec<_>>();
             if !tools.is_empty() {
@@ -983,6 +986,53 @@ mod tests {
             encoder.next().unwrap().detail,
             json!({"phase":"condition","actor":public_actor("north"),"change":"task"})
         );
+    }
+
+    #[test]
+    fn stream_mcp_status_keeps_checked_identity_and_excludes_arguments() {
+        let mut encoder = Encoder::new("turn");
+        let name = format!(
+            "mcp_{}",
+            uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, b"remote\0read").simple()
+        );
+        let identity = kuru_core::McpToolIdentity {
+            alias: "remote".into(),
+            original_name: "read".into(),
+        };
+        encoder.event(Event::ToolStarted {
+            actor: "actor".into(),
+            call_id: "c".into(),
+            name: name.clone(),
+            mcp: Some(identity.clone()),
+        });
+        let mut observation = kuru_runtime::ToolObservation::projected(
+            "c",
+            &name,
+            json!({"sensitive":"PRIVATE"}),
+            kuru_runtime::ToolOutcome::Denied,
+            None,
+            std::time::Duration::ZERO,
+        );
+        observation.mcp = Some(Box::new(identity.clone()));
+        let started = encoder.next().unwrap();
+        encoder.event(Event::ToolSettled {
+            actor: "actor".into(),
+            observation,
+        });
+        for record in [started, encoder.next().unwrap()] {
+            assert_eq!(record.detail["mcp"], json!(identity));
+            assert_eq!(record.detail["name"], name);
+            assert!(!record.detail.to_string().contains("PRIVATE"));
+        }
+        for mcp in [None, Some(identity)] {
+            encoder.event(Event::ToolStarted {
+                actor: "actor".into(),
+                call_id: "d".into(),
+                name: "file_read".into(),
+                mcp,
+            });
+            assert!(encoder.next().unwrap().detail.get("mcp").is_none());
+        }
     }
 
     #[test]

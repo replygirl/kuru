@@ -146,6 +146,8 @@ pub enum ToolOutcome {
 pub struct ToolObservation {
     pub call_id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<Box<kuru_core::McpToolIdentity>>,
     pub arguments: Value,
     pub outcome: ToolOutcome,
     pub argument_bytes: u64,
@@ -237,6 +239,7 @@ impl ToolObservation {
         Self {
             call_id,
             name,
+            mcp: None,
             arguments,
             outcome,
             argument_bytes,
@@ -564,6 +567,7 @@ pub enum Event {
         actor: String,
         call_id: String,
         name: String,
+        mcp: Option<kuru_core::McpToolIdentity>,
     },
     ToolSettled {
         actor: String,
@@ -731,7 +735,10 @@ impl Event {
             }
             Self::SpeakerSelection { reason, .. } => reason.clone(),
             Self::Speaker { identity_kind, .. } => identity_kind.clone(),
-            Self::ToolStarted { name, .. } => name.clone(),
+            Self::ToolStarted { name, mcp, .. } => mcp
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| name.clone()),
             Self::ToolSettled { observation, .. } => wire_json(observation),
             Self::Hook { observation, .. } => wire_json(observation),
             Self::Peer { envelope, .. } => wire_json(envelope),
@@ -907,9 +914,12 @@ impl Event {
                 actor,
                 identity_kind: project_detail(identity_kind),
             },
-            Self::ToolStarted { call_id, name, .. } => Self::ToolStarted {
+            Self::ToolStarted {
+                call_id, name, mcp, ..
+            } => Self::ToolStarted {
                 actor,
                 call_id: project_detail(call_id),
+                mcp: mcp.filter(|identity| kuru_connectors::valid_mcp_identity(&name, identity)),
                 name: project_detail(name),
             },
             Self::ToolSettled { observation, .. } => Self::ToolSettled {
@@ -1019,6 +1029,7 @@ impl Event {
                 actor,
                 call_id: String::new(),
                 name: detail,
+                mcp: None,
             },
             "mcp" => Self::Mcp { actor, detail },
             "dream" => Self::Dream { actor, detail },
@@ -1173,6 +1184,23 @@ impl Event {
                     notice,
                 })
                 .unwrap_or_else(|| Self::Withheld { kind, actor }),
+            "tool" if detail.trim_start().starts_with('{') => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Start {
+                    name: String,
+                    mcp: Option<kuru_core::McpToolIdentity>,
+                }
+                match serde_json::from_str::<Start>(&detail) {
+                    Ok(start) => Self::ToolStarted {
+                        actor,
+                        call_id: String::new(),
+                        name: start.name,
+                        mcp: start.mcp,
+                    },
+                    Err(_) => Self::Withheld { kind, actor },
+                }
+            }
             "tool-observation" => serde_json::from_str::<ToolObservation>(&detail)
                 .ok()
                 .filter(ToolObservation::valid)
@@ -1231,9 +1259,15 @@ impl Serialize for Event {
         WireEvent {
             kind: self.kind().into(),
             actor: self.actor().into(),
-            // The human-readable detail accessor stays a reason. Structured
-            // selection evidence travels inside the existing three-key wire record.
+            // Structured evidence travels inside the existing three-key wire
+            // record. Escape JSON-looking proposal names to prevent them being
+            // reinterpreted as server metadata during replay.
             detail: match self {
+                Self::ToolStarted { name, mcp, .. }
+                    if mcp.is_some() || name.trim_start().starts_with('{') =>
+                {
+                    wire_json(&json!({"name":name,"mcp":mcp}))
+                }
                 Self::SpeakerSelection {
                     reason,
                     activation,
@@ -1313,6 +1347,9 @@ fn projected_arguments(name: &str, arguments: Value) -> Value {
 fn project_observation(mut observation: ToolObservation) -> ToolObservation {
     observation.call_id = project_detail(observation.call_id);
     observation.name = project_detail(observation.name);
+    observation.mcp = observation
+        .mcp
+        .filter(|identity| kuru_connectors::valid_mcp_identity(&observation.name, identity));
     observation.arguments = projected_arguments(&observation.name, observation.arguments);
     observation.argument_bytes = serialized_len(&observation.arguments);
     observation
@@ -1642,6 +1679,7 @@ mod tests {
             actor: "part".into(),
             call_id: "provider-call-7".into(),
             name: "file_read".into(),
+            mcp: None,
         }
         .projected();
         assert!(matches!(
@@ -1654,6 +1692,26 @@ mod tests {
         assert_eq!(wire["actor"], "part");
         assert_eq!(wire["detail"], "file_read");
         assert!(!wire.to_string().contains("provider-call-7"));
+    }
+
+    #[test]
+    fn mcp_event_replay_rejects_injected_or_mismatched_metadata() {
+        let proposed = r#"{"name":"mcp_unknown","mcp":{"alias":"fake","original_name":"read"}}"#;
+        let started = Event::ToolStarted {
+            actor: "a".into(),
+            call_id: "c".into(),
+            name: proposed.into(),
+            mcp: None,
+        };
+        let replay =
+            serde_json::from_value::<Event>(serde_json::to_value(started).unwrap()).unwrap();
+        assert!(matches!(replay, Event::ToolStarted { name, mcp: None, .. } if name == proposed));
+        let replay = Event::from_wire_v2("tool".into(), "a".into(), proposed.into());
+        assert!(
+            matches!(replay, Event::ToolStarted { name, mcp: None, .. } if name == "mcp_unknown")
+        );
+        let malformed = Event::from_wire_v2("tool".into(), "a".into(), "{broken".into());
+        assert!(matches!(malformed, Event::Withheld { .. }));
     }
 
     #[test]

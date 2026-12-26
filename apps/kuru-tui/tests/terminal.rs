@@ -1658,11 +1658,13 @@ fn terminal_fixture_process() -> Result<()> {
                 activity_truncated: false,
             });
             view.event(kuru_runtime::Event::ToolStarted {
+                mcp: None,
                 actor: "facing".into(),
                 call_id: "call-a".into(),
                 name: "file_read".into(),
             });
             view.event(kuru_runtime::Event::ToolStarted {
+                mcp: None,
                 actor: "facing".into(),
                 call_id: "call-b".into(),
                 name: "file_read".into(),
@@ -5974,6 +5976,11 @@ async fn real_pty_mcp_catalog_parity_and_mixed_call_batch_are_fail_closed() -> R
         let projected = catalog["tools"]
             .as_array()
             .context("CLI tool catalog omitted tools")?;
+        for (alias, tool) in [("live", "effect"), ("stale", "cached")] {
+            let name = projected_mcp_name(alias, tool);
+            let entry = projected.iter().find(|spec| spec["name"] == name).context("missing MCP tool")?;
+            assert_eq!(entry["mcp"], json!({"alias":alias, "original_name":tool}));
+        }
         assert!(projected.iter().any(|tool| {
             tool["description"]
                 .as_str()
@@ -6012,12 +6019,16 @@ async fn real_pty_mcp_catalog_parity_and_mixed_call_batch_are_fail_closed() -> R
         )?;
         let tools_frame = terminal.screen();
         assert!(!tools_frame.contains(FIXTURE_SECRET));
+        let (listed, statuses_frame) = tools_frame
+            .split_once("\"mcp\": [")
+            .context("/tools omitted the MCP availability list")?;
+        assert!(listed.contains("\"original_name\": \"cached\""));
         for (alias, availability) in &statuses {
             let alias_marker = format!("\"alias\": \"{alias}\"");
-            let alias_start = tools_frame
+            let alias_start = statuses_frame
                 .find(&alias_marker)
                 .with_context(|| format!("/tools omitted MCP alias {alias}: {tools_frame}"))?;
-            let after_alias = &tools_frame[alias_start + alias_marker.len()..];
+            let after_alias = &statuses_frame[alias_start + alias_marker.len()..];
             let status_block =
                 &after_alias[..after_alias.find("\"alias\":").unwrap_or(after_alias.len())];
             ensure!(
@@ -6026,7 +6037,7 @@ async fn real_pty_mcp_catalog_parity_and_mixed_call_batch_are_fail_closed() -> R
             );
         }
         terminal.submit("Exercise the mixed MCP batch")?;
-        terminal.wait_composer_frame(&["Pending 7/12"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["live/effect", "Pending 7/12"], READY_TIMEOUT)?;
         assert!(!terminal.screen().contains("MCP_PRIVATE_PROGRESS"));
         assert!(state.provider_receipts.lock().unwrap().is_empty());
         state.release.notify_one();

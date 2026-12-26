@@ -27,7 +27,7 @@ pub(crate) fn for_provider(message: Message) -> Message {
             message.plain_text().unwrap_or("[unavailable]")
         ))
     } else {
-        message
+        message.without_tool_metadata()
     }
 }
 

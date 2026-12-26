@@ -731,6 +731,11 @@ no result has zero result bytes and no digest. Completed journals now write
 format 2 and replay older format-1 event triplets through their legacy
 projector without rewriting historical revisions.
 
+An identified MCP call carries `mcp.alias` and `mcp.original_name` alongside
+`name` in the JSON detail of its start and settlement events. Plain tool
+names remain valid start details. The same optional object appears in
+headless tool statuses and interrupted batch reports.
+
 A `hook` event records only the lifecycle event name, configured one-based
 ordinal, opaque invocation/turn/call correlation, and `allowed`, `rewritten`,
 `denied`, `observed`, `stopped`, `annotated`, or `failed`. It omits hook command

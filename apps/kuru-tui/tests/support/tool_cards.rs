@@ -299,7 +299,7 @@ mod unix {
                 &["exit 0", "stdout", "HELLO", "stderr", "WARN"][..],
             ),
             ("web_fetch", &["untrusted response", "WEB_BODY"][..]),
-            ("mcp_", &["content", "live-effect"][..]),
+            ("live/effect", &["content", "live-effect"][..]),
         ] {
             terminal.send(SELECT)?;
             terminal.wait_composer_frame(
@@ -385,7 +385,7 @@ mod unix {
                 folded(&mut terminal, "file_edit", WARM)?;
                 terminal.wait_composer_frame(&["CARDS_FINAL", "↵ send"], READY_TIMEOUT)?;
                 terminal.send(PREVIOUS)?;
-                terminal.wait_composer_frame(&["▸ mcp_"], READY_TIMEOUT)?;
+                terminal.wait_composer_frame(&["▸ live/effect"], READY_TIMEOUT)?;
                 terminal.send(b"draft remains")?;
                 exercise(&mut terminal, width, colors)?;
                 let start = terminal.output.len();

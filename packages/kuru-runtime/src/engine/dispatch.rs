@@ -12,9 +12,9 @@ pub(super) struct Dispatch<'a> {
     pub(super) reviews: TurnReviewChannels<'a>,
     pub(super) native_hold: &'a kuru_connectors::InvocationHold,
     pub(super) public_input_override: Option<&'a PublicInputOverride>,
-    pub(super) hook_host: &'a Arc<HookHost>,
+    pub(super) hook_host: Arc<HookHost>,
     pub(super) hook_budget: &'a Arc<HookBudget>,
-    pub(super) tools: &'a [ToolSpec],
+    pub(super) catalog: Arc<kuru_connectors::ToolCatalog>,
     pub(super) used: usize,
     pub(super) jobs: Vec<work::Assignment>,
     pub(super) speaker_results: Vec<work::Reply>,
@@ -44,12 +44,45 @@ impl Dispatch<'_> {
             return vec![];
         }
         harness
-            .turn_tools(actor, self.tools, deliberating)
+            .turn_tools(actor, self.catalog.tools(), deliberating)
             .into_owned()
+    }
+
+    /// Call only between complete inference waves. A notice never changes
+    /// the catalog under an already admitted parallel proposal or hook.
+    pub(super) async fn refresh(&mut self, harness: &Harness) -> Result<()> {
+        if self.used >= harness.config.max_tool_calls
+            || self.catalog.mcp().is_empty()
+            || !harness.tools.catalog_changed()
+            || harness.withheld(kuru_core::condition::Ability::Workspace)
+        {
+            return Ok(());
+        }
+        let changed = self
+            .cancellation
+            .wait(Box::pin(harness.tools.refresh_catalog(
+                Arc::make_mut(&mut self.catalog),
+                Some(self.native_hold.clone()),
+            )))
+            .await?;
+        harness.report_mcp(&changed);
+        self.hook_host = self.catalog.hooks(self.hook_host.clone());
+        Ok(())
     }
 }
 
 impl Harness {
+    pub(super) fn report_mcp(&self, aliases: &[kuru_connectors::McpStatus]) {
+        for status in aliases {
+            if !status.available() {
+                self.emit_event(Event::Mcp {
+                    actor: status.alias().into(),
+                    detail: "configured server unavailable".into(),
+                });
+            }
+        }
+    }
+
     /// Deliberators deliver mail in the next wave. Speakers and parts
     /// doing peer work use the same tools with immediate consultations.
     pub(super) async fn dispatch_calls(
@@ -86,9 +119,10 @@ impl Harness {
         let cancellation = turn.cancellation;
         let reviews = turn.reviews;
         let native_hold = turn.native_hold;
-        let hook_host = turn.hook_host;
+        let hook_host = &turn.hook_host.clone();
         let hook_budget = turn.hook_budget;
-        let mut catalog = self.turn_tools(actor, turn.tools, pending.is_some());
+        let offer = turn.catalog.clone();
+        let mut catalog = self.turn_tools(actor, offer.tools(), pending.is_some());
         // The shared turn catalog predates each actor's personal grant.
         // Reconstruct the same offer from this exact outstanding batch.
         if let Some(grant) = self.tool_batches.grant(actor)
@@ -260,7 +294,7 @@ impl Harness {
                 || turn.used >= self.config.max_tool_calls
                 || instructions_refreshed
                 || is_cognitive(&call.name);
-            let card = self.admit_tool_card(
+            let (card, mcp) = self.admit_tool_card(
                 actor,
                 invocation_id,
                 turn_id,
@@ -279,6 +313,7 @@ impl Harness {
                     actor: actor.to_owned(),
                     call_id: call.id.clone(),
                     name: call.name.clone(),
+                    mcp,
                 });
                 trace_settled_admission(&call, &result, admitted);
                 result
@@ -299,6 +334,7 @@ impl Harness {
                     actor: actor.to_owned(),
                     call_id: call.id.clone(),
                     name: call.name.clone(),
+                    mcp,
                 });
                 if instructions_refreshed {
                     Ok("New path-specific instructions were activated. Replan this call before executing it; the original call made no change.".to_owned())

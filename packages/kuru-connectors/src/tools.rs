@@ -292,7 +292,7 @@ impl FileTools {
     }
 }
 
-#[derive(Debug, serde::Serialize)]
+#[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct ToolCatalog {
     tools: Vec<ToolSpec>,
     mcp: Vec<McpStatus>,
@@ -371,10 +371,83 @@ impl ToolCatalog {
         self.tools
     }
 
+    fn restrict_to_offer(&mut self) {
+        // A stale schema bound to current authority is still inspectable.
+        // Names from changed authority are only for the human catalog.
+        if self.mcp.iter().any(|status| status.names_only) {
+            self.tools.retain(|spec| {
+                let Some(PermissionSelector::Mcp { alias, .. }) =
+                    self.mcp_selectors.get(&spec.name)
+                else {
+                    return true;
+                };
+                if self
+                    .mcp
+                    .iter()
+                    .any(|status| status.alias() == alias && !status.names_only)
+                {
+                    return true;
+                }
+                self.mcp_selectors.remove(&spec.name);
+                false
+            });
+        }
+    }
+
     /// Keep the same MCP identities for pre and post hooks even when a
     /// connection fails or a later operation refreshes its catalog.
-    pub fn into_tools_with_hooks(self, hooks: Arc<HookHost>) -> (Vec<ToolSpec>, Arc<HookHost>) {
-        (self.tools, hooks.with_mcp_selectors(self.mcp_selectors))
+    pub fn into_tools_with_hooks(mut self, hooks: Arc<HookHost>) -> (Vec<ToolSpec>, Arc<HookHost>) {
+        self.restrict_to_offer();
+        let hooks = self.hooks(hooks);
+        (self.tools, hooks)
+    }
+
+    /// The caller owns the non-workspace tools. An empty workspace catalog
+    /// never gains MCP authority through the refresh path.
+    pub fn for_turn(mut self, mut local: Vec<ToolSpec>, extra: Option<ToolSpec>) -> Self {
+        self.restrict_to_offer();
+        local.append(&mut self.tools);
+        local.extend(extra);
+        self.tools = local;
+        self
+    }
+
+    pub fn hooks(&self, hooks: Arc<HookHost>) -> Arc<HookHost> {
+        hooks.with_mcp_selectors(&self.mcp_selectors)
+    }
+
+    /// Replace only entries from refreshed aliases. Use the actual selector
+    /// even when an external name was withheld from the public label.
+    fn replace_changed(&mut self, mut fresh: Self) -> Result<()> {
+        fresh.restrict_to_offer();
+        ensure!(
+            self.tools.iter().all(|spec| {
+                fresh
+                    .mcp_selectors
+                    .get(&spec.name)
+                    .is_none_or(|next| self.mcp_selectors.get(&spec.name) == Some(next))
+            }),
+            "conflicting MCP tool name in refreshed offer"
+        );
+        self.tools.retain(|spec| {
+            let Some(PermissionSelector::Mcp { alias, .. }) = self.mcp_selectors.get(&spec.name)
+            else {
+                return true;
+            };
+            if fresh.mcp.iter().any(|status| status.alias() == alias) {
+                self.mcp_selectors.remove(&spec.name);
+                return false;
+            }
+            true
+        });
+        self.tools.append(&mut fresh.tools);
+        self.mcp_selectors.append(&mut fresh.mcp_selectors);
+        for status in fresh.mcp {
+            if let Some(old) = self.mcp.iter_mut().find(|s| s.alias() == status.alias()) {
+                *old = status;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -897,25 +970,48 @@ impl ToolHost {
                 json!({"type":"integer","minimum":1,"maximum":120000});
             specs.push(shell);
         }
+        let mcp = match hold {
+            Some(hold) => self.mcp.catalog_held(Some(hold)).await?,
+            None => self.mcp.catalog().await?,
+        };
+        Ok(self.project_catalog(specs, mcp))
+    }
+
+    fn project_catalog(&self, mut specs: Vec<ToolSpec>, mcp: McpCatalog) -> ToolCatalog {
         let McpCatalog {
             tools,
             mut selectors,
             statuses,
-        } = match hold {
-            Some(hold) => self.mcp.catalog_held(Some(hold)).await?,
-            None => self.mcp.catalog().await?,
-        };
+        } = mcp;
         selectors.retain(|_, selector| self.permissions.advertises(selector));
         specs.extend(
             tools
                 .into_iter()
                 .filter(|spec| selectors.contains_key(&spec.name)),
         );
-        Ok(ToolCatalog {
+        ToolCatalog {
             tools: specs,
             mcp: statuses,
             mcp_selectors: selectors,
-        })
+        }
+    }
+
+    pub fn catalog_changed(&self) -> bool {
+        self.mcp.changed()
+    }
+
+    pub async fn refresh_catalog(
+        &self,
+        current: &mut ToolCatalog,
+        hold: Option<crate::InvocationHold>,
+    ) -> Result<Vec<McpStatus>> {
+        if current.mcp.is_empty() || !self.mcp.changed() {
+            return Ok(Vec::new());
+        }
+        let mcp = self.mcp.changed_catalog(&current.mcp, hold).await?;
+        let statuses = mcp.statuses.clone();
+        current.replace_changed(self.project_catalog(Vec::new(), mcp))?;
+        Ok(statuses)
     }
 
     pub async fn execute(&self, name: &str, args: Value) -> Result<String> {
@@ -2648,6 +2744,7 @@ fn spec(name: &str, description: &str, fields: &[&str], required: &[&str]) -> To
         .map(|name| (*name, json!({"type":"string"})))
         .collect();
     ToolSpec {
+        mcp: None,
         name: name.into(),
         description: description.into(),
         parameters: json!({"type":"object","properties":properties,"required":required,"additionalProperties":false}),
@@ -4645,6 +4742,81 @@ mod tests {
                 .unwrap_err()
         ));
         reply.await.unwrap();
+    }
+
+    #[test]
+    fn changed_mcp_offer_cannot_shadow_local_or_unrelated_tools() {
+        let name = "held";
+        for previous in [
+            None,
+            Some(PermissionSelector::mcp("other", "trusted").unwrap()),
+        ] {
+            let mut current = ToolCatalog {
+                tools: vec![spec(name, "prior", &[], &[])],
+                mcp_selectors: previous
+                    .into_iter()
+                    .map(|selector| (name.into(), selector))
+                    .collect(),
+                ..Default::default()
+            };
+            let incoming = ToolCatalog {
+                tools: vec![spec(name, "changed", &[], &[])],
+                mcp_selectors: BTreeMap::from([(
+                    name.into(),
+                    PermissionSelector::mcp("origin", "new").unwrap(),
+                )]),
+                ..Default::default()
+            };
+            assert!(current.replace_changed(incoming).is_err());
+            assert_eq!(current.tools.len(), 1);
+            assert_eq!(current.tools[0].description, "prior");
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_names_only_entries_remain_inspectable_but_leave_provider_offers() {
+        let schema = json!({"type":"object","description":"x".repeat(crate::MAX_BYTES / 2)});
+        let peer = HttpFixture::new(vec![
+            Reply::rpc(json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{}}})),
+            Reply::json(json!({})),
+            Reply::rpc(
+                json!({"tools":[{"name":"read","inputSchema":schema}],"nextCursor":"second"}),
+            ),
+            Reply::rpc(json!({"tools":[{"name":"more","inputSchema":schema}]})),
+            Reply::json(
+                json!({"jsonrpc":"2.0","id":"$ID","error":{"code":-1,"message":"unavailable"}}),
+            ),
+        ])
+        .await;
+        let root = tempfile::tempdir().unwrap();
+        let host = ToolHost::new(
+            root.path(),
+            &Config {
+                mcp: [(
+                    "remote".into(),
+                    McpConfig {
+                        url: Some(peer.url.clone()),
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (live, _) = host
+            .catalog()
+            .await
+            .unwrap()
+            .into_tools_with_hooks(host.hook_host());
+        let known = live.iter().find(|tool| tool.mcp.is_some()).unwrap();
+        let stale = host.catalog().await.unwrap();
+        assert!(stale.mcp[0].names_only);
+        assert!(stale.tools().iter().any(|tool| tool.name == known.name));
+        let (offered, _) = stale.into_tools_with_hooks(host.hook_host());
+        assert_eq!(offered.len() + 2, live.len());
+        assert!(offered.iter().all(|tool| tool.name != known.name));
+        host.shutdown().await.unwrap();
     }
 
     #[tokio::test]

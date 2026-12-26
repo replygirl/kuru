@@ -15206,6 +15206,7 @@ mod tests {
                     text: "first".into(),
                 },
                 ContentBlock::ToolUse {
+                    mcp: None,
                     id: "call-1".into(),
                     name: "file_read".into(),
                     arguments: serde_json::json!({"path":"README.md"}),
