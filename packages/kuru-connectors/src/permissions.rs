@@ -546,6 +546,11 @@ impl PermissionService {
         Self::new(config, binding, Arc::new(UnattendedGrantStore))
     }
 
+    /// Only this service omits both session and saved grant authority.
+    pub fn is_guest(&self) -> bool {
+        self.guest
+    }
+
     pub fn binding(&self) -> &PermissionBinding {
         &self.binding
     }

@@ -1,5 +1,8 @@
 //! Native command, private project store and real HTTP transports. The
 //! fixtures own synthetic installation and provider endpoints on loopback.
+#[cfg(unix)]
+#[path = "gateway_session/attached.rs"]
+mod attached;
 #[path = "gateway_session/discord.rs"]
 mod discord;
 #[path = "gateway_session/slack.rs"]

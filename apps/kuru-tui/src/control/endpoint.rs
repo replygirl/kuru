@@ -160,7 +160,21 @@ fn discover(data: &Path, key: &str) -> Result<(Directory, File, Record)> {
     Ok((directory, file, record))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Route {
+    Control,
+    Channel,
+}
+
 pub(super) async fn connect(data: PathBuf, scope: &str, session: &str) -> Result<(Input, Output)> {
+    dial(data, scope, session, Route::Control).await
+}
+
+pub(crate) async fn channel(data: PathBuf, scope: &str, session: &str) -> Result<(Input, Output)> {
+    dial(data, scope, session, Route::Channel).await
+}
+
+async fn dial(data: PathBuf, scope: &str, session: &str, route: Route) -> Result<(Input, Output)> {
     ensure!(
         !session.is_empty() && session.len() <= 256,
         "invalid session"
@@ -190,11 +204,11 @@ pub(super) async fn connect(data: PathBuf, scope: &str, session: &str) -> Result
     directory.verify(OsStr::new(&format!("{}.json", record.key)), &file)?;
     drop(file);
     let (mut input, mut output) = io::socket(stream);
-    output.send(&record.challenge()).await?;
+    output.send(&record.challenge(route)).await?;
     ensure!(
         authentic(
             input.handshake().await?,
-            record.proof(),
+            record.proof(route),
             "/result/proof",
             record.response
         ),
@@ -226,23 +240,38 @@ fn authentic(
 }
 
 impl Record {
-    fn challenge(&self) -> serde_json::Value {
-        json!({"jsonrpc":"2.0","method":"control.authenticate","id":0,"params":{"key":self.key,"secret":self.request}})
+    fn challenge(&self, route: Route) -> serde_json::Value {
+        let method = match route {
+            Route::Control => "control.authenticate",
+            Route::Channel => "channel.authenticate",
+        };
+        json!({"jsonrpc":"2.0","method":method,"id":0,"params":{"key":self.key,"secret":self.request}})
     }
-    fn proof(&self) -> serde_json::Value {
-        json!({"jsonrpc":"2.0","id":0,"result":{"proof":self.response}})
+    fn proof(&self, route: Route) -> serde_json::Value {
+        let mut frame = json!({"jsonrpc":"2.0","id":0,"result":{"proof":self.response}});
+        if route == Route::Channel {
+            frame["result"]["channel"] = json!(1);
+        }
+        frame
     }
-    pub(super) async fn authenticate(&self, input: &mut Input, output: &mut Output) -> Result<()> {
+    pub(super) async fn authenticate(
+        &self,
+        input: &mut Input,
+        output: &mut Output,
+    ) -> Result<Route> {
+        // Select the private route before a relay can forward any user input.
+        let frame = input.handshake().await?;
+        let route = if frame["method"] == "channel.authenticate" {
+            Route::Channel
+        } else {
+            Route::Control
+        };
         ensure!(
-            authentic(
-                input.handshake().await?,
-                self.challenge(),
-                "/params/secret",
-                self.request
-            ),
+            authentic(frame, self.challenge(route), "/params/secret", self.request),
             "control client authentication failed"
         );
-        output.send(&self.proof()).await
+        output.send(&self.proof(route)).await?;
+        Ok(route)
     }
 }
 
@@ -261,29 +290,46 @@ mod tests {
             let session = Uuid::new_v4().to_string();
             let mut endpoint = Endpoint::bind(&data, "scope", &session)?;
             let record = &endpoint.record;
-            let mut other = record.challenge();
+            for (challenge, expected) in [
+                (Route::Channel, Route::Control),
+                (Route::Control, Route::Channel),
+            ] {
+                ensure!(!authentic(
+                    record.challenge(challenge),
+                    record.challenge(expected),
+                    "/params/secret",
+                    record.request
+                ));
+                ensure!(!authentic(
+                    record.proof(challenge),
+                    record.proof(expected),
+                    "/result/proof",
+                    record.response
+                ));
+            }
+            let mut other = record.challenge(Route::Control);
             other["params"]["secret"] = json!(record.response);
             ensure!(!authentic(
                 other,
-                record.challenge(),
+                record.challenge(Route::Control),
                 "/params/secret",
                 record.request
             ));
-            let mut extra = record.proof();
+            let mut extra = record.proof(Route::Control);
             extra["result"]["extra"] = json!(true);
             ensure!(!authentic(
                 extra,
-                record.proof(),
+                record.proof(Route::Control),
                 "/result/proof",
                 record.response
             ));
-            let mut wrong = record.proof();
+            let mut wrong = record.proof(Route::Control);
             wrong["result"]["proof"] = json!(record.request);
             ensure!(discover(data.path(), &key("elsewhere", &session)).is_err());
             let fake_server = async {
                 let (socket, record) = endpoint.accept().await?;
                 let (mut input, mut output) = io::socket(socket);
-                ensure!(input.handshake().await? == record.challenge());
+                ensure!(input.handshake().await? == record.challenge(Route::Control));
                 output.send(&wrong).await
             };
             let rejected = async {
@@ -299,7 +345,7 @@ mod tests {
             let server = async {
                 let (socket, record) = endpoint.accept().await?;
                 let (mut input, mut output) = io::socket(socket);
-                record.authenticate(&mut input, &mut output).await?;
+                ensure!(record.authenticate(&mut input, &mut output).await? == Route::Control);
                 ensure!(input.read().await.is_err());
                 Ok::<_, anyhow::Error>(())
             };

@@ -62,21 +62,32 @@ impl Admitted {
 
     /// Images travel only on an admitted local draft or checked channel delivery.
     pub async fn run_with_attachments(
-        self,
+        mut self,
         harness: &mut Harness,
         expanded: Option<&str>,
         images: Option<&kuru_connectors::images::Attachments>,
         questions: Option<kuru_connectors::questions::Sender>,
     ) -> Result<ControlledTurnOutput> {
-        let result =
-            Box::pin(self.execute(harness, expanded, images, questions.filter(|_| self.local)))
-                .await;
+        let (result, done) = match self.work.delivery.take() {
+            Some(delivery) => {
+                let (result, done) = Box::pin(delivery.run(&self, harness)).await;
+                (result, Some(done))
+            }
+            None => (
+                Box::pin(self.execute(harness, expanded, images, questions.filter(|_| self.local)))
+                    .await,
+                None,
+            ),
+        };
         self.host.settle(&result);
         self.host.state().check()?;
+        if let (Some(done), Ok(output)) = (done, &result) {
+            let _ = done.send(channel::reply(output, &harness.topology));
+        }
         result
     }
 
-    async fn execute(
+    pub(super) async fn execute(
         &self,
         harness: &mut Harness,
         expanded: Option<&str>,

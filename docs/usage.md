@@ -1160,6 +1160,12 @@ See [local administration](protocols.md#local-administration) for token input,
 account authorization, audience review, revocation and rotation. Pair a
 project only after checking the installation and sender.
 
+A conversation bound to your open session can use it while the terminal
+is idle. Incoming messages show their source above the reply and leave
+an unfinished draft in place. Tool questions for that turn go to the
+appointed direct chat. If the session is busy or unavailable, check the
+local transcript before sending a new message.
+
 ## Authentication and service commands
 
 To connect an MCP client, launch

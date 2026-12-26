@@ -873,6 +873,7 @@ Use `kuru gateway list` to inspect installation IDs, pending codes and
 pairings without accessing credentials. A busy access record means another
 operation may still be publishing. Retry the list. If delivery checks are
 unavailable, Kuru can still show the access record but blocks dispatch.
+
 Pipe a token from a secret manager
 to `kuru gateway add PLATFORM`, where `PLATFORM` is `telegram`, `discord`
 or `slack`. Supply a single bot token line, plus one app token line for
@@ -940,6 +941,19 @@ An authorized photo uses the same checked image path as a local attachment.
 Choose an image-capable subscription model, or use text on the API-key and
 demo routes. An unsupported photo never submits its caption as a text turn.
 
+If the bound session is already open, the receiver asks its idle terminal
+or `kuru control host` to run just that delivery. The local connection
+checks the receiver, binding, project and current workspace permissions.
+An ordinary control relay cannot submit a platform delivery. If the driver
+is busy or unavailable, Kuru does not open a second session or queue the
+message behind other work.
+
+With `--own`, the sender can use applicable temporary grants held by that
+session. A guest needs separate approval even when the person has already
+allowed a matching action for the session. Ordinary control clients cannot
+answer the platform's tool questions. A disconnected receiver cancels the
+pending request. Check the project before retrying an interrupted action.
+
 For a pending tool call the designated approver can send `kuru allow ID`
 or `kuru deny ID` in the same direct conversation. The complete ID, current
 pairing, installation and workspace must all match. A stale or ambiguous
@@ -969,6 +983,8 @@ The speaker number follows the session roster and selects one of two
 voices. Reused or shortened answers, review prompts and diagnostic
 messages are skipped. The audio limit is 8 MiB. The gateway rechecks
 access before sending and leaves an uncertain upload for inspection.
+For each platform the 35-second upload limit applies to a pause in data
+transfer, so a larger reply can take longer while data keeps moving.
 Local history and exports keep the text. The platform and the people in
 the conversation can retain the recordings.
 
@@ -1039,10 +1055,9 @@ It can queue eight messages and hold one more while disconnected. When
 space returns it tries to [resume](https://docs.discord.com/developers/events/gateway#resuming)
 from the retained sequence. Connection failures back off and retry that
 sequence. A temporary failure to check a DM's recipient keeps the message
-pending and private. If Discord expires the session, the adapter reports
-expiry separately so its caller can reconnect. Messages sent during that
-gap can be lost. Kuru does not save the socket token, sequence or resume
-address in conversation memory.
+pending and private. If Discord expires the session, Kuru reports the gap
+and reconnects. Messages sent during that gap can be lost. Kuru does not
+save the socket token, sequence or resume address in conversation memory.
 
 Only the selected bot can post a reply. Each text part carries a nonce.
 Discord can report a [retry delay](https://docs.discord.com/developers/topics/rate-limits)
@@ -1074,6 +1089,10 @@ A connection gets ten seconds to open and each response can
 go silent for 35 seconds. Poll envelopes have a 1 MiB limit and other
 JSON responses have a 128 KiB limit.
 
+Only a [topic message](https://core.telegram.org/bots/api#message) binds
+the conversation to a topic. Ordinary group replies stay in the group
+even if Telegram includes a reply thread ID.
+
 For a long reply, send the parts in order and check each acknowledgement.
 A rate limit applies to the current part. Wait before trying that part
 again. Stop on an uncertain send and report it locally. Replaying an
@@ -1083,7 +1102,7 @@ After authorization, [getFile](https://core.telegram.org/bots/api#getfile)
 checks the bot, stable [file identity](https://core.telegram.org/bots/api#file),
 download path and byte count. Telegram can rotate the download handle.
 A partial response is refused even on a successful HTTP status. The
-caller can lower the 20 MiB transport ceiling. An explicit audio response accepts
+caller can lower the 20 MiB transport ceiling. An explicit reply accepts
 up to 8 MiB and uses [sendDocument](https://core.telegram.org/bots/api#senddocument)
 with the fixed filename `reply.wav`. A transfer can take more than 35 seconds
 while progress continues. A pause of 35 seconds ends the wait. Speech

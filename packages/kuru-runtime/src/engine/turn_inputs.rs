@@ -64,6 +64,10 @@ impl TurnInbox {
         Self::with_source(session, turn, None)
     }
 
+    pub(crate) fn channel_source(&self) -> Option<&kuru_memory::ChannelSource> {
+        self.channel.as_deref()
+    }
+
     pub(crate) fn is_channel(&self) -> bool {
         self.channel.is_some()
     }

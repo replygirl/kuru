@@ -481,7 +481,14 @@ impl Runner<'_> {
             target: &target,
             fresh,
         };
-        let result = match Box::pin(self.service.open(input, images)).await {
+        let admission = Box::pin(self.service.open(input, images)).await;
+        let work = dispatch::Work {
+            prompt,
+            delivery,
+            sent: event.sent,
+            fresh,
+        };
+        let result = match admission {
             Ok(Admission::UnsupportedImage) => {
                 if self
                     .send(
@@ -495,19 +502,11 @@ impl Runner<'_> {
                 }
                 return Ok(());
             }
+            Ok(Admission::Hosted(input)) => {
+                Box::pin(self.attached(&target, work, *input, inbox)).await
+            }
             Ok(Admission::Driver(ready)) => {
-                Box::pin(self.dispatch(
-                    ready,
-                    &mut target,
-                    dispatch::Work {
-                        prompt,
-                        delivery,
-                        sent: event.sent,
-                        fresh,
-                    },
-                    inbox,
-                ))
-                .await
+                Box::pin(self.dispatch(ready, &mut target, work, inbox)).await
             }
             Err(error) => Err(error),
         };

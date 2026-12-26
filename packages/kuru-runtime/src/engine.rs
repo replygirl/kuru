@@ -1,4 +1,5 @@
 mod attention;
+pub(crate) mod channel;
 #[cfg(test)]
 mod continuity_tests;
 mod conversation;
@@ -933,7 +934,7 @@ pub struct Harness {
     pub(crate) memory: MemoryStore,
     pub(crate) parents: Option<crate::parents::Parents>,
     pub(crate) personal: Option<Box<crate::personal::Personal>>,
-    pub(crate) channel_turn: bool,
+    pub(crate) channel_turn: Option<channel::Delivery>,
     driver: SessionDriver,
     pending_selection: Option<PreparedSessionSelection>,
     reopening_driver: Option<(MemoryStore, SessionDriver)>,
@@ -1707,7 +1708,7 @@ impl Harness {
             compaction_notices: CompactionNotices::default(),
             parents: None,
             personal: None,
-            channel_turn: false,
+            channel_turn: None,
             tool_cards: ToolCards::new(),
             tool_batches: ToolBatches::default(),
             metrics: OperationMetrics::default(),
@@ -2884,6 +2885,10 @@ impl Harness {
                 schema_digest.is_none() || origin.schema().is_some(),
                 "retry this unfinished checked turn with kuru run, the same --turn-id and --output-schema"
             );
+            ensure!(
+                origin.channel().is_none(),
+                "channel delivery has no completed receipt"
+            );
             if let Some(binding) = &image_digest {
                 images = Box::pin(self.retry_images(&journal, binding, cancellation)).await?;
             }
@@ -2947,6 +2952,10 @@ impl Harness {
                 images,
             });
         }
+        ensure!(
+            !matches!(self.channel_turn, Some(channel::Delivery::ReplayOnly)),
+            "missing journal for channel recovery"
+        );
         ensure!(
             !matches!(origin, TurnOrigin::Retry(_)),
             "missing journal for local retry"
@@ -6056,7 +6065,7 @@ impl Harness {
                 .grant_current(request, &stages, state, Some(&self.topology.parts))?;
         if self.is_agent_conversation() {
             grant.withhold_cross_session("agent-conversation");
-        } else if self.channel_turn {
+        } else if self.channel_turn.is_some() {
             grant.withhold_cross_session("gateway");
         }
         grant.check(request, actor.namespace())?;

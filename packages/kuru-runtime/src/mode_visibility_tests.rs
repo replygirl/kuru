@@ -815,7 +815,7 @@ async fn a_channel_turn_withholds_other_sessions_without_narrowing_later_local_t
         let mut abandoned = Box::pin(turn.run(None));
         assert!(futures::poll!(&mut abandoned).is_pending());
         drop(abandoned);
-        assert!(!harness.channel_turn);
+        assert!(harness.channel_turn.is_none());
         harness.shutdown(false).await.unwrap();
     })
     .await

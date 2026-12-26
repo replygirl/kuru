@@ -354,6 +354,11 @@ async fn forward(
                     owed=owed.saturating_sub(1);
                 }
                 stdout.write(bytes).await?;
+                // The caller can close stdin as soon as the receipt lands.
+                // Do not race that EOF against the host's final close.
+                if value.get("id").is_some() && value["result"]["detached"] == true {
+                    return settled(owed);
+                }
             }
         }
     }
@@ -539,5 +544,46 @@ mod attachment_tests {
         drop((others, original));
         drop(harness);
         memory.close().await
+    }
+}
+
+#[cfg(test)]
+mod detach_tests {
+    use super::*;
+    use anyhow::{Context, ensure};
+    use tokio::sync::mpsc;
+
+    #[tokio::test]
+    async fn acknowledged_detach_does_not_write_again_at_client_eof() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            let (caller, stdin) = mpsc::channel(1);
+            let (stdout, mut replies) = mpsc::channel(1);
+            let (owner, upstream) = mpsc::channel(1);
+            let (downstream, mut requests) = mpsc::channel(1);
+            let forwarding = forward(
+                (Input::Stdio(stdin), Output::Stdio(stdout)),
+                (Input::Stdio(upstream), Output::Stdio(downstream)),
+            );
+            let exchange = async {
+                let detach = b"{\"jsonrpc\":\"2.0\",\"method\":\"session.detach\",\"id\":3}\n";
+                caller.send(Ok(detach.to_vec())).await?;
+                let (forwarded, done) = requests.recv().await.context("missing detach")?;
+                ensure!(forwarded == detach);
+                done.send(Ok(())).unwrap();
+                let receipt = b"{\"jsonrpc\":\"2.0\",\"result\":{\"detached\":true,\"unsent\":[]},\"id\":3}\n";
+                owner.send(Ok(receipt.to_vec())).await?;
+                let (reply, done) = replies.recv().await.context("missing receipt")?;
+                ensure!(reply == receipt);
+                done.send(Ok(())).unwrap();
+                // Pin the race. The caller closes first, while the host's
+                // final socket close has not yet reached this relay.
+                drop(caller);
+                ensure!(requests.recv().await.is_none(), "second detach after receipt");
+                drop(owner);
+                Ok::<_,anyhow::Error>(())
+            };
+            tokio::time::timeout(super::super::io::TIMEOUT,async{tokio::try_join!(forwarding,exchange)}).await??;
+            Ok(())
+        }).await
     }
 }

@@ -22,6 +22,7 @@ mod gateway;
 pub use config_set::{ConfigCommand, SetChoice};
 #[cfg(test)]
 pub(crate) use gateway::delivery as gateway_delivery;
+pub(crate) use gateway::serve_delivery;
 pub use gateway::{GatewayCommand, GroupAction as GatewayGroupAction, Platform as GatewayPlatform};
 mod mcp;
 mod package;
@@ -2671,7 +2672,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             let current = session::Workspace { project, snapshot, config, preferences, memory, images:Default::default() };
             Box::pin(launcher.start(current, resume.as_deref(), None, !exists && !legacy,invocation_signal.as_mut())).await?
         };
-        let session::Ready { mut harness, input, controls, mut root, mut login_provider, .. } = *ready;
+        let session::Ready { mut harness, input, controls, host, mut root, mut login_provider, .. } = *ready;
         let presentation_ui = harness.config.ui.clone();
         // Only the installed CLI can dispatch its own private worker. Library
         // callers retain the ordinary awaited runtime shutdown.
@@ -2807,7 +2808,10 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                     },
                     instructions: review_instructions,
                 };
-                let result=Box::pin(crate::control::host(&mut harness,retained_data.clone(), root.clone(), authority)).await;
+                let result = match host {
+                    Some(local) => Box::pin(crate::control::host(&mut harness, local, authority)).await,
+                    None => Err(anyhow::anyhow!("control launch unavailable")),
+                };
                 let cleanup=harness.shutdown(false).await;
                 finish(result,cleanup,"control host")?;
             }

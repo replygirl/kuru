@@ -1,10 +1,13 @@
 //! Session control transport. Only the original checked driver executes work.
 mod endpoint;
 mod io;
+pub(crate) mod pixels;
 mod protocol;
 
 use anyhow::{Context, Result};
-use endpoint::Endpoint;
+pub(crate) use endpoint::channel;
+use endpoint::{Endpoint, Route};
+pub(crate) use io::{Input, Output};
 use kuru_platform::fs::Directory;
 use kuru_runtime::{
     Harness,
@@ -19,7 +22,7 @@ pub(crate) async fn attach(data: std::path::PathBuf, scope: &str, session: &str)
     protocol::relay(input, output).await
 }
 
-async fn accept(endpoint: &mut Endpoint, host: &Host) -> Result<()> {
+async fn accept(endpoint: &mut Endpoint, host: &Host, local: &Local) -> Result<()> {
     let mut connections = JoinSet::new();
     loop {
         tokio::select! {
@@ -27,10 +30,13 @@ async fn accept(endpoint: &mut Endpoint, host: &Host) -> Result<()> {
             result=endpoint.accept(),if connections.len()<MAX_CLIENTS=>{
                 let (socket,record)=result?;
                 let host=host.clone();
+                let local=local.clone();
                 connections.spawn(async move {
                     let (mut input,mut output)=io::socket(socket);
-                    record.authenticate(&mut input,&mut output).await?;
-                    protocol::serve(Access::Local(host),input,output).await
+                    match record.authenticate(&mut input,&mut output).await? {
+                        Route::Control => protocol::serve(Access::Local(host),input,output).await,
+                        Route::Channel => crate::cli::serve_delivery(local, host, input, output).await,
+                    }
                 });
             }
         }
@@ -43,6 +49,8 @@ async fn accept(endpoint: &mut Endpoint, host: &Host) -> Result<()> {
 pub(crate) struct Local {
     pub(crate) data: Arc<Directory>,
     pub(crate) root: Arc<Directory>,
+    pub(crate) snapshot: Arc<kuru_core::ConfigSnapshot>,
+    pub(crate) config: Arc<kuru_core::Config>,
 }
 
 impl Local {
@@ -59,10 +67,11 @@ impl Local {
 
     pub(crate) async fn listen(&self, host: Host) -> Result<Listener> {
         let mut endpoint = self.bind(&host).await?;
+        let local = self.clone();
         let (stop, done) = tokio::sync::oneshot::channel();
         let task = tokio::spawn(async move {
             let result = tokio::select! {
-                stopped=accept(&mut endpoint,&host)=>stopped,
+                stopped=accept(&mut endpoint,&host,&local)=>stopped,
                 _=done=>Ok(()),
             };
             let cleanup = tokio::task::spawn_blocking(move || endpoint.retire()).await?;
@@ -86,11 +95,9 @@ impl Listener {
 
 pub(crate) async fn host(
     harness: &mut Harness,
-    data: Arc<Directory>,
-    root: Arc<Directory>,
+    local: Local,
     authority: ReviewAuthority,
 ) -> Result<()> {
-    let local = Local { data, root };
     let (mut host, client) = Host::new(harness).await?;
     let (input, output) = io::stdio()?;
     let mut initial = Box::pin(protocol::serve(
@@ -110,7 +117,7 @@ pub(crate) async fn host(
         let selected = {
             let mut drive = Box::pin(host.drive(harness));
             let poll = {
-                let mut listener = Box::pin(accept(&mut endpoint, &host));
+                let mut listener = Box::pin(accept(&mut endpoint, &host, &local));
                 loop {
                     tokio::select! {
                         biased;

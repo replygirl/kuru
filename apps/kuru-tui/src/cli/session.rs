@@ -222,6 +222,7 @@ pub(crate) struct Ready {
     pub(super) root: Arc<Directory>,
     pub(super) harness: Harness,
     pub(super) controls: Option<Controls>,
+    pub(super) host: Option<crate::control::Local>,
     pub(super) input: RunInput,
 }
 
@@ -234,6 +235,36 @@ pub(crate) struct Controls {
     pub notice: Option<MemoryNotice>,
     pub separate: Option<MemoryNotice>,
     pub directory: Option<String>,
+}
+
+pub(super) fn session_tools(
+    root: &Arc<Directory>,
+    data: &Directory,
+    config: &Config,
+    snapshot: &ConfigSnapshot,
+    trust_once: bool,
+    guest: bool,
+) -> Result<ToolHost> {
+    let exclusion = snapshot
+        .directory_exclusion()
+        .context("missing workspace exclusion")?;
+    let gate = Arc::new(crate::instruction_gate::NestedInstructionGate::new(
+        root.clone(),
+        data.path().to_owned(),
+        snapshot.clone(),
+        trust_once,
+    ));
+    let has_skills = snapshot.prompt_catalog().skills().next().is_some();
+    Ok(scoped_permission_host(
+        exclusion.clone(),
+        root.clone(),
+        config,
+        snapshot,
+        true,
+        guest,
+    )?
+    .with_instruction_gate(gate.clone())
+    .with_skill_gate(gate, has_skills))
 }
 
 impl Ready {
@@ -559,10 +590,7 @@ impl Workspace {
             }
             let controls = if interactive {
                 Some(Controls {
-                    local: Some(crate::control::Local {
-                        data: data.clone(),
-                        root: root.clone(),
-                    }),
+                    local: None,
                     models: Vec::new(),
                     accounts,
                     notice,
@@ -585,23 +613,14 @@ impl Workspace {
             } else {
                 None
             };
-            let prompt_gate = Arc::new(crate::instruction_gate::NestedInstructionGate::new(
-                root.clone(),
-                data.path().to_owned(),
-                snapshot.clone(),
-                expected.is_none() && cli.trust_workspace_once,
-            ));
-            let has_skills = snapshot.prompt_catalog().skills().next().is_some();
-            let tools = scoped_permission_host(
-                exclusion.clone(),
-                root.clone(),
+            let tools = session_tools(
+                &root,
+                data,
                 &config,
                 &snapshot,
-                true,
+                expected.is_none() && cli.trust_workspace_once,
                 delivery.as_ref().is_some_and(|input| !input.target.own),
-            )?
-            .with_instruction_gate(prompt_gate.clone())
-            .with_skill_gate(prompt_gate, has_skills);
+            )?;
             Ok::<_, anyhow::Error>((
                 provider,
                 tools,
@@ -642,7 +661,21 @@ impl Workspace {
         }
         harness.use_reviewed_profiles(snapshot.prompt_catalog());
         harness.use_model_catalog(&models);
+        let mut host = (interactive
+            || matches!(
+                cli.command,
+                Some(Command::Control {
+                    command: ControlCommand::Host { .. }
+                })
+            ))
+        .then(|| crate::control::Local {
+            data: data.clone(),
+            root: root.clone(),
+            snapshot: Arc::new(snapshot),
+            config: Arc::new(harness.config.clone()),
+        });
         if let Some(controls) = &mut controls {
+            controls.local = host.take();
             controls.models = models;
         } else if input.stored.is_none() && delivery.is_none() {
             for notice in harness.model_notices(&models)? {
@@ -655,6 +688,7 @@ impl Workspace {
             login_provider: provider,
             harness,
             controls,
+            host,
             input,
         }))
     }

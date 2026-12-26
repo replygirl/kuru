@@ -8,11 +8,12 @@ use crate::cli::{
 };
 use crate::trust::check_state_path;
 use anyhow::{Result, ensure};
-use kuru_connectors::images::Attachments;
+use kuru_connectors::{PermissionBinding, images::Attachments};
 use std::sync::Arc;
 
 pub(super) enum Admission {
     Driver(Box<Ready>),
+    Hosted(Box<(PermissionBinding, Attachments)>),
     UnsupportedImage,
 }
 
@@ -103,6 +104,18 @@ impl Service {
                 return Ok(Admission::UnsupportedImage);
             }
             self.check(input.target).await?;
+            if let Some(session) = resume
+                && memory
+                    .live_session_drivers()
+                    .await?
+                    .iter()
+                    .any(|claim| claim.proof.session_id == session)
+            {
+                // A disappearing owner or stale endpoint never authorizes a fallback.
+                let binding =
+                    PermissionBinding::checked(&root, snapshot.manifest().full_digest(), &config)?;
+                return Ok(Admission::Hosted(Box::new((binding, images))));
+            }
             let workspace = Workspace {
                 project,
                 snapshot,

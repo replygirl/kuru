@@ -39,6 +39,24 @@ impl Store {
         Ok(Self { data, directory })
     }
 
+    pub(super) fn require_receiver(&self) -> Result<()> {
+        self.data.revalidate()?;
+        self.directory.revalidate()?;
+        for key in [SERVICE, RECEIVER] {
+            let file = self.directory.lock_file(OsStr::new(key))?;
+            ensure!(
+                matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+                "gateway disconnected"
+            );
+            self.directory.verify(OsStr::new(key), &file)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn data_path(&self) -> std::path::PathBuf {
+        self.data.path().to_owned()
+    }
+
     pub(super) fn status(&self) -> Result<String> {
         let file = self.directory.lock_file(OsStr::new(RECEIVER))?;
         let live = match file.try_lock() {

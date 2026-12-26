@@ -229,9 +229,40 @@ pub(super) fn turn_key(session: &str, turn: &str, view: &str) -> String {
         .collect()
 }
 
+fn channel_label(source: &kuru_memory::ChannelSource) -> String {
+    format!("via {} · {}", source.channel, source.conversation)
+}
+
 impl Transcript {
     pub fn push(&mut self, text: (String, String)) {
         self.push_item(text, None);
+    }
+
+    pub(super) fn push_channel(
+        &mut self,
+        session: &str,
+        turn: &str,
+        view: &str,
+        channel: kuru_runtime::control::channel::ChannelInput<'_>,
+        mut text: String,
+    ) {
+        if channel.recovery {
+            return;
+        }
+        if channel.image {
+            text.push_str("\n[image: image/png]");
+        }
+        self.push((channel_label(channel.source), text));
+        if let Some(item) = self.items.last_mut() {
+            item.origin = Origin::Channel;
+            if let Ok(node) = kuru_memory::public_turn_node_id(session, turn) {
+                item.id = ItemId::Turn {
+                    node,
+                    slot: MessageSlot::User,
+                };
+                item.turn_key = Some(turn_key(session, turn, view));
+            }
+        }
     }
 
     pub(super) fn push_addition(&mut self, session: &str, turn: &str, index: usize, text: String) {
@@ -701,10 +732,7 @@ impl Transcript {
         let key = turn_key(&record.origin_session_id, &record.turn_id, view);
         if let Some(message) = record.user_entry {
             let (label, origin) = if let Some(source) = record.channel_source {
-                (
-                    format!("via {} · {}", source.channel, source.conversation),
-                    Origin::Channel,
-                )
+                (channel_label(&source), Origin::Channel)
             } else if record.kind == kuru_memory::PublicTurnKind::ShellEvidence {
                 (message.role.clone(), Origin::Shell)
             } else {
