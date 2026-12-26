@@ -712,16 +712,20 @@ impl McpHosts {
             routes.write().await.retain(|_, (owner, _)| owner != &alias);
             let result = async {
                 let lease = store.acquire(&alias).await?;
-                let (lease, Some(record)) = lease.read_locked().await? else {
+                let (lease, Some(record)) = lease.read_for_logout().await? else {
                     return Ok(McpOAuthLogout {
                         alias,
                         local_deleted: false,
                         remote: "no_local_credential",
                     });
                 };
-                let generation = record.generation();
-                let remote = match McpOAuthCredential::decode(record.secret()) {
-                    Ok(credential) => {
+                let generation = record.generation;
+                let remote = match record
+                    .secret
+                    .as_deref()
+                    .and_then(|bytes| McpOAuthCredential::decode(bytes).ok())
+                {
+                    Some(credential) => {
                         let attempted =
                             Self::remote_revocation(&alias, &client, &store, &credential).await;
                         match attempted {
@@ -729,7 +733,7 @@ impl McpHosts {
                             Err(_) => "remote_outcome_uncertain",
                         }
                     }
-                    Err(_) => "local_credential_invalid",
+                    None => "local_credential_invalid",
                 };
                 // Local deletion is unconditional after the bounded remote
                 // attempt, including malformed records and uncertain network.
@@ -3820,6 +3824,41 @@ mod tests {
                 .is_err()
         );
         assert_eq!(revocations.load(Ordering::Relaxed), 2);
+
+        // A pre-fix Windows credential race could bring back the manifest
+        // and only some parts of a login after a reported deletion.
+        let mut partial = fixture_credential(&store, "auth", &resource, unix_time().unwrap() + 300);
+        partial.issuer = oauth_binding(b"issuer", &issuer);
+        partial.access_token = "x".repeat(kuru_platform::secret::MAX_NATIVE_SECRET_BYTES);
+        let partial_generation = store
+            .acquire("auth")
+            .await
+            .unwrap()
+            .create(partial.encode().unwrap())
+            .await
+            .unwrap();
+        store
+            .acquire("auth")
+            .await
+            .unwrap()
+            .lose_first_chunk(partial_generation)
+            .await
+            .unwrap();
+        assert!(store.acquire("auth").await.unwrap().get().await.is_err());
+        let outcome = hosts.oauth_logout("auth").await.unwrap();
+        assert!(outcome.local_deleted);
+        assert_eq!(outcome.remote, "local_credential_invalid");
+        assert_eq!(revocations.load(Ordering::Relaxed), 2);
+        assert!(
+            store
+                .acquire("auth")
+                .await
+                .unwrap()
+                .get()
+                .await
+                .unwrap()
+                .is_none()
+        );
 
         for (mode, expected) in [
             (1, "no_advertised_endpoint"),
