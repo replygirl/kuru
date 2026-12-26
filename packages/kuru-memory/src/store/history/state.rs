@@ -104,6 +104,8 @@ fn development(records: &mut Records, mode: Mode, scope: &str, value: &str) -> R
         scope: String,
         mode: Mode,
         stages: Stages,
+        #[serde(default)]
+        values: BTreeMap<String, u16>,
     }
     let entry: Development = serde_json::from_str(value).map_err(|_| HistoryRefusal::Malformed)?;
     ensure!(
@@ -121,6 +123,28 @@ fn development(records: &mut Records, mode: Mode, scope: &str, value: &str) -> R
             Subject::Mode {} | Subject::Theme { .. } | Subject::Pair { .. } => None,
         };
         add(records, mode, id, RecordKey::Development { track }, stage)?;
+    }
+    // Match development::Field::key. Keep a changed parameter independent
+    // of the tracks and numeric details out of the public comparison.
+    for (field, value) in entry.values {
+        let (parameter, owner) = match field.split_once('/') {
+            None if field == "capacity" && value > 0 => ("capacity", None),
+            Some((name @ ("strength" | "threshold" | "range"), id))
+                if value <= 1000 && !id.contains('/') && !matches!(id, "." | "..") =>
+            {
+                (name, Some(id.to_owned()))
+            }
+            _ => bail!(HistoryRefusal::Malformed),
+        };
+        add(
+            records,
+            mode,
+            owner,
+            RecordKey::LearnedValue {
+                parameter: parameter.to_owned(),
+            },
+            value,
+        )?;
     }
     Ok(())
 }
@@ -221,6 +245,59 @@ pub(super) fn compare(old: Records, mut new: Records, output: &mut Projection) -
     }
     for ((owner, key), _) in new {
         output.push(owner, RecordChange::new(RecordAction::Added, key))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn learned_parameters_change_independently_of_stages() -> Result<()> {
+    use kuru_core::development::Field;
+    use serde_json::json;
+    let read = |values: Value| -> Result<Records> {
+        let mut records = Records::new();
+        let row = json!({
+            "scope":"project","mode":"ifs",
+            "stages":{"practice":{"index":1,"subject":{"kind":"part","id":"a"}}},
+            "values":values
+        });
+        development(&mut records, Mode::Ifs, "project", &row.to_string())?;
+        Ok(records)
+    };
+    let mut values = json!({
+        (Field::Strength { part: "a".into() }.key()): 100,
+        (Field::Threshold { part: "a".into() }.key()): 100,
+        (Field::Range { part: "b".into() }.key()): 0,
+        (Field::Capacity {}.key()): 3,
+    });
+    let old = read(values.clone())?;
+    assert_eq!(old.len(), 5);
+    values["strength/a"] = json!(500);
+    values["range/b"] = json!(1000);
+    let mut changes = Projection::new(None, 1)?;
+    compare(old, read(values)?, &mut changes)?;
+    assert_eq!((changes.total, changes.retained), (2, 1));
+    let owner = (Some(Mode::Ifs), Some("a".to_owned()));
+    assert_eq!(
+        changes.groups[&owner].changes,
+        [RecordChange::new(
+            RecordAction::Changed,
+            RecordKey::LearnedValue {
+                parameter: "strength".into()
+            }
+        )]
+    );
+    for malformed in [
+        json!({"other/a":10}),
+        json!({"threshold":10}),
+        json!({"range/":10}),
+        json!({"range/a/b":10}),
+        json!({"strength/..":10}),
+        json!({"threshold/a":1001}),
+        json!({"capacity":0}),
+        json!({"capacity/a":3}),
+        json!({"range/a":"invalid"}),
+    ] {
+        assert!(read(malformed).is_err());
     }
     Ok(())
 }
