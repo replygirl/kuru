@@ -91,11 +91,29 @@ impl Harness {
         let mut catalog = self.turn_tools(actor, turn.tools, pending.is_some());
         // The shared turn catalog predates each actor's personal grant.
         // Reconstruct the same offer from this exact outstanding batch.
-        if self.profile.memory.profile().is_some()
-            && let Some(grant) = self.tool_batches.grant(actor)
-            && self.personal_for(&grant, &self.topology).is_some()
+        if let Some(grant) = self.tool_batches.grant(actor)
+            && grant.uses_personal()
         {
-            profile::offer(catalog.to_mut(), grant.profile());
+            if self.personal_for(&grant, &self.topology).is_some() {
+                if self.profile.memory.profile().is_some() {
+                    profile::offer(catalog.to_mut(), grant.profile());
+                }
+            } else if grant.personal_notes()
+                && grant
+                    .writable_stores()
+                    .all(|name| grant.personal_store(name))
+                && self
+                    .profile
+                    .units
+                    .roster
+                    .origins_for(actor)
+                    .next()
+                    .is_none()
+            {
+                // The actor lost its only note destination. Match the offer
+                // built by describe_memory even for an invented proposal.
+                catalog.to_mut().retain(|tool| tool.name != "remember");
+            }
         }
         let offered = match self.profile.work.workspace {
             WorkspaceTools::EveryPart

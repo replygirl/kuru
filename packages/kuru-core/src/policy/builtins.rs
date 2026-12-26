@@ -19,6 +19,11 @@ pub(super) fn tailor(profile: &mut ModeDeclaration) {
         .map(|part| (part.name.as_str(), part.id.as_str()))
         .collect::<BTreeMap<_, _>>();
     build(profile, &ids);
+    set(
+        profile,
+        "memory.profile",
+        json!({"readers":"active", "writers":[], "proposals":true, "confirmed_only":true}),
+    );
     set(profile, "facing.source", json!("bid"));
     set(profile, "facing.precedence", json!("target_then_bids"));
     set(profile, "facing.passing", json!("before_text"));

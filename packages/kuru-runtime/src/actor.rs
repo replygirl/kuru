@@ -1044,7 +1044,12 @@ impl WorkerSource {
                     // call keeps out of the conversation, so never promote it
                     // to an answer. Any other call may accompany its author's
                     // reply.
-                    if completion.calls().iter().any(is_private_note) {
+                    let personal_storage = grant.uses_personal_storage();
+                    if completion
+                        .calls()
+                        .iter()
+                        .any(|call| is_private_note(call, personal_storage))
+                    {
                         drop_text(&mut completion.blocks);
                         observer.settled_reasoning_summaries.clear();
                     }
@@ -2382,7 +2387,9 @@ impl<'a> HistoryPrivacy<'a> {
 
     fn for_grant(grant: &kuru_core::visibility::NamespaceGrant) -> Self {
         Self {
-            notes: grant.items().is_some() || grant.uses_personal() || !grant.offers().is_empty(),
+            notes: grant.items().is_some()
+                || grant.uses_personal_storage()
+                || !grant.offers().is_empty(),
             mail: !grant.holds().is_empty(),
             routes: None,
         }
@@ -2403,23 +2410,27 @@ fn private_arguments(name: &str, arguments: &Value, privacy: HistoryPrivacy) -> 
         && privacy
             .routes
             .is_none_or(|routes| routes.may_hold(arguments)))
-        || (privacy.notes && matches!(name, "remember" | "revise_note"))
-        || (name == "remember"
-            && (arguments["scope"] == "personal"
+        || (matches!(name, "remember" | "revise_note")
+            && (privacy.notes
+                || !arguments.is_object()
+                || arguments
+                    .get("scope")
+                    .is_some_and(|scope| scope != "project")
                 || arguments.get("item").is_some()
                 || arguments.get("carry").is_some()))
 }
 
 /// A memory call whose wording is kept out of the conversation, or that
-/// leaves open where the wording belongs.
-pub(crate) fn is_private_note(call: &kuru_core::ToolCall) -> bool {
+/// leaves open where the wording belongs. A note without a scope leaves that
+/// open only for a part with personal storage.
+pub(crate) fn is_private_note(call: &kuru_core::ToolCall, personal_storage: bool) -> bool {
     let arguments = &call.arguments;
     call.name == "remember_profile"
         || (matches!(call.name.as_str(), "remember" | "revise_note")
             && (!arguments.is_object()
                 || arguments
                     .get("scope")
-                    .is_some_and(|scope| scope != "project")
+                    .map_or(personal_storage, |scope| scope != "project")
                 || arguments.get("item").is_some()
                 || arguments.get("carry").is_some()))
 }
@@ -2448,8 +2459,11 @@ fn strip_companions(blocks: &mut Vec<ContentBlock>, privacy: HistoryPrivacy) -> 
     private
 }
 
-fn protect_memory_calls(blocks: &mut Vec<ContentBlock>, privacy: HistoryPrivacy) {
-    strip_companions(blocks, privacy);
+fn protect_memory_calls(blocks: &mut Vec<ContentBlock>, mut privacy: HistoryPrivacy) {
+    // A sibling note can echo private wording from the same completion.
+    if strip_companions(blocks, privacy) {
+        privacy.notes = true;
+    }
     for block in blocks {
         if let ContentBlock::ToolUse {
             name, arguments, ..
@@ -2643,6 +2657,87 @@ mod tool_receipt_tests {
     }
 
     #[test]
+    fn a_profile_grant_keeps_current_project_notes_distinct_from_private_calls() -> Result<()> {
+        use kuru_core::{
+            ActorPhase, Mode, ToolCall,
+            declaration::{ModeDeclaration, Statement},
+            visibility::Request,
+        };
+
+        let mut mode = ModeDeclaration::reference(Mode::Ifs);
+        mode.statements.insert(
+            "memory.profile".into(),
+            Statement::Value(json!({
+                "readers":"active", "writers":[], "proposals":true, "confirmed_only":true
+            })),
+        );
+        let profile = mode.resolve(32)?;
+        let grant = profile.grant(Request {
+            actor: &profile.roles.seeds()[0].id,
+            phase: ActorPhase::Speak,
+            view: "main",
+            scope: "project",
+            session: "one",
+            completed_turns: 0,
+        })?;
+        assert!(grant.profile().suggest);
+        let privacy = HistoryPrivacy::for_grant(&grant);
+        let note = ToolCall {
+            id: "local-call".into(),
+            name: "remember".into(),
+            arguments: json!({"text":"local wording"}),
+        };
+        for (name, scope) in [
+            ("remember", None),
+            ("remember", Some("project")),
+            ("revise_note", None),
+        ] {
+            let mut call = note.clone();
+            call.name = name.into();
+            if let Some(scope) = scope {
+                call.arguments["scope"] = json!(scope);
+            }
+            assert!(!is_private_note(&call, grant.uses_personal_storage()));
+            let current = Completion::from_legacy("local reply", vec![call], 1, 1);
+            let blocks = durable_completion_blocks(&current, privacy)?;
+            assert_eq!(blocks, current.blocks);
+            let restored = historical_message(Message {
+                role: "assistant".into(),
+                blocks,
+            });
+            assert!(
+                matches!(&restored.blocks[..], [ContentBlock::ToolUse { id, arguments, .. }]
+                if id == "local-call" && arguments == &json!({}))
+            );
+        }
+        for (name, arguments) in [
+            ("remember_profile", json!({"text":"proposal"})),
+            ("remember", json!({"scope":"personal","text":"protected"})),
+            ("remember", json!({"scope":null,"text":"ambiguous"})),
+            ("remember", json!({"item":"private","text":"item"})),
+            ("remember", json!({"carry":{},"text":"carry"})),
+            ("remember", json!("invalid")),
+        ] {
+            let private = ToolCall {
+                id: "mixed".into(),
+                name: name.into(),
+                arguments,
+            };
+            let original =
+                Completion::from_legacy("private reply", vec![note.clone(), private], 1, 1);
+            let mut dispatch = original.clone();
+            assert!(strip_companions(&mut dispatch.blocks, privacy), "{name}");
+            assert!(dispatch.text_projection().is_empty());
+            assert_eq!(dispatch.calls(), original.calls());
+            let stored = durable_completion_blocks(&dispatch, privacy)?;
+            assert!(matches!(&stored[..],[
+                ContentBlock::ToolUse{id,arguments,..},ContentBlock::ToolUse{id:other,arguments:second,..}
+            ] if id=="local-call" && other=="mixed" && arguments==&json!({}) && second==&json!({})));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn personal_calls_keep_only_routing_on_ordinary_and_historical_projection() {
         for (name, scope, protected) in [
             ("remember", Some("personal"), false),
@@ -2687,12 +2782,20 @@ mod tool_receipt_tests {
                 blocks: reply.blocks.clone(),
             }));
             // Only a private note takes the live answer with it. The others
-            // leave their author's words to this turn.
-            assert_eq!(
-                reply.calls().iter().any(is_private_note),
-                scope.is_some() || name == "remember_profile",
-                "{name}"
-            );
+            // leave their author's words to this turn. Personal storage makes
+            // a note without a scope one that may be private.
+            for storage in [false, true] {
+                assert_eq!(
+                    reply
+                        .calls()
+                        .iter()
+                        .any(|call| is_private_note(call, storage)),
+                    scope.is_some()
+                        || name == "remember_profile"
+                        || storage && matches!(name, "remember" | "revise_note"),
+                    "{name}"
+                );
+            }
             if name == "peer_send" {
                 // A held message is withheld when its row is written. An
                 // ordinary one stays readable to its author.

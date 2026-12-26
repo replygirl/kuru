@@ -1,7 +1,6 @@
-//! Exercise approval in a real terminal. A test-only mode seeds the
-//! proposal, so the shipped mode and its prompts stay unchanged.
+//! Seed a proposal through the shipped IFS policy and review it in a real terminal.
 use super::*;
-use kuru_core::{ActorPhase, DeclaredMemory, ProfilePolicy, ProfileReaders, visibility::Request};
+use kuru_core::{ActorPhase, visibility::Request};
 use kuru_memory::{
     ProfileKind, ProfileStatus, ProfileValue, WriteProvenance, Writer,
     project::{ParentDirectories, PersonalChoice, PersonalSelection, Project},
@@ -88,17 +87,8 @@ async fn seed(
     store: &MemoryStore,
     scope: String,
 ) -> Result<()> {
-    let mut profile = ModeProfile::builtin(Mode::Ifs);
+    let profile = ModeProfile::builtin(Mode::Ifs);
     let part = &profile.roles.seeds()[0].id;
-    profile.memory = Arc::new(DeclaredMemory {
-        profile: Some(ProfilePolicy {
-            readers: ProfileReaders::Active,
-            writers: Default::default(),
-            confirmed_only: true,
-            proposals: true,
-        }),
-        ..Default::default()
-    });
     let grant = profile.grant(Request {
         scope: &scope,
         session: "profile-session",
