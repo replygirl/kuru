@@ -70,20 +70,17 @@ pub(super) async fn inspect(
 
 #[derive(Clone)]
 pub(super) struct Sources {
-    user: Option<PathBuf>,
-    user_directory: Option<PathBuf>,
+    user: profiles::User,
     user_prompts: Option<kuru_core::UserPrompts>,
     managed: Option<PathBuf>,
 }
 
 impl Sources {
-    pub(super) fn new(user: Option<PathBuf>) -> Self {
-        let user_directory = user_config_directory();
+    pub(super) fn new(user: profiles::User) -> Self {
         Self {
+            user_prompts: user.directory.as_deref().map(kuru_core::UserPrompts::new),
             user,
             managed: std::env::var_os("KURU_MANAGED_CONFIG").map(PathBuf::from),
-            user_prompts: user_directory.as_deref().map(kuru_core::UserPrompts::new),
-            user_directory,
         }
     }
 
@@ -92,7 +89,7 @@ impl Sources {
         root: &Arc<Directory>,
         exclusion: &Arc<DirectoryExclusion>,
     ) -> Result<crate::ui::Keys> {
-        let directory = self.user_directory.clone();
+        let directory = self.user.directory.clone();
         let root = root.clone();
         let exclusion = exclusion.clone();
         tokio::task::spawn_blocking(move || crate::ui::Keys::load(directory, &root, exclusion))
@@ -112,8 +109,9 @@ impl Sources {
         let root = root.clone();
         let exclusion = exclusion.clone();
         tokio::task::spawn_blocking(move || -> Result<_> {
+            let settings = sources.user.configuration(config.as_deref())?;
             let snapshot = ConfigSnapshot::parse_for_launch(
-                sources.user.as_deref(),
+                settings.as_deref(),
                 sources.user_prompts.as_ref(),
                 root.path(),
                 local
@@ -244,6 +242,10 @@ impl Ready {
 pub(crate) type ChoicePins = std::collections::BTreeMap<&'static str, String>;
 
 impl Launcher {
+    pub(crate) fn local_user(&self) -> &str {
+        self.cli.local_user()
+    }
+
     pub(crate) fn plain(&self) -> bool {
         self.cli.plain
     }
@@ -460,6 +462,7 @@ impl Workspace {
                 admission.check_model_choices(&config).await?;
             }
             let launch = crate::authentication::session::Launch {
+                profile: cli.profile.as_deref(),
                 data: data.clone(),
                 exclusion: exclusion.clone(),
                 memory: &memory,

@@ -16,6 +16,16 @@ Later layers take precedence:
 8. Repeatable typed `-c key=value` values.
 9. Dedicated command-line flags.
 
+Kuru chooses the [local user](../concepts/data-privacy#local-user-profiles)
+before reading these layers. The paths above apply to `default`. For
+`--profile robin`, put personal settings in `kuru.ids/u-robin/config.toml`
+under the same Kuru configuration directory. `kuru profiles` shows the
+active locations. Keep extra `--config` files outside user profile
+directories. The original `default` settings can be hard-linked to an
+ordinary dotfile. Named settings and explicit `--config` files must have
+only one hard link. Default settings cannot alias a named user's settings.
+Workspace settings cannot select or remember a local user.
+
 Tables merge recursively; arrays replace earlier arrays. Each configuration file is limited to 256 KiB, and combined input to 1 MiB.
 
 The automatic local file must be a checked regular file and, inside a Git

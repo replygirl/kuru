@@ -377,7 +377,7 @@ root, including extra directories. Name matching ignores ASCII case.
 
 | Protected class                                                                                              | May read contents      | May write |
 | ------------------------------------------------------------------------------------------------------------ | ---------------------- | --------- |
-| Kuru's data directory, including sign-in and memory service records                                          | No                     | No        |
+| The whole Kuru data directory, including sign-in, memory service records and other local users               | No                     | No        |
 | The local service directories `kuru-service-*` and other commands' temporary directories `kuru-shell-*`      | No                     | No        |
 | `.git`, `.kuru`, `.codex`, `.agents`, `.claude`, `.ssh`, `.aws`, `.azure`, `.gnupg`, `Keychains`             | No                     | No        |
 | `.mcp.json`, `auth.json`, `credentials.json`, `memory.sqlite`, `memory.db`, `.env`, `.env.*`, `.kuru-edit-*` | No                     | No        |

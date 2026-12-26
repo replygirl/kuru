@@ -43,7 +43,9 @@ fn plain_editor_handoff_remeasures_the_terminal() {
 fn prompt_echo_is_quiet_and_works_with_wide_graphemes_without_cursor_addressing() {
     let (mut v, mut p) = terminal();
     p.echo.columns = 14;
+    v.local_user = "river".to_owned();
     let first = paint(&mut p, &mut v);
+    assert!(first.contains("Local user: river"));
     assert!(first.ends_with("You> "));
     assert!(paint(&mut p, &mut v).is_empty());
     for c in "é猫".chars() {

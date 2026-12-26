@@ -191,7 +191,7 @@ pub async fn worker(data: Option<OsString>) -> Result<()> {
     let (request, root, state, exclusion, lease, options) =
         tokio::task::spawn_blocking(move || -> Result<_> {
             let (root, state) = request.directories(&std::env::current_dir()?, Path::new(&data))?;
-            let exclusion = Arc::new(DirectoryExclusion::new(state.path())?);
+            let exclusion = Arc::new(crate::cli::profiles::exclusion(state.path())?);
             exclusion.verify_directory(&state)?;
             crate::trust::check_state_path(state.path(), &root, Some(&exclusion))?;
             let project = Project::resolve(root.path())?;

@@ -450,6 +450,154 @@ async fn signed_out_draft_native_login_status_and_logout() -> Result<()> {
     .await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_users_keep_their_terminal_history_and_account_during_a_default_change() -> Result<()>
+{
+    kuru_memory::test_support::closing(async {
+        use kuru_memory::test_support;
+        #[cfg(windows)]
+        let _serial = super::SERIAL.lock().await;
+        // Include the two extra components of each named data directory.
+        let cache = test_support::warmed_cache_dir().await?;
+        let mut sandbox = Sandbox::in_root(test_support::tempdir()?.with_depth_budget(10), &cache)?;
+        let issuer = Issuer::start().await?;
+        let result = (|| {
+            #[cfg(unix)]
+            let root = sandbox.root.path();
+            #[cfg(windows)]
+            let root = sandbox.root.as_path();
+            let config = root.join("config/kuru");
+            let settings = std::fs::read(config.join("config.toml"))?;
+            for name in ["robin", "ash"] {
+                let directory = format!("kuru.ids/u-{name}");
+                let data = sandbox.data.join(&directory);
+                #[cfg(unix)]
+                sandbox.root.add_data(&data);
+                #[cfg(windows)]
+                sandbox.temporary.add_data(&data);
+                let user = config.join(&directory);
+                kuru_platform::fs::Directory::ensure_private(&user)?;
+                std::fs::write(user.join("config.toml"), &settings)?;
+            }
+            ensure!(
+                issuer
+                    .cli(&sandbox, &["profiles", "use", "robin"])?
+                    .status
+                    .success()
+            );
+            let mut robin = issuer.terminal(
+                &sandbox,
+                "robin",
+                "codex",
+                &[],
+                &["User robin", "Profile default", "Signed out of ChatGPT"],
+            )?;
+            robin.send(b"/login --device\r")?;
+            frame(
+                &mut robin,
+                &["Signed in to ChatGPT", "future-model", "↵ send"],
+                "",
+            )?;
+            ensure!(issuer.status(&sandbox)?["account_id"] == FIRST);
+            ensure!(
+                issuer
+                    .cli(&sandbox, &["profiles", "use", "ash"])?
+                    .status
+                    .success()
+            );
+            ensure!(issuer.status(&sandbox)?["authenticated"] == false);
+            let mut ash = issuer.terminal(
+                &sandbox,
+                "ash",
+                "codex",
+                &[],
+                &["User ash", "Profile default", "Signed out of ChatGPT"],
+            )?;
+            issuer.provider.second.store(true, SeqCst);
+            ash.send(b"/login --device\r")?;
+            frame(
+                &mut ash,
+                &["Signed in to ChatGPT", "future-model", "↵ send"],
+                "",
+            )?;
+            ensure!(issuer.status(&sandbox)?["account_id"] == SECOND);
+            robin.send(b"First local passage\r")?;
+            ash.send(b"Second local passage\r")?;
+            frame(
+                &mut robin,
+                &["User robin", "REPLY_ALPHA", "1 turn", "↵ send"],
+                "",
+            )?;
+            frame(
+                &mut ash,
+                &["User ash", "REPLY_BETA", "1 turn", "↵ send"],
+                "",
+            )?;
+            robin.send(b"/logout\r")?;
+            frame(
+                &mut robin,
+                &["Signed out of ChatGPT", "acknowledged", "↵ send"],
+                "",
+            )?;
+            ensure!(issuer.status(&sandbox)?["account_id"] == SECOND);
+            close(robin)?;
+            close(ash)?;
+            for (name, own, other) in [
+                ("robin", "First local passage", "Second local passage"),
+                ("ash", "Second local passage", "First local passage"),
+            ] {
+                let rows = issuer.cli(&sandbox, &["--profile", name, "sessions"])?;
+                ensure!(rows.status.success());
+                let sessions: Vec<kuru_runtime::Session> = serde_json::from_slice(&rows.stdout)?;
+                ensure!(sessions.len() == 1 && sessions[0].turns == 1);
+                let export = issuer.cli(
+                    &sandbox,
+                    &[
+                        "--profile",
+                        name,
+                        "sessions",
+                        "export",
+                        &sessions[0].id,
+                        "--format",
+                        "jsonl",
+                    ],
+                )?;
+                ensure!(export.status.success());
+                let history = std::str::from_utf8(&export.stdout)?;
+                ensure!(history.contains(own) && !history.contains(other));
+                assert_safe(history)?;
+            }
+            // Account maintenance must not depend on an intact TOML file.
+            let damaged = config.join("kuru.ids/u-ash/config.toml");
+            std::fs::remove_file(&damaged)?;
+            std::fs::create_dir(damaged)?;
+            ensure!(
+                issuer
+                    .cli(&sandbox, &["--profile", "ash", "logout"])?
+                    .status
+                    .success()
+            );
+            let requests = issuer.provider.requests.lock().unwrap();
+            for (account, body) in requests.iter() {
+                let absent = if account == FIRST {
+                    "Second local passage"
+                } else {
+                    "First local passage"
+                };
+                ensure!(
+                    !body.contains(absent),
+                    "other user's prompt reached the provider"
+                );
+            }
+            Ok(())
+        })();
+        #[cfg(windows)]
+        let result = sandbox.release(result);
+        result
+    })
+    .await
+}
+
 fn escape(terminal: &mut Terminal) -> Result<()> {
     #[cfg(unix)]
     return terminal.send(b"\x1b");

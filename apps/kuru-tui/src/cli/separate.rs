@@ -18,9 +18,10 @@ pub(super) async fn run(
     root: Arc<Directory>,
     exclusion: Arc<DirectoryExclusion>,
     snapshot: &ConfigSnapshot,
-    recovery: bool,
+    cli: &Cli,
     signal: &mut Option<crate::headless::RunSignal>,
 ) -> Result<()> {
+    let recovery = cli.recover_memory;
     let path: PathBuf = root.path().join(directory).components().collect();
     let (project, scope, root, data) = tokio::task::spawn_blocking(move || -> Result<_> {
         root.revalidate()?;
@@ -59,7 +60,8 @@ pub(super) async fn run(
             let outcome = MemoryStore::purge_separate_store(options, &project).await?;
             writeln!(
                 io::stderr().lock(),
-                "Personal memory is retained. Remove it separately with `kuru memory --personal purge --yes`."
+                "Personal memory is retained. Remove it separately with {}.",
+                profiles::personal_purge(cli)
             )?;
             tokio::task::spawn_blocking(move || crate::diagnostics::purge(data.path(), &scope))
                 .await?

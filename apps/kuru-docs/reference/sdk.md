@@ -10,8 +10,9 @@ and tool rules as a local session.
 From a Kuru source checkout with the build tools installed, use a test project
 and a separate private data directory. Configure a [provider](/reference/configuration)
 first. For the default ChatGPT provider, sign in with
-`kuru --data-dir ../host-data login` before starting the host. The account
-belongs to the same data directory the host receives.
+`kuru --profile default --data-dir ../host-data login` before starting the host.
+The sample pins `default` so that a remembered terminal choice cannot move
+the session to another account or store.
 **A normal prompt can use your provider account and run permitted tools.**
 
 ```sh
@@ -22,7 +23,7 @@ mise exec -- cargo run --locked -p kuru --features sdk-example --bin kuru-sdk-ho
 
 If a host reports an unconfirmed ChatGPT account, including after an earlier
 launch created the store before sign-in, open
-`kuru -C ./project --data-dir ../host-data`.
+`kuru --profile default -C ./project --data-dir ../host-data`.
 [Review the destination](/guide/authentication#review-a-destination),
 then retry the host. Watch stderr for launch warnings about unverified Git
 worktree links and unavailable external agents. An unverified worktree uses
@@ -49,8 +50,14 @@ pins. The host launches its own verified copy of the database engine.
    parsing arguments, reading stdin or starting application work. **Return
    immediately if it returns true.** Kuru starts this same executable with
    reserved arguments for the private memory service and its supervisor.
-2. Use `Builder::new(project, data)`. Keep the data directory outside the
-   tool root. An optional `config(path)` is host authority. Never let the
+2. Use `Builder::new(project, data)`. Keep the data base directory outside the
+   tool root. Without a pin, preparation uses the terminal's remembered
+   [local user](/concepts/data-privacy#local-user-profiles), falling back to
+   `default`. Call `.profile("default")` to use the supplied directory itself
+   or `.profile("robin")` to use `data/kuru.ids/u-robin` with Robin's settings
+   and sign-in. Preparation checks the same name rules as the CLI. Match the
+   user and base when signing in, granting trust and resuming a session.
+   An optional `config(path)` is host authority. Never let the
    project select it. Use `resume(id)` for an existing session in its own
    checkout. Enable `review_tools()` for tool permission requests and
    `review_instructions()` for nested workspace instructions and selected

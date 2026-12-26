@@ -11,3 +11,44 @@ The doctor never prints credentials, account identifiers, configuration values, 
 Per-project [sealing](./memory#seal-project-memory) is optional. It encrypts memory text and derived content in the selected project and subsequent native backups. IDs, times, sizes, kinds and revision relationships stay readable. The directory recovery key can reopen those backups. Keep it separate from your data. Exports, preceding backups, legacy SQLite input, personal memory, diagnostics, sign-in state and tool caches remain outside this protection. Use operating system account and storage controls for the whole directory. When a provider request is made, the request content selected for that interaction is sent to the configured provider under its service terms; local diagnostic commands do not make such a request.
 
 See [Parts, relationships & memory](./memory) for project histories, exports, and deletion controls, and [Configuration](../reference/configuration) for precedence and route settings.
+
+## Local user profiles
+
+If two people share a machine, each can use Kuru in the same project with
+their own conversations and sign-in. Check the **User** label at the top of
+the terminal or run `kuru profiles` to see the selected user and directories.
+
+```sh
+kuru profiles
+kuru --profile robin
+kuru profiles use robin
+kuru --profile default sessions
+kuru profiles use default
+```
+
+`--profile robin` selects Robin for one launch. `profiles use robin` remembers
+that choice for future launches, leaving open terminals alone. Choose 1–32
+lowercase ASCII letters, digits or hyphens, starting with a letter. Your
+existing data and settings stay at their original paths under `default`.
+There is no migration or setup step. If Kuru cannot read your saved choice,
+select a user explicitly or use `kuru profiles use default` to reset it.
+
+For Robin, Kuru adds `kuru.ids/u-robin` to both the data directory and the
+[personal settings directory](../reference/configuration#precedence).
+Use the same base with `--data-dir` or `KURU_DATA_DIR` across commands.
+For a follow-up command, keep the selected `--profile`. When a purge
+instruction ends in `--data-dir`, append the same directory you used
+before. Kuru leaves its value out of the message for privacy.
+Sign in as that user with `kuru --profile robin login`. Each user keeps
+separate sessions, forks, project and personal memory, sign-in, approvals,
+workspace trust, preferences and personal settings. Forget and purge apply
+within the selected user. `/profile` changes how the conversation runs.
+`/personal` controls the use of that user's personal memory in a project.
+
+**Anyone with access to the same operating system account can select any
+user or open the files.** There is no password or lock between profiles.
+Workspace files, including `.kuru/config.local.toml`, remain shared.
+Managed settings still apply, and environment variables can supply the same
+API key to multiple users. Shell commands and approved programs can use
+your operating system permissions. For access control, use separate
+operating system accounts.

@@ -54,9 +54,12 @@ impl<'a> Document<'a> {
         selection: &Selection,
         path: &Path,
         names: BTreeMap<String, String>,
+        local_user: &str,
     ) -> Result<Self> {
         let mut digest = Sha256::new();
-        digest.update(b"kuru.share.v1\0");
+        digest.update(b"kuru.share.v2\0");
+        digest.update(local_user.as_bytes());
+        digest.update([0]);
         digest.update(selection.session.as_bytes());
         digest.update([0]);
         digest.update(path.as_os_str().as_encoded_bytes());
