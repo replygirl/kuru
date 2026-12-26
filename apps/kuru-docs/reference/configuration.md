@@ -394,7 +394,7 @@ or host requires review. Aliases, models and keys at the same destination
 share the decision.
 
 Catalog requests allow 60 seconds to receive headers and 60 seconds between
-body chunks. Both provider routes allow up to 600 seconds for response
+body chunks. Remote providers allow up to 600 seconds for response
 headers on each completion attempt. A progressing stream or catalog read
 has no total time limit. A stream fails after 300 seconds without a wire
 chunk. Turn and compaction calls also stop after 300 seconds without provider
@@ -406,8 +406,13 @@ not show remote error messages, unknown codes, raw parser input, or configured
 endpoint queries. Kuru reads at most 8 KiB from a rejected response and
 stops reading after two seconds without new bytes.
 
-Ordinary provider retries require an explicit HTTP 429, 500 or 503 rejection
-before Kuru accepts a response. If the provider explicitly declines
+Ordinary retries require an explicit rejection before Kuru accepts a
+response. HTTP 429, 500 and 503 can qualify. Messages also accepts
+HTTP 529 for overload and requires an error object for every retry.
+For HTTP 500 it requires `api_error`. A processing timeout or a
+`false` value for `x-should-retry` stops a Messages request.
+
+If the provider explicitly declines
 [saved reasoning](../concepts/memory.md#saved-reasoning) before producing
 output, Kuru can send the request once without those items. Both paths
 share a per-credential limit of three provider sends and two delays.
