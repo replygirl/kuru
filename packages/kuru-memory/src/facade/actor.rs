@@ -3,6 +3,7 @@
 
 mod digest;
 mod profile;
+mod search;
 mod transfer;
 pub use digest::DigestDraft;
 pub use profile::ActorProfile;

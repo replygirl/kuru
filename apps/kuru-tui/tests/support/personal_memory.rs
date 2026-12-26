@@ -38,6 +38,7 @@ fn personal_selector_never_creates_a_store_or_expands_project_controls() -> Resu
     for args in [
         vec!["status"],
         vec!["profile", "list"],
+        vec!["search", "missing"],
         vec!["profile", "forget", "1"],
         vec![
             "profile",
@@ -143,6 +144,14 @@ async fn exercise(env: &mut Sandbox) -> Result<()> {
         ],
     )?;
     ensure!(first["added"] == true && !env.data.join("memory").exists());
+    let found = personal(env, &["search", "--kind", "profile", "preference"])?;
+    let hit = &found["hits"][0];
+    ensure!(hit["owner"] == "you" && hit["excerpt"] == "private preference");
+    let ticket = hit["source"]
+        .as_str()
+        .context("no personal search reference")?;
+    ensure!(personal(env, &["search", "--open", ticket])?["hits"][0] == *hit);
+    ensure!(!env.data.join("memory").exists());
     env.success(&["run", "project thread", "--json"]);
     let root = Arc::new(kuru_platform::fs::Directory::ensure_private(&env.data)?);
     let identity = PersonalIdentity::initialize(root).await?;

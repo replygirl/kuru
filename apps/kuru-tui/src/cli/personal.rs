@@ -33,6 +33,7 @@ pub(super) async fn run(
             "personal history lists revisions only. Inspect individual writes and check mode wording in project history"
         ),
         MemoryCommand::Profile { .. }
+        | MemoryCommand::Search(_)
         | MemoryCommand::Status
         | MemoryCommand::History { .. }
         | MemoryCommand::Notes { .. }
@@ -47,7 +48,7 @@ pub(super) async fn run(
         | MemoryCommand::Restore { .. }
         | MemoryCommand::Purge { .. } => {}
         _ => bail!(
-            "--personal supports profile, status, history, notes, forget, export, backup, verify, restore and confirmed purge"
+            "--personal supports profile, status, history, notes, search, forget, export, backup, verify, restore and confirmed purge"
         ),
     }
     let add = matches!(
@@ -80,6 +81,12 @@ pub(super) async fn run(
         "Personal memory {}. All project stores are excluded.",
         person.scope()
     )?;
+    if let MemoryCommand::Search(args) = command {
+        let request = args.request()?;
+        let memory = PersonalStore::open_existing(&person, true, std::env::current_exe()?).await?;
+        let result = Box::pin(search::run(memory.search(request), signal)).await;
+        return finish(result, memory.close().await, "personal memory");
+    }
     let cancel = BackupCancellation::default();
     let operation = async {
         match command {

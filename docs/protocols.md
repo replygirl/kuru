@@ -428,10 +428,13 @@ before any launch, budget charge or observation. The event payloads are
   same bounded credential-projected result used by runtime observations
 - `post_turn`: `{ "answer": string, "outcome": "text" | "empty" }`
 
-Configured tool hooks receive the arguments of `remember_profile`,
-including the rewritten value at dispatch. The tool name cannot change.
-Kuru keeps hook outcome metadata but withholds free-form denial reasons
-and post-tool annotations for this call. They can repeat private text.
+Configured tool hooks receive the arguments of `remember_profile` and
+`memory_search`, including the rewritten values at dispatch. The tool
+name cannot change. A hook may run external commands and copy its input.
+Review its authority before enabling it. The search result passed to the
+post-tool hook is a private receipt without retrieved text. Kuru keeps
+hook outcome metadata and withholds free-form denial reasons and post-tool
+annotations for both calls because they can repeat private text.
 
 Dream `dream_suggest` calls use `pre_tool` and `post_tool` with their real
 actor, invocation, and call IDs and no `turn_id`. Dreams have no `pre_turn`,

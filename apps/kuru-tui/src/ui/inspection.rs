@@ -8,6 +8,7 @@ use kuru_runtime::{
 
 mod dreams;
 mod profile;
+mod search;
 mod versions;
 
 const PAGE: usize = 24;
@@ -16,6 +17,7 @@ const PAGE: usize = 24;
 pub(super) enum Request {
     Dream(dreams::Action),
     Profile(profile::Action),
+    Search(Box<search::Page>),
     Versions(Box<versions::Action>),
     Activity(String, Option<Arc<OlderActivity>>),
     Timeline(String, Option<MessageCursor>),
@@ -29,6 +31,7 @@ enum Screen {
     Versions(Box<versions::Page>),
     Dreams(dreams::Page),
     Profile(profile::Page),
+    Search(Box<search::Page>),
     Parts,
     Timeline {
         parent: &'static str,
@@ -102,6 +105,22 @@ fn report(state: Option<&StateReport>) -> String {
     )
 }
 
+/// A refused search says what to change. Other errors can hold private detail.
+fn unavailable(error: &anyhow::Error) -> String {
+    match error.downcast_ref::<kuru_memory::SearchRefusal>() {
+        Some(reason) => format!("Nothing was searched: {reason}."),
+        None => "Could not read this selection or page. Reopen to check the current record.".into(),
+    }
+}
+
+#[test]
+fn a_refused_search_names_its_reason_and_a_failed_read_does_not() {
+    let refused = unavailable(&kuru_memory::SearchRefusal::Terms.into());
+    assert!(refused.contains("1 to 16 distinct terms"), "{refused}");
+    let failed = unavailable(&anyhow::anyhow!("PRIVATE_PATH is missing"));
+    assert!(!failed.contains("PRIVATE_PATH") && failed.contains("Reopen"));
+}
+
 fn selected_text(selected: bool) -> &'static str {
     if selected { " · focused" } else { "" }
 }
@@ -129,12 +148,10 @@ impl Panel {
     ) -> Self {
         Self::read(harness, command, request, cancellation)
             .await
-            .unwrap_or_else(|_| {
+            .unwrap_or_else(|error| {
                 let mut panel =
                     Self::new(Screen::Unavailable, "Inspection unavailable", String::new());
-                panel.notice =
-                    "Could not read this selection or page. Reopen to check the current record."
-                        .into();
+                panel.notice = unavailable(&error);
                 panel
             })
     }
@@ -146,6 +163,12 @@ impl Panel {
         cancellation: &CancellationToken,
     ) -> Result<Self> {
         match request {
+            Some(Request::Search(page)) => {
+                Box::pin(search::open(harness, "", Some(page), cancellation)).await
+            }
+            None if command.id == CommandId::Search => {
+                Box::pin(search::open(harness, command.args, None, cancellation)).await
+            }
             Some(Request::Profile(action)) => {
                 profile::open(harness, Some(action), cancellation).await
             }
@@ -355,6 +378,7 @@ impl Panel {
             Screen::Versions(ref page) => return page.help(self.selected),
             Screen::Dreams(ref page) => return page.help(self),
             Screen::Profile(ref page) => return page.help(self.selected),
+            Screen::Search(ref page) => return page.help(),
             Screen::Parts => "Tab relationships · t states · d dreams · ",
             Screen::Timeline { .. } => "← list · ",
             Screen::Relationships if self.rows.is_empty() => "Tab parts · d dreams · ",
@@ -379,6 +403,14 @@ impl Panel {
     fn key(&mut self, key: KeyEvent) -> Option<String> {
         if !key.modifiers.is_empty() {
             return None;
+        }
+        if let Screen::Search(page) = &mut self.screen
+            && matches!(key.code, KeyCode::Enter | KeyCode::Left | KeyCode::Right)
+        {
+            if key.kind == KeyEventKind::Press {
+                self.request = page.select(key.code, self.selected, &self.rows);
+            }
+            return self.request.as_ref().map(|_| "/search".into());
         }
         if let Screen::Profile(page) = &mut self.screen {
             match key.code {

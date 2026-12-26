@@ -4132,6 +4132,25 @@ mod tests {
         )
         .await?;
         assert_eq!(format, "text-v1");
+        let read = |request| crate::store::search::Read {
+            actor: None,
+            request,
+        };
+        let search = store
+            .search(read(crate::SearchRequest::Find {
+                query: crate::SearchQuery::new("literal".into()),
+            }))
+            .await?;
+        assert_eq!(search.hits.len(), 2);
+        for hit in &search.hits {
+            let exact = store
+                .search(read(crate::SearchRequest::Open {
+                    source: hit.source.clone(),
+                }))
+                .await?;
+            assert_eq!(exact.hits[0].excerpt.as_bytes(), legacy.as_bytes());
+            assert_eq!(exact.hits[0].address, hit.address);
+        }
         let mut scope = crate::MessageScope {
             namespace: crate::MessageNamespace {
                 history_scope: store.history_scope().into(),

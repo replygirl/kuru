@@ -1512,7 +1512,55 @@ mod tests {
         let notes = profile.locations(scope, actor)?.notes;
         ensure!(writer.notes(&notes, 1).await?.is_empty());
         ensure!(view.notes(&notes, 1).await?[0].derived.is_some());
+        let decisions = || crate::SearchRequest::Find {
+            query: crate::SearchQuery::new("decision".into()),
+        };
+        ensure!(view.search(decisions()).await.is_err());
+        ensure!(writer.search(decisions()).await?.hits.is_empty());
         candidate.promote().await?;
+        ensure!(writer.search(decisions()).await?.hits.len() == 2);
+        Ok(())
+    }
+
+    async fn restored_search(store: &crate::store::MemoryStore) -> Result<()> {
+        use crate::{SearchKind, SearchQuery, SearchRequest};
+        let read = |request| crate::store::search::Read {
+            actor: None,
+            request,
+        };
+        for (kind, text) in [
+            (SearchKind::Episode, "decision pending"),
+            (SearchKind::Digest, "decision history"),
+            (SearchKind::Report, "captured state"),
+            (SearchKind::Note, "captured revised wording"),
+            (SearchKind::Message, "captured private history"),
+        ] {
+            let search = store
+                .search(read(SearchRequest::Find {
+                    query: SearchQuery::new(text.into()),
+                }))
+                .await?;
+            if kind == SearchKind::Message {
+                // The more recent sibling has all terms in a different order.
+                // The exact phrase in writer's history must rank first.
+                ensure!(
+                    search.hits.len() == 2 && search.hits[1].session.as_deref() == Some("sibling")
+                );
+            } else {
+                ensure!(
+                    search.hits.len() == 1,
+                    "restored {kind:?} did not have one hit"
+                );
+            }
+            let hit = &search.hits[0];
+            ensure!(hit.kind == kind && hit.session.as_deref() == Some("writer"));
+            let page = store
+                .search(read(SearchRequest::Open {
+                    source: hit.source.clone(),
+                }))
+                .await?;
+            ensure!(page.hits[0].address == hit.address && page.hits[0].excerpt == text);
+        }
         Ok(())
     }
 
@@ -1566,6 +1614,32 @@ mod tests {
         actor.note_item("occasion", "before move").await?;
         let earlier = actor.item_notes(1).await?.rows.remove(0);
         ensure!(earlier.message.plain_text() == Some("before move"));
+        use kuru_core::items::Standing;
+        for standing in [
+            Standing::Unattended,
+            Standing::TooWeak,
+            Standing::Barred,
+            Standing::Implicit,
+        ] {
+            let mut changed = items.clone();
+            changed[0].standing = standing;
+            profile.memory = std::sync::Arc::new(DeclaredMemory {
+                items: changed,
+                ..Default::default()
+            });
+            let selected = writer.for_actor(
+                profile
+                    .grant_in(request, &Default::default(), Default::default())?
+                    .into(),
+            )?;
+            let matches = selected
+                .search(crate::SearchRequest::Find {
+                    query: crate::SearchQuery::new("before move".into()),
+                })
+                .await?;
+            ensure!(matches.hits.len() == usize::from(standing == Standing::Unattended));
+            ensure!(!matches.truncated && matches.next.is_none());
+        }
         // Even a manually assembled profile that bypassed declaration checks
         // cannot route personal grants back into this project's note history.
         profile.memory = std::sync::Arc::new(DeclaredMemory {
@@ -1607,8 +1681,19 @@ mod tests {
         let locations = profile.locations(scope, &owner)?;
         let plain = writer.for_actor(profile.grant(request)?.into())?;
         ensure!(plain.notes(1).await?.total_rows == 0);
+        let query = || crate::SearchRequest::Find {
+            query: crate::SearchQuery::new("before move".into()),
+        };
+        ensure!(plain.search(query()).await?.hits.is_empty());
         let grant = profile.grant_in(request, &Default::default(), Default::default())?;
         let actor = writer.for_actor(grant.into())?;
+        let hit = actor.search(query()).await?.hits.remove(0);
+        ensure!(matches!(&hit.address,crate::SearchAddress::Message{id} if id==&earlier.id));
+        let open = || crate::SearchRequest::Open {
+            source: hit.source.clone(),
+        };
+        ensure!(actor.search(open()).await?.hits[0] == hit);
+        ensure!(plain.search(open()).await.is_err());
         let moved = actor.item_notes(1).await?.rows.remove(0);
         ensure!(
             moved.id == earlier.id,
@@ -1632,6 +1717,7 @@ mod tests {
         actor
             .revise_note(reference, "captured revised wording")
             .await?;
+        ensure!(actor.search(open()).await.is_err());
         let exported = writer.begin_active_export().await?.page(None).await?;
         ensure!(exported.records.iter().any(|record|matches!(record,
             crate::StorageRecord::Message{sequence,namespace,role,content,item_origin:Some(stamp),..}
@@ -1817,6 +1903,7 @@ mod tests {
                 target_options.project_scope = service::canonical_project_scope(&restored_project)?;
                 MemoryStore::restore_backup(target_options.clone(), restore_checkout.workspace(), &target, true, &cancellation).await?;
                 let offline = crate::store::MemoryStore::open(target_options).await?;
+                Box::pin(restored_search(&offline)).await?;
                 test_support::closing::register(offline.server_for_teardown());
                 restored = Some(offline.clone());
                 ensure!(offline.revision_record(&head, false).await? == receipt,

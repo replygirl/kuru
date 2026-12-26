@@ -222,7 +222,16 @@ fn decode(namespace: &str, row: MySqlRow) -> Result<ProfileEntry> {
     let sequence: i64 = row.try_get("sequence")?;
     let role: Vec<u8> = row.try_get("role")?;
     let content: String = row.try_get("content")?;
-    let record: ProfileRecord = serde_json::from_str(&content).context("invalid profile record")?;
+    decode_entry(namespace, sequence, &role, &content)
+}
+
+pub(super) fn decode_entry(
+    namespace: &str,
+    sequence: i64,
+    role: &[u8],
+    content: &str,
+) -> Result<ProfileEntry> {
+    let record: ProfileRecord = serde_json::from_str(content).context("invalid profile record")?;
     ensure!(
         record.status.role().as_bytes() == role && sequence > 0,
         "invalid profile status"
@@ -337,7 +346,7 @@ impl Query {
     }
 }
 
-fn readable(access: Option<ProfileRead>) -> [&'static str; 3] {
+pub(super) fn readable(access: Option<ProfileRead>) -> [&'static str; 3] {
     match access {
         None => [CURRENT, DIRECT, PENDING],
         Some(ProfileRead::Current) => [CURRENT, DIRECT, CURRENT],

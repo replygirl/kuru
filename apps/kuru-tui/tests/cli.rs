@@ -28,6 +28,8 @@ mod modes;
 mod personal_memory;
 #[path = "support/rpc.rs"]
 mod rpc;
+#[path = "support/search_cli.rs"]
+mod search_cli;
 
 #[path = "support/mcp_oauth_https.rs"]
 mod mcp_oauth_https;

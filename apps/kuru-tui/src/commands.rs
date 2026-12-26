@@ -59,6 +59,7 @@ pub(crate) enum CommandId {
     Relationships,
     Resume,
     Retry,
+    Search,
     SessionBoundaries,
     SessionFork,
     SessionRemove,
@@ -371,6 +372,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         summary: "Retry the last settled turn",
     },
     CommandSpec {
+        id: CommandId::Search,
+        name: "/search",
+        usage: "/search [--owner ID] [--session ID] [--kind KIND] [--tools] TEXT",
+        summary: "Find retained words in this project and open a source",
+    },
+    CommandSpec {
         id: CommandId::SessionBoundaries,
         name: "/session-boundaries",
         usage: "/session-boundaries SESSION [PAGE]",
@@ -480,6 +487,9 @@ impl CommandRequest<'_> {
             }
             Personal => BusyAction::Refuse(
                 "Wait for current work to finish before choosing personal memory",
+            ),
+            Search => BusyAction::Refuse(
+                "Wait for current work to finish before searching retained words",
             ),
             Help | Config | Copy | Status | Parts | Cost | Quit => {
                 BusyAction::Refuse("This command takes no arguments")

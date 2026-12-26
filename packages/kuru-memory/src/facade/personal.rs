@@ -64,6 +64,14 @@ impl PersonalIdentity {
 }
 
 impl PersonalStore {
+    /// Explicit maintenance never enables this identity for ordinary requests.
+    pub async fn search(&self, request: crate::SearchRequest) -> Result<crate::SearchPage> {
+        self.identity.revalidate_async().await?;
+        let page = self.store.search(request).await?;
+        self.identity.revalidate_async().await?;
+        Ok(page)
+    }
+
     pub fn open_managed_observed(
         identity: &PersonalIdentity,
         read_only: bool,

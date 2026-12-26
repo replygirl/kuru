@@ -950,10 +950,8 @@ mod tests {
                     at += if rest.as_bytes()[at] == b'\\' { 2 } else { 1 };
                 }
                 (at + 1).min(rest.len())
-            } else if rest.starts_with('\'')
-                && (rest.get(2..3) == Some("'") || rest.starts_with("'\\"))
-            {
-                rest[1..].find('\'').map_or(1, |at| at + 2).min(4)
+            } else if let Some(end) = character_literal(rest) {
+                end
             } else {
                 let next = rest.chars().next().map_or(1, char::len_utf8);
                 out.push_str(&rest[..next]);
@@ -964,6 +962,39 @@ mod tests {
             index += end;
         }
         out
+    }
+
+    /// The length of the character literal that opens `rest`; `None` when it
+    /// opens with something else, such as a lifetime.
+    fn character_literal(rest: &str) -> Option<usize> {
+        let mut chars = rest.strip_prefix('\'')?.char_indices();
+        let (_, first) = chars.next()?;
+        if first == '\\' {
+            // The escaped character can itself be a quote.
+            chars.next()?;
+            return chars.find(|(_, c)| *c == '\'').map(|(at, _)| at + 2);
+        }
+        let (at, close) = chars.next()?;
+        (close == '\'').then_some(at + 2)
+    }
+
+    /// The scans index code by byte, so a literal of any width must be blanked
+    /// whole, and a quote or brace inside one must not reach them.
+    #[test]
+    fn code_only_blanks_each_character_literal_whole() {
+        for literal in [
+            "'a'",
+            "'{'",
+            "'…'",
+            "'\\''",
+            "'\\\\'",
+            "'\\n'",
+            "'\\u{2026}'",
+        ] {
+            let source = |argument: &str| format!("push({argument}); fn next<'a>() {{}}");
+            let blank = " ".repeat(literal.chars().count());
+            assert_eq!(code_only(&source(literal)), source(&blank), "{literal}");
+        }
     }
 
     #[test]
