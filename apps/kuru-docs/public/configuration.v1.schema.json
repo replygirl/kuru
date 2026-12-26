@@ -190,7 +190,7 @@
     "mode": {
       "type": "string",
       "anyOf": [
-        { "enum": ["ifs", "polyvagal", "freudian", "jungian"] },
+        { "enum": ["ifs", "polyvagal", "freudian", "jungian", "transactional", "dialogical"] },
         {
           "pattern": "^@[a-z][a-z0-9-]{0,14}$",
           "not": {

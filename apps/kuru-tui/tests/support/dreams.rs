@@ -477,3 +477,106 @@ async fn native_dream_review_explains_recorded_development_without_the_private_i
     })
     .await
 }
+
+struct PublicReplies(String);
+
+#[async_trait::async_trait]
+impl Provider for PublicReplies {
+    async fn models(&self) -> Result<Vec<ModelInfo>> {
+        Ok(vec![])
+    }
+    async fn stream(&self, request: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()> {
+        let explicit = request
+            .tools
+            .iter()
+            .any(|tool| tool.name == "dream_suggest");
+        let text = if explicit {
+            "PRIVATE summary"
+        } else {
+            "The proposal was “show the next step”. Consider how to test it."
+        };
+        let calls = if explicit && request.actor.ends_with(&self.0) {
+            vec![ToolCall {
+                id: "suggest".into(),
+                name: "dream_suggest".into(),
+                arguments: json!({"action":"form","name":"Handover","proposal":"show the next step"}),
+            }]
+        } else {
+            vec![]
+        };
+        sink.emit(ProviderEvent::Completed(Completion::from_legacy(
+            text, calls, 7, 3,
+        )))
+        .await
+    }
+}
+
+#[tokio::test]
+async fn native_dream_review_distinguishes_position_label_and_public_sources() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = SERIAL.lock().await;
+        let sandbox = Sandbox::warmed().await?;
+        let scope = kuru_runtime::project_scope(&sandbox.project)?;
+        let options =
+            kuru_memory::test_support::warmed_open_options(sandbox.data.clone(), scope).await?;
+        let store = MemoryStore::open(options.clone()).await?;
+        let mut mode = ModeProfile::builtin(Mode::Ifs);
+        mode.units.roster.public_origin = Some(kuru_core::units::PublicOrigin {
+            role: "manager".into(),
+        });
+        let ids = mode.roles.authored_order();
+        let mut h = Harness::new_with_test_profile(
+            config(),
+            &sandbox.project,
+            store.clone(),
+            Arc::new(PublicReplies(ids[0].clone())),
+            None,
+            mode,
+        )
+        .await?;
+        for (id, prompt) in ids.iter().zip(["Who takes over?", "How can we test it?"]) {
+            ensure!(&h.run_for(prompt, Some(id)).await?.speaker == id);
+        }
+        let report = h.dream().await?;
+        let [kuru_runtime::DreamProposal::Position { sources, .. }] = report.accepted.as_slice()
+        else {
+            anyhow::bail!("expected a formation in {report:?}")
+        };
+        h.shutdown(false).await?;
+        drop(h);
+        store.close().await?;
+        memory::await_owner_exit(&options)?;
+        let mut terminal = open(&sandbox, "formation")?;
+        terminal.send(b"/dreams\r")?;
+        for (width, height) in [(80, 24), (120, 36)] {
+            if width == 120 {
+                terminal.resize(height, width)?
+            }
+            panel(
+                &mut terminal,
+                &[
+                    "Dream history",
+                    "Public position · Handover",
+                    "Reply · ",
+                    &sources[0].reply[..10],
+                    &sources[1].reply[..10],
+                    "u undo",
+                ],
+            )?;
+            let frame = terminal.screen();
+            ensure!(!frame.contains("PRIVATE") && !frame.contains("show the next step"));
+            if let Some(root) = std::env::var_os("KURU_VISUAL_ARTIFACTS") {
+                std::fs::create_dir_all(&root)?;
+                std::fs::write(
+                    std::path::PathBuf::from(root).join(format!("formation-{width}.txt")),
+                    frame,
+                )?;
+            }
+        }
+        quit(terminal)?;
+        memory::await_owner_exit(&options)?;
+        Ok(())
+    })
+    .await
+}

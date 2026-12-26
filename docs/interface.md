@@ -63,6 +63,13 @@ no claim of sentience or clinical treatment.
 | Polyvagal | Three layered flowing traces | Connection, mobilization, conservation |
 | Freudian | Open triangle and interference traces | Desire, reality, standards |
 | Jungian | Overlapping rosette contours | Patterns, shadow and shared memory |
+| Transactional | Two paths and a crossing with an open return | Question, reply and one repair |
+| Dialogical | Four open arcs and a fifth turning inward | Positions and coalitions |
+
+File-backed modes use their own title or file ID and show the actual members
+and links. An unrecognized identity displays “Unknown mode” with a neutral
+diamond. It keeps the current members visible. A fresh session still starts
+in IFS unless a configured, saved or requested mode takes precedence.
 
 Names and contour characters stay fixed. A faint color highlight moves through
 the existing lines over 24 seconds, independently of typing; composition does not
@@ -284,7 +291,7 @@ startup accessibility override; useful work status and elapsed seconds still
 update. Animation never changes the draft or caret.
 
 `apps/kuru-tui/src/ui.rs` maps events and input to view state and a supplied animation
-clock. `ui/render.rs` draws layout, text and controls. `ui/scene.rs` draws the four
+clock. `ui/render.rs` draws layout, text and controls. `ui/scene.rs` draws the
 portraits from that state. Rendering never accesses providers or private memory.
 The terminal uses pulldown-cmark offsets for inline styles. One layout path
 counts, searches and draws rows. The viewport caches item heights and a single

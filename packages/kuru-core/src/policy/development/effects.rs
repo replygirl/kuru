@@ -39,6 +39,10 @@ pub fn apply_effects(
                     roster.set != Set::Closed,
                     "stage cannot add to a closed roster"
                 );
+                ensure!(
+                    roster.public_origin.is_none(),
+                    "a stage cannot form a position without its required public origin"
+                );
                 roster.screen_role(&peer.role, seeds)?;
                 // Both a resumed decision and reaching this stage again
                 // after undo must refer to the same retained identity.

@@ -105,7 +105,7 @@ fn decisions(p: &ModeProfile) -> Result<Vec<(&'static str, String)>> {
         })?;
         Ok((d.speaker, d.reason, d.public_rule))
     };
-    let plan = p.memory.consolidation_plan(&ids);
+    let plan = p.consolidation_plan(&ids);
     let keys = p.memory.state_keys("scope", p.mode);
     let develop = |turns| {
         development::evaluate(
@@ -329,6 +329,7 @@ fn decisions(p: &ModeProfile) -> Result<Vec<(&'static str, String)>> {
         }),
         ("opening", {
             let rule = crate::opening::Opening {
+                exchange: None,
                 direct_address: true,
                 first: vec!["a".into(), "c".into()],
                 cues: vec![crate::opening::Cue {

@@ -223,7 +223,7 @@ impl Harness {
             .filter(|part| part.active && self.profile.units.voiced(&part.id))
             .map(|part| part.id.clone())
             .collect::<Vec<_>>();
-        let default = self.profile.memory.consolidation_plan(&active);
+        let default = self.profile.consolidation_plan(&active);
         let tracks = self.profile.memory.development();
         let (plan, change) = if tracks.is_empty() && self.profile.memory.experience().is_empty() {
             (default, None)

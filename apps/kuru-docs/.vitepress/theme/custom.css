@@ -174,10 +174,12 @@ body {
   padding: 16px 0 18px;
   text-align: left;
 }
-.framework-portrait[data-framework="polyvagal"] {
+.framework-portrait[data-framework="polyvagal"],
+.framework-portrait[data-framework="dialogical"] {
   --portrait-accent: var(--kuru-blue);
 }
-.framework-portrait[data-framework="freudian"] {
+.framework-portrait[data-framework="freudian"],
+.framework-portrait[data-framework="transactional"] {
   --portrait-accent: var(--kuru-amber);
 }
 .framework-portrait[data-framework="jungian"] {
@@ -216,14 +218,18 @@ body {
   }
 }
 .portrait-options {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 3px;
   padding-bottom: 12px;
   border-bottom: 1px solid var(--vp-c-divider);
 }
+@media (max-width: 365px) {
+  .portrait-options {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .portrait-options button {
-  flex: 1;
   border: 1px solid transparent;
   border-radius: 4px;
   color: var(--vp-c-text-2);

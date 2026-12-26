@@ -60,6 +60,29 @@ Keep the same equal work, checked sharing, current alliance support,
 digest and confirmed preference rules as IFS because a shared finding
 can be reported without giving Interface another part's private context.
 
+The additional [Transactional Analysis](../../apps/kuru-docs/concepts/frameworks.md#transactional)
+and [Dialogical Self](../../apps/kuru-docs/concepts/frameworks.md#dialogical)
+casts start with two peers and let directly addressed parts reply without
+a draft. A missed turn, fresh message or active relationship lets a quiet
+peer contribute. Both use the existing role wrapper, target and current bid
+order, independent tools, project visibility, decision and evidence
+digests and confirmed-only profile reads. The roles describe ways of
+answering one another, with equal authority and independent histories.
+
+Transactional Analysis uses the reference directed routes. Inheritance,
+Inquiry and Spark request precedent, evidence or an alternative from the
+corresponding role. A change of stance or recipient permits one repair on
+a fresh receipt. Only the pair sees the question. The roster remains closed
+and a zero proposal limit keeps membership tools out of dreams.
+
+Dialogical Self uses an alliance for a temporary joint proposal. A fresh
+report can activate a polarization. Every member keeps an independent
+voice. A new participant requires public support in two attributable
+replies on different requests. The proposer must have access to both.
+`ModeProfile::consolidation_plan` selects the default prompt for the
+roster at its current membership and preserves explicit plans. Only an
+explicit dream can offer a grounded addition.
+
 Part UUIDs are deterministic from versioned mode, role, and name seeds.
 Relationship UUIDs include the relationship kind and a sorted, length-prefixed
 membership list. The same unordered dyad, triad, or tetrad retains its identity;
@@ -239,7 +262,7 @@ The label accompanies the two digests even if the author reuses a label.
 | `peering.relationships` | Map of admitted kinds to edge rules, defaulting to all three reference kinds | Refuse relationships |
 | `peering.consent` | Steps requiring a peer's agreement and the consequence of refusal, empty by default | No invitations required |
 | `work.apparent_origin` | Map each speaker's own draft to a perceived source ID in its permitted speaking view, empty by default | Use true sources |
-| `flow.opening` | Optional invitations, direct routes and bid weights from a reviewed request or an observed check | Ordinary invitation |
+| `flow.opening` | Optional invitations, direct routes, directed exchanges and bid weights | Ordinary invitation |
 | `flow.participation` | Initial `shape` and optional `change`. Defaults to the work order | Follow the work order |
 | `flow.contributions` | Include eligible own or member drafts, on by default | Omit shared drafts |
 | `flow.contributors` | Ordered list of distinct seed IDs for `all_contributions`, narrowed by eligibility and visibility | Use all eligible senders |
@@ -415,6 +438,30 @@ and requires a nonblank note. A direct address counts as a current
 bid without creating a stored state report. Choose `before_text` to
 permit a fresh report to move the voice before any reply text.
 
+An optional `exchange` on `flow.opening` maps one to sixteen answer
+kinds to voiced roles. Use up to 32 bytes per kind, beginning with a
+lowercase ASCII letter and continuing with lowercase letters, digits
+or hyphens. For example, a cast with `researcher` and `archivist` roles
+can use the following opening.
+
+```json
+{
+  "exchange": {
+    "responders": { "evidence": "researcher", "precedent": "archivist" },
+    "repair": true
+  }
+}
+```
+
+During deliberation a peer can ask one question on behalf of its own
+stance. It names the recipient, requested answer kind and whether to
+repeat the question on a mismatch. Stances use the same vocabulary of
+kinds. An answer in the requested kind directed back to the initiator
+completes the exchange. Kuru checks the declared kind and recipient.
+It cannot verify the answer’s factual accuracy. The default `repair` is
+`false`. A permitted repair consumes ordinary work and cannot renew
+itself. The next turn starts without an open receipt.
+
 An opening may also respond to work this turn. For instance, use
 `"joins":"all"` with the following `flow.opening` to invite `c` after a
 blocked check.
@@ -479,6 +526,18 @@ The centre and holder have no supervisory power.
 `open`, and up to 64 `events`. Closed sets refuse additions and retirements,
 including dream proposals. Known roles come from the seeds. Open sets can
 introduce a screened new role. The original required roles must stay covered.
+
+An alternative for a roster that permits additions is
+`"public_origin": {"role": "investigator"}`. Choose an existing voiced role
+and keep at least two voices. This rule excludes additions through unit
+events and development steps. Only a requested dream can add a participant.
+The proposer supplies `{"action":"form","name":"Handover","proposal":"make the change easy to explain"}`
+through `dream_suggest`. Use the exact text inside straight or curly double
+quotes in two original public replies by distinct active speakers to
+different requests. The text takes at least eight characters and at most
+256 UTF-8 bytes. The role, instruction, ID and citations come from the
+runtime. A contribution or a temporary joint voice alone cannot create a
+durable position.
 
 ```json
 {

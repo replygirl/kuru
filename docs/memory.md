@@ -1659,6 +1659,24 @@ topology changes become active together after validation. A candidate based on a
 outdated live revision cannot overwrite newer conversations. Undo records a new
 revision restoring prior membership, while preserving later chats and preferences.
 
+Where a roster requires a public origin, only an explicit `/dream` can
+propose a new position. Two active speakers must have quoted the same
+proposal in replies to different requests in the current session. This
+is evidence of recurrence, without implying agreement. The check uses the
+proposer's latest 16 public records, excluding inherited or unfinished
+replies, private drafts and turns with added input. In `/dreams` the label
+and role appear apart from the original speaker and public reply references.
+Review a pending addition from its original session. If a source is no
+longer in that window, acceptance stops. You can still reject the checked
+candidate. After two recent examples, ask for another dream. A changed
+candidate record prevents both decisions.
+
+The new position gets the quotation and references as attributed context
+while its notes, public transcript and source identities remain available.
+No other part's private history is transferred. Undo archives the position.
+Use `/units restore ID` to bring the same position and origin back. Changing
+the name, case or spacing cannot create another copy.
+
 Current writable branches retain compact internal operation receipts for exact
 lost-reply reconciliation. Historical schema-1-through-4 branches keep their
 older receipt shape. Kuru reclaims a dream candidate only after its promotion

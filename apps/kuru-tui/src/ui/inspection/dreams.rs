@@ -120,14 +120,36 @@ fn report_lines(harness: &Harness, report: &DreamReview) -> String {
         lines.push("Includes personal summaries · undo affects project changes only".into());
     }
     for item in &report.changes {
-        lines.push(match item {
-            DreamChange::Add { name, role } => format!("Add · {name} ({role})"),
-            DreamChange::Retire { id } => match harness.topology.parts.iter().find(|p| &p.id == id)
-            {
-                Some(part) => format!("Retire · {} ({id})", part.name),
-                None => format!("Retire · {id}"),
-            },
-        });
+        match item {
+            DreamChange::Position {
+                name,
+                role,
+                sources,
+            } => {
+                lines.push(format!("Public position · {name} ({role})"));
+                for source in sources {
+                    lines.push(
+                        match harness
+                            .topology
+                            .parts
+                            .iter()
+                            .find(|p| p.id == source.speaker)
+                        {
+                            Some(peer) => format!("Reply · {} ({})", peer.name, source.speaker),
+                            None => format!("Reply · {}", source.speaker),
+                        },
+                    );
+                    lines.push(source.reply.clone());
+                }
+            }
+            DreamChange::Add { name, role } => lines.push(format!("Add · {name} ({role})")),
+            DreamChange::Retire { id } => {
+                lines.push(match harness.topology.parts.iter().find(|p| &p.id == id) {
+                    Some(part) => format!("Retire · {} ({id})", part.name),
+                    None => format!("Retire · {id}"),
+                })
+            }
+        }
     }
     for stage in &report.stages {
         lines.push(format!(
@@ -325,6 +347,10 @@ impl Page {
             DreamOutcome::Conflict => (
                 "Dream conflict",
                 "Live changes could not be reconciled. Review the open candidate again.",
+            ),
+            DreamOutcome::StalePosition => (
+                "Position needs fresh examples",
+                "Reject the old candidate, then use /dream with two recent examples.",
             ),
             DreamOutcome::Refused => (
                 "Dream action refused",

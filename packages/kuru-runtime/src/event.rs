@@ -1329,6 +1329,7 @@ fn projected_arguments(name: &str, arguments: Value) -> Value {
         name,
         "peer_work"
             | "peer_send"
+            | "exchange"
             | "pass_carried"
             | "release_carried"
             | "remember"
@@ -1456,6 +1457,10 @@ mod tests {
                 json!({"text":"private","carry":"token","to":"b"}),
             ),
             ("peer_send", json!({"message":"private","to":"b"})),
+            (
+                "exchange",
+                json!({"action":"ask","question":"private","to":"b"}),
+            ),
             (
                 "end_conflict",
                 json!({"relationship":"b","terms":{"condition":"private"}}),

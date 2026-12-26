@@ -208,7 +208,7 @@ async fn real_pty_mcp_questions_are_private_and_headless_cancels() -> Result<()>
         )?;
         terminal.send(b"\x04")?;
         terminal.wait_composer_frame(
-            &["QUESTION_COMPLETE", "1 turns", "next draft", "↵ send"],
+            &["QUESTION_COMPLETE", "1 turn", "next draft", "↵ send"],
             READY_TIMEOUT,
         )?;
         assert!(!terminal.screen().contains(LABEL));
@@ -360,7 +360,7 @@ async fn native_conpty_only_a_person_answers_mcp_questions() -> Result<()> {
         terminal.committed_key(KeyCode::Esc, KeyModifiers::NONE)?;
         terminal.text(&["F9 open", URL], READY)?;
         terminal.committed_key(KeyCode::Char('d'), KeyModifiers::CONTROL)?;
-        terminal.frame_text(&["QUESTION_COMPLETE", "1 turns", "↵ send"], READY)?;
+        terminal.frame_text(&["QUESTION_COMPLETE", "1 turn", "↵ send"], READY)?;
         terminal.send(b"/quit\r")?;
         ensure!(terminal.finish(EXIT)?["status"] == 0);
         fixture.check();

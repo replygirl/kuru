@@ -80,10 +80,12 @@ save roster changes, including dream undo.
 
 Built-in frameworks establish named roles, instructions and initial membership.
 IFS includes Self, managers, firefighters and exiles. The polyvagal mode uses
-modeled autonomic states; Freud uses id, ego and superego; Jung uses its own
-archetypal roles. These are software interpretations rather than scientific
-validation of a framework. A role's instructions influence what it notices and
-proposes, without granting it authority over other actors.
+modeled autonomic states. Freudian uses id, ego and superego. Jungian has
+archetypal roles. Transactional Analysis distinguishes kinds of questions
+and replies. Dialogical Self lets changing positions speak separately
+or together. These software interpretations make no scientific or clinical
+claims. A role's instructions influence what it notices and proposes,
+without granting it authority over other actors.
 
 Stable IDs identify parts. Switching a mode selects a different topology;
 provider/model/effort are independent configuration choices. Adding a framework
@@ -312,6 +314,17 @@ continuations as data, releases provider permits and finishes each job's
 nested tasks in call order before resuming it. Even a cycle can make progress
 at concurrency one.
 
+An optional `exchange` in an opening allows one directed question
+during deliberation. The addressed role receives the question and an
+opaque receipt as private mail after checks in both directions.
+An answer of the requested kind returned to the asker closes the question.
+A switch of kind or destination keeps the question open. If authorized
+and requested, the first such answer returns the same question to the
+respondent with a new receipt. Only the respondent can use it.
+Neither the initial question nor its repair adds a round or bypasses
+ordinary authority. New instructions or steering retire the pending
+receipt. An unanswered request cannot carry over to the next turn.
+
 Built-ins return results to the requester. A profile can instead deliver them
 to the selected speaker. A change of speaker leaves requester-only mail in the
 requester's private history. Built-ins give the speaker its own draft or a
@@ -339,7 +352,8 @@ A reported zero counts as evidence. A missing report contributes no score.
 Ties at the maximum favor the previous completed speaker when still tied.
 Remaining ties and turns without reports follow authored order, then stable ID
 order for unlisted peers. The first authored identities are Self for IFS,
-Connection for polyvagal, Desire for Freudian and Continuity for Jungian.
+Connection for polyvagal, Desire for Freudian, Continuity for Jungian,
+Inheritance for Transactional Analysis and Maker for Dialogical Self.
 
 A profile can also assign weight to a draft, change the priority of focus and
 target, or let a new report move the voice before the next speaking request.
@@ -472,10 +486,29 @@ candidate digests and current alliance support as IFS let a neglected
 position contribute on equal terms. The historical interpretation grants
 no inherited traits or implied cross-project access.
 
+Transactional Analysis routes a request for evidence to Inquiry,
+precedent to Inheritance and a desired alternative to Spark. Only the
+directed pair can resolve the question. A different stance or destination
+can lead to a single repair. The asker must opt in and both routes must
+still be open. The fixed roster has a zero proposal limit. Dream requests
+can summarize private history without inviting membership changes.
+
+Dialogical Self asks Maker and Successor first unless a cue or current
+priority changes the pair. A disagreement can bring in Counterpart or
+Witness. The same current alliance rule as IFS lets members speak
+together for one turn. A new lasting position follows a separate
+[public evidence check](memory.md#dream-revisions-and-undo) on an explicit dream.
+Only the offered actions enter the membership tool schema. An attributed
+quotation stays outside privileged instructions, including in the later
+position's requests.
+
+Both mappings invite two initial contributors, admit later peer and
+relationship work and give unasked peers priority after a missed round.
+Addressing a live part can skip drafts. Ordinary project grants, current
+bids, permission checks, digest and profile rules remain in force.
+
 The remaining ties and turns without reports use authored order.
-The first eligible authored identity is Self for IFS, Connection for polyvagal,
-Desire for Freudian and Continuity for Jungian, with missing or ineligible
-identities skipped in favor of the next authored member. The selection event
+Kuru skips missing or ineligible identities. The selection event
 records `mode-authored-order`. If none of the tied eligible candidates belongs to
 the built-in authored list, including a dream-only tie, stable ID order decides
 and the event records `stable-id-order`. These are deterministic tie-break
@@ -653,6 +686,20 @@ The runtime validates proposed additions and retirements, enforces `max_parts`
 and preserves at least one active part for each role. Retired parts are archived;
 their memories are retained. Saved prior membership permits undo. Explicit,
 periodic and session-end triggers share the same validation path.
+
+A roster with `public_origin` limits formation to a requested dream. The
+proposer can cite only the recent public window visible to that actor. Two
+completed primary replies from different active speakers must quote the
+proposal on distinct requests in this session. A replay, inherited reply
+or private draft cannot supply another example. The runtime compares the
+effective requests after any pre-turn rewrites. It screens the name and
+uses a fixed peer instruction. The scoped identity derives from the
+project, mode and proposal with case and spacing normalized. Checked
+review verifies the source references and staged origin before publishing.
+The sources must also remain in the live window for acceptance. Expiry
+leaves rejection available. In this kind of roster, transcript and note
+records travel as attributed message data before the actor's own history.
+The remaining context accounting and omission rules stay the same.
 
 The planner screens the final name and tendency of each addition after any
 hook rewrite. It keeps the existing raw byte bounds and exact leading peer

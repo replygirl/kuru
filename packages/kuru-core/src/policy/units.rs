@@ -1,7 +1,7 @@
 //! A unit's identity and its ability to act are separate. The default set
 //! contains only ordinary peers, with no containment or centre.
 mod membership;
-pub use membership::{Change, NewPeer, Roster, Set, Standing};
+pub use membership::{Change, NewPeer, PublicOrigin, Roster, Set, Standing};
 
 use crate::Part;
 use anyhow::{Result, ensure};
