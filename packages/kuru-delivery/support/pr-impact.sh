@@ -50,6 +50,54 @@ fi
 # Source inspections may span apps and libraries. Group inputs by
 # validated manifest paths from the proposed tree, keeping arbitrary
 # tracked file names out of the parser and workflow outputs.
+# Explicit test module paths can cross a package boundary without a
+# Cargo dependency. Resolve declarations in the proposed tree only. Keep
+# the usual per-symbol selection within the owning package.
+test_imports() {
+    git diff --name-only --no-renames --no-ext-diff "$base" "$head" -- \
+        'apps/*.rs' 'packages/*.rs' > "$scratch/edits"
+    if [[ ! -s $scratch/edits ]]; then return; fi
+    local status=0 target
+    git grep --no-textconv -E '^[[:space:]]*#\[path *= *"[a-zA-Z0-9_./-]+[.]rs"\]' "$head" -- \
+        'apps/*/tests/*.rs' 'packages/*/tests/*.rs' > "$scratch/paths" || status=$?
+    if ((status > 1)); then exit "$status"; fi
+    awk '
+        FILENAME == ARGV[1] { seen[$0] = 1; queue[++n] = $0; next }
+        {
+            sub(/^[^:]+:/, "")
+            split($0, fields, ":")
+            file = fields[1]
+            if (file !~ /^(apps|packages)\/[a-z0-9-]+\/tests\/[a-zA-Z0-9_\/-]+[.]rs$/) next
+            split(fields[2], attr, "\"")
+            dir = file
+            sub(/[^\/]+$/, "", dir)
+            path = attr[2]
+            while (sub(/^[.][.]\//, "", path)) sub(/[^\/]+\/$/, "", dir)
+            source = dir path
+            users[source] = users[source] " " file
+            owner = substr(file, 1, index(file, "/tests/"))
+            if (file ~ /\/tests\/[^\/]+[.]rs$/ && index(source, owner) != 1)
+                external[source, file] = 1
+        }
+        END {
+            for (i = 1; i <= n; i++) {
+                count = split(users[queue[i]], paths, " ")
+                for (j = 1; j <= count; j++) {
+                    file = paths[j]
+                    if ((queue[i], file) in external) found[file] = 1
+                    if (!seen[file]++) queue[++n] = file
+                }
+            }
+            for (file in found) print file
+        }
+    ' "$scratch/edits" "$scratch/paths" > "$scratch/consumers"
+    while IFS= read -r target; do
+        git cat-file blob "$head:$target" |
+            awk -v inventory=1 -f "$parser" |
+            awk -v owner="${target%/tests/*}" '{ print owner, $1 }'
+    done < "$scratch/consumers"
+}
+
 if [[ $project == --cargo ]]; then
     # A missing file or an unrecognized change keeps the broad fallback.
     git ls-tree --name-only "$head" -- Cargo.lock Cargo.toml > "$scratch/roots"
@@ -60,6 +108,7 @@ if [[ $project == --cargo ]]; then
     git show "$head:Cargo.lock" > "$scratch/Cargo.lock"
     git show "$head:Cargo.toml" > "$scratch/Cargo.toml"
 else
+    test_imports
     status=0
     git diff --quiet --no-ext-diff "$base" "$head" -- 'packages/*/src/*.rs' 'apps/*/src/*.rs' || status=$?
     if ((status != 1)); then exit "$status"; fi
