@@ -65,3 +65,8 @@ The recognition proof expects [Whisper Tiny English, GGML Q5_0](https://huggingf
 a quantized version of the [OpenAI Whisper](https://github.com/openai/whisper) weights.
 Its 29,889,227 bytes have SHA-256
 `3d11806c1fec19226f210c5286f58ef8c0e883c8b1f6a8a9c695c3b1fee35ce8`.
+
+Kuru decodes voice attachments with [Symphonia 0.6.1](https://crates.io/crates/symphonia/0.6.1)
+and [symphonia-opus 0.1.3](https://crates.io/crates/symphonia-opus/0.1.3).
+The installed speech notices include their MPL 2.0 license and a source
+link for each unmodified component.
