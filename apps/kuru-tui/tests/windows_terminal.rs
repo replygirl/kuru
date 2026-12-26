@@ -22,6 +22,8 @@ mod accounts;
 mod batch_wave;
 #[path = "support/digest.rs"]
 mod digest;
+#[path = "support/gateway_review.rs"]
+mod gateway_review;
 #[path = "support/highlight.rs"]
 mod highlight;
 #[path = "support/inspection.rs"]

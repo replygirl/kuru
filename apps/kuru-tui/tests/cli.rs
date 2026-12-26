@@ -18,6 +18,9 @@ mod digest;
 #[path = "support/exit_dream.rs"]
 mod exit_dream;
 #[cfg(windows)]
+#[path = "support/gateway_commands.rs"]
+mod gateway_commands;
+#[cfg(windows)]
 #[path = "support/headless.rs"]
 mod headless;
 #[path = "support/held_note.rs"]

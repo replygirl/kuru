@@ -1,0 +1,203 @@
+//! Local audience reviews must bind exactly the displayed destination.
+#[cfg(windows)]
+use super::{EXIT, READY, SERIAL};
+#[cfg(unix)]
+use super::{EXIT_TIMEOUT as EXIT, READY_TIMEOUT as READY};
+use super::{Sandbox, Terminal};
+use anyhow::{Result, ensure};
+use kuru_gateway::{
+    Access, Address, Audience, Book, Channel, Conversation, Decision, Group, Installation,
+    Workspace,
+};
+use kuru_memory::{MemoryStore, project::Project};
+use kuru_platform::fs::Directory;
+use std::{io::Write, sync::Arc};
+use uuid::Uuid;
+
+fn start(env: &Sandbox, label: &str, args: &[&str]) -> Result<Terminal> {
+    let mut params = vec![
+        "-C".to_owned(),
+        env.project.to_string_lossy().into_owned(),
+        "--data-dir".into(),
+        env.data.to_string_lossy().into_owned(),
+        "gateway".into(),
+    ];
+    params.extend(args.iter().map(|arg| arg.to_string()));
+    #[cfg(windows)]
+    return Terminal::spawn(
+        &env.root.join(label),
+        serde_json::json!({
+            "mode":"app","binary":env!("CARGO_BIN_EXE_kuru"),"args":params,"environment":env.environment,"cwd":env.project
+        }),
+        38,
+        130,
+    );
+    #[cfg(unix)]
+    {
+        let _ = label;
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_kuru"));
+        cmd.args(params)
+            .env("XDG_CONFIG_HOME", env.root.path().join("config"))
+            .env_remove("KURU_MANAGED_CONFIG")
+            .env_remove("OPENAI_API_KEY")
+            .env(
+                kuru_memory::test_support::OWNER_DIAGNOSTIC_ENV,
+                env.root.owner_diagnostic_path(),
+            );
+        Terminal::spawn(cmd, 38, 130)
+    }
+}
+
+fn wait(terminal: &mut Terminal, words: &[&str]) -> Result<()> {
+    #[cfg(windows)]
+    return terminal.text(words, READY);
+    #[cfg(unix)]
+    terminal.wait_text_with_timeout(words, &[], READY)
+}
+
+fn finish(terminal: &mut Terminal, success: bool) -> Result<()> {
+    #[cfg(windows)]
+    ensure!(
+        terminal.finish(EXIT)?["status"]
+            .as_i64()
+            .is_some_and(|code| (code == 0) == success)
+    );
+    #[cfg(unix)]
+    {
+        if success {
+            terminal.wait_exit(EXIT)?;
+        } else {
+            terminal.wait_exited(EXIT)?;
+        }
+        terminal.assert_restored()?;
+    }
+    Ok(())
+}
+
+fn seed(project: &Project, env: &Sandbox) -> Result<Book> {
+    let area = Workspace {
+        scope: project.scope(),
+        root: project.workspace().to_owned(),
+        identity: project.workspace_root().identity().to_bytes(),
+    };
+    let install = Installation {
+        channel: Channel::Telegram,
+        id: "17".into(),
+    };
+    let mut book = Book::empty();
+    book.enable(Group {
+        installation: install.clone(),
+        room: "-447".into(),
+        enabled_at: 1,
+    })?;
+    for sender in ["90", "91"] {
+        let address = Address {
+            installation: install.clone(),
+            sender: sender.into(),
+            conversation: Conversation {
+                audience: Audience::Group,
+                room: "-447".into(),
+                thread: Some("12".into()),
+            },
+        };
+        let Decision::Invite(code) = book.receive(&address, true, Uuid::new_v4(), 2, 2)? else {
+            anyhow::bail!("invite expected")
+        };
+        book.pair(code, 3, area.clone(), Access::default())?;
+        let Decision::Inform(info) = book.receive(&address, true, Uuid::new_v4(), 4, 4)? else {
+            anyhow::bail!("notice expected")
+        };
+        book.acknowledge(&info)?;
+    }
+    let data = Directory::ensure_private(&env.data)?;
+    let dir = data.create_private_directory("gateway".as_ref())?;
+    dir.create_new("access.json".as_ref())?
+        .write_all(&book.encode()?)?;
+    dir.create_new("deliveries.json".as_ref())?
+        .write_all(&kuru_gateway::DeliveryWindow::empty().encode()?)?;
+    Ok(book)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_gateway_redirect_binds_a_session_only_after_local_audience_review() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = SERIAL.lock().await;
+        let env = Sandbox::warmed().await?;
+        let project = Project::from_cwd(&env.project).await?;
+        let options =
+            kuru_memory::test_support::warmed_open_options(env.data.clone(), project.scope())
+                .await?;
+        let store = MemoryStore::open(options).await?;
+        let mut harness = kuru_runtime::Harness::new(
+            kuru_core::Config {
+                provider: "demo".into(),
+                model: "demo".into(),
+                dream_on_exit: false,
+                dream_every: 0,
+                ..Default::default()
+            },
+            &env.project,
+            store.clone(),
+            Arc::new(kuru_connectors::DemoProvider),
+            None,
+        )
+        .await?;
+        let selected = harness.session.id.clone();
+        harness.run("local private session content").await?;
+        harness.shutdown(false).await?;
+        drop(harness);
+        store.close().await?;
+        let book = seed(&project, &env)?;
+        let path = env.data.join("gateway/access.json");
+        for (label, n, sender) in [
+            ("declined", 0, "90"),
+            ("stale", 0, "90"),
+            ("accepted", 1, "91"),
+        ] {
+            let id = book.bindings()[n].id.to_string();
+            let mut review = start(&env, label, &["bind", &id, &selected])?;
+            wait(
+                &mut review,
+                &[
+                    "Gateway audience review",
+                    &format!("Telegram installation 17, account {sender} (guest)"),
+                    "group:-447:12",
+                    "Project ",
+                    &selected,
+                    "Everyone in this group and the operator can read replies",
+                    "Redirect this conversation? [y/N]",
+                ],
+            )?;
+            ensure!(!review.screen().contains("local private session content"));
+            if label == "stale" {
+                let pairing = book.bindings()[0].pairing.to_string();
+                let mut removal = start(&env, "remove", &["revoke", &pairing])?;
+                wait(&mut removal, &["Revoked", &pairing])?;
+                finish(&mut removal, true)?;
+            }
+            review.send(if label == "declined" { b"n\r" } else { b"y\r" })?;
+            let outcome = match label {
+                "declined" => "gateway session unchanged",
+                "stale" => "gateway binding changed before selection",
+                _ => "Redirected.",
+            };
+            wait(&mut review, &[outcome])?;
+            finish(&mut review, label == "accepted")?;
+            let after = Book::decode(&std::fs::read(&path)?)?;
+            match label {
+                "declined" => ensure!(after.encode()? == book.encode()?),
+                "stale" => {
+                    ensure!(after.bindings().len() == 1 && after.bindings()[0].session.is_none())
+                }
+                _ => ensure!(
+                    after.bindings().len() == 1
+                        && after.bindings()[0].session.as_deref() == Some(selected.as_str())
+                        && after.bindings()[0].id != book.bindings()[1].id
+                ),
+            }
+        }
+        Ok(())
+    })
+    .await
+}

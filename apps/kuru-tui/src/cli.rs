@@ -18,7 +18,9 @@ use kuru_connectors::{
 use kuru_core::UiConfig;
 
 pub(crate) mod config_set;
+mod gateway;
 pub use config_set::{ConfigCommand, SetChoice};
+pub use gateway::{GatewayCommand, GroupAction as GatewayGroupAction, Platform as GatewayPlatform};
 mod mcp;
 mod package;
 pub use package::PackageCommand;
@@ -255,6 +257,12 @@ pub enum Command {
     Config {
         #[command(subcommand)]
         command: Option<ConfigCommand>,
+    },
+    /// Manage messaging credentials, account permissions and destinations.
+    #[command(after_long_help = help::GATEWAY_EXAMPLES)]
+    Gateway {
+        #[command(subcommand)]
+        command: GatewayCommand,
     },
     /// List or change durable sessions without invoking a provider.
     #[command(after_long_help = help::SESSION_EXAMPLES)]
@@ -1553,6 +1561,12 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             .map_err(|error| data_directory_error(&requested_data, error))?,
     );
     let data = exclusion.path().to_path_buf();
+    if let Some(Command::Gateway { command }) = &cli.command {
+        gateway::check(&cli, command)?;
+        if !matches!(command, GatewayCommand::Bind { .. }) {
+            return Box::pin(gateway::local(command.clone(), root, exclusion)).await;
+        }
+    }
     if let Some(Command::Control {
         command: ControlCommand::Attach { session },
     }) = &cli.command
@@ -2150,8 +2164,10 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     if memory_control && !exists {
         bail!("this project has no memory yet; start a conversation first");
     }
-    let legacy =
-        !matches!(cli.command, Some(Command::Modes { .. })) && legacy_present(&data).await?;
+    let legacy = !matches!(
+        cli.command,
+        Some(Command::Modes { .. } | Command::Gateway { .. })
+    ) && legacy_present(&data).await?;
     let migrate = legacy && !exists;
     if !purge && (writer || migrate) {
         let _retained_data = retain_data()?;
@@ -2254,6 +2270,10 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 let report = Box::pin(modes::report(&config, existing_memory.as_ref(), &scope, *target)).await?;
                 println!("{}",serde_json::to_string_pretty(&report)?);
                 return Ok(());
+            }
+            Some(Command::Gateway { command: GatewayCommand::Bind { binding, session } }) => {
+                let memory=existing_memory.as_ref().context("no project sessions to select")?;
+                return Box::pin(gateway::bind(memory,&project,exclusion.clone(),*binding,session.clone())).await;
             }
             Some(Command::Sessions { command, .. }) => {
                 let Some(command) = command else {
@@ -3114,6 +3134,9 @@ fn command_claim_categories(
         Some(Command::Auth) => &[Category::ResponsesRoute],
         Some(
             Command::Modes { .. }
+            | Command::Gateway {
+                command: GatewayCommand::Bind { .. },
+            }
             | Command::Sessions { .. }
             | Command::Memory { .. }
             | Command::UndoDream,
@@ -3180,6 +3203,7 @@ fn command_claim_categories(
         ],
         Some(
             Command::Completions { .. }
+            | Command::Gateway { .. }
             | Command::Control {
                 command: ControlCommand::Attach { .. },
             }

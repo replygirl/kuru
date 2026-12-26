@@ -2595,6 +2595,7 @@ dependencies = [
  "kuru-connectors",
  "kuru-core",
  "kuru-delivery",
+ "kuru-gateway",
  "kuru-memory",
  "kuru-platform",
  "kuru-runtime",

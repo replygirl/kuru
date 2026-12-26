@@ -11,6 +11,12 @@ Examples
   echo hello | kuru --provider demo run --json
   kuru run 'Count the items' --output-schema count.json";
 
+pub(super) const GATEWAY_EXAMPLES: &str = "\
+Examples
+  kuru gateway list
+  kuru gateway group enable telegram 12345 -67890
+  kuru gateway pair 456e19f9-7c06-40dc-bdf1-f15eb18b79f0 --own";
+
 pub(super) const SESSION_EXAMPLES: &str = "\
 Examples
   kuru sessions
@@ -213,7 +219,7 @@ mod tests {
     #[test]
     fn every_installed_example_parses() {
         let cmd = Cli::command();
-        for name in ["run", "sessions", "memory", "tool"] {
+        for name in ["run", "sessions", "memory", "tool", "gateway"] {
             let help = cmd
                 .find_subcommand(name)
                 .unwrap()
