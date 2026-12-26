@@ -16,6 +16,7 @@
 
 - [x] 3.2 @regression (agent) focus a peer in a ranked mode whose current bids decide -> A review found that any live focus lifted the tiers even where focus cannot direct the turn. A new real-store case let a lower tier answer before the correction. Under `target_then_bids` only the first tier is asked and answers, whichever tier holds the focus. Under the reference precedence focus still lifts the ranking.
 - [x] 3.3 @regression (agent) declare a continuity margin beside `target_then_bids` -> A review found that the accepted margin had no effect. A new real-store case chose the stronger bid at a difference of 0.05 with a margin of 0.2 before the correction. The previous speaker now continues within the margin on its own positive bid and yields outside it. Without a declared margin, and for a silent turn or a tie at zero, the previous speaker still has no priority.
+- [x] 3.4 @regression (agent) engage a relationship by cue in a ranked mode whose current bids decide -> A review of 3.2 found that a relationship outside the first tier could answer although its members were never asked for a draft. A new real-store case let that relationship answer at its declared 0.7 before the correction. Under `target_then_bids` it now competes only when the open tier has all of its members, and the reply request then carries both contributions. With no member or one member in that tier the first peer answers at 0.5. Under the reference precedence the engaged relationship still lifts the ranking and answers.
 
 
 ### Scope of local verification

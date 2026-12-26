@@ -147,6 +147,16 @@ impl Harness {
         Ok(admitted)
     }
 
+    /// Where current bids decide, an engaged relationship enters a ranked
+    /// turn as one more bid. Only the open tier was asked, so the bid counts
+    /// when every member is a candidate there. The other precedences keep
+    /// what they already grant an active focus.
+    pub(super) fn engagement_competes(&self, id: &str, candidates: &BTreeSet<String>) -> bool {
+        self.activation.opportunity.is_none()
+            || self.profile.activation.precedence != kuru_core::DirectionPriority::TargetThenBids
+            || self.endpoints(id).all(|member| candidates.contains(member))
+    }
+
     /// A relationship cannot bypass a boundary between its members or
     /// between one of its members and another party.
     fn endpoints<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {

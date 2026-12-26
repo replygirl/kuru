@@ -144,6 +144,7 @@ impl Harness {
         } = &self.activation.edge
             && live.contains(&focus.id)
             && allowed(&focus.id)
+            && self.engagement_competes(&focus.id, &candidates)
         {
             candidates.insert(focus.id.clone());
             let prior = self.session.activation_history.get(&focus.id).copied();

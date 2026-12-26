@@ -627,7 +627,8 @@ draft succeeds, another tier can try within the remaining rounds and
 shortlist places. An explicit target still takes precedence, as does an active
 focus unless `facing.precedence` is `target_then_bids`. Focus then only breaks
 a tie within the open tier. A relationship has no tier of its own. A joint
-voice competes when the open tier has all of its members.
+voice competes when the open tier has all of its members. So does the
+`activation` score of a newly engaged relationship under `target_then_bids`.
 A designated voice and an order cannot be combined. A lower tier keeps its
 opportunity for `return_after` completed turns including the first fallback.
 Use 1 to reconsider the original tier next turn.

@@ -6,6 +6,7 @@ use kuru_core::{
     arrangement::{Effect, Exchange, Observation, Party, Reason},
     participation::{Joins, Participation, ReturnRule, Scope, Shape},
 };
+use std::collections::BTreeSet;
 
 fn notices(events: &[Event]) -> Vec<Observation> {
     events
@@ -616,4 +617,90 @@ async fn focus_lifts_the_ranking_only_when_it_directs_the_turn() -> Result<()> {
         memory.close().await
     })
     .await
+}
+
+/// A matched cue enters a relationship at its declared level. When current
+/// bids decide a ranked turn, it needs its members in the open tier, as they
+/// alone were asked. Otherwise it would answer without their drafts.
+#[tokio::test]
+async fn an_engaged_relationship_competes_from_the_tier_its_members_hold() -> Result<()> {
+    kuru_memory::test_support::closing(Box::pin(engaged())).await
+}
+
+async fn engaged() -> Result<()> {
+    let memory = MemoryStore::temporary().await?;
+    let ranked = json!([{"unit":"a"},{"unit":"b"},{"unit":"c"}]);
+    let paired = json!([{"region":"pair"},{"unit":"a"}]);
+    // The last column is the individual who answers instead of the group.
+    for (precedence, tiers, members, asked, individual) in [
+        (
+            "target_then_bids",
+            &ranked,
+            ["b", "c"],
+            &["a"][..],
+            Some("a"),
+        ),
+        ("target_then_bids", &ranked, ["a", "b"], &["a"], Some("a")),
+        ("target_then_bids", &paired, ["b", "c"], &["b", "c"], None),
+        (
+            "target_then_focus",
+            &ranked,
+            ["b", "c"],
+            &["a", "b", "c"],
+            None,
+        ),
+    ] {
+        let case = format!("{precedence} {tiers} {members:?}");
+        let root = tempfile::tempdir()?;
+        let provider = Fake::new(|r| {
+            if drafting(r) && current(r) == "check both" {
+                return answer("ready").with_calls(vec![level(0.5)]);
+            }
+            answer("done")
+        });
+        let policy = profile(&[
+            ("facing.source", json!("bid")),
+            ("facing.precedence", json!(precedence)),
+            ("layout.regions", json!({"pair":["b","c"]})),
+            ("layout.order", json!({"tiers":tiers,"return_after":1})),
+            (
+                "peering.relationships",
+                json!({"alliance":{"activate":[{"cue":"check both"}],"activation":0.7}}),
+            ),
+        ])?;
+        let mut h = open(&root, &memory, policy, provider.clone(), None).await?;
+        let group = h
+            .relate(RelationshipKind::Alliance, members.map(Into::into).to_vec())
+            .await?
+            .id;
+        h.focus(None).await?;
+        let result = h.run("check both").await?;
+        let requests = std::mem::take(&mut *provider.requests.lock().unwrap());
+        let drafts: BTreeSet<_> = requests.iter().filter(|r| drafting(r)).map(actor).collect();
+        assert!(drafts.iter().eq(asked), "{case}: {drafts:?}");
+        let (speaker, score, contributors) = match individual {
+            Some(id) => (id, 0.5, vec![id]),
+            None => (group.as_str(), 0.7, members.to_vec()),
+        };
+        assert_eq!(
+            selection(&result.events),
+            [(speaker, Some(score))],
+            "{case}"
+        );
+        let delivered: Vec<_> = result
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                Event::PeerWork { actor, route }
+                    if route.movement == crate::WorkMovement::Contribution =>
+                {
+                    Some(actor.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(delivered, contributors, "{case}");
+        h.shutdown(false).await?;
+    }
+    memory.close().await
 }
