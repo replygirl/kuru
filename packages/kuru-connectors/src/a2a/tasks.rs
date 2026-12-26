@@ -48,6 +48,10 @@ impl<'a> Exchange<'a> {
         &self.peer.request["params"]["message"]
     }
 
+    pub(super) fn is_bound(&self) -> bool {
+        self.task.is_some()
+    }
+
     async fn post(&self, request: &Value, first: bool) -> Result<Option<Response>> {
         let accept = match request["method"].as_str() {
             Some("SendStreamingMessage" | "SubscribeToTask") => {
@@ -248,7 +252,7 @@ impl<'a> Exchange<'a> {
             {
                 return self.confirm(answer);
             }
-            if self.task.is_some() || self.locate().await? {
+            if self.is_bound() || self.locate().await? {
                 let subscribe = rpc("SubscribeToTask", json!({"id":self.task}));
                 if let Some(response) = self.post(&subscribe, false).await?
                     && let Some(answer) = stream::read(response, &subscribe, self).await?

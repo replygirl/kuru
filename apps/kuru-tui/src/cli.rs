@@ -341,6 +341,9 @@ pub enum Command {
         /// Listen on a loopback IP address and port.
         #[arg(long, default_value = "127.0.0.1:7437")]
         bind: std::net::SocketAddr,
+        /// Public A2A base URL for the agent cards. Defaults to the bound address.
+        #[arg(long, value_name = "URL")]
+        advertise_url: Option<String>,
         /// Name of the environment variable holding the bearer token.
         #[arg(long, default_value = "KURU_A2A_TOKEN")]
         token_env: String,
@@ -2831,7 +2834,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 let cleanup=harness.shutdown(false).await;
                 finish(result,cleanup,"control host")?;
             }
-            Some(Command::Serve { bind, token_env }) => {
+            Some(Command::Serve { bind, advertise_url, token_env }) => {
                 let harness = Arc::new(Mutex::new(harness));
                 let result = async {
                     ensure!(
@@ -2843,8 +2846,8 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                     })?;
                     let listener = tokio::net::TcpListener::bind(bind).await?;
                     let actual = listener.local_addr()?;
-                    let app =
-                        kuru_runtime::server::router(harness.clone(), &format!("http://{actual}"), &token)?;
+                    let base = advertise_url.unwrap_or_else(|| format!("http://{actual}"));
+                    let app = kuru_runtime::server::router(harness.clone(), &base, &token)?;
                     kuru_runtime::server::serve_ready(listener, app, || {
                         human_stderr(&presentation_ui, Role::Info, &format!("Kuru A2A listening on {actual}"));
                     }).await

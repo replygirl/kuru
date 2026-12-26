@@ -14,6 +14,26 @@ fn message(id: &str) -> Value {
     }}})
 }
 
+async fn restart_options(
+    project: &std::path::Path,
+    data: &std::path::Path,
+) -> Result<(Config, kuru_memory::OpenOptions)> {
+    let config = Config {
+        mode: Mode::Freudian,
+        provider: "demo".into(),
+        model: "demo".into(),
+        dream_every: 0,
+        dream_on_exit: false,
+        ..Config::default()
+    };
+    let options = kuru_memory::test_support::warmed_open_options(
+        data.to_owned(),
+        crate::project_scope(project)?,
+    )
+    .await?;
+    Ok((config, options))
+}
+
 #[tokio::test]
 async fn a2a_never_reuses_a_lookalike_session_or_another_origin() -> Result<()> {
     kuru_memory::test_support::closing(async {
