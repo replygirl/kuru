@@ -14,6 +14,15 @@ pub(super) fn identity(auth: &Value) -> Result<(String, String, String)> {
     Ok((format!("{team}.{bot}"), bot.to_owned(), format!("<@{bot}>")))
 }
 
+pub(crate) fn room(audience: Audience, room: &str) -> bool {
+    // Slack accepts user IDs as aliases which can open a new DM.
+    matches!(
+        (audience, room.as_bytes().first()),
+        (Audience::Direct, Some(b'D')) | (Audience::Group, Some(b'C' | b'G'))
+    ) && room.len() > 1
+        && room.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
 pub(super) fn inbound(adapter: &Adapter, envelope: &Value) -> Result<Option<Incoming>> {
     if envelope["type"] != "events_api" {
         return Ok(None);
@@ -24,7 +33,9 @@ pub(super) fn inbound(adapter: &Adapter, envelope: &Value) -> Result<Option<Inco
     }
     // App-level Socket Mode connections can receive events for multiple
     // installations. Never use a bot token for a different team.
-    let team = field(payload, "team_id")?;
+    let Some(team) = payload["team_id"].as_str() else {
+        return Ok(None);
+    };
     if adapter
         .installation
         .id
@@ -33,11 +44,14 @@ pub(super) fn inbound(adapter: &Adapter, envelope: &Value) -> Result<Option<Inco
     {
         return Ok(None);
     }
-    if let Some(installs) = payload["authorizations"].as_array()
-        && !installs.iter().any(|install| {
-            install["is_bot"] == true
-                && install["user_id"] == adapter.bot
-                && install["team_id"] == team
+    if !payload["authorizations"]
+        .as_array()
+        .is_some_and(|installs| {
+            installs.iter().any(|install| {
+                install["is_bot"] == true
+                    && install["user_id"] == adapter.bot
+                    && install["team_id"] == team
+            })
         })
     {
         return Ok(None);
@@ -67,7 +81,7 @@ pub(super) fn inbound(adapter: &Adapter, envelope: &Value) -> Result<Option<Inco
         return Ok(None);
     }
     let room = field(message, "channel")?;
-    if (audience == Audience::Direct) != room.starts_with('D') {
+    if !self::room(audience, room) {
         return Ok(None);
     }
     let stamp = field(message, "ts")?;
@@ -111,7 +125,7 @@ pub(super) fn inbound(adapter: &Adapter, envelope: &Value) -> Result<Option<Inco
     )))
 }
 
-pub(super) fn timestamp(value: &str) -> Result<u64> {
+pub(crate) fn timestamp(value: &str) -> Result<u64> {
     let (seconds, fraction) = value.split_once('.').context("missing Slack timestamp")?;
     ensure!(
         !fraction.is_empty()

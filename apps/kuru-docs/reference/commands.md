@@ -720,9 +720,10 @@ you can still inspect access, but Kuru blocks dispatch.
 
 | Command                                                 | Effect                                                            |
 | ------------------------------------------------------- | ----------------------------------------------------------------- |
-| `kuru gateway run`                                      | Connect saved Telegram and Discord bots in the foreground.        |
+| `kuru gateway run`                                      | Connect saved Telegram, Discord and Slack bots.                   |
 | `kuru gateway run --token-stdin telegram`               | Read a token from a pipe for this run only.                       |
 | `kuru gateway run --token-stdin discord`                | Run only Discord with a token from a pipe.                        |
+| `kuru gateway run --token-stdin slack`                  | Run only Slack with two tokens from a pipe.                       |
 | `kuru gateway status`                                   | Check each adapter locally, even during an outage.                |
 | `kuru gateway add telegram`                             | Store or rotate a Telegram bot token.                             |
 | `kuru gateway add discord`                              | Store or rotate a Discord bot token.                              |
@@ -780,10 +781,22 @@ the platform already holds.
 3. Send the bot a direct message. Verify the code, bot ID and sender ID with `kuru gateway list`. Run `kuru -C PROJECT gateway pair CODE --own`. Include `--approve` only if you want tool questions in that private conversation. Wait a second and send a fresh message.
 4. To use a shared conversation, run `kuru gateway group enable discord BOT_USER_ID CHANNEL_ID`. A thread has its own channel ID. Start the message with a mention of the bot. Anyone who can view that channel can see the reply.
 
+### Chat from Slack
+
+1. Set up a [Slack app with Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/) and an app token with `connections:write`. Subscribe to [`message.im`](https://docs.slack.dev/reference/events/message.im/) for direct messages and [`app_mention`](https://docs.slack.dev/reference/events/app_mention/) for channels. Enable messages to the app in its Messages tab.
+2. Give the bot `chat:write` and `im:history`, plus `app_mentions:read` for channels. For private attachments, also grant `files:read`. Install or reinstall the app in the intended workspace.
+3. Pipe two lines from your secret manager to `kuru gateway add slack`, the bot token (`xoxb-…`) first and app token (`xapp-…`) second. Run `kuru gateway run`. To use the pair only for this run, pipe both lines to `kuru gateway run --token-stdin slack` instead.
+4. Send a direct message. Check the installation and sender ID with `kuru gateway list`. Pair with `kuru -C PROJECT gateway pair CODE --own`. Add `--approve` only if you want to receive tool questions in that direct conversation. Wait a second before sending a new message.
+5. To use a shared channel, invite the app and run `kuru gateway group enable slack TEAM_ID.BOT_USER_ID CHANNEL_ID` with the installation shown in the list. Mention the bot first. Kuru replies in the same thread if you wrote in one. Other members of the channel can see the reply.
+
+Use one receiver for this Slack app. Socket Mode can deliver an event to
+any connected client. After an interruption, check the local session
+before resending a request. Messages sent while disconnected can be missed.
+
 ### Connection status and permissions
 
 `kuru gateway status` reports each platform separately. If a token is
-rejected the other bot can continue. Press Ctrl+C in the receiver before
+rejected the other bots can continue. Press Ctrl+C in the receiver before
 replacing a token. Check the session before resending an uncertain turn.
 
 Each [local user](../concepts/data-privacy#local-user-profiles) has its own
