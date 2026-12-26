@@ -30,6 +30,22 @@ impl DirectoryExclusion {
         &self.path
     }
 
+    /// Select the kernel spelling of the longest observed prefix without
+    /// creating any part of a reserved but still missing directory.
+    #[cfg(target_os = "macos")]
+    pub fn policy_path(&self) -> io::Result<PathBuf> {
+        let held = self.current()?;
+        let suffix = self
+            .path
+            .strip_prefix(held.path())
+            .map_err(|_| denied("excluded directory no longer matches its reservation"))?;
+        let mut path = held.policy_path()?;
+        if !suffix.as_os_str().is_empty() {
+            path.push(suffix);
+        }
+        Ok(path)
+    }
+
     /// Check the actual retained directory, including the exclusion root itself.
     pub fn excludes_directory(&self, directory: &Directory) -> io::Result<bool> {
         let retained = self.current()?;

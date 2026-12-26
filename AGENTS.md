@@ -362,6 +362,8 @@ isolated stores; live login requires the user's participation. File operations
 remain under the tool root. Shell defaults to explicit unrestricted process
 authority and must not be described as sandboxed. Keep the [shell profile
 gate](docs/configuration.md#shell-profiles) after permission and hook checks,
-including for composer and background commands. State directories
+including for composer and background commands. Refuse unsupported
+restrictions and require native enforcement before reporting a restricted
+launch. Keep the owned process group or Job through cleanup. State directories
 are never tool roots. Avoid external messages, releases or remote publication
 unless explicitly requested.

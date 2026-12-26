@@ -495,14 +495,21 @@ The default [shell profile](configuration.md#shell-profiles) uses your process
 authority. A restrictive request is checked on the final arguments after
 hooks and permission review. Unavailable enforcement fails before dispatch.
 The original terminal may offer one unrestricted attempt of those same
-arguments. A deny, missing approval, managed profile lock or shortened or
-redacted argument preview rules this out.
-Control clients cannot receive or delegate this exception. A result or job
-report with `kuru_shell: "unrestricted once"` records it, including across
-bounded result clipping. Tool arguments cannot select the profile. Configured
-MCP servers retain their own permissions.
+arguments. The offer distinguishes refusal to start from a possible denial
+after command effects. The latter requires a failed foreground command with
+permission diagnostics. Neither output nor exit status can authorize a retry.
+Cancelling that review preserves the first exit and its filtered result.
+The cancelled turn cannot issue the second command.
+A deny, missing approval, managed profile lock or shortened or redacted
+argument preview rules this out. Control clients cannot receive or delegate
+this exception.
 
-The built-in shell receives a finite compatibility subset of inherited
+Kuru adds `kuru_shell` to restricted results and job reports, including
+clipped results. Its value is `read-only`, `workspace-write`, `unrestricted
+once` or `unrestricted once after possible effects`. Tool arguments cannot
+select the profile. Configured MCP servers retain their own permissions.
+
+The unrestricted shell receives a finite compatibility subset of inherited
 environment variables for command discovery, home/profile, temporary paths,
 locale, time and standard XDG locations. It does not inherit provider or
 authentication variables, proxy configuration, agent sockets, arbitrary

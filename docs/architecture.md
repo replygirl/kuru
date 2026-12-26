@@ -919,7 +919,10 @@ bound to one invocation. No approval channel is inherited by background work.
 File tools retain root containment and protected-path checks regardless of
 grants. The [shell profile](configuration.md#shell-profiles) defaults to
 ordinary process authority. Changing the working directory offers no
-confinement. MCP servers and configured external endpoints can have
+confinement. Restricted macOS launches install a per-command native
+policy inside the owned process group. The worker waits for the trusted
+interpreter to acknowledge setup before reporting a running job. A
+missing acknowledgment alone cannot authorize a retry. MCP servers and configured external endpoints can have
 their own authority beyond Kuru's built-in file tools. See
 [tool permissions](configuration.md#tool-permissions) for rule precedence and
 approval scopes.

@@ -852,11 +852,17 @@ writable_directories = []
 | `read-only` | No writes or access to Kuru's private state | Off unless enabled |
 | `workspace-write` | Writes in the workspace, a private temporary directory and selected extra roots, subject to protected paths | Off unless enabled |
 
-This build refuses both restrictive profiles before starting the command
-because no enforcing backend is available. A permission grant cannot lift
-that refusal. With no managed profile lock the original terminal can
-approve one unrestricted attempt of the exact operation. A headless
-caller has no such option.
+The original terminal may offer one unrestricted attempt of the exact
+operation after any hook rewrite. A setup refusal means the command
+never started. If a foreground command instead exits unsuccessfully
+with a permission diagnostic, **retrying can repeat earlier effects**.
+The diagnostic can come from the command itself. Check the full preview
+before pressing **1**. Press **4** to decline. Ctrl+C during retry
+review cancels the operation and keeps the first command's filtered
+result. A deny rule, managed profile lock, headless call or
+incomplete preview precludes the
+exception. Kuru never retries automatically. A background job that has
+started cannot ask for a retry later.
 
 Choose `--shell-profile read-only` at launch or use `/shell-profile` to
 inspect and `/shell-profile workspace-write` to change an idle session.
@@ -874,6 +880,53 @@ change. The model’s shell description omits those paths.
 affects `workspace-write`. Choose up to 16 distinct absolute local directories,
 each up to 4096 bytes, without parent traversal. Avoid filesystem roots.
 These settings persist across profile switches in the same invocation.
+
+#### Restrictive profiles on macOS
+
+On macOS, Kuru uses the system launcher `/usr/bin/sandbox-exec` for
+each restricted command and its descendants. The
+[macOS manual](https://man.freebsd.org/cgi/man.cgi?manpath=macOS+27.0&query=sandbox-exec&sektion=1)
+marks the launcher deprecated. If setup fails, Kuru refuses the call. Linux and Windows
+currently refuse restrictive profiles.
+
+**Read access** is limited to the workspace, any granted write directories
+and selected system programs, libraries and runtime files. Directory
+listings can show protected names. The exclusions below apply inside every
+root, including extra directories. Name matching ignores ASCII case.
+
+| Protected class | May read contents | May write |
+| --- | --- | --- |
+| Kuru's data directory, including sign-in and memory service records | No | No |
+| The local service directories `kuru-service-*` and other commands' temporary directories `kuru-shell-*` | No | No |
+| `.git`, `.kuru`, `.codex`, `.agents`, `.claude`, `.ssh`, `.aws`, `.azure`, `.gnupg`, `Keychains` | No | No |
+| `.mcp.json`, `auth.json`, `credentials.json`, `memory.sqlite`, `memory.db`, `.env`, `.env.*`, `.kuru-edit-*` | No | No |
+| `AGENTS.md`, `CLAUDE.md`, `mise.toml`, `hk.pkl`, Kuru's user configuration | Within an allowed tree | No |
+
+The restrictions follow symbolic links and prevent new hard links.
+**A public hard link that already exists can expose the same contents
+under a permitted name**, including for writes. Kuru refuses multiply
+linked private records on checked opens. Avoid sharing sensitive files
+by hard link. The profiles do not protect against another process running
+as you that replaces paths during launch.
+
+**Network access** is off by default, including loopback and local
+sockets. Enabling it permits outbound IP traffic and system name
+resolution. Local services, including Kuru's endpoints, remain off limits.
+There is no per-host filtering.
+
+Restricted commands start with `PATH=/usr/bin:/bin` and `LC_ALL=C`.
+Workspace-write also sets `HOME`, `TMPDIR`, `TMP` and `TEMP` to a fresh
+private directory for the command. Keep durable outputs in the workspace.
+Choose existing extra directories without symbolic links. A workspace or
+extra directory under a protected name, such as `.git`, `.claude` or
+`Keychains`, can be refused before launch. The shell may list the name
+and metadata of a protected entry. Recursive searches still cannot open it.
+
+The system developer launchers for `git`, `make` and `python3` need access
+to developer tools outside this profile. Programs that rely on
+`posix_spawn`, including `xargs`, may also fail. Kuru blocks that operation
+because it can move descendants out of the process group Kuru stops on
+cancellation. A restricted shell can signal children in its own sandbox.
 
 ## Workspace trust
 

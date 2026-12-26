@@ -15,6 +15,8 @@ use std::{
 };
 use tokio::net::{UnixListener, UnixSocket, UnixStream};
 
+pub(crate) const PRIVATE_PREFIX: &str = "kuru-service-";
+
 /// A checked, short owner-private socket directory. Unix-domain socket names
 /// have a fixed native path limit, so a configured data directory cannot be
 /// used as the socket parent. `locator` is only a short routing hint; callers
@@ -46,7 +48,7 @@ fn short_directory_path(locator: &str) -> io::Result<PathBuf> {
     }
     Ok(PathBuf::from("/tmp")
         .join(format!(
-            "kuru-service-{}",
+            "{PRIVATE_PREFIX}{}",
             rustix::process::geteuid().as_raw()
         ))
         .join(locator))

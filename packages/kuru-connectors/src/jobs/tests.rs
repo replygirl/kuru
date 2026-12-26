@@ -7,6 +7,9 @@ use serde_json::json;
 use std::time::Duration;
 use tokio::{io::AsyncReadExt, net::TcpListener, time::timeout};
 
+#[cfg(target_os = "macos")]
+mod profiles;
+
 fn scope() -> JobScope {
     JobScope {
         version: ModeProfile::builtin(Mode::Ifs).version([0; 32]),
@@ -548,7 +551,8 @@ async fn worker_close_drains_only_its_own_job_and_never_shares_the_handle() -> R
     let _live = timeout(crate::IO_TIMEOUT, connected())
         .await
         .context("part process did not start")??;
-    let handle = start(&host, &command, worker("one"), Arc::new(())).await?;
+    let (attempt, retry) = worker("one").with_retry();
+    let handle = start(&host, &command, attempt, Arc::new(())).await?;
     let mut child = timeout(crate::IO_TIMEOUT, connected())
         .await
         .context("worker process did not start")??;
@@ -565,7 +569,7 @@ async fn worker_close_drains_only_its_own_job_and_never_shares_the_handle() -> R
                 .is_err()
         );
     }
-    operate(&host, "north", worker("one"), "shell_poll", &handle).await?;
+    operate(&host, "north", retry, "shell_poll", &handle).await?;
     host.close_worker_jobs("active", "one").await?;
     let mut byte = [0u8; 1];
     match timeout(crate::IO_TIMEOUT, child.read(&mut byte))
@@ -719,9 +723,8 @@ async fn abandoning_an_unadopted_start_fences_worker_registration() -> Result<()
             &context,
             scope(),
             "echo BAD > started".into(),
-            None,
+            Launch::Unrestricted,
             directory,
-            root.path().to_owned(),
             lease,
             None,
         );
