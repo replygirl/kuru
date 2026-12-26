@@ -15,6 +15,13 @@ use std::{io::Write, sync::Arc};
 use uuid::Uuid;
 
 pub(super) fn start(env: &Sandbox, label: &str, args: &[&str]) -> Result<Terminal> {
+    // This helper never registers a task on the developer's account.
+    let scheduler = if label == "scheduler-unavailable" {
+        "missing"
+    } else {
+        "record"
+    };
+    let width = if label == "accept" { 80 } else { 130 };
     let mut params = vec![
         "-C".to_owned(),
         env.project.to_string_lossy().into_owned(),
@@ -24,19 +31,26 @@ pub(super) fn start(env: &Sandbox, label: &str, args: &[&str]) -> Result<Termina
     ];
     params.extend(args.iter().map(|arg| arg.to_string()));
     #[cfg(windows)]
+    let environment = {
+        let mut values = env.environment.clone();
+        values.insert("KURU_CHECKIN_SCHEDULER_FIXTURE".into(), scheduler.into());
+        values
+    };
+    #[cfg(windows)]
     return Terminal::spawn(
         &env.root.join(label),
         serde_json::json!({
-            "mode":"app","binary":env!("CARGO_BIN_EXE_kuru"),"args":params,"environment":env.environment,"cwd":env.project
+            "mode":"app","binary":env!("CARGO_BIN_EXE_kuru"),"args":params,"environment":environment,"cwd":env.project
         }),
         38,
-        130,
+        width,
     );
     #[cfg(unix)]
     {
         let _ = label;
         let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_kuru"));
         cmd.args(params)
+            .env("KURU_CHECKIN_SCHEDULER_FIXTURE", scheduler)
             .env("XDG_CONFIG_HOME", env.root.path().join("config"))
             .env_remove("KURU_MANAGED_CONFIG")
             .env_remove("OPENAI_API_KEY")
@@ -44,7 +58,7 @@ pub(super) fn start(env: &Sandbox, label: &str, args: &[&str]) -> Result<Termina
                 kuru_memory::test_support::OWNER_DIAGNOSTIC_ENV,
                 env.root.owner_diagnostic_path(),
             );
-        Terminal::spawn(cmd, 38, 130)
+        Terminal::spawn(cmd, 38, width)
     }
 }
 
@@ -230,6 +244,111 @@ async fn checkin_caps_require_a_local_decision_and_are_kept_for_the_selected_use
             ensure!(after.limits().total == if success { 4 } else { 3 });
             ensure!(after.plans().len() == 1);
         }
+        Ok(())
+    })
+    .await
+}
+
+#[cfg(feature = "test-support")]
+pub(super) fn consent(
+    env: &Sandbox,
+    label: &str,
+    id: &str,
+    minutes: &str,
+    purpose: &str,
+) -> Result<Terminal> {
+    let mut terminal = start(
+        env,
+        label,
+        &["checkins", "enable", id, "--minutes", minutes],
+    )?;
+    wait(
+        &mut terminal,
+        &[
+            "Scheduled check-in · profile default",
+            "installation 17 · account 90 (guest)",
+            "Conversation dm:90",
+            "Project",
+            "Session",
+            "1 per conversation, 3 total",
+            "default 1 per conversation, 3 total",
+            "only while a gateway is running",
+            "pending Telegram stops",
+            "same --data-dir",
+            "Purpose (one line",
+        ],
+    )?;
+    terminal.send(format!("{purpose}\r").as_bytes())?;
+    wait(
+        &mut terminal,
+        &[
+            "Allow unattended delivery to this conversation? [y/N]",
+            purpose,
+        ],
+    )?;
+    #[cfg(unix)]
+    if let Some(dir) = std::env::var_os("KURU_VISUAL_ARTIFACTS") {
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            std::path::PathBuf::from(dir).join(format!("checkin-{label}.txt")),
+            terminal.screen(),
+        )?;
+    }
+    Ok(terminal)
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn checkin_enrollment_is_local_and_the_last_stop_removes_the_registration() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = SERIAL.lock().await;
+        let env = Sandbox::warmed().await?;
+        let id = super::checkin_fixture::seed(&env.data, &env.project)
+            .await?
+            .to_string();
+        let file = env.data.join("gateway/scheduler.fixture");
+        let read = || super::checkin_fixture::policy(&env.data);
+        let mut terminal = start(&env, "stop-seed", &["checkins", "off", &id])?;
+        finish(&mut terminal, true)?;
+        ensure!(read()?.plans().is_empty());
+        let purpose = "isolated-test-purpose";
+        for (label, reply, result) in [
+            ("decline", b"n\r", "check-in not enabled"),
+            (
+                "scheduler-unavailable",
+                b"y\r",
+                "per-user scheduler unavailable",
+            ),
+            ("accept", b"y\r", "Enabled check-ins"),
+        ] {
+            let mut t = consent(&env, label, &id, "35", purpose)?;
+            t.send(reply)?;
+            wait(&mut t, &[result])?;
+            finish(&mut t, label == "accept")?;
+            if label != "accept" {
+                ensure!(read()?.plans().is_empty());
+                continue;
+            }
+            let policy = read()?;
+            ensure!(
+                policy.plans().len() == 1
+                    && policy.plans()[0].minutes == 35
+                    && policy.plans()[0].purpose == purpose
+            );
+            let job = std::fs::read_to_string(&file)?;
+            ensure!(!job.contains(purpose) && !job.contains(&id) && !job.contains("dm:90"));
+            let record: serde_json::Value = serde_json::from_str(&job)?;
+            ensure!(
+                record["args"][0] == "--profile"
+                    && record["args"][1] == "default"
+                    && record["args"][2] == "--data-dir"
+                    && record["args"][6] == "--scheduled"
+            );
+        }
+        let mut terminal = start(&env, "stop-review", &["checkins", "off", "all"])?;
+        finish(&mut terminal, true)?;
+        ensure!(read()?.plans().is_empty() && std::fs::read(&file)? == b"null");
         Ok(())
     })
     .await

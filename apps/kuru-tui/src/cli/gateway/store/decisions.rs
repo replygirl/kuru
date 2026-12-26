@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 mod dispatch;
+mod enrollment;
 pub(in crate::cli::gateway) use dispatch::Scheduled;
+pub(super) use enrollment::Due;
 
 const STATE: &str = "checkins.json";
 const WAKEUP: &str = "wakeup.json";
@@ -18,10 +20,19 @@ const PAGE: usize = 20;
 
 #[derive(Debug, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Registration {
+pub(in crate::cli::gateway) struct Registration {
     key: Uuid,
     #[serde(deserialize_with = "Option::deserialize")]
-    config: Option<PathBuf>,
+    pub(in crate::cli::gateway) config: Option<PathBuf>,
+    pub(in crate::cli::gateway) profile: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub(in crate::cli::gateway) managed: Option<PathBuf>,
+    // The first consent can be withdrawn even while install is in flight.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pending: Option<Uuid>,
+    #[cfg(feature = "test-support")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(in crate::cli::gateway) fixture: bool,
 }
 
 fn name(number: u64) -> String {
@@ -38,6 +49,8 @@ impl Store {
                 if let Some(entry) = &job {
                     ensure!(
                         !entry.key.is_nil()
+                            && crate::cli::profiles::name(&entry.profile).is_ok()
+                            && entry.managed.as_ref().is_none_or(|path| path.is_absolute())
                             && entry.config.as_ref().is_none_or(|path| path.is_absolute()),
                         "invalid check-in registration"
                     );
@@ -160,7 +173,17 @@ impl Store {
     }
 
     pub(in crate::cli::gateway) fn off(&self, binding: Option<Uuid>) -> Result<Removal> {
-        self.withdraw(|state| Ok(state.off(binding)))
+        self.withdraw(|state| {
+            if state.plans().is_empty()
+                && let Some(mut job) = self.job()?
+                && job.pending.is_some()
+                && (binding.is_none() || binding == job.pending)
+            {
+                job.pending = None;
+                self.write(WAKEUP, &serde_json::to_vec(&job)?)?;
+            }
+            Ok(state.off(binding))
+        })
     }
 
     pub(in crate::cli::gateway) fn reply_off(
@@ -170,6 +193,52 @@ impl Store {
         sent: u64,
     ) -> Result<Removal> {
         self.withdraw(|state| state.reply_off(&self.book()?, sender, all, sent))
+    }
+
+    pub(in crate::cli::gateway) fn pending_off(
+        &self,
+        address: &Address,
+        all: bool,
+        event: Uuid,
+        sent: u64,
+    ) -> Result<Removal> {
+        self.withdraw(|state| state.pending_off(&self.book()?, address, all, event, sent, now()?))
+    }
+
+    /// Read a held page without confirming any message or changing access.
+    pub(in crate::cli::gateway) fn held_stops(
+        &self,
+        plan: Uuid,
+        stops: Vec<kuru_gateway::Incoming>,
+    ) -> Result<bool> {
+        self.transition(None, |state| {
+            let at = now()?;
+            let book = self.book()?;
+            let mut complete = true;
+            for stop in stops {
+                let Some(all) = kuru_gateway::checkins::withdrawal(&stop.body) else {
+                    continue;
+                };
+                // An invalid row must not roll back an earlier valid stop.
+                if crate::cli::gateway::delivery(&stop.address, &stop.id)
+                    .and_then(|delivery| delivery.turn())
+                    .and_then(|id| state.pending_off(&book, &stop.address, all, id, stop.sent, at))
+                    .is_err()
+                {
+                    complete = false;
+                }
+            }
+            Ok(complete && state.plans().iter().any(|p| p.id == plan))
+        })
+    }
+
+    /// Run this after publishing any last-off decision. The scheduler may
+    /// stop its own current process when a job is removed.
+    pub(in crate::cli::gateway) fn cleanup(&self) -> Result<Removal> {
+        Ok(Removal {
+            count: 0,
+            pending: self.plans()?.plans().is_empty().then(|| self.data.clone()),
+        })
     }
 
     fn withdraw(&self, apply: impl FnOnce(&mut Checkins) -> Result<usize>) -> Result<Removal> {
@@ -211,7 +280,13 @@ impl Removal {
         let Some((store, guard, job)) = ready else {
             return Ok(());
         };
-        remove(Wakeup::new(&job.key.simple().to_string())?).await?;
+        #[cfg(feature = "test-support")]
+        let synthetic = job.fixture;
+        #[cfg(not(feature = "test-support"))]
+        let synthetic = false;
+        if !synthetic {
+            remove(Wakeup::new(&job.key.simple().to_string())?).await?;
+        }
         tokio::task::spawn_blocking(move || {
             let _access = store.operation()?;
             store.directory.verify(OsStr::new(REGISTRATION), &guard)?;
@@ -219,6 +294,10 @@ impl Removal {
                 store.job()?.as_ref() == Some(&job) && store.schedule()?.plans().is_empty(),
                 "check-in registration changed"
             );
+            #[cfg(feature = "test-support")]
+            if synthetic {
+                store.write(enrollment::SYNTHETIC, b"null")?;
+            }
             store.write(WAKEUP, b"null")
         })
         .await?

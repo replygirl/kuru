@@ -67,7 +67,7 @@ impl Runner<'_> {
                 .access(move |store| store.start_checkin(id))
                 .await?
             {
-                self.run_checkin(reserved, status).await?;
+                self.run_checkin(reserved, Some(status)).await?;
             }
         }
         Ok(())
@@ -103,10 +103,46 @@ impl Runner<'_> {
         text(response.map_err(|_| Block::Turn)?)
     }
 
-    async fn run_checkin(&self, job: Scheduled, status: &watch::Receiver<bool>) -> Result<()> {
+    /// A stopped Telegram receiver may still have unconfirmed withdrawals.
+    /// Inspect the page before the model call and again just before charging.
+    async fn offline_ready(&self, job: &Scheduled) -> Result<bool> {
+        let held = tokio::select! {
+            biased;
+            () = self.service.stop.cancelled() => return Ok(false),
+            answer = self.bot.held() => answer,
+        };
+        let (withdrawals, complete) = match held {
+            Ok(kuru_gateway::Held::Unavailable) => return Ok(true),
+            Ok(kuru_gateway::Held::Page {
+                withdrawals,
+                complete,
+            }) => (withdrawals, complete),
+            Err(_) => return Ok(false),
+        };
+        let id = job.attempt.plan;
+        let active = self
+            .service
+            .receiver
+            .access(move |store| store.held_stops(id, withdrawals))
+            .await?;
+        Ok(active && complete)
+    }
+
+    pub(super) async fn run_checkin(
+        &self,
+        job: Scheduled,
+        status: Option<&watch::Receiver<bool>>,
+    ) -> Result<()> {
         let receiver = &self.service.receiver;
         if &job.target.address.installation != self.bot.installation() {
             return job.finish(receiver, Outcome::Blocked(Block::Access)).await;
+        }
+        if self.service.stop.is_cancelled()
+            || (status.is_none() && !self.offline_ready(&job).await?)
+        {
+            return job
+                .finish(receiver, Outcome::Blocked(Block::Unavailable))
+                .await;
         }
         let text = match self.generate(&job).await {
             Ok(text) => text,
@@ -121,7 +157,11 @@ impl Runner<'_> {
         let [message] = messages.as_slice() else {
             return job.finish(receiver, Outcome::Blocked(Block::Turn)).await;
         };
-        if self.service.stop.is_cancelled() || !connected(status) {
+        let active = match status {
+            Some(status) => connected(status),
+            None => self.offline_ready(&job).await?,
+        };
+        if self.service.stop.is_cancelled() || !active {
             return job
                 .finish(receiver, Outcome::Blocked(Block::Unavailable))
                 .await;

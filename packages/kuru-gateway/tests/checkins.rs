@@ -239,6 +239,105 @@ fn an_off_reply_cannot_approve_or_lift_another_rooms_limit() -> Result<()> {
 }
 
 #[test]
+fn held_first_stop_needs_a_current_sender_but_no_prior_disclosure() -> Result<()> {
+    let mut book = Book::empty();
+    let owner = paired(&mut book, "one", "owner", 1, true)?;
+    let other = paired(&mut book, "two", "owner", 1, true)?;
+    let mut state = Checkins::empty();
+    let selected = enroll(&mut state, &book, &owner)?;
+    let retained = enroll(&mut state, &book, &other)?;
+    let pending = start(&mut state, &book, selected, NOW + 60)?;
+    let mut address = owner.address.clone();
+    let mut sent = NOW + 60;
+    address.sender = "guest".into();
+    let invite = Uuid::new_v4();
+    let Decision::Invite(code) = book.receive(&address, true, invite, NOW, NOW)? else {
+        bail!("missing guest invitation")
+    };
+    book.pair(code, NOW + 1, owner.workspace.clone(), Access::default())?;
+    let initial = book.encode()?;
+    let now = NOW + 61;
+    let event = Uuid::new_v4();
+    assert_eq!(
+        state.pending_off(&book, &address, false, invite, sent, now)?,
+        0
+    );
+    sent = NOW + 1;
+    assert_eq!(
+        state.pending_off(&book, &address, false, event, sent, now)?,
+        0
+    );
+    sent = now;
+    address.sender = "unknown".into();
+    assert_eq!(
+        state.pending_off(&book, &address, false, event, sent, now)?,
+        0
+    );
+    address.sender = "guest".into();
+    address.installation = other.address.installation.clone();
+    assert_eq!(
+        state.pending_off(&book, &address, false, event, sent, now)?,
+        0
+    );
+    address.installation = owner.address.installation.clone();
+    assert_eq!(
+        state.pending_off(&book, &address, true, event, sent, now)?,
+        0
+    );
+    assert_eq!(
+        state.pending_off(&book, &address, false, event, sent, now)?,
+        1
+    );
+    assert_eq!(state.plans()[0].id, retained);
+    assert!(!state.charge(&book, pending, now)?);
+    archive(&mut state, Outcome::Suppressed(Suppression::Off))?;
+    assert_eq!(book.encode()?, initial);
+    assert!(matches!(
+        book.receive(&address, true, event, now, now)?,
+        Decision::Inform(_)
+    ));
+    Ok(())
+}
+
+#[test]
+fn held_owner_stop_respects_disabled_rooms_and_the_latest_activation_time() -> Result<()> {
+    let mut book = Book::empty();
+    let owner = paired(&mut book, "bot", "owner", 1, true)?;
+    let mut state = Checkins::empty();
+    enroll(&mut state, &book, &owner)?;
+    let mut address = owner.address.clone();
+    let mut sent = NOW + 30;
+    let now = NOW + 60;
+    let event = Uuid::new_v4();
+    let redirect = book.review(&owner.address, Uuid::new_v4().to_string())?;
+    book.confirm(&redirect, sent)?;
+    assert_eq!(
+        state.pending_off(&book, &address, true, event, sent, now)?,
+        0
+    );
+    address.conversation.room = "new".into();
+    assert_eq!(
+        state.pending_off(&book, &address, true, event, sent, now)?,
+        0
+    );
+    book.enable(Group {
+        installation: owner.address.installation,
+        room: "new".into(),
+        enabled_at: sent,
+    })?;
+    assert_eq!(
+        state.pending_off(&book, &address, true, event, sent, now)?,
+        0
+    );
+    sent += 1;
+    assert_eq!(
+        state.pending_off(&book, &address, true, event, sent, now)?,
+        1
+    );
+    Ok(())
+}
+
+#[test]
 fn daily_charge_survives_local_off_reenable_and_a_lost_acknowledgement() -> Result<()> {
     let mut book = Book::empty();
     let target = paired(&mut book, "app", "a", 1, true)?;

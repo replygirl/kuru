@@ -1,0 +1,8 @@
+# Verification
+
+## 1. Pending stop before the first disclosure [critical]
+
+- [x] 1.1 @regression (agent) deliver an owner's first off all in another room to a synthetic local Telegram wake-up -> The new terminal fixture failed on the original process with `first stop ignored, outcome Delivered`. After correction the same isolated `gateway run --scheduled` command recorded `Suppressed(Off)`, left the message pending, preserved the exact access file and made zero provider calls or outbound sends.
+- [x] 1.2 @integration (agent) exercise the same gateway rules for an ordinary stop in an enabled group -> The paired guest’s first off in the enabled group removed only that room’s plan, kept the other installation scheduled, suppressed the active charge and left the access book byte-for-byte identical. The next ordinary intake still required a disclosure.
+- [x] 1.3 @unit (agent) try a stale message, invite, changed account, wrong bot, disabled room and guest global stop -> Seven access cases and eight check-in cases passed. The original invitation, changed sender, second installation, guest off all, disabled room, and messages at the pairing, room or redirect cutoff left consent untouched. An owner’s newer message removed the plan.
+- [x] 1.4 @e2e (agent) drive the isolated command with a previously disclosed stop, full backlog and missing token -> All five selected terminal cases passed on macOS. They included the first pending owner stop, a previously disclosed stop with stale input, an unavailable token and full backlog, revocation while generating, the live receiver and normal first-disclosure refusal. The gateway fixture used synthetic tokens, local HTTP and a fake wake-up registration.

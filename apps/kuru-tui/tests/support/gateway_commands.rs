@@ -240,3 +240,29 @@ async fn checkin_history_and_off_are_local_and_isolated_between_profiles() -> Re
     })
     .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn checkin_consent_cannot_be_supplied_by_pipe() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(unix)]
+        let env = Sandbox::warmed().await?;
+        #[cfg(windows)]
+        let env = Sandbox::warmed().await;
+        let out = invoke(
+            &env,
+            &[
+                "checkins",
+                "enable",
+                &Uuid::new_v4().to_string(),
+                "--minutes",
+                "1",
+            ],
+            b"FAKE_PRIVATE purpose\ny\n",
+            false,
+        )
+        .await?;
+        ensure!(out.contains("enable check-ins from a local terminal"));
+        Ok(())
+    })
+    .await
+}

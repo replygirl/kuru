@@ -1102,9 +1102,13 @@ Treat an ambiguous send as uncertain and report it instead of repeating it.
 ### Scheduled senders
 
 A running gateway checks for due plans at minute intervals on its existing
-platform connection. On Telegram it first waits for the inbox to clear so
-a held stop request can take effect. Ordinary incoming messages keep their
-own review path. A scheduled turn never asks a reviewer for approval.
+platform connections. With `--token-stdin`, check-ins for every other
+account wait until that receiver releases the profile. On Telegram the
+receiver first waits for the inbox to clear so a held stop request can
+take effect. Kuru saves authorized stops before attempting the first
+audience notice. Confirmation and ordinary conversation still require
+successful disclosure. Ordinary messages keep their own review path.
+A scheduled turn never asks a reviewer for approval.
 
 A single local dispatch lease covers reservation, generation and sending.
 The session driver checks the current sender, workspace, session, purpose,
@@ -1119,6 +1123,20 @@ rechecks consent, destination and limits and records a charge. A lost
 confirmation remains uncertain and counts toward the cap. Neither a
 reconnect nor a rate limit retries that attempt.
 
+[Enrollment](usage.md#scheduling-a-check-in) is specific to one disclosed
+binding, its paired sender, project and session. A user's first confirmation
+installs a wake-up with the selected profile and data directory. It passes
+an opaque registration key, without the purpose, room, session or secrets.
+The private record retains the selected personal and managed settings paths.
+A stale key cannot start work. Removing the last plan disables delivery
+before removing the OS job. If cleanup fails, repeat the off command.
+
+The scheduler starts the installed executable by path. For
+[Homebrew](https://docs.brew.sh/Formula-Cookbook) or
+[mise](https://mise.jdx.dev/ide-integration.html), Kuru accepts a stable
+alias only if it resolves to the same executable at enrollment. A pinned
+version without such an alias keeps its explicit path.
+
 A short-lived sender holds the same receiver lease as the live gateway and
 checks the account against the saved destination. Telegram uses
 [`getMe`](https://core.telegram.org/bots/api#getme), Slack uses
@@ -1129,7 +1147,8 @@ cannot recover missed replies through those streams. Keep the live gateway
 running for replies, or stop a schedule locally with `kuru gateway checkins off`
 and its binding ID.
 
-For Telegram, the sender can ask for up to 100 pending updates from
+Before generation and again before sending, the Telegram sender asks
+for up to 100 pending updates from
 [offset zero](https://core.telegram.org/bots/api#getupdates) with no long
 poll. It passes only addressed stop requests to the authorization check.
 The scan leaves every update pending for the normal receiver, including

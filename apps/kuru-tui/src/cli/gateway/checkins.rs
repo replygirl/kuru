@@ -9,6 +9,14 @@ use kuru_gateway::checkins::{
 pub enum Command {
     /// Show the selected user's plans and UTC daily limits.
     List,
+    /// Review the audience and purpose for one bound conversation in this terminal.
+    Enable {
+        /// A disclosed binding ID from gateway list.
+        binding: Uuid,
+        /// Interval in minutes, subject to the daily limits.
+        #[arg(long,value_parser=clap::value_parser!(u32).range(1..))]
+        minutes: u32,
+    },
     /// Inspect the most recent 20 attempts, including uncertain deliveries.
     History {
         /// Return earlier attempts than this number.
@@ -137,6 +145,7 @@ async fn apply(
     let result = tokio::task::spawn_blocking(move || -> Result<_> {
         let store = open()?;
         let line = match action {
+            Command::Enable { .. } => bail!("enable check-ins from a local terminal"),
             Command::List => plans(&store.plans()?)?,
             Command::History { before } => history(&store.history(before)?)?,
             Command::Limits { per_channel, total } => {
@@ -182,12 +191,116 @@ async fn apply(
     Ok(line)
 }
 
+fn review(
+    target: &Target,
+    user: &crate::cli::profiles::User,
+    current: DailyLimits,
+    minutes: u32,
+) -> Result<String> {
+    use io::{BufRead, Read, Write};
+    let address = &target.address;
+    let channel = address.installation.channel;
+    let session = target
+        .session
+        .as_deref()
+        .context("exchange a message in this conversation before enabling check-ins")?;
+    let audience = match address.conversation.audience {
+        Audience::Direct => "This account and the service can read the reply.",
+        Audience::Group => "Everyone in this group and the service can read the reply.",
+    };
+    let held = match channel {
+        Channel::Telegram => {
+            "Kuru checks pending Telegram stops before sending. Expired replies cannot be recovered."
+        }
+        Channel::Discord | Channel::Slack => {
+            "Replies sent while the gateway is offline, including off, can be lost."
+        }
+    };
+    let binding = target.binding_id();
+    eprintln!(
+        "Scheduled check-in · profile {}\n\
+         {} installation {} · account {} ({})\n\
+         Conversation {} · binding {}\n\
+         Project {:?}\n\
+         Session {:?}\n\
+         {audience}\n\
+         Kuru sends one public text reply. It can draw on this session and permitted tools.\n\
+         Every {minutes} min · UTC daily limits · {}\n\
+         Daily default {}\n\
+         Your OS checks every minute. Closed gateways need saved bot credentials.\n\
+         Replies are answered only while a gateway is running.\n\
+         {held}\n\
+         Reply off in the conversation. In a group, mention the bot first.\n\
+         Use the same --data-dir if you selected one.\n\
+         Stop locally with kuru --profile {} gateway checkins off {binding}\n\
+         Replace the binding ID with all to stop every plan for this user.",
+        user.name,
+        channel.operator(),
+        address.installation.id,
+        address.sender,
+        if target.own { "your account" } else { "guest" },
+        address.conversation.id()?,
+        binding,
+        target.workspace.root,
+        session,
+        limits(current),
+        limits(DailyLimits::default()),
+        user.name,
+    );
+    eprint!("Purpose (one line, up to 2048 bytes): ");
+    io::stderr().flush()?;
+    let mut purpose = String::new();
+    io::stdin().lock().take(2051).read_line(&mut purpose)?;
+    ensure!(
+        purpose.ends_with('\n'),
+        "enter one complete line for the check-in purpose"
+    );
+    purpose.pop();
+    if purpose.ends_with('\r') {
+        purpose.pop();
+    }
+    ensure!(
+        !purpose.trim().is_empty()
+            && purpose.len() <= 2048
+            && !purpose.chars().any(char::is_control),
+        "enter a purpose of 1 to 2048 bytes without control characters"
+    );
+    ensure!(
+        super::super::confirm(&format!(
+            "Purpose {purpose:?}\nAllow unattended delivery to this conversation? [y/N] "
+        ))?,
+        "check-in not enabled"
+    );
+    Ok(purpose)
+}
+
 pub(in crate::cli) async fn local(
     root: Arc<Directory>,
     exclusion: Arc<DirectoryExclusion>,
+    user: crate::cli::profiles::User,
     action: Command,
 ) -> Result<()> {
-    let text = apply(move || Store::open(&root, &exclusion), action).await?;
+    let open = move || Store::open(&root, &exclusion);
+    let text = if let Command::Enable { binding, minutes } = action {
+        let enrollment = tokio::task::spawn_blocking(move || {
+            ensure!(
+                io::stdin().is_terminal() && io::stderr().is_terminal(),
+                "enable check-ins from a local terminal"
+            );
+            let store = open()?;
+            let target = store.inspect(|book| book.disclosed(binding))?;
+            let limits = store.plans()?.limits();
+            let prompt = review(&target, &user, limits, minutes)?;
+            store.approve(user, target, limits, minutes, prompt)
+        })
+        .await??;
+        enrollment.commit().await?;
+        format!(
+            "Enabled check-ins for {binding} every {minutes} min. Replies are answered only while a gateway is running."
+        )
+    } else {
+        apply(open, action).await?
+    };
     super::super::write_stdout_ignoring_broken_pipe(format!("{text}\n").as_bytes())
 }
 

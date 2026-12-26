@@ -87,6 +87,19 @@ pub enum Decision {
     Ready(Box<Target>),
 }
 
+/// Classify an addressed delivery before any invitation or disclosure is
+/// created. A stop can remove consent even if this room has no binding yet.
+pub(crate) enum Sender<'a> {
+    Ignore,
+    Invite,
+    Resend,
+    Authorized {
+        pairing: &'a Pairing,
+        active_after: u64,
+        binding: Option<&'a Binding>,
+    },
+}
+
 /// A successful send can acknowledge only this exact pending disclosure.
 pub struct Notice {
     binding: Uuid,
@@ -239,6 +252,53 @@ impl Book {
         })
     }
 
+    pub(crate) fn sender(
+        &self,
+        address: &Address,
+        addressed: bool,
+        event: Uuid,
+        sent: u64,
+        now: u64,
+    ) -> Result<Sender<'_>> {
+        address.validate()?;
+        ensure!(
+            !event.is_nil() && deliveries::timely(sent, now),
+            "invalid delivery identity or age"
+        );
+        let Some(group_after) = self
+            .0
+            .enabled_after(&address.installation, &address.conversation)
+        else {
+            return Ok(Sender::Ignore);
+        };
+        if address.conversation.audience == Audience::Group && !addressed {
+            return Ok(Sender::Ignore);
+        }
+        let Some(pairing) = self.pairings().iter().find(|p| p.matches(address)) else {
+            return Ok(if sent <= group_after {
+                Sender::Ignore
+            } else {
+                Sender::Invite
+            });
+        };
+        let binding = self
+            .bindings()
+            .iter()
+            .find(|b| b.pairing == pairing.id && b.conversation == address.conversation);
+        let active_after = pairing
+            .active_after
+            .max(group_after)
+            .max(binding.map_or(0, |row| row.active_after));
+        if sent <= active_after || event == pairing.invitation {
+            return Ok(Sender::Resend);
+        }
+        Ok(Sender::Authorized {
+            pairing,
+            active_after,
+            binding,
+        })
+    }
+
     /// Use only the addressing flag and IDs verified by a transport. This
     /// operation cannot see text, open a workspace or inspect a session.
     pub fn receive(
@@ -249,45 +309,24 @@ impl Book {
         sent: u64,
         now: u64,
     ) -> Result<Decision> {
-        address.validate()?;
-        ensure!(
-            !event.is_nil() && deliveries::timely(sent, now),
-            "invalid delivery identity or age"
-        );
-        let Some(group_after) = self
-            .0
-            .enabled_after(&address.installation, &address.conversation)
-        else {
-            return Ok(Decision::Ignore);
-        };
-        if address.conversation.audience == Audience::Group && !addressed {
-            return Ok(Decision::Ignore);
-        }
-        let Some(pairing) = self.pairings().iter().find(|p| p.matches(address)) else {
-            if sent <= group_after {
-                return Ok(Decision::Ignore);
+        let (pairing, active_after, binding) =
+            match self.sender(address, addressed, event, sent, now)? {
+                Sender::Ignore => return Ok(Decision::Ignore),
+                Sender::Invite => return self.invite(address, event, sent, now),
+                Sender::Resend => return Ok(Decision::Resend),
+                Sender::Authorized {
+                    pairing,
+                    active_after,
+                    binding,
+                } => (pairing, active_after, binding),
+            };
+        let id = if let Some(binding) = binding {
+            if let Some(target) = binding.target(address, pairing) {
+                return Ok(Decision::Ready(Box::new(target)));
             }
-            return self.invite(address, event, sent, now);
-        };
-        let active_after = pairing.active_after.max(group_after);
-        if sent <= active_after || event == pairing.invitation {
-            return Ok(Decision::Resend);
-        }
-        let pairing = pairing.id;
-        if let Some(target) = self.target(address) {
-            return Ok(if sent > target.active_after {
-                Decision::Ready(Box::new(target))
-            } else {
-                Decision::Resend
-            });
-        }
-        let id = if let Some(binding) = self
-            .bindings()
-            .iter()
-            .find(|b| b.pairing == pairing && b.conversation == address.conversation)
-        {
             binding.id
         } else {
+            let pairing = pairing.id;
             let id = Uuid::new_v4();
             self.update(|next| {
                 next.bindings.push(Binding {

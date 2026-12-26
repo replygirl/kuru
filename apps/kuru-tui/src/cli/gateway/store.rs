@@ -269,6 +269,7 @@ impl Store {
 #[serde(rename_all = "snake_case")]
 pub(super) enum State {
     Starting,
+    Scheduled,
     Connected,
     Working,
     Reviewing,
@@ -290,6 +291,7 @@ impl State {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Starting => "starting",
+            Self::Scheduled => "scheduled check-in · not receiving replies",
             Self::Connected => "connected",
             Self::Working => "connected · turn in progress",
             Self::Reviewing => "connected · awaiting a tool decision",
@@ -322,9 +324,42 @@ pub(super) struct Receiver {
 impl Receiver {
     pub(super) fn open(store: Store) -> Result<Self> {
         let exclusive = store.service()?;
+        Self::acquire(store, exclusive, State::Starting)
+    }
+
+    /// Ordinary presence, another wake-up or a credential change wins.
+    pub(super) fn idle(
+        store: Store,
+        key: Uuid,
+        profile: &str,
+    ) -> Result<Option<(Self, decisions::Due)>> {
+        // A live receiver may be publishing a receipt under the access
+        // lock. Defer to that owner without competing for its records.
+        let exclusive = match store.service() {
+            Ok(file) => file,
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<std::fs::TryLockError>(),
+                    Some(std::fs::TryLockError::WouldBlock)
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        let Some(due) = store.ready(key, profile)? else {
+            return Ok(None);
+        };
+        Ok(Some((
+            Self::acquire(store, exclusive, State::Scheduled)?,
+            due,
+        )))
+    }
+
+    fn acquire(store: Store, exclusive: File, initial: State) -> Result<Self> {
         store.check_deliveries()?;
         for &channel in Gateway::ENABLED {
-            store.write(status_name(channel), &serde_json::to_vec(&State::Starting)?)?;
+            store.write(status_name(channel), &serde_json::to_vec(&initial)?)?;
         }
         let live = lock(&store.directory, OsStr::new(RECEIVER))?;
         let receiver = Self {

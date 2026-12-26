@@ -74,8 +74,10 @@ pub enum GatewayCommand {
         /// Transcribe recordings locally, optionally reading replies aloud. Off by default.
         #[arg(long, value_enum)]
         voice: Option<VoiceMode>,
+        #[arg(long, hide = true, conflicts_with_all = ["voice", "token_stdin"])]
+        scheduled: Option<Uuid>,
     },
-    /// Inspect scheduled check-ins, change personal limits or stop contact.
+    /// Enable or inspect scheduled check-ins, change personal limits or stop contact.
     Checkins {
         #[command(subcommand)]
         command: CheckinCommand,

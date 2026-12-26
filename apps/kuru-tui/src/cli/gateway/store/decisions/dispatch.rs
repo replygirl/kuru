@@ -31,6 +31,21 @@ impl Scheduled {
         receiver
             .access(move |store| {
                 store.transition(Some(&self.lease), |state| {
+                    if matches!(outcome, Outcome::Blocked(_))
+                        && !state
+                            .plans()
+                            .iter()
+                            .any(|plan| plan.id == self.attempt.plan)
+                    {
+                        // A stop can arrive while preparing the reply. Let the
+                        // policy record the withdrawal before reporting a
+                        // transport failure. An absent plan can never charge.
+                        ensure!(
+                            !state.charge(&store.book()?, self.attempt.event, now()?)?,
+                            "withdrawn check-in cannot be charged"
+                        );
+                        return Ok(());
+                    }
                     state.finish(self.attempt.event, outcome)
                 })
             })

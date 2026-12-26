@@ -42,6 +42,7 @@ const LONG_POLL: Duration = Duration::from_secs(5);
 struct Script {
     identities: usize,
     immediate_idle: bool,
+    scheduled_reads: Option<usize>,
     queue: Vec<Value>,
     polls: Vec<u64>,
     sent: Vec<Value>,
@@ -87,6 +88,16 @@ async fn identify(State(state): State<Arc<Mutex<Script>>>) -> Response {
 
 async fn updates(State(state): State<Arc<Mutex<Script>>>, Json(request): Json<Value>) -> Response {
     let offset = request["offset"].as_u64().unwrap();
+    if request["timeout"] == 0 {
+        let mut script = state.lock().unwrap();
+        *script
+            .scheduled_reads
+            .as_mut()
+            .expect("foreground short poll") += 1;
+        assert_eq!(offset, 0);
+        assert_eq!(request["limit"], 100);
+        return ok(json!(script.queue.iter().take(100).collect::<Vec<_>>()));
+    }
     // A receiver that asks for short polls would spin on an idle chat.
     assert!(request["timeout"].as_u64().unwrap() > 0);
     let arrived = {
@@ -320,11 +331,13 @@ async fn process(
     #[cfg(unix)]
     {
         let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_kuru"));
-        cmd.arg("-C")
-            .arg(&env.project)
-            .arg("--data-dir")
-            .arg(&env.data)
-            .args(call)
+        if !call.contains(&"--data-dir") {
+            cmd.arg("-C")
+                .arg(&env.project)
+                .arg("--data-dir")
+                .arg(&env.data);
+        }
+        cmd.args(call)
             .env("XDG_CONFIG_HOME", env.root.path().join("config"))
             .env("KURU_GATEWAY_FIXTURE", endpoint)
             .env(
