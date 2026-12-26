@@ -125,6 +125,112 @@ async fn completed(stream: &mut BodyDataStream, task: &Value) -> Result<()> {
     Ok(())
 }
 
+async fn lose_owner(
+    shared: &tokio::sync::Mutex<Harness>,
+    options: &kuru_memory::OpenOptions,
+) -> Result<()> {
+    {
+        let h = shared.lock().await;
+        h.memory.close_transport_for_test().await?;
+        h.disconnect_driver_presence_for_test().await?;
+    }
+    kuru_memory::test_support::await_owner_release(options).await
+}
+
+#[tokio::test]
+async fn a2a_stream_and_task_reads_follow_same_context_owner_recovery() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let project = tempfile::tempdir()?;
+        let root = project.path().canonicalize()?;
+        let data = kuru_memory::test_support::tempdir()?;
+        let (config, options) = restart_options(&root, data.path()).await?;
+        let memory = MemoryStore::open_managed_observed(
+            options.clone(),
+            root.clone(),
+            options.supervisor.clone().unwrap(),
+        )
+        .1
+        .await?;
+        let provider = Arc::new(Speaker::default());
+        let harness = Harness::new(config, &root, memory.clone(), provider.clone(), None).await?;
+        memory.close().await?;
+        let shared = Arc::new(tokio::sync::Mutex::new(harness));
+        let app = crate::server::router(shared.clone(), "http://localhost", TOKEN)?;
+        let mut original = message("original");
+        original["params"]["message"]["contextId"] = json!("first");
+        provider.release.notify_one();
+        let settled = timeout(TURN_SETTLEMENT, rpc(app.clone(), original, BEARER, "1.0"))
+            .await?
+            .1;
+        assert_eq!(
+            settled["result"]["message"]["contextId"], "first",
+            "{settled}"
+        );
+        lose_owner(&shared, &options).await?;
+
+        // Keep the original router and selected conversation across the
+        // service generation change. Task reads cannot take the turn lock.
+        let mut stream = open(&app, send("first")).await?;
+        let id = initial(&mut stream, "shared-id", "first").await?;
+        preview(&mut stream, "shared-id", &id, 1).await?;
+        let mut observer = open(&app, subscription(&id)).await?;
+        assert_eq!(initial(&mut observer, "observer", "first").await?, id);
+        let list = tasks::call(&app, "ListTasks", json!({"contextId":"first"})).await;
+        assert_eq!(list["result"]["totalSize"], 2, "{list}");
+        provider.release.notify_one();
+        let completed = next(&mut stream, "shared-id").await?;
+        let status = &completed["statusUpdate"]["status"];
+        assert_eq!(status["state"], "TASK_STATE_COMPLETED");
+        assert_eq!(status["message"]["parts"][0]["text"], response(1));
+        let lookup = tasks::call(&app, "GetTask", json!({"id":id})).await;
+        assert_eq!(lookup["result"]["status"], *status);
+        assert!(next(&mut stream, "shared-id").await?.is_null());
+        assert_eq!(provider.turns.load(Ordering::SeqCst), 2);
+        drop(observer);
+
+        // A committed binding may also lose the owner before the retry.
+        tasks::lose_binding_reply(&shared, &app).await?;
+        lose_owner(&shared, &options).await?;
+        provider.release.notify_one();
+        // A matching context alone cannot prove the staged write. Restore
+        // the exact update and retry on the retained, checked successor.
+        let label = {
+            let mut h = shared.lock().await;
+            let pending = h.pending_publication.as_mut().unwrap();
+            std::mem::replace(&mut pending.updates[0].1["label"], json!("other"))
+        };
+        let denied = timeout(
+            TURN_SETTLEMENT,
+            rpc(app.clone(), message("binding"), BEARER, "1.0"),
+        )
+        .await?
+        .1;
+        assert_eq!(denied["error"]["code"], -32603);
+        assert_eq!(provider.turns.load(Ordering::SeqCst), 2);
+        {
+            let mut h = shared.lock().await;
+            let pending = h.pending_publication.as_mut().unwrap();
+            pending.updates[0].1["label"] = label;
+        }
+        let retry = timeout(TURN_SETTLEMENT, rpc(app, message("binding"), BEARER, "1.0"))
+            .await?
+            .1;
+        let mut harness = shared.lock().await;
+        let cleanup = harness.shutdown(false).await;
+        let closed = harness.memory.clone().close().await;
+        drop(harness);
+        drop(shared);
+        kuru_memory::test_support::await_managed_quiescence(&options).await?;
+        assert_eq!(
+            retry["result"]["message"]["contextId"], "lifetime",
+            "{retry}"
+        );
+        assert_eq!(provider.turns.load(Ordering::SeqCst), 3);
+        cleanup.and(closed)
+    })
+    .await
+}
+
 #[tokio::test]
 async fn a2a_stream_rejoins_one_worker_and_never_follows_a_reused_message_id() -> Result<()> {
     kuru_memory::test_support::closing(async {

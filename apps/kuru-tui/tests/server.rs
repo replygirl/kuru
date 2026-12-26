@@ -83,6 +83,13 @@ async fn launch(
 
 /// A second process can contend for, or reopen, the same checked store.
 async fn serve_fixture(root: &memory::ServiceCleanup) -> Result<(Server, String)> {
+    serve_with_args(root, &[]).await
+}
+
+async fn serve_with_args(
+    root: &memory::ServiceCleanup,
+    extra: &[&str],
+) -> Result<(Server, String)> {
     let project = root.path().join("workspace");
     let data = root.path().join("data");
     let config = root.path().join("config");
@@ -103,6 +110,7 @@ async fn serve_fixture(root: &memory::ServiceCleanup) -> Result<(Server, String)
                 "--bind",
                 "127.0.0.1:0",
             ])
+            .args(extra)
             .env("KURU_A2A_TOKEN", "integration-token-123456")
             .env("XDG_CONFIG_HOME", config)
             // A failing test shows the stderr of every owner this elects.
@@ -171,6 +179,7 @@ async fn serve_fixture(root: &memory::ServiceCleanup) -> Result<(Server, String)
             ]
             .map(Into::into),
         );
+        spec.args.extend(extra.iter().copied().map(Into::into));
         spec.environment = std::env::vars_os()
             .filter(|(key, _)| {
                 ![
@@ -240,7 +249,7 @@ fn stream_events(text: &str) -> Result<Vec<Value>> {
 
 #[tokio::test]
 async fn authenticated_a2a_cli_routes_a_part_and_shuts_down_cleanly() -> Result<()> {
-    let (_root, child, base) = launch(None).await?;
+    let (root, child, base) = launch(None).await?;
     let client = reqwest::Client::builder()
         // Bound the fixture's client waits inside the native test job timeout.
         .timeout(turn_budget::TURN_BUDGET)
@@ -324,6 +333,25 @@ async fn authenticated_a2a_cli_routes_a_part_and_shuts_down_cleanly() -> Result<
         agent_exchange::task_call(&client, &base, "SubscribeToTask", json!({"id":first["id"]}))
             .await?;
     assert_eq!(wrong["error"]["code"], -32001);
+    interrupt(child).await?;
+
+    let public = "https://gateway.example.test/team/kuru/";
+    let (child, local) = serve_with_args(&root, &["--advertise-url", public]).await?;
+    assert!(local.starts_with("http://127.0.0.1:"));
+    for (route, advertised) in [
+        ("", public.to_owned()),
+        ("/agents/ego", format!("{public}agents/ego")),
+    ] {
+        let card: Value = client
+            .get(format!("{local}{route}/.well-known/agent-card.json"))
+            .header("x-forwarded-host", "unapproved.example.test")
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(card["supportedInterfaces"][0]["url"], advertised);
+    }
     interrupt(child).await
 }
 

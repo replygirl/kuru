@@ -1,5 +1,5 @@
 //! A2A 1.0 JSON-RPC binding for direct and addressable text work.
-use std::{future::IntoFuture, sync::Arc};
+use std::sync::Arc;
 
 use anyhow::{Result, ensure};
 use axum::{
@@ -19,6 +19,7 @@ use crate::{
 };
 
 mod tasks;
+mod transport;
 const MAX_REQUEST_BYTES: usize = 131_072;
 
 #[derive(Clone, Default)]
@@ -75,17 +76,7 @@ pub async fn serve_ready(
     );
 
     let shutdown = Shutdown::default();
-    let drain = shutdown.drain.clone();
-    let http = axum::serve(listener, app.layer(Extension(shutdown.clone())))
-        .with_graceful_shutdown(async move { drain.cancelled().await })
-        .into_future();
-    let server = async {
-        let result = http.await;
-        // A detached task can outlive its HTTP connection. Keep handling
-        // the operator's second signal until every worker has settled.
-        drop(shutdown.workers.write().await);
-        result
-    };
+    let server = serve_connections(listener, app, shutdown.clone());
     tokio::pin!(server);
     ready();
     let signals = async {
@@ -111,6 +102,22 @@ pub async fn serve_ready(
     Ok(())
 }
 
+async fn serve_connections(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    shutdown: Shutdown,
+) -> std::io::Result<()> {
+    let drain = shutdown.drain.clone();
+    let listener = transport::Listener(listener, shutdown.cancel.clone());
+    let result = axum::serve(listener, app.layer(Extension(shutdown.clone())))
+        .with_graceful_shutdown(async move { drain.cancelled().await })
+        .await;
+    // A detached task can outlive its HTTP connection. Keep handling
+    // the operator's second signal until every worker has settled.
+    drop(shutdown.workers.write().await);
+    result
+}
+
 #[derive(Clone)]
 struct Service {
     harness: Arc<Mutex<Harness>>,
@@ -120,6 +127,7 @@ struct Service {
 }
 
 pub fn router(harness: Arc<Mutex<Harness>>, base: &str, token: &str) -> Result<Router> {
+    kuru_connectors::validate_a2a_base(base)?;
     ensure!(
         token.len() >= 16,
         "A2A bearer token must contain at least 16 characters"
@@ -133,7 +141,7 @@ pub fn router(harness: Arc<Mutex<Harness>>, base: &str, token: &str) -> Result<R
     let service = Service {
         harness,
         tasks,
-        base: base.trim_end_matches('/').into(),
+        base: base.into(),
         token: token.into(),
     };
     Ok(Router::new()
@@ -164,7 +172,7 @@ async fn part_card(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     // Advertise the exact configured path even when the caller used a
-    // part's alias. Keep its URL encoding and the listener's own origin.
+    // part's alias. Only the configured base can supply the public origin.
     let route = request
         .uri()
         .path()
@@ -173,7 +181,7 @@ async fn part_card(
         Ok(id) => Json(agent_card(
             &id,
             "An independently addressable Kuru peer",
-            &format!("{}{route}", service.base),
+            &format!("{}{route}", service.base.trim_end_matches('/')),
         ))
         .into_response(),
         Err(_) => StatusCode::NOT_FOUND.into_response(),
@@ -351,7 +359,7 @@ async fn dispatch(service: Service, request: Request, identity: Option<String>) 
     tokio::spawn(async move {
         let _worker = hold;
         harness.withhold_personal_context();
-        let run = harness.run_agent(&incoming, &cancellation);
+        let run = harness.run_agent(&incoming, &cancellation, &tasks.store);
         tokio::pin!(run);
         let result = loop {
             tokio::select! {
@@ -403,4 +411,47 @@ fn answer(id: Value, context: &str, output: crate::TurnOutput) -> Response {
 
 fn error(id: Value, code: i64, message: &str) -> Response {
     Json(json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})).into_response()
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a2a_second_stop_releases_a_stalled_response_without_client_disconnect() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpSocket,
+        };
+
+        // A bounded ListTasks-sized response exceeds both TCP windows. Keep the
+        // client open after reading only the status line, even during shutdown.
+        let listener = TcpSocket::new_v4()?;
+        listener.set_send_buffer_size(4096)?;
+        listener.bind("127.0.0.1:0".parse()?)?;
+        let address = listener.local_addr()?;
+        let app = Router::new().route("/", get(|| async { vec![b'x'; 2 * 1024 * 1024] }));
+        let shutdown = Shutdown::default();
+        let server = tokio::spawn(serve_connections(
+            listener.listen(1)?,
+            app,
+            shutdown.clone(),
+        ));
+        let socket = TcpSocket::new_v4()?;
+        socket.set_recv_buffer_size(4096)?;
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let mut client = socket.connect(address).await?;
+            client
+                .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .await?;
+            let mut prefix = [0; 12];
+            client.read_exact(&mut prefix).await?;
+            assert_eq!(&prefix, b"HTTP/1.1 200");
+            shutdown.drain.cancel();
+            shutdown.cancel.cancel();
+            server.await??;
+            drop(client);
+            Ok(())
+        })
+        .await?
+    })
+    .await
 }
