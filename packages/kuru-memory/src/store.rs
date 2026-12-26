@@ -9476,10 +9476,6 @@ pub(crate) fn test_supervisor() -> Result<PathBuf> {
 pub(crate) use tests::{hold_startup_lock, released_v1};
 
 #[cfg(test)]
-#[allow(
-    clippy::unreachable,
-    reason = "unexpected fixture branches must fail the test"
-)]
 mod tests {
     use super::*;
     use crate as kuru_memory;
@@ -9600,7 +9596,7 @@ mod tests {
             let EncodedSessionTurnCheckpoint::AddInputs { inputs, .. } =
                 encode_session_turn_checkpoint(&checkpoint, &messages, "scope")?
             else {
-                unreachable!()
+                bail!("expected an AddInputs checkpoint for the public question")
             };
             record.record_format = PublicTurnFormat::Additions;
             record.added_inputs = Some(Box::new(TurnAdditions {
@@ -13269,7 +13265,7 @@ mod tests {
                 (Some(7), false) => "attempt newer than its schema",
                 (Some(8), false) => "attempt newer than its schema",
                 (None, true) => newer.as_str(),
-                _ => unreachable!(),
+                _ => bail!("{case} has no expected migration refusal"),
             };
             assert!(rendered.contains(expected), "{case}: {rendered}");
             assert!(!active.exists(), "invalid ready stage must not activate");
