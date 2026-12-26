@@ -2,7 +2,7 @@
 
 use anyhow::{Result, ensure};
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, MutexGuard,
     atomic::{AtomicU64, Ordering},
 };
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -59,7 +59,7 @@ struct ProgressInner {
 }
 
 /// A tool-specific latest-preview handle. Pipe drainage never waits for a
-/// consumer: contended updates are visibly omitted, and notifications coalesce.
+/// consumer: contended output is visibly omitted, and notifications coalesce.
 /// Consumers receive owned copies, never a guard to retain during drawing.
 #[derive(Clone, Default)]
 pub struct ToolProgress(Arc<ProgressInner>);
@@ -74,18 +74,31 @@ impl ToolProgress {
     }
 
     pub(crate) fn publish(&self, preview: ShellPreview) {
-        self.update(|latest| match preview.stream {
-            ShellStream::Stdout => latest.stdout = Some(preview),
-            ShellStream::Stderr => latest.stderr = Some(preview),
+        self.update(self.0.latest.try_lock().ok(), |latest| {
+            match preview.stream {
+                ShellStream::Stdout => latest.stdout = Some(preview),
+                ShellStream::Stderr => latest.stderr = Some(preview),
+            }
         });
     }
 
+    /// A server may report its progress only once. Wait for a consumer to
+    /// finish its short copy instead of losing that report.
     pub(crate) fn publish_mcp(&self, preview: McpProgress) {
-        self.update(|latest| latest.mcp = Some(preview));
+        let latest = self
+            .0
+            .latest
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.update(Some(latest), |latest| latest.mcp = Some(preview));
     }
 
-    fn update(&self, apply: impl FnOnce(&mut PreviewState)) {
-        if let Ok(mut latest) = self.0.latest.try_lock() {
+    fn update(
+        &self,
+        latest: Option<MutexGuard<'_, PreviewState>>,
+        apply: impl FnOnce(&mut PreviewState),
+    ) {
+        if let Some(mut latest) = latest {
             apply(&mut latest);
             self.0.sequence.fetch_add(1, Ordering::Release);
         } else {
@@ -329,6 +342,31 @@ mod tests {
         let next = progress.changed_after(omitted.sequence).await;
         assert_eq!(next.stdout.unwrap().text, "next safe update");
         assert_eq!(next.stderr.unwrap().text, "stderr retained");
+    }
+
+    #[test]
+    fn the_only_progress_report_survives_a_consumer_copying_the_preview() {
+        let progress = ToolProgress::new();
+        let report = McpProgress {
+            progress: 7.0,
+            total: Some(12.0),
+        };
+        std::thread::scope(|scope| {
+            let copying = progress.0.latest.lock().unwrap();
+            let publisher = scope.spawn(|| progress.publish_mcp(report));
+            // A publisher that skips a held preview finishes in this time. One
+            // that waits passes however far it gets.
+            for _ in 0..10_000 {
+                if publisher.is_finished() {
+                    break;
+                }
+                std::thread::yield_now();
+            }
+            drop(copying);
+        });
+        let shown = progress.snapshot();
+        assert_eq!(shown.mcp, Some(report));
+        assert_eq!((shown.sequence, shown.omitted), (1, 0));
     }
 
     #[tokio::test]
