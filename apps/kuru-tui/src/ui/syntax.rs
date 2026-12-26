@@ -53,10 +53,8 @@ impl Lexer {
     pub(super) fn line<'a>(&mut self, text: &'a str) -> impl Iterator<Item = (&'a str, Token)> {
         let mut rest = text;
         std::iter::from_fn(move || {
-            if rest.is_empty() {
-                return None;
-            }
-            let (mut end, kind) = self.next(rest, rest.len() == text.len());
+            let ch = rest.chars().next()?;
+            let (mut end, kind) = self.next(rest, ch, rest.len() == text.len());
             // ASCII punctuation can own combining marks or be part of a
             // wider cluster. Never split the grapheme that wrap() will see.
             if end < rest.len() && !rest.as_bytes()[end - 1..=end].is_ascii() {
@@ -71,7 +69,7 @@ impl Lexer {
         })
     }
 
-    fn next(&mut self, text: &str, first: bool) -> (usize, Token) {
+    fn next(&mut self, text: &str, ch: char, first: bool) -> (usize, Token) {
         let lang = self.language;
         if let Some(open) = self.open {
             return self.consume(text, 0, open);
@@ -91,7 +89,6 @@ impl Lexer {
             };
             return (text.len(), kind);
         }
-        let ch = text.chars().next().expect("a nonempty suffix");
         if ch.is_whitespace() {
             return (text.len() - text.trim_start().len(), Token::Plain);
         }
