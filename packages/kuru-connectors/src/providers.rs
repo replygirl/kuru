@@ -35,6 +35,7 @@ mod diagnostics;
 pub(crate) use diagnostics::TransportKind;
 mod sse;
 mod subscription;
+mod vision;
 pub use subscription::{SubscriptionLogin, SubscriptionSession};
 #[cfg(test)]
 mod subscription_tests;
@@ -257,7 +258,7 @@ pub async fn largest_fitting_context_prefix(
         async move { measure_provider_context(provider, &request).await }
     };
     let fits = |estimate: &ContextEstimate| {
-        estimate.final_body_bytes <= crate::MAX_BYTES as u64 && estimate.ensure_fits().is_ok()
+        vision::text_bytes(estimate) <= crate::MAX_BYTES as u64 && estimate.ensure_fits().is_ok()
     };
 
     let base_estimate = measure(0).await?;
@@ -705,6 +706,7 @@ impl Provider for DemoProvider {
 #[derive(Clone)]
 struct Pending {
     input: Vec<Value>,
+    images: vision::Images,
     /// Exact positions of older native outputs already retained in `input`.
     native_output_ranges: Vec<Range<usize>>,
     output: Vec<Value>,
@@ -720,6 +722,7 @@ pub struct ResponsesProvider {
     client: reqwest::Client,
     start_timeout: Duration,
     actors: Mutex<BTreeMap<String, Arc<Mutex<Option<Pending>>>>>,
+    vision: vision::Catalog,
 }
 
 enum Authentication {
@@ -739,6 +742,7 @@ impl ResponsesProvider {
             client: provider_client()?,
             start_timeout: COMPLETION_TIMEOUT,
             actors: Mutex::new(BTreeMap::new()),
+            vision: vision::Catalog::default(),
         })
     }
 
@@ -756,6 +760,7 @@ impl ResponsesProvider {
             client: provider_client()?,
             start_timeout: COMPLETION_TIMEOUT,
             actors: Mutex::new(BTreeMap::new()),
+            vision: vision::Catalog::default(),
         })
     }
 
@@ -771,6 +776,23 @@ impl ResponsesProvider {
         } else {
             ModelRoute::CustomResponses
         }
+    }
+
+    fn project_images(
+        &self,
+        request: &CompletionRequest,
+        pending: Option<&Pending>,
+        measuring: bool,
+    ) -> vision::Projection {
+        let limits = if self.is_subscription()
+            && (pending.is_some_and(|p| p.images.any())
+                || request.messages.iter().any(vision::has_images))
+        {
+            self.vision.limits(&request.model)
+        } else {
+            vision::Limits::default()
+        };
+        vision::Projection::new(limits, measuring)
     }
 
     fn enrich_models(&self, models: Vec<ModelInfo>) -> Result<Vec<ModelInfo>> {
@@ -1033,7 +1055,10 @@ fn provider_text(message: &Message) -> Result<String> {
         .context("encode typed message for Responses provider")
 }
 
-fn text_message(message: &Message) -> Result<Value> {
+fn encoded_message(message: &Message, projection: &mut vision::Projection) -> Result<Value> {
+    if vision::has_images(message) {
+        return Ok(json!({"role":"user","content":projection.content(message,false)?}));
+    }
     let content = provider_text(message)?;
     match message.role.as_str() {
         "assistant" | "system" | "developer" | "user" => {
@@ -1050,34 +1075,50 @@ struct SelectedInput {
     native_output_ranges: Option<Vec<Range<usize>>>,
 }
 
+fn output_text(value: &Value) -> String {
+    value
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| value.to_string())
+}
+
 fn input_items_selected(
     messages: &[Message],
     pending: Option<&Pending>,
     current_message_count: Option<usize>,
+    subscription: bool,
+    projection: &mut vision::Projection,
 ) -> Result<SelectedInput> {
     // Validate every block before selecting native continuation records: a
     // matching tool receipt must not let an earlier unsupported block vanish
     // from validation and reach a provider dispatch.
     for message in messages {
-        provider_text(message)?;
+        if subscription && vision::has_images(message) {
+            vision::validate(message)?;
+        } else {
+            provider_text(message)?;
+        }
     }
+    let ordinary = |projection: &mut vision::Projection| -> Result<SelectedInput> {
+        Ok(SelectedInput {
+            items: messages
+                .iter()
+                .map(|m| encoded_message(m, projection))
+                .collect::<Result<_>>()?,
+            native_output_ranges: None,
+        })
+    };
     // An absent boundary is a legacy/direct request. Never infer native
     // continuation from historical text or receipt adjacency.
     let Some(current_message_count) = current_message_count else {
-        return Ok(SelectedInput {
-            items: messages.iter().map(text_message).collect::<Result<_>>()?,
-            native_output_ranges: None,
-        });
+        return ordinary(projection);
     };
     ensure!(
         current_message_count <= messages.len(),
         "current model input boundary exceeds message history"
     );
     let Some(pending) = pending else {
-        return Ok(SelectedInput {
-            items: messages.iter().map(text_message).collect::<Result<_>>()?,
-            native_output_ranges: None,
-        });
+        return ordinary(projection);
     };
     let current = &messages[messages.len() - current_message_count..];
     let mut found = BTreeMap::new();
@@ -1085,7 +1126,7 @@ fn input_items_selected(
     let mut invalid_tool = false;
     for message in current {
         if message.role != "tool" {
-            other_current.push(text_message(message)?);
+            other_current.push(message);
             continue;
         }
         let receipt = match message.blocks.as_slice() {
@@ -1094,6 +1135,10 @@ fn input_items_selected(
                     call_id, output, ..
                 },
             ] => Some((call_id.clone(), output.clone())),
+            [
+                ContentBlock::ToolResult { call_id, .. },
+                ContentBlock::Image { .. },
+            ] => Some((call_id.clone(), Value::Null)),
             // Legacy string-encoded receipts are accepted only at this live
             // continuation seam. Durable history is never guessed from JSON text.
             [ContentBlock::Text { text }] => {
@@ -1112,7 +1157,7 @@ fn input_items_selected(
                 "tool receipt does not match a pending Responses call"
             );
             ensure!(
-                found.insert(id.to_owned(), output).is_none(),
+                found.insert(id.to_owned(), (output, message)).is_none(),
                 "duplicate tool receipt for pending Responses call"
             );
         } else {
@@ -1126,25 +1171,30 @@ fn input_items_selected(
     // A fresh user turn has no current receipt and starts a new protocol
     // context. Historical receipts remain ordinary safe history.
     if found.is_empty() {
-        return Ok(SelectedInput {
-            items: messages.iter().map(text_message).collect::<Result<_>>()?,
-            native_output_ranges: None,
-        });
+        return ordinary(projection);
     }
     ensure!(
         found.len() == pending.calls.len(),
         "missing function outputs for pending Responses calls"
     );
     let mut input = pending.input.clone();
+    projection.images = pending.images.clone();
     let mut ranges = pending.native_output_ranges.clone();
     let output_start = input.len();
     input.extend(pending.output.clone());
     ranges.push(output_start..input.len());
     for call in &pending.calls {
-        let output = &found[call];
-        input.push(json!({"type":"function_call_output","call_id":call,"output":output.as_str().map(str::to_owned).unwrap_or_else(|| output.to_string())}));
+        let (output, message) = &found[call];
+        let output = if vision::has_images(message) {
+            projection.content(message, true)?
+        } else {
+            Value::String(output_text(output))
+        };
+        input.push(json!({"type":"function_call_output","call_id":call,"output":output}));
     }
-    input.extend(other_current);
+    for message in other_current {
+        input.push(encoded_message(message, projection)?);
+    }
     Ok(SelectedInput {
         items: input,
         native_output_ranges: Some(ranges),
@@ -1159,11 +1209,28 @@ struct PreparedResponsesRequest {
     context: ContextEstimate,
 }
 
+#[cfg(test)]
 fn prepare_responses_request(
     route: ModelRoute,
     subscription: bool,
     request: &CompletionRequest,
     pending: Option<&Pending>,
+) -> Result<PreparedResponsesRequest> {
+    prepare_projected_request(
+        route,
+        subscription,
+        request,
+        pending,
+        &mut vision::Projection::new(vision::Limits::default(), true),
+    )
+}
+
+fn prepare_projected_request(
+    route: ModelRoute,
+    subscription: bool,
+    request: &CompletionRequest,
+    pending: Option<&Pending>,
+    projection: &mut vision::Projection,
 ) -> Result<PreparedResponsesRequest> {
     ensure!(
         request.model != "auto",
@@ -1172,7 +1239,13 @@ fn prepare_responses_request(
     let SelectedInput {
         items: input,
         native_output_ranges,
-    } = input_items_selected(&request.messages, pending, request.current_message_count)?;
+    } = input_items_selected(
+        &request.messages,
+        pending,
+        request.current_message_count,
+        subscription,
+        projection,
+    )?;
     let native_continuation_mandatory = native_output_ranges.is_some();
     let input_bytes = serde_json::to_vec(&input)?.len() as u64;
     let prefix = request
@@ -1248,7 +1321,11 @@ fn prepare_responses_request(
         body["tool_choice"] = json!("auto");
         body["parallel_tool_calls"] = json!(true);
     }
+    // Base64 and the fixed data URL prefix need no JSON escaping. Their
+    // exact wire size is known before allocating the final body. The local
+    // tokenizer sees the structure alone, never the encoded image.
     let payload = serde_json::to_vec(&body)?;
+    projection.check(payload.len())?;
     let instructions_bytes = serde_json::to_vec(&body["instructions"])?.len() as u64
         + if cache_boundary.is_some() {
             serde_json::to_vec(&body["input"][0])?.len() as u64
@@ -1273,10 +1350,10 @@ fn prepare_responses_request(
     effective_budget.validate()?;
     let (estimated_input_tokens, sizing) =
         estimate_native_input(route, &body, &payload, sizing_ranges.as_deref())?;
-    let context = ContextEstimate::from_measured_final_body(
+    let mut context = ContextEstimate::from_measured_final_body(
         effective_budget,
-        payload.len() as u64,
-        estimated_input_tokens,
+        (payload.len() + projection.images.bytes) as u64,
+        estimated_input_tokens.saturating_add(projection.images.tokens),
         sizing,
         native_continuation_mandatory,
         vec![
@@ -1310,6 +1387,23 @@ fn prepare_responses_request(
             ),
         ],
     );
+    if projection.images.any() {
+        let current_has_images = request
+            .messages
+            .iter()
+            .rev()
+            .take(
+                request
+                    .current_message_count
+                    .unwrap_or(request.messages.len()),
+            )
+            .any(vision::has_images);
+        context.sources.push(
+            projection
+                .images
+                .source(native_continuation_mandatory || current_has_images),
+        );
+    }
     Ok(PreparedResponsesRequest {
         input,
         native_output_ranges,
@@ -1325,7 +1419,14 @@ fn input_items(
     pending: Option<&Pending>,
     current_message_count: Option<usize>,
 ) -> Result<Vec<Value>> {
-    input_items_selected(messages, pending, current_message_count).map(|selected| selected.items)
+    input_items_selected(
+        messages,
+        pending,
+        current_message_count,
+        false,
+        &mut vision::Projection::new(vision::Limits::default(), true),
+    )
+    .map(|selected| selected.items)
 }
 
 fn completion(value: &Value, operation: diagnostics::Operation) -> Result<Completion> {
@@ -1447,17 +1548,22 @@ impl Provider for ResponsesProvider {
             operation,
         )
         .await?;
-        self.enrich_models(catalog::decode(&value, operation)?)
+        let models = self.enrich_models(catalog::decode(&value, operation)?)?;
+        if self.is_subscription() {
+            self.vision.update(&value, &models);
+        }
+        Ok(models)
     }
 
     async fn estimate_context(&self, request: &CompletionRequest) -> Result<ContextEstimate> {
         let actor = self.actor(&request.actor).await?;
         let pending = actor.lock().await;
-        Ok(prepare_responses_request(
+        Ok(prepare_projected_request(
             self.model_route(),
             self.is_subscription(),
             request,
             pending.as_ref(),
+            &mut self.project_images(request, pending.as_ref(), true),
         )?
         .context)
     }
@@ -1514,12 +1620,24 @@ fn subscription_models(value: &Value) -> Result<Vec<ModelInfo>> {
                         .to_owned(),
                 ),
             };
+            let mut metadata = advertised_model_metadata(model);
+            if let Some(modalities) = model["input_modalities"].as_array()
+                && !modalities.is_empty()
+                && modalities.iter().all(Value::is_string)
+            {
+                let supported = modalities.iter().any(|m| m == "image");
+                metadata
+                    .capabilities
+                    .entry("image_input".to_owned())
+                    .and_modify(|fact| fact.value &= supported)
+                    .or_insert_with(|| kuru_core::Sourced::advertised(supported));
+            }
             Ok(ModelInfo {
                 id: id.into(),
                 name: model["display_name"].as_str().unwrap_or(id).into(),
                 efforts,
                 default_effort,
-                metadata: advertised_model_metadata(model),
+                metadata,
             })
         })
         .collect()
@@ -1552,17 +1670,19 @@ impl ResponsesProvider {
         let budget = OperationBudget::new();
         let actor = self.actor(&request.actor).await?;
         let mut pending = actor.lock().await;
+        let mut projection = self.project_images(&request, pending.as_ref(), false);
         let PreparedResponsesRequest {
             input,
             native_output_ranges,
             body,
             payload,
             context,
-        } = prepare_responses_request(
+        } = prepare_projected_request(
             self.model_route(),
             self.is_subscription(),
             &request,
             pending.as_ref(),
+            &mut projection,
         )?;
         ensure!(
             payload.len() <= crate::MAX_BYTES,
@@ -1580,6 +1700,24 @@ impl ResponsesProvider {
         sink.emit(ProviderEvent::ContextMeasured(context.clone()))
             .await?;
         context.ensure_fits()?;
+        let images = projection.images;
+        let payload = if images.any() {
+            let mut opaque = native_output_ranges.clone().unwrap_or_default();
+            if request.shared_instruction_prefix_bytes.is_some() {
+                for range in &mut opaque {
+                    range.start += 1;
+                    range.end += 1;
+                }
+            }
+            let media = images.clone();
+            tokio::task::spawn_blocking(move || {
+                media.encode(body, &opaque, context.final_body_bytes)
+            })
+            .await
+            .map_err(|_| anyhow::anyhow!("subscription image preparation failed"))??
+        } else {
+            payload
+        };
         let mut builder = self
             .client
             .post(format!("{}/responses", self.base))
@@ -1614,6 +1752,7 @@ impl ResponsesProvider {
         } else {
             Some(Pending {
                 input,
+                images,
                 native_output_ranges: native_output_ranges.unwrap_or_default(),
                 output: response.value["output"]
                     .as_array()
@@ -3021,6 +3160,7 @@ mod tests {
         request.instructions = "Shared common instructions.\nActor A".into();
         request.shared_instruction_prefix_bytes = Some("Shared common instructions.\n".len());
         let pending = Pending {
+            images: vision::Images::default(),
             input: vec![
                 json!({"role":"user","content":"original"}),
                 json!({"type":"reasoning","encrypted_content":"prior opaque"}),
@@ -3081,6 +3221,7 @@ mod tests {
             );
         }
         let pending = Pending {
+            images: vision::Images::default(),
             input: vec![],
             native_output_ranges: vec![],
             output: vec![],
