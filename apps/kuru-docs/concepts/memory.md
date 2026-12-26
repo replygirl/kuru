@@ -489,8 +489,28 @@ JSON and Markdown memory exports use export format version 3 and include each
 message's optional session identity and content-format discriminator, plus
 strict context-summary and cursor records. Unattributed legacy rows retain a
 null session identity. Export consumers should check those versions before
-interpreting the stored content. An export does not include native encrypted
-reasoning.
+interpreting the stored content.
+
+### Saved reasoning
+
+On the two OpenAI routes, a part can continue its work after you close
+and reopen a session. When the provider supplies encrypted reasoning in a
+successful draft, consultation or reply, Kuru attaches it to that part's
+private history. Kuru never decrypts or displays it.
+
+Only the same part in the same session can reuse those items. The model,
+endpoint and subscription login or API key must still match. Your mode must
+allow the part's own history. Compaction stops earlier items from being
+sent and keeps the originals stored. Kuru reports whole groups it had to
+skip for space, missing companion data or a provider refusal. A different
+model or account and deliberately redacted replies are outside that count.
+If the provider explicitly declines
+saved reasoning before producing output, Kuru displays a notice and tries
+the request once without it.
+
+The items stay out of other parts' prompts, forks, search, session exports
+and memory exports. Project backups preserve them. Purging the project removes
+them with its store.
 
 Use `kuru memory status` to inspect the store and current revision, `kuru memory
 history` to list committed changes, or `kuru memory notes ID --limit N` to read
@@ -657,8 +677,9 @@ identities.
 `kuru memory export` reads every application message, state, context-summary and
 context-cursor row from one captured committed `main` revision. The JSON default
 and Markdown option preserve the same rows and a manifest with revision, schema
-and row counts. Previous
-revisions, candidate branches, uncommitted rows, operations and schema tables are excluded. Export is
+and row counts. The manifest counts excluded native continuations in
+`provenance.excluded_native_continuations`. Previous revisions, candidate
+branches, uncommitted rows, operations and schema tables are excluded. Export is
 provider-free and refuses fresh stores, legacy import, and overwriting an output
 path; it is not a history-rewrite, purge, or secure-erasure operation.
 
@@ -669,9 +690,8 @@ such as settled provider reasoning summaries. Keep its
 output private. Transcript, peer context, fork presentation, and session export
 do not project that state. During an active selected-speaker turn, the existing
 TUI may show a bounded transient text-only reasoning preview; it carries no
-provider coordinates, clears with the turn, and is never a durable record. The
-producing actor can use private state only through a policy-selected replay or
-compaction path; it is never injected into every request.
+provider coordinates, clears with the turn, and is never a durable record.
+The producing part can reuse a linked summary with its saved reasoning.
 
 History follows the Dolt commit graph from the current revision toward older
 ancestors, with a stable hash tie-break rather than wall-clock ordering. Kuru
@@ -902,7 +922,8 @@ last time, records the ones it accepted, then reopens the upgraded store. Until
 that writable open, a read-only command reports
 `memory schema version 7 requires writable upgrade to 8` and changes nothing,
 just as it does for any pending schema step. Projects created after the update
-start at schema 15.
+start at schema 16. Its optional private attachment column is empty for
+messages that predate this feature.
 
 Schema 9 adds a version to each project state row. Existing values keep their
 exact bytes and start at version zero; every overwrite advances the version,

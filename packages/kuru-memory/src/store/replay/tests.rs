@@ -49,6 +49,7 @@ async fn replay(path: &Path) -> Result<()> {
     let authored = attributed.revision().await?;
     drop(attributed);
     store.usage_ledger()?.mark_new_session("one").await?;
+    Box::pin(continuation::tests::seed(&store)).await?;
     store.append("a", "note", "old content").await?;
     let before = store.revision().await?;
     store.clear("a").await?;
@@ -176,6 +177,7 @@ async fn replay(path: &Path) -> Result<()> {
             == Some(&merged_commit)
     );
     ensure!(read_old(&converted, &before).await? == "old content");
+    Box::pin(continuation::tests::verify(&converted)).await?;
     let backup = path.join("backup");
     let cancel = BackupCancellation::default();
     let prepared = crate::backup::prepare(&converted, &project, &backup, &cancel).await?;
@@ -228,6 +230,7 @@ async fn replay(path: &Path) -> Result<()> {
             .await?
     );
     ensure!(read_old(&restored, &before).await? == "old content");
+    Box::pin(continuation::tests::verify(&restored)).await?;
     restored.close().await?;
     let mut markers = Vec::new();
     for word in [
@@ -239,6 +242,8 @@ async fn replay(path: &Path) -> Result<()> {
         "identical private choice",
         "private edition α",
         "protected attribution",
+        continuation::tests::PRIVATE,
+        "protected readable summary",
         recovery.as_str(),
     ] {
         markers.extend(test_support::engine_contract::needles("private text", word));
@@ -247,6 +252,11 @@ async fn replay(path: &Path) -> Result<()> {
         let (_, hits) = test_support::engine_contract::scan(tree, &markers)?;
         ensure!(hits.is_empty(), "retained private text in {hits:?}");
     }
+    // The restored actor-private attachments are inside this project. The
+    // user's backup remains independently recoverable after explicit purge.
+    let restored_directory = project_directory(&fresh.data_dir, &fresh.project_scope)?;
+    let purged = crate::MemoryStore::purge(fresh.clone()).await?;
+    ensure!(purged.removed_trees > 0 && !restored_directory.exists() && backup.exists());
     let again = MemoryStore::open(options).await?;
     test_support::closing::register(again.server_for_teardown());
     ensure!(again.revision().await? == current);

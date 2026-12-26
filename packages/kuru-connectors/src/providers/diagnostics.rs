@@ -166,15 +166,44 @@ pub(super) async fn rejected(
         }
         _ => false,
     };
-    let message = status_message(operation, status, body.as_ref());
-    let error = match status {
-        StatusCode::BAD_REQUEST
-        | StatusCode::FORBIDDEN
-        | StatusCode::NOT_FOUND
-        | StatusCode::UNPROCESSABLE_ENTITY => Error::new(RequestRejected(message)),
-        _ => Error::msg(message),
+    let error = if matches!(
+        operation,
+        Operation::ResponsesCompletion | Operation::ChatgptCompletion
+    ) && matches!(status.as_u16(), 400 | 422)
+        && body.as_ref().is_some_and(encrypted_refusal)
+    {
+        Error::new(super::continuity::Refused)
+    } else {
+        let message = status_message(operation, status, body.as_ref());
+        match status {
+            StatusCode::BAD_REQUEST
+            | StatusCode::FORBIDDEN
+            | StatusCode::NOT_FOUND
+            | StatusCode::UNPROCESSABLE_ENTITY => Error::new(RequestRejected(message)),
+            _ => Error::msg(message),
+        }
     };
     Rejected { error, retryable }
+}
+
+/// A definite protocol rejection only. Neither prose nor a truncated,
+/// ambiguous or already productive response authorizes another dispatch.
+pub(super) fn encrypted_refusal(envelope: &Value) -> bool {
+    let code = match (envelope.pointer("/error/code"), envelope.get("code")) {
+        (Some(code), None) | (None, Some(code)) => code,
+        _ => return false,
+    };
+    code == "invalid_encrypted_content"
+        && envelope.get("response").is_none()
+        && envelope
+            .get("status")
+            .is_none_or(|status| status == "failed")
+        && before_output(envelope)
+}
+
+pub(super) fn before_output(envelope: &Value) -> bool {
+    (envelope["output"].is_null() || envelope["output"].as_array().is_some_and(Vec::is_empty))
+        && envelope["usage"].is_null()
 }
 
 pub(super) async fn json(response: Response, operation: Operation) -> Result<Value> {

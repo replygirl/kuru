@@ -1224,6 +1224,12 @@ impl View {
             ),
             Event::Mcp { actor, detail } => ("mcp".into(), actor, detail),
             Event::LanguageServer { actor, detail } => ("lsp".into(), actor, detail),
+            Event::ContinuityReset => {
+                self.transcript
+                    .push(("kuru".into(), Event::ContinuityReset.detail()));
+                self.show_scene = false;
+                ("continuity".into(), "kuru".into(), String::new())
+            }
             Event::Dream { actor, detail } => ("dream".into(), actor, detail),
             Event::PeerWork { actor, route } => {
                 if actor == route.recipient {
@@ -2469,15 +2475,23 @@ fn omission_notice(context: &RequestContext) -> Option<String> {
         .saturating_add(context.omitted_summary_rows)
         .saturating_add(context.omitted_private_rows)
         .saturating_add(context.omitted_note_rows);
-    (total > 0).then(|| {
-        format!(
-            "For this response, {} older public, {} shared summary, {} private and {} note row(s) were omitted from model context; stored history is unchanged.",
+    let mut notices = vec![];
+    if total > 0 {
+        notices.push(format!(
+            "This request omitted {} older public, {} shared summary, {} private and {} note row(s).\nYour stored history is unchanged.",
             context.omitted_public_rows,
             context.omitted_summary_rows,
             context.omitted_private_rows,
             context.omitted_note_rows
-        )
-    })
+        ));
+    }
+    if context.omitted_native_groups > 0 {
+        notices.push(format!(
+            "Omitted {} from this request. The originals remain private.",
+            counted(context.omitted_native_groups, "saved reasoning group")
+        ));
+    }
+    (!notices.is_empty()).then(|| notices.join(" "))
 }
 
 fn format_config_inspection(view: &View) -> String {
@@ -5956,6 +5970,7 @@ mod tests {
             omitted_public_rows: 2,
             omitted_summary_rows: 0,
             omitted_private_rows: 1,
+            omitted_native_groups: 2,
             omitted_note_rows: 0,
         };
         let mut foreign = context.clone();
@@ -5973,6 +5988,11 @@ mod tests {
             omission_notice(&context)
                 .unwrap()
                 .contains("2 older public, 0 shared summary, 1 private")
+        );
+        assert!(
+            omission_notice(&context)
+                .unwrap()
+                .contains("2 saved reasoning groups")
         );
         let mut dream = context.clone();
         dream.operation_id = "dream-after-turn".into();

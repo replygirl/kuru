@@ -388,15 +388,19 @@ not show remote error messages, unknown codes, raw parser input, or configured
 endpoint queries. Kuru reads at most 8 KiB from a rejected response and
 stops reading after two seconds without new bytes.
 
-Kuru may retry only an explicit HTTP 429, 500, or 503 rejection before accepting
-a response, with at most three provider sends, two delays, and four total
+Ordinary provider retries require an explicit HTTP 429, 500 or 503 rejection
+before Kuru accepts a response. If the provider explicitly declines
+[saved reasoning](../concepts/memory.md#saved-reasoning) before producing
+output, Kuru can send the request once without those items. Both paths
+share a limit of three provider sends, two delays and four total
 application sends when a subscription credential rotation is included. Missing
 or invalid `Retry-After` values use equal jitter in the ranges 250–500
 milliseconds and then 500–1000 milliseconds. A valid delay in seconds or a
 canonical HTTP date can set a longer minimum. You can cancel that wait.
 If the clock cannot represent the minimum, Kuru stops retrying. API
-quota/billing failures, ambiguous transport results, and every failure after a
-response or stream is accepted remain terminal and are not replayed.
+quota and billing failures, ambiguous transport results and errors after
+partial output remain terminal. No other accepted stream failure permits a
+replacement.
 
 Subscription credential rotation is limited to one logical rotation per
 operation. A token refresh may repeat once only after the pinned native HTTP/1

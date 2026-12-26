@@ -5346,8 +5346,13 @@ async fn memory_export_is_provider_free_and_publishes_one_committed_snapshot() {
                 "previous revisions",
                 "candidate branches",
                 "uncommitted working rows",
-                "operations and schema tables"
+                "operations and schema tables",
+                "native continuations"
             ])
+        );
+        assert_eq!(
+            json["manifest"]["provenance"]["excluded_native_continuations"],
+            0
         );
         let records = json["records"].as_array().unwrap();
         assert!(records.iter().any(|record| {

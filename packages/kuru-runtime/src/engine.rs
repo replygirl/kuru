@@ -1,4 +1,6 @@
 mod attention;
+#[cfg(test)]
+mod continuity_tests;
 mod conversation;
 pub use conversation::{ExerciseProgress, ExerciseStatus};
 mod conditions;
@@ -6202,7 +6204,18 @@ impl Harness {
                 && matches!(phase_kind, UsagePhase::Deliberate | UsagePhase::Speak))
             .then(|| self.tool_batches.clone()),
             invocation,
-            turn_id: turn_id.map(str::to_owned),
+            // A consultation or draft has no public progress stream. The
+            // scoped journal writer, never the harness operation counter,
+            // binds its native settlement to the same admitted turn.
+            turn_id: turn_id.map(str::to_owned).or_else(|| {
+                if self.provider.supports_continuity()
+                    && matches!(phase_kind, UsagePhase::Deliberate | UsagePhase::Consult)
+                {
+                    memory.provenance()?.turn_id.clone()
+                } else {
+                    None
+                }
+            }),
             completed_turns: self.session.turns,
             inputs,
             instructions,

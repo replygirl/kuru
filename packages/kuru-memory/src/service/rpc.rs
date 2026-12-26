@@ -462,6 +462,15 @@ pub enum ViewOperation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<crate::SessionModeCheckpoint>,
     },
+    CheckpointNative {
+        write: Box<crate::store::continuation::Write>,
+    },
+    NativeHistory {
+        namespace: String,
+        session_id: String,
+        after_exclusive: i64,
+        limit: usize,
+    },
     ReadMessages {
         scope: crate::MessageScope,
         read: crate::store::messages::MessageRead,
@@ -694,6 +703,8 @@ impl ViewOperation {
             }
             Self::Checkpoint { .. } => C::write(Receipt::Unit("view.checkpoint")),
             Self::CheckpointSession { .. } => C::write(Receipt::Unit("view.checkpoint_session")),
+            Self::CheckpointNative { .. } => C::write(Receipt::Unit("view.checkpoint_native")),
+            Self::NativeHistory { .. } => C::READ,
             Self::ReadMessages { .. } => C::READ,
             Self::CandidateRecord { .. } => C::READ,
             Self::History { .. } => C::READ,
@@ -871,6 +882,7 @@ pub enum ServiceValue {
     HistoryWindow(HistoryWindow),
     ActivationLevels(Vec<f64>),
     SessionHistoryWindowAfter(crate::SessionHistoryWindowAfter),
+    NativeWindow(Box<crate::NativeWindow>),
     ComposerHistory(crate::ComposerHistory),
     SessionCatalogPage(crate::SessionCatalogPage),
     SessionCatalogRecord(Option<crate::SessionCatalogRecord>),
@@ -3685,6 +3697,20 @@ async fn dispatch_view(store: &MemoryStore, operation: ViewOperation) -> Result<
             }
             ServiceValue::Unit
         }
+        ViewOperation::CheckpointNative { write } => {
+            store.checkpoint_native(*write).await?;
+            ServiceValue::Unit
+        }
+        ViewOperation::NativeHistory {
+            namespace,
+            session_id,
+            after_exclusive,
+            limit,
+        } => ServiceValue::NativeWindow(Box::new(
+            store
+                .window_after(&namespace, &session_id, after_exclusive, limit, true)
+                .await?,
+        )),
         ViewOperation::ReadMessages { scope, read } => {
             ServiceValue::MessagePage(Box::new(store.read_messages(scope, read).await?))
         }

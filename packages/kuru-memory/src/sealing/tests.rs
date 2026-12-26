@@ -465,6 +465,8 @@ fn encrypted_fields_reject_other_addresses_stores_and_malformed_bytes() -> anyho
         Cell::Message(2),
         Cell::Origin(1),
         Cell::Derived(1),
+        Cell::Continuation(1),
+        Cell::Continuation(2),
         Cell::State(b"id"),
         Cell::Summary("id"),
         Cell::Label("id"),

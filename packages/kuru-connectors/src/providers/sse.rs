@@ -86,10 +86,15 @@ pub(super) async fn response(
     }
 }
 
-#[derive(Debug)]
 pub(super) struct SettledResponse {
     pub(super) value: Value,
     pub(super) reasoning_summaries: Vec<ProviderReasoningSummary>,
+}
+
+impl std::fmt::Debug for SettledResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SettledResponse").finish_non_exhaustive()
+    }
 }
 
 struct Decoder {
@@ -100,6 +105,7 @@ struct Decoder {
     data: String,
     after_cr: bool,
     started: bool,
+    output_started: bool,
     items: BTreeMap<usize, Value>,
     ids: BTreeSet<String>,
     observations: Vec<ProviderEvent>,
@@ -125,6 +131,7 @@ impl Decoder {
             data: String::new(),
             after_cr: false,
             started: false,
+            output_started: false,
             items: BTreeMap::new(),
             ids: BTreeSet::new(),
             observations: Vec::new(),
@@ -289,10 +296,29 @@ impl Decoder {
             !self.settled,
             "Responses stream contains an event after its terminal outcome"
         );
-        match event["type"]
+        let kind = event["type"]
             .as_str()
-            .context("Responses event lacks type")?
-        {
+            .context("Responses event lacks type")?;
+        let refused = match kind {
+            "response.failed" => {
+                event.get("code").is_none()
+                    && event.get("error").is_none()
+                    && diagnostics::before_output(&event)
+                    && diagnostics::encrypted_refusal(&event["response"])
+            }
+            "error" => diagnostics::encrypted_refusal(&event),
+            _ => false,
+        };
+        if !self.output_started && refused {
+            self.settled = true;
+            return Err(super::continuity::Refused.into());
+        }
+        self.output_started |= !matches!(
+            kind,
+            "response.created" | "response.queued" | "response.in_progress"
+        ) || !diagnostics::before_output(&event)
+            || !diagnostics::before_output(&event["response"]);
+        match kind {
             "response.output_text.delta" | "response.refusal.delta" => {
                 let item_id = event["item_id"]
                     .as_str()
@@ -931,6 +957,11 @@ fn visible_text(item: &Value) -> Vec<(&str, &str)> {
 /// summaries, tool arguments and encrypted reasoning payloads are never
 /// recorded, so this trace stays safe to read and attach to a bug report.
 fn trace_item(stage: &'static str, index: usize, item: &Value) {
+    // The reasoning ID is itself part of the private continuation. Never
+    // submit it to the ring's generic output-item identity fields.
+    if item["type"] == "reasoning" || !item["encrypted_content"].is_null() {
+        return;
+    }
     tracing::debug!(
         target: "kuru.provider",
         operation = "responses-stream-reconcile",

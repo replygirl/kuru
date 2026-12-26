@@ -495,10 +495,12 @@ summary stays mandatory because its raw suffix begins after that summary's exact
 cursor. Shared summaries are admitted only for the same actor through the mode's
 own-history visibility and memory namespace; another session's raw rows and
 producer-private reasoning records are never projected through this path. Stored
-memory and conversations remain intact. Current input, required tool receipts and
-native continuation are kept together. If mandatory material plus the reserve
-cannot fit, the request fails before inference is sent. Transport byte limits
-still apply separately.
+memory and conversations remain intact. Current input, required tool receipts
+and a live tool continuation stay together. If mandatory material plus the
+reserve cannot fit, the request fails before inference is sent. Once the
+ordinary request fits, Kuru can add [saved reasoning](protocols.md#saved-reasoning)
+for the selected history. Each complete group has to fit both the remaining
+model window and the transport byte limits.
 
 ## Lifecycle hooks
 
