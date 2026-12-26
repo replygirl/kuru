@@ -361,6 +361,7 @@ pub async fn age_open_store(
                             input_tokens: Some(input),
                             output_tokens: Some(random.below(1_500) + 50),
                             cached_input_tokens: Some(random.below(input)),
+                            cache_write_input_tokens: None,
                             reasoning_output_tokens: Some(random.below(500)),
                         },
                     },

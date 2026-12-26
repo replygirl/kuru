@@ -598,6 +598,10 @@ pub struct Usage {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub cached_input_tokens: Option<u64>,
+    /// Tokens used to write a cache. A separate subset of total input,
+    /// disjoint from cache reads. Missing for protocols that do not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_input_tokens: Option<u64>,
     pub reasoning_output_tokens: Option<u64>,
 }
 
