@@ -6,7 +6,7 @@ pub(super) fn identity(user: &Value) -> Result<(String, String, String)> {
     Ok((id.clone(), id.clone(), format!("<@{id}>")))
 }
 
-pub(super) fn snowflake(value: &Value, key: &str) -> Result<u64> {
+pub(crate) fn snowflake(value: &Value, key: &str) -> Result<u64> {
     let raw = field(value, key)?;
     let id = raw
         .parse::<u64>()
@@ -15,6 +15,13 @@ pub(super) fn snowflake(value: &Value, key: &str) -> Result<u64> {
         .context("invalid Discord ID")?;
     ensure!(raw == id.to_string(), "noncanonical Discord ID");
     Ok(id)
+}
+
+pub(crate) fn human(message: &Value) -> bool {
+    matches!(message["type"].as_u64(), Some(0 | 19))
+        && message["author"]["bot"] != true
+        && message["author"]["system"] != true
+        && message["webhook_id"].is_null()
 }
 
 pub(super) fn inbound(
@@ -27,11 +34,7 @@ pub(super) fn inbound(
     }
     let message = &dispatch["d"];
     let author = &message["author"];
-    if !matches!(message["type"].as_u64(), Some(0 | 19))
-        || author["bot"] == true
-        || author["system"] == true
-        || !message["webhook_id"].is_null()
-    {
+    if !human(message) {
         return Ok(None);
     }
     let sender = snowflake(author, "id")?.to_string();
@@ -72,7 +75,12 @@ pub(super) fn inbound(
         .as_array()
         .context("missing Discord attachment list")?;
     let media = match files.as_slice() {
-        [asset] => file(adapter, asset, "url", "content_type", None),
+        [asset] if asset.get("size").is_none_or(Value::is_u64) => {
+            file(adapter, asset, "url", "content_type", None).filter(|item| {
+                item.reference()
+                    .starts_with(&format!("https://cdn.discordapp.com/attachments/{room}/"))
+            })
+        }
         _ => None,
     };
     let id = snowflake(message, "id")?;
