@@ -96,7 +96,7 @@ impl Slack {
         }
         let id = match self.upload(bytes).await {
             Ok(id) => id,
-            Err(Issue::RateLimited(after)) => return SendOutcome::RateLimited(after),
+            Err(Issue::RateLimited(after)) => return SendOutcome::rate_limited(after),
             Err(_) => return SendOutcome::Rejected,
         };
         let mut body = json!({"files":[{"id":id,"title":"Kuru reply"}],"channel_id":address.conversation.room});
@@ -113,7 +113,7 @@ impl Slack {
             return SendOutcome::Uncertain;
         }
         if reply.status == 429 || reply.body["error"] == "ratelimited" {
-            return SendOutcome::RateLimited(crate::wire::retry_delay(
+            return SendOutcome::rate_limited(crate::wire::retry_delay(
                 reply.retry.as_deref(),
                 &reply.body,
             ));

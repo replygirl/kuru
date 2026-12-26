@@ -262,6 +262,17 @@ impl Service {
 #[derive(Default)]
 struct Backoff(u64);
 impl Backoff {
+    async fn pause(&mut self, issue: Issue, stop: &CancellationToken) {
+        let Some(until) = tokio::time::Instant::now().checked_add(self.wait(issue)) else {
+            // An unrepresentable reset time never permits an early reconnect.
+            return stop.cancelled().await;
+        };
+        tokio::select! {
+            () = stop.cancelled() => {},
+            () = tokio::time::sleep_until(until) => {},
+        }
+    }
+
     fn wait(&mut self, issue: Issue) -> Duration {
         self.0 = (self.0 * 2).clamp(1, 30);
         if let Issue::RateLimited(Some(wait)) = issue {
@@ -305,10 +316,7 @@ impl Service {
         if matches!(issue, Issue::Credentials) {
             self.stop.cancelled().await;
         } else {
-            tokio::select! {
-                () = self.stop.cancelled() => {},
-                () = tokio::time::sleep(delay.wait(issue)) => {},
-            }
+            delay.pause(issue, &self.stop).await;
         }
         Ok(())
     }
@@ -670,5 +678,41 @@ fn public(reply: Reply) -> String {
         "[No public response.]".into()
     } else {
         message
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn receiver_honors_long_minima_and_stops_while_throttled() {
+        kuru_memory::test_support::closing(async {
+            use tokio::time::Instant;
+            let mut delay = Backoff::default();
+            let stop = CancellationToken::new();
+            let before = Instant::now();
+            let reset = Duration::from_secs(14_400);
+            delay.pause(Issue::RateLimited(Some(reset)), &stop).await;
+            assert_eq!(before.elapsed(), reset);
+            assert_eq!(
+                delay.wait(Issue::RateLimited(Some(Duration::from_secs(1)))),
+                Duration::from_secs(2)
+            );
+            assert_eq!(delay.wait(Issue::Unavailable), Duration::from_secs(4));
+            for wait in [reset, Duration::MAX] {
+                let cancel = CancellationToken::new();
+                let before = Instant::now();
+                tokio::join!(
+                    delay.pause(Issue::RateLimited(Some(wait)), &cancel),
+                    async {
+                        tokio::task::yield_now().await;
+                        cancel.cancel();
+                    }
+                );
+                assert!(before.elapsed().is_zero());
+            }
+        })
+        .await
     }
 }
