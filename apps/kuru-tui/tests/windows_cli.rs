@@ -1003,6 +1003,57 @@ fn built_in_shell_reconstructs_stock_module_paths_without_losing_other_environme
 }
 
 #[test]
+fn npm_update_refuses_before_network_staging_or_source_build() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let parent = root.path().join("npm prefix 日本語");
+    let carrier = parent.join("kuru-native");
+    let tools = root.path().join("tools");
+    fs::create_dir_all(&carrier)?;
+    fs::create_dir(&tools)?;
+    fs::copy(
+        env!("CARGO_BIN_EXE_kuru-cli-windows-fixture"),
+        tools.join("mise.exe"),
+    )?;
+    let binary = carrier.join("kuru.exe");
+    fs::copy(env!("CARGO_BIN_EXE_kuru"), &binary)?;
+    fs::write(
+        parent.join("package.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "name":"@replygirl/kuru", "kuruTarget":kuru_delivery::archive::host_target()?
+        }))?,
+    )?;
+    let before = regular_file_info(&File::open(&binary)?)?.identity;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let release = format!("https://{}", listener.local_addr()?);
+    for source in [false, true] {
+        let mut update = command(root.path(), &binary);
+        update.arg("update");
+        if source {
+            update.arg("--source").arg(root.path());
+        } else {
+            update.args(["--version", "0.2.0", "--release-base", &release]);
+        }
+        let output = launch(&mut update, "npm manager refusal");
+        assert!(!output.status.success() && output.stdout.is_empty());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("managed by npm")
+                && error.contains("npm install -g @replygirl/kuru@latest"),
+            "{error}"
+        );
+        assert_eq!(regular_file_info(&File::open(&binary)?)?.identity, before);
+        assert_eq!(fs::read_dir(&carrier)?.count(), 1);
+        assert!(!root.path().join("actions.jsonl").exists());
+        assert!(!root.path().join("local").exists());
+        assert!(
+            matches!(listener.accept(),Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn source_update_builds_through_mise_and_publishes_after_the_trusted_build() {
     let root = tempfile::tempdir().unwrap();
     let tools = root.path().join("tools");

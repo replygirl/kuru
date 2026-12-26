@@ -142,6 +142,14 @@ run = "shellcheck support/install.sh support/windows-lint-cc.sh support/windows-
 description = "Sign a private executable and require Accepted Apple notarization"
 run = "bash support/sign-macos.sh"
 
+[tasks."setup:npm"]
+description = "Install only the pinned tools used to validate the optional npm packages"
+run = "mise -E npm install --locked node npm"
+
+[tasks."test:npm"]
+description = "Exercise the npm launcher and platform selection through a loopback registry"
+run = "mise -E npm exec -- cargo test -p kuru-delivery --all-features --locked --test npm clients::npm_installs_only_the_matching_release_and_launches_offline -- --ignored --exact --nocapture --test-threads=1"
+
 [tasks."test:homebrew"]
 description = "Accept exact staged release bytes through native Homebrew installation and upgrade"
 run = "cargo test -p kuru-delivery --features tooling --locked --test homebrew_acceptance native_homebrew_install_and_upgrade -- --ignored --exact --nocapture --test-threads=1"

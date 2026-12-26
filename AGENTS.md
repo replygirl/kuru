@@ -132,11 +132,14 @@ address; they must not grow a parallel task workspace. Cargo's root workspace
 exists for shared Rust dependency resolution, the shared lint configuration in
 its only `clippy.toml`, and combined coverage. Other
 language manifests belong to their owning app/package only when necessary.
-VitePress's Node/npm dependencies are local to apps/kuru-docs. Do not introduce
-Python, Bun, or a root JavaScript/Python project for delivery helpers.
+VitePress's Node/npm dependencies are local to apps/kuru-docs. The npm launcher
+and its registry fixtures belong to packages/kuru-delivery. Keep npm packages
+free of lifecycle scripts and scope Node/npm tool pins to the tasks that need
+them. Do not introduce Python, Bun, or a root JavaScript/Python project for
+delivery helpers.
 Backend aliases needed by root task discovery may be registered in root mise
 configuration; keep their version pins and installation tasks in the owning
-app/package. The npm alias must resolve to the same backend as the docs lockfile.
+app/package. The npm alias must resolve to the same backend as both lockfiles.
 Scope tools needed only by particular tasks to those package tasks, as the
 delivery package does for release-note tooling. Installation, packaging and docs
 tasks must remain independent of the notes toolchain. Add new language tooling only
@@ -174,7 +177,8 @@ recovery guarantees when porting them. Document support only after native checks
 demonstrate it.
 
 Unix self-update refuses mise- and Homebrew-owned executables before network,
-build or staging effects; use the owning manager's upgrade command.
+build or staging effects. Unix and Windows refuse npm-managed packages at
+the same boundary. Use the owning manager's upgrade command.
 
 Keep platform mechanics independent of domain packages. Windows process creation
 and private asynchronous IPC live behind safe APIs in `kuru-platform`; filesystem
