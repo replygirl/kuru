@@ -8,6 +8,11 @@ const TAG: &str = "kuru.writes.v1";
 const LIST_CHARS: i64 = 512;
 pub(super) const MAX_MESSAGE: usize = 60 * 1024;
 
+pub(super) const IMPORT_PREFIX: &str = "Import preserved SQLite ";
+pub(super) const PROTECT_REFERENCES: &str = "Protect Kuru revision references";
+pub(super) const LIVE_MERGE: &str = "Merge live memory into dream";
+pub(super) const RECHECK_MERGE: &str = "Merge live memory and recheck digest sources";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "writer", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Writer {
@@ -252,10 +257,32 @@ fn receipt(first: &str) -> Option<&str> {
     (Uuid::parse_str(id).ok()?.to_string() == id).then_some(id)
 }
 
-fn storage(message: &str) -> bool {
-    matches!(
+fn reconciliation(message: &str) -> bool {
+    if matches!(message, LIVE_MERGE | RECHECK_MERGE) {
+        return true;
+    }
+    // Earlier releases used Dolt's generated subject for an exact live
+    // revision merged into an open dream. Require both canonical names.
+    let Some((hash, branch)) = message
+        .strip_prefix("Merge branch '")
+        .and_then(|rest| rest.split_once("' into "))
+    else {
+        return false;
+    };
+    migrations::commit_hash(hash).is_ok() && CandidateNames::from_open(branch).is_ok()
+}
+
+// Inspection leaves an invalid import subject unrecorded. Protected
+// replay must reject it before considering ordinary operation labels.
+fn storage(message: &str) -> Result<bool> {
+    if let Some(checksum) = message.strip_prefix(IMPORT_PREFIX) {
+        validate_public_node_id("historical import", checksum)?;
+        return Ok(true);
+    }
+    Ok(matches!(
         message,
         INITIALIZE_MESSAGE
+            | PROTECT_REFERENCES
             | "Adopt Kuru memory template"
             | "Preserve restored working snapshot"
             | "Preserve restored staged snapshot"
@@ -263,7 +290,7 @@ fn storage(message: &str) -> bool {
         && message
             .strip_prefix("Upgrade Kuru memory schema ")
             .and_then(|s| s.split_once(" ["))
-            .is_some_and(|(v, _)| v.parse::<u32>().is_ok()))
+            .is_some_and(|(v, _)| v.parse::<u32>().is_ok())))
 }
 
 struct Header<'a> {
@@ -279,7 +306,7 @@ fn header<'a>(codec: &Values, value: &'a str, total: usize) -> Result<Header<'a>
     let Some((first, rest)) = marker else {
         return Ok(Header {
             first: value,
-            source: if storage(value) {
+            source: if storage(value).unwrap_or(false) || reconciliation(value) {
                 RevisionSource::NoMode
             } else {
                 RevisionSource::Unrecorded
@@ -362,14 +389,13 @@ fn record(codec: &Values, hash: String, message: &str, total: usize) -> Result<R
 pub(super) fn protect_message(codec: &Values, message: &str, merge: bool) -> Result<String> {
     let proof = record(&Values::default(), String::new(), message, message.len())?;
     let first = &proof.revision.message;
-    if storage(first) {
-        return Ok(first.clone());
-    }
-    if let Some(checksum) = first.strip_prefix("Import preserved SQLite ") {
-        validate_public_node_id("historical import", checksum)?;
+    if storage(first)? {
         return Ok(first.clone());
     }
     if merge {
+        // Only replay supplies a verified second parent. Keep accepting
+        // historical engine wording without treating arbitrary Merge
+        // subjects as evidence of Kuru work in the revision browser.
         ensure!(
             first.starts_with("Merge ") && first.lines().count() == 1 && first.len() <= 256,
             "unrecognized historical merge"
