@@ -10,6 +10,7 @@ mod reply;
 mod slack;
 mod telegram;
 pub use reply::SendOutcome;
+pub(crate) use reply::{retry_delay, telegram_destination};
 
 pub struct Adapter {
     installation: Installation,
@@ -50,12 +51,18 @@ pub enum MediaKind {
 }
 
 pub struct Attachment {
+    installation: Installation,
     kind: MediaKind,
     mime: Option<String>,
     reference: String,
+    pub(crate) telegram_unique: Option<Box<str>>,
 }
 
 impl Attachment {
+    pub fn installation(&self) -> &Installation {
+        &self.installation
+    }
+
     pub fn kind(&self) -> MediaKind {
         self.kind
     }
@@ -175,6 +182,7 @@ fn media_type(mime: &str) -> Option<(MediaKind, &str)> {
 }
 
 fn file(
+    adapter: &Adapter,
     value: &Value,
     reference: &str,
     mime: &str,
@@ -193,8 +201,21 @@ fn file(
         return None;
     }
     Some(Attachment {
+        installation: adapter.installation().clone(),
         kind,
         mime,
         reference: reference.into(),
+        telegram_unique: if adapter.installation().channel == Channel::Telegram {
+            Some(
+                value["file_unique_id"]
+                    .as_str()
+                    .filter(|key| {
+                        (1..=4096).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic())
+                    })?
+                    .into(),
+            )
+        } else {
+            None
+        },
     })
 }

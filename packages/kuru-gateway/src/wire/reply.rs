@@ -75,18 +75,11 @@ impl Adapter {
         let Conversation { room, thread, .. } = &address.conversation;
         Ok(match self.installation.channel {
             Channel::Telegram => {
-                let id = room
-                    .parse::<i64>()
-                    .context("invalid Telegram destination")?;
-                ensure!(
-                    id != 0 && id.to_string() == *room,
-                    "invalid Telegram destination"
-                );
+                let (id, thread) = telegram_destination(address)?;
                 let mut packet =
                     json!({"chat_id":id,"text":text,"link_preview_options":{"is_disabled":true}});
                 if let Some(thread) = thread {
-                    packet["message_thread_id"] =
-                        json!(thread.parse::<u64>().context("invalid Telegram topic")?);
+                    packet["message_thread_id"] = json!(thread);
                 }
                 packet
             }
@@ -134,14 +127,7 @@ impl Adapter {
             || (channel == Channel::Telegram && body["error_code"] == 429)
             || (channel == Channel::Slack && body["error"] == "ratelimited")
         {
-            let seconds = retry_after
-                .and_then(|s| s.trim().parse::<f64>().ok())
-                .or_else(|| body["retry_after"].as_f64())
-                .or_else(|| body["parameters"]["retry_after"].as_f64());
-            let wait = seconds
-                .filter(|s| s.is_finite() && (0.0..=120.0).contains(s))
-                .map(|s| Duration::from_secs_f64(s.max(0.1)));
-            return SendOutcome::RateLimited(wait);
+            return SendOutcome::RateLimited(retry_delay(retry_after, body));
         }
         // Slack documents that part of the operation can have succeeded before
         // either of these errors, so the message may already be visible.
@@ -198,4 +184,37 @@ impl Adapter {
             SendOutcome::Uncertain
         }
     }
+}
+
+pub(crate) fn retry_delay(retry_after: Option<&str>, body: &Value) -> Option<Duration> {
+    let seconds = retry_after
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .or_else(|| body["retry_after"].as_f64())
+        .or_else(|| body["parameters"]["retry_after"].as_f64());
+    seconds
+        .filter(|s| s.is_finite() && (0.0..=120.0).contains(s))
+        .map(|s| Duration::from_secs_f64(s.max(0.1)))
+}
+
+pub(crate) fn telegram_destination(address: &Address) -> Result<(i64, Option<u64>)> {
+    address.validate()?;
+    let Conversation { room, thread, .. } = &address.conversation;
+    let id = room
+        .parse::<i64>()
+        .context("invalid Telegram destination")?;
+    ensure!(
+        id != 0 && id.to_string() == *room,
+        "invalid Telegram destination"
+    );
+    let topic = thread
+        .as_ref()
+        .map(|token| {
+            token
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n > 0 && n.to_string() == *token)
+                .context("invalid Telegram topic")
+        })
+        .transpose()?;
+    Ok((id, topic))
 }

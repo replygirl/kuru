@@ -5,7 +5,9 @@
 
 mod access;
 mod address;
+mod http;
 mod record;
+mod telegram;
 mod wire;
 
 pub use access::{
@@ -13,5 +15,7 @@ pub use access::{
     Review, Target,
 };
 pub use address::{Address, Audience, Channel, Conversation, Installation, Workspace};
+pub use http::ConnectionIssue;
 pub use record::{Book, MAX_RECORD_BYTES};
+pub use telegram::{Message, Telegram, Update};
 pub use wire::{Adapter, Attachment, Body, Event, Incoming, MediaKind, SendOutcome};

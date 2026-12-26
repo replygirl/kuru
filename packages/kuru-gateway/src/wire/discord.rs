@@ -72,7 +72,7 @@ pub(super) fn inbound(
         .as_array()
         .context("missing Discord attachment list")?;
     let media = match files.as_slice() {
-        [asset] => file(asset, "url", "content_type", None),
+        [asset] => file(adapter, asset, "url", "content_type", None),
         _ => None,
     };
     let id = snowflake(message, "id")?;

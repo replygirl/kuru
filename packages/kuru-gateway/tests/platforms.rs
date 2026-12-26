@@ -261,10 +261,15 @@ fn attachment_references_require_separate_authorization_and_unrecognized_kinds_d
                     m["caption"] = json!("hello");
                     match kind {
                         Some(MediaKind::Image) => {
-                            m["photo"] = json!([{"file_id":"small"},{"file_id":"largest"}])
+                            m["photo"] = json!([{"file_id":"small","file_unique_id":"unique-small"},{"file_id":"largest","file_unique_id":"unique-largest"}])
                         }
-                        Some(MediaKind::Voice) => m["voice"] = json!({"file_id":"largest"}),
-                        None => m["document"] = json!({"file_id":"unknown","mime_type":mime}),
+                        Some(MediaKind::Voice) => {
+                            m["voice"] =
+                                json!({"file_id":"largest","file_unique_id":"unique-largest"})
+                        }
+                        None => {
+                            m["document"] = json!({"file_id":"unknown","file_unique_id":"unique-unknown","mime_type":mime})
+                        }
                     }
                 }
                 Channel::Discord => {
@@ -567,7 +572,7 @@ fn file_metadata_never_turns_an_unsupported_upload_into_a_plain_text_submission(
         .context("missing message")?
         .remove("text");
     payload["caption"] = json!("caption");
-    payload["audio"] = json!({"file_id":"opaque","mime_type":"audio/mpeg; comment=ignored"});
+    payload["audio"] = json!({"file_id":"opaque","file_unique_id":"unique-opaque","mime_type":"audio/mpeg; comment=ignored"});
     let Body::Attachment { file, .. } = required(&telegram, &data)?.body else {
         anyhow::bail!("missing audio handoff");
     };
