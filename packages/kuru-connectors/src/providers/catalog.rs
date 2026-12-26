@@ -13,6 +13,44 @@ use reqwest::{RequestBuilder, StatusCode, Url};
 use serde::Deserialize;
 use serde_json::Value;
 
+/// Shared only among credentials of one configured connection. An exact
+/// catalog advertisement can enable a wire field. A local assumption cannot.
+#[derive(Default)]
+pub(super) struct Advertisements(tokio::sync::Mutex<std::collections::BTreeMap<String, Features>>);
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Features {
+    pub(super) adaptive: bool,
+    pub(super) strict_tools: bool,
+    pub(super) structured_outputs: bool,
+}
+
+impl Advertisements {
+    pub(super) async fn update(&self, models: &[ModelInfo]) {
+        let supported = models
+            .iter()
+            .filter_map(|info| {
+                let has = |key: &str| {
+                    info.metadata.capabilities.get(key)
+                        == Some(&kuru_core::Sourced::advertised(true))
+                };
+                let flags = Features {
+                    adaptive: has("adaptive_thinking"),
+                    strict_tools: has("strict_tools"),
+                    structured_outputs: has("structured_outputs"),
+                };
+                (flags.adaptive || flags.strict_tools || flags.structured_outputs)
+                    .then(|| (info.id.clone(), flags))
+            })
+            .collect();
+        *self.0.lock().await = supported;
+    }
+
+    pub(super) async fn get(&self, id: &str) -> Features {
+        self.0.lock().await.get(id).copied().unwrap_or_default()
+    }
+}
+
 /// Append only the requested API path, keeping any configured query distinct.
 pub(super) fn api_url(base: &str, segments: &[&str]) -> Result<Url> {
     let mut url = http::endpoint(base).map_err(|_| anyhow::anyhow!("invalid API endpoint"))?;

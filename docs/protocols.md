@@ -415,7 +415,14 @@ keeps unrecognized models and advertised effort levels.
 
 Kuru sends text, tools, and typed tool results. It requests strict input
 only for supported simple object schemas on models advertising support.
-Output schema instructions still go through local answer validation.
+For `--output-schema`, a model that advertises `structured_outputs` can
+receive a [native answer format](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)
+in `output_config.format`, alongside any selected effort. Kuru uses it for
+flat objects with `additionalProperties: false` and string, number, integer
+or boolean fields. It allows titles, descriptions and a list of required
+fields. Other schemas and models receive a JSON instruction. Kuru checks
+the answer locally in either case.
+
 When a model advertises adaptive thinking, Kuru requests a summary. The
 summary belongs to that part. Opaque signatures and redacted blocks stay
 in the actor's pending exchange, outside transcripts, memory and diagnostics.
@@ -472,9 +479,15 @@ messages, function schemas and any live tool continuation with its conservative
 byte estimate. It sends the reserved answer allowance as `max_tokens`, a
 selected effort as `reasoning_effort` and requests streamed usage. The model
 must support the fields used and, for a tool round, automatic function selection.
-Use a model declaration with `tools = false` for a text-only model. Answer
-schemas use instruction guidance plus Kuru's local final-answer check.
+Use a model declaration with `tools = false` for a text-only model.
 This route does not accept images or explicit cache boundaries.
+
+For `--output-schema`, Kuru sets `response_format.json_schema` only when
+that exact model advertises `capabilities.structured_outputs = true` and
+the schema fits the [strict JSON subset](https://developers.openai.com/api/docs/guides/structured-outputs).
+Without both conditions Kuru sends a JSON instruction. The separate
+`strict_tools` flag affects only functions. Kuru validates answers locally
+and never retries an invalid-schema refusal with a weaker request.
 
 The server must stream one choice with index zero in server-sent events.
 The connector joins argument fragments by tool index. A matching finish
