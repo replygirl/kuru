@@ -942,6 +942,41 @@ pub enum PublicTurnKind {
     LegacyContinuation,
 }
 
+/// Public turns use an exact SQL tag and the same string on the private wire.
+/// Keep these closed and inline when paging many transcript records.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum PublicTurnFormat {
+    #[serde(rename = "public_turn.v1")]
+    Original,
+    #[serde(rename = "public_turn.v2")]
+    Additions,
+    #[serde(rename = "public_turn.v3")]
+    Channel,
+    #[serde(rename = "public_turn.v4")]
+    Dated,
+}
+
+impl PublicTurnFormat {
+    fn parse(tag: &str) -> Result<Self> {
+        Ok(match tag {
+            PUBLIC_TURN_RECORD_FORMAT => Self::Original,
+            "public_turn.v2" => Self::Additions,
+            "public_turn.v3" => Self::Channel,
+            "public_turn.v4" => Self::Dated,
+            _ => bail!("public turn format is unsupported"),
+        })
+    }
+
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Original => PUBLIC_TURN_RECORD_FORMAT,
+            Self::Additions => "public_turn.v2",
+            Self::Channel => "public_turn.v3",
+            Self::Dated => "public_turn.v4",
+        }
+    }
+}
+
 /// One pending or settled node in the immutable public predecessor chain.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -954,6 +989,10 @@ pub struct PublicTurnRecord {
     pub continuation_of_node_id: Option<Box<str>>,
     pub predecessor_node_id: Option<String>,
     pub settlement: PublicTurnSettlement,
+    /// Fresh user admission on the store clock. A continuation references
+    /// the original user turn, and older records have no known time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admitted_at_unix_ms: Option<u64>,
     pub user_entry: Option<Message>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_source: Option<Box<ChannelSource>>,
@@ -961,7 +1000,7 @@ pub struct PublicTurnRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_inputs: Option<Box<TurnAdditions>>,
     pub terminal_entries: Vec<Message>,
-    pub record_format: String,
+    pub record_format: PublicTurnFormat,
 }
 
 /// One honest public transcript entry from either the immutable v7 turn chain
@@ -4991,10 +5030,10 @@ impl MemoryStore {
                     PublicTurnSettlement::Completed => "completed",
                     PublicTurnSettlement::Interrupted => "interrupted",
                 })
-                .bind(record.user_entry.as_ref().map(|entry| turn_inputs::encode_user(entry, record.channel_source.as_deref())).transpose()?)
+                .bind(record.user_entry.as_ref().map(|message| turn_inputs::encode_user(message, record.admitted_at_unix_ms, record.channel_source.as_deref())).transpose()?)
                 .bind(record.speaker_id.as_deref().map(str::as_bytes))
                 .bind((!record.terminal_entries.is_empty() || record.added_inputs.is_some()).then(|| turn_inputs::encode(record)).transpose()?)
-                .bind(&record.record_format)
+                .bind(record.record_format.tag())
                 .execute(&mut *transaction)
                 .await?;
         }
@@ -5344,7 +5383,6 @@ enum EncodedSessionTurnCheckpoint {
         expected_generation: u64,
         turn_id: String,
         shell_evidence: bool,
-        record_format: &'static str,
         label: Option<String>,
         expected_transcript_rows: Option<u64>,
         user_entry: String,
@@ -6191,7 +6229,6 @@ async fn apply_session_turn_checkpoint(
     match checkpoint {
         EncodedSessionTurnCheckpoint::Admit {
             shell_evidence,
-            record_format,
             label,
             expected_transcript_rows,
             user_entry,
@@ -6276,8 +6313,8 @@ async fn apply_session_turn_checkpoint(
                     Some(&node_id),
                 )
             };
-            let (user_entry_message, channel_source) =
-                turn_inputs::decode_user(record_format, Some(user_entry))?;
+            let (message, admitted_at_unix_ms, channel_source) =
+                turn_inputs::decode_user(PublicTurnFormat::Dated, Some(user_entry))?;
             let record = PublicTurnRecord {
                 node_id: node_id.clone(),
                 origin_session_id: session_id.into(),
@@ -6286,12 +6323,13 @@ async fn apply_session_turn_checkpoint(
                 continuation_of_node_id: None,
                 predecessor_node_id: predecessor_node_id.clone(),
                 settlement,
-                user_entry: user_entry_message,
+                admitted_at_unix_ms,
                 channel_source,
+                user_entry: message,
                 speaker_id: None,
                 added_inputs: None,
                 terminal_entries: vec![],
-                record_format: (*record_format).into(),
+                record_format: PublicTurnFormat::Dated,
             };
             validate_public_turn(&record)?;
             sqlx::query("INSERT INTO session_public_turns (node_id, origin_session_id, turn_id, record_kind, continuation_of_node_id, predecessor_node_id, settlement, user_entry, speaker_id, terminal_entries, record_format) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, NULL, NULL, ?)")
@@ -6302,7 +6340,7 @@ async fn apply_session_turn_checkpoint(
                 .bind(record.predecessor_node_id.as_deref())
                 .bind(if *shell_evidence { "completed" } else { "pending" })
                 .bind(codec.write(Cell::User(&record.node_id), user_entry)?)
-                .bind(&record.record_format)
+                .bind(record.record_format.tag())
                 .execute(Observed(transaction))
                 .await?;
             let updated = if let Some(superseded_pending) = superseded_pending {
@@ -6481,12 +6519,13 @@ async fn apply_session_turn_checkpoint(
                         continuation_of_node_id: original,
                         predecessor_node_id: catalog.head_node_id.clone(),
                         settlement: PublicTurnSettlement::Pending,
+                        admitted_at_unix_ms: None,
                         user_entry: None,
                         speaker_id: None,
                         channel_source: None,
                         added_inputs: None,
                         terminal_entries: vec![],
-                        record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
+                        record_format: PublicTurnFormat::Original,
                     };
                     validate_public_turn(&continuation)?;
                     sqlx::query("INSERT INTO session_public_turns (node_id, origin_session_id, turn_id, record_kind, continuation_of_node_id, predecessor_node_id, settlement, user_entry, speaker_id, terminal_entries, record_format) VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, NULL, NULL, ?)")
@@ -6500,7 +6539,7 @@ async fn apply_session_turn_checkpoint(
                         })
                         .bind(continuation.continuation_of_node_id.as_deref())
                         .bind(continuation.predecessor_node_id.as_deref())
-                        .bind(&continuation.record_format)
+                        .bind(continuation.record_format.tag())
                         .execute(Observed(transaction))
                         .await?;
                 }
@@ -6547,13 +6586,13 @@ async fn apply_session_turn_checkpoint(
                 })
                 .entries
                 .extend(inputs.iter().cloned());
-            if record.channel_source.is_none() {
-                record.record_format = turn_inputs::FORMAT.into();
+            if record.record_format == PublicTurnFormat::Original {
+                record.record_format = PublicTurnFormat::Additions;
             }
             validate_public_turn(&record)?;
             let updated = sqlx::query("UPDATE session_public_turns SET terminal_entries = ?, record_format = ? WHERE node_id = ? AND settlement = 'pending'")
                 .bind(codec.write_owned(Cell::Terminal(&record.node_id), turn_inputs::encode(&record)?)?)
-                .bind(&record.record_format)
+                .bind(record.record_format.tag())
                 .bind(&record.node_id)
                 .execute(Observed(transaction))
                 .await?;
@@ -7038,11 +7077,11 @@ pub(crate) fn validate_session_catalog_page(page: &SessionCatalogPage) -> Result
 
 fn validate_public_turn_coordinates(record: &PublicTurnMetadata) -> Result<()> {
     ensure!(
-        matches!(
-            record.record_format.as_str(),
-            PUBLIC_TURN_RECORD_FORMAT | turn_inputs::FORMAT | turn_inputs::CHANNEL_FORMAT
-        ),
-        "public turn format is unsupported"
+        !matches!(
+            record.record_format,
+            PublicTurnFormat::Dated | PublicTurnFormat::Channel
+        ) || record.has_user_entry,
+        "public turn has no user entry"
     );
     session_identity("turn origin session", &record.origin_session_id, 128)?;
     validate_public_turn_id(&record.turn_id)?;
@@ -7349,7 +7388,7 @@ struct PublicTurnMetadata {
     predecessor_node_id: Option<String>,
     settlement: PublicTurnSettlement,
     has_user_entry: bool,
-    record_format: String,
+    record_format: PublicTurnFormat,
 }
 
 impl From<&PublicTurnRecord> for PublicTurnMetadata {
@@ -7363,7 +7402,7 @@ impl From<&PublicTurnRecord> for PublicTurnMetadata {
             predecessor_node_id: record.predecessor_node_id.clone(),
             settlement: record.settlement,
             has_user_entry: record.user_entry.is_some(),
-            record_format: record.record_format.clone(),
+            record_format: record.record_format,
         }
     }
 }
@@ -7396,7 +7435,7 @@ async fn load_public_turn_metadata(
                 predecessor_node_id: row.try_get("predecessor_node_id")?,
                 settlement: decode_public_turn_settlement(&settlement)?,
                 has_user_entry: row.try_get::<i64, _>("has_user_entry")? != 0,
-                record_format: row.try_get("record_format")?,
+                record_format: PublicTurnFormat::parse(row.try_get("record_format")?)?,
             };
             validate_public_turn_coordinates(&record)?;
             Ok(record)
@@ -7444,10 +7483,10 @@ fn decode_public_turn_row(codec: &Values, row: &sqlx::mysql::MySqlRow) -> Result
     let node_id: String = row.try_get("node_id")?;
     let user_entry = codec.optional(Cell::User(&node_id), row.try_get("user_entry")?)?;
     let body = codec.optional(Cell::Terminal(&node_id), row.try_get("terminal_entries")?)?;
-    let record_format: String = row.try_get("record_format")?;
-    let (added_inputs, terminal_entries) = turn_inputs::decode(&record_format, body.as_deref())?;
-    let (user_entry, channel_source) =
-        turn_inputs::decode_user(&record_format, user_entry.as_deref())?;
+    let record_format = PublicTurnFormat::parse(row.try_get("record_format")?)?;
+    let (added_inputs, terminal_entries) = turn_inputs::decode(record_format, body.as_deref())?;
+    let (user_entry, admitted_at_unix_ms, channel_source) =
+        turn_inputs::decode_user(record_format, user_entry.as_deref())?;
     let record = PublicTurnRecord {
         node_id,
         origin_session_id: String::from_utf8(row.try_get::<Vec<u8>, _>("origin_session_id")?)
@@ -7460,8 +7499,9 @@ fn decode_public_turn_row(codec: &Values, row: &sqlx::mysql::MySqlRow) -> Result
             .map(String::into_boxed_str),
         predecessor_node_id: row.try_get("predecessor_node_id")?,
         settlement: decode_public_turn_settlement(&settlement)?,
-        user_entry,
+        admitted_at_unix_ms,
         channel_source,
+        user_entry,
         speaker_id: row
             .try_get::<Option<Vec<u8>>, _>("speaker_id")?
             .map(String::from_utf8)
@@ -7996,10 +8036,9 @@ fn encode_session_turn_checkpoint(
             expected_generation: *expected_generation,
             turn_id: occurrence_id.clone(),
             shell_evidence: true,
-            record_format: PUBLIC_TURN_RECORD_FORMAT,
             label: None,
             expected_transcript_rows: None,
-            user_entry: serde_json::to_string(&messages[0])?,
+            user_entry: turn_inputs::encode_admission(&messages[0], None)?,
         }),
         SessionTurnCheckpoint::Admit {
             expected_generation,
@@ -8011,14 +8050,9 @@ fn encode_session_turn_checkpoint(
             expected_generation: *expected_generation,
             turn_id: turn_id.clone(),
             shell_evidence: false,
-            record_format: if channel_source.is_some() {
-                turn_inputs::CHANNEL_FORMAT
-            } else {
-                PUBLIC_TURN_RECORD_FORMAT
-            },
             label: label.clone(),
             expected_transcript_rows: *expected_transcript_rows,
-            user_entry: turn_inputs::encode_user(&messages[0], channel_source.as_deref())?,
+            user_entry: turn_inputs::encode_admission(&messages[0], channel_source.as_deref())?,
         }),
         SessionTurnCheckpoint::MarkRetryableInterruption {
             expected_generation,
@@ -9455,12 +9489,13 @@ mod tests {
             continuation_of_node_id: None,
             predecessor_node_id: None,
             settlement: PublicTurnSettlement::Pending,
+            admitted_at_unix_ms: None,
             user_entry: Some(Message::text("user", "hello")),
             speaker_id: None,
             channel_source: None,
             added_inputs: None,
             terminal_entries: vec![],
-            record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
+            record_format: PublicTurnFormat::Original,
         }
     }
 
@@ -9498,7 +9533,7 @@ mod tests {
             else {
                 unreachable!()
             };
-            record.record_format = turn_inputs::FORMAT.into();
+            record.record_format = PublicTurnFormat::Additions;
             record.added_inputs = Some(Box::new(TurnAdditions {
                 after_terminal_entries: 0,
                 entries: inputs,
@@ -9508,7 +9543,7 @@ mod tests {
             assert_eq!(record.additions()[0].question.as_deref(), Some(&q));
             let encoded = turn_inputs::encode(&record)?;
             assert_eq!(
-                turn_inputs::decode(turn_inputs::FORMAT, Some(&encoded))?.0,
+                turn_inputs::decode(PublicTurnFormat::Additions, Some(&encoded))?.0,
                 record.added_inputs
             );
             record.added_inputs.as_mut().unwrap().entries[0].rewritten = true;
@@ -9538,6 +9573,73 @@ mod tests {
     }
 
     #[test]
+    fn public_turn_format_matches_historical_sql_and_wire_tags() -> Result<()> {
+        for (format, tag) in [
+            (PublicTurnFormat::Original, "public_turn.v1"),
+            (PublicTurnFormat::Additions, "public_turn.v2"),
+            (PublicTurnFormat::Channel, "public_turn.v3"),
+            (PublicTurnFormat::Dated, "public_turn.v4"),
+        ] {
+            assert_eq!(format.tag(), tag);
+            assert_eq!(PublicTurnFormat::parse(tag)?, format);
+            assert_eq!(serde_json::to_value(format)?, json!(tag));
+            assert_eq!(
+                serde_json::from_value::<PublicTurnFormat>(json!(tag))?,
+                format
+            );
+        }
+        for tag in ["", "public_turn.v0", "public_turn.v1 ", "public_turn.v10"] {
+            assert!(PublicTurnFormat::parse(tag).is_err());
+            assert!(serde_json::from_value::<PublicTurnFormat>(json!(tag)).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn public_admission_time_requires_the_immutable_dated_user_entry() -> Result<()> {
+        let mut record = pending_public_turn();
+        assert!(
+            serde_json::to_value(&record)?
+                .get("admitted_at_unix_ms")
+                .is_none()
+        );
+        let message = record.user_entry.as_ref().unwrap();
+        let plain = turn_inputs::encode_user(message, None, None)?;
+        let time = 1_765_000_000_123;
+        let dated = turn_inputs::encode_user(message, Some(time), None)?;
+        let format = PublicTurnFormat::Dated;
+        for old in [PublicTurnFormat::Original, PublicTurnFormat::Additions] {
+            assert_eq!(
+                turn_inputs::decode_user(old, Some(&plain))?,
+                (Some(message.clone()), None, None)
+            );
+            assert!(turn_inputs::decode_user(old, Some(&dated)).is_err());
+        }
+        assert_eq!(
+            turn_inputs::decode_user(format, Some(&dated))?,
+            (Some(message.clone()), Some(time), None)
+        );
+        assert!(turn_inputs::decode_user(format, Some(&plain)).is_err());
+        assert!(turn_inputs::decode_user(format, None).is_err());
+        assert!(turn_inputs::decode(format, Some("[]")).is_err());
+        record.record_format = format;
+        assert!(validate_public_turn(&record).is_err());
+        record.admitted_at_unix_ms = Some(u64::MAX);
+        assert!(validate_public_turn(&record).is_err());
+        record.admitted_at_unix_ms = Some(time);
+        validate_public_turn(&record)?;
+        let envelope = turn_inputs::encode(&record)?;
+        assert!(turn_inputs::decode(PublicTurnFormat::Additions, Some(&envelope)).is_err());
+        assert_eq!(
+            turn_inputs::decode(format, Some(&envelope))?,
+            (None, Vec::new())
+        );
+        record.record_format = PublicTurnFormat::Original;
+        assert!(validate_public_turn(&record).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn public_source_is_separate_from_prompt_and_refuses_downgrade() -> Result<()> {
         let mut record = pending_public_turn();
         let message = record.user_entry.as_ref().unwrap();
@@ -9545,26 +9647,39 @@ mod tests {
             channel: "checked-42".into(),
             conversation: "C03:reply_21.7".into(),
         };
-        let encoded = turn_inputs::encode_user(message, Some(&source))?;
-        let old = turn_inputs::encode_user(message, None)?;
+        let encoded = turn_inputs::encode_user(message, None, Some(&source))?;
+        let old = turn_inputs::encode_user(message, None, None)?;
         assert_eq!(serde_json::to_string(message)?, old);
         assert!(serde_json::from_str::<Message>(&encoded).is_err());
-        for old_format in [PUBLIC_TURN_RECORD_FORMAT, turn_inputs::FORMAT] {
+        for old_format in [
+            PublicTurnFormat::Original,
+            PublicTurnFormat::Additions,
+            PublicTurnFormat::Dated,
+        ] {
             assert!(turn_inputs::decode_user(old_format, Some(&encoded)).is_err());
         }
-        let format = turn_inputs::CHANNEL_FORMAT;
+        let format = PublicTurnFormat::Channel;
         assert!(turn_inputs::decode_user(format, None).is_err());
         assert!(turn_inputs::decode_user(format, Some(&old)).is_err());
         assert!(
             turn_inputs::decode_user(format, Some(&encoded.replace("C03:", "unsafe/"))).is_err()
         );
         assert!(turn_inputs::decode(format, Some("[]")).is_err());
-        let (seen, marker) = turn_inputs::decode_user(format, Some(&encoded))?;
+        let (seen, time, marker) = turn_inputs::decode_user(format, Some(&encoded))?;
+        assert!(time.is_none());
+        let dated = turn_inputs::encode_user(message, Some(42), Some(&source))?;
+        assert!(turn_inputs::decode_user(format, Some(&dated)).is_err());
+        assert_eq!(
+            turn_inputs::decode_user(PublicTurnFormat::Dated, Some(&dated))?,
+            (seen.clone(), Some(42), marker.clone())
+        );
+        let malformed = dated.replace("C03:", "unsafe/");
+        assert!(turn_inputs::decode_user(PublicTurnFormat::Dated, Some(&malformed)).is_err());
         assert_eq!(seen, record.user_entry);
         assert_eq!(marker.as_deref(), Some(&source));
         record.channel_source = marker;
         assert!(validate_public_turn(&record).is_err());
-        record.record_format = format.into();
+        record.record_format = format;
         validate_public_turn(&record)?;
         record.kind = PublicTurnKind::ShellEvidence;
         assert!(turn_inputs::validate(&record).is_err());
@@ -9601,18 +9716,18 @@ mod tests {
             }],
         }));
         assert!(validate_public_turn(&record).is_err());
-        record.record_format = turn_inputs::FORMAT.into();
+        record.record_format = PublicTurnFormat::Additions;
         validate_public_turn(&record)?;
         let body = turn_inputs::encode(&record)?;
         assert!(!body.contains("question"));
         // The original payload decoder cannot read, modify and save this as
         // a plain list, even if the v2 tag is incorrectly replaced.
         assert!(serde_json::from_str::<Vec<Message>>(&body).is_err());
-        assert!(turn_inputs::decode(PUBLIC_TURN_RECORD_FORMAT, Some(&body)).is_err());
-        assert!(turn_inputs::decode("unknown", Some(&body)).is_err());
-        assert!(turn_inputs::decode(turn_inputs::FORMAT, None).is_err());
-        assert!(turn_inputs::decode(turn_inputs::FORMAT, Some("[]")).is_err());
-        let (added, terminal) = turn_inputs::decode(turn_inputs::FORMAT, Some(&body))?;
+        assert!(turn_inputs::decode(PublicTurnFormat::Original, Some(&body)).is_err());
+        assert!(PublicTurnFormat::parse("unknown").is_err());
+        assert!(turn_inputs::decode(PublicTurnFormat::Additions, None).is_err());
+        assert!(turn_inputs::decode(PublicTurnFormat::Additions, Some("[]")).is_err());
+        let (added, terminal) = turn_inputs::decode(PublicTurnFormat::Additions, Some(&body))?;
         assert_eq!(record.added_inputs, added);
         assert!(terminal.is_empty());
         let mut stripped = record.clone();
@@ -9762,9 +9877,9 @@ mod tests {
         unknown_catalog["unrecognized_authority"] = json!(true);
         assert!(serde_json::from_value::<SessionCatalogRecord>(unknown_catalog).is_err());
 
-        let mut unsupported_turn = completed.clone();
-        unsupported_turn.record_format = "future-turn".into();
-        assert!(validate_public_turn(&unsupported_turn).is_err());
+        let mut unsupported_turn = serde_json::to_value(&completed)?;
+        unsupported_turn["record_format"] = json!("future-turn");
+        assert!(serde_json::from_value::<PublicTurnRecord>(unsupported_turn).is_err());
         let mut wrong_origin = completed.clone();
         wrong_origin.origin_session_id = "other-session".into();
         assert!(validate_public_turn(&wrong_origin).is_err());
@@ -9912,7 +10027,7 @@ mod tests {
                 .is_err()
         );
         let mut unsupported_turn = pending_public_turn();
-        unsupported_turn.record_format = "future-turn".into();
+        unsupported_turn.record_format = PublicTurnFormat::Additions;
         assert!(
             store
                 .fixture_insert_public_session(&catalog, &[unsupported_turn])
@@ -9995,12 +10110,13 @@ mod tests {
             continuation_of_node_id: None,
             predecessor_node_id: Some(first.node_id.clone()),
             settlement: PublicTurnSettlement::Interrupted,
+            admitted_at_unix_ms: None,
             user_entry: Some(Message::text("user", "second question")),
             speaker_id: Some("speaker-b".into()),
             channel_source: None,
             added_inputs: None,
             terminal_entries: vec![Message::text("assistant", "interrupted answer")],
-            record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
+            record_format: PublicTurnFormat::Original,
         };
         validate_public_turn(&second)?;
         let pending = PublicTurnRecord {
@@ -10011,12 +10127,13 @@ mod tests {
             continuation_of_node_id: None,
             predecessor_node_id: Some(second.node_id.clone()),
             settlement: PublicTurnSettlement::Pending,
+            admitted_at_unix_ms: None,
             user_entry: Some(Message::text("user", "pending question")),
             speaker_id: None,
             channel_source: None,
             added_inputs: None,
             terminal_entries: vec![],
-            record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
+            record_format: PublicTurnFormat::Original,
         };
         validate_public_turn(&pending)?;
         let mut sibling = first.clone();
@@ -10121,12 +10238,13 @@ mod tests {
                 continuation_of_node_id: None,
                 predecessor_node_id: predecessor,
                 settlement: PublicTurnSettlement::Completed,
+                admitted_at_unix_ms: None,
                 user_entry: Some(Message::text("user", format!("question-{index:04}"))),
                 speaker_id: Some("speaker-a".into()),
                 channel_source: None,
                 added_inputs: None,
                 terminal_entries: vec![Message::text("assistant", format!("answer-{index:04}"))],
-                record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
+                record_format: PublicTurnFormat::Original,
             };
             predecessor = Some(record.node_id.clone());
             turns.push(record);
@@ -10527,6 +10645,7 @@ mod tests {
             bail!("terminal interruption did not create a settled boundary")
         };
         assert_eq!(boundary.settlement, PublicTurnSettlement::Interrupted);
+        assert!(boundary.admitted_at_unix_ms.is_some());
         assert_eq!(boundary.speaker_id.as_deref(), Some("speaker-a"));
         let boundary = boundary.clone();
         store
@@ -11239,6 +11358,7 @@ mod tests {
             page.records.as_slice(),
             [PublicTranscriptEntry::Turn { record }]
                 if record.kind == PublicTurnKind::ShellEvidence
+                    && record.admitted_at_unix_ms.is_some()
                     && record.user_entry.as_slice() == user
                     && record.speaker_id.is_none()
                     && record.terminal_entries.is_empty()
@@ -11298,6 +11418,13 @@ mod tests {
         let admission_id = Uuid::new_v4();
         let admitted =
             store.with_logical_receipt(admission_id, "view.checkpoint_session", b"admit turn-1");
+        let now = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis()
+        };
+        let before = now();
         admitted
             .checkpoint_session_turn(
                 &transcript,
@@ -11307,7 +11434,15 @@ mod tests {
                 &admission,
             )
             .await?;
+        let after = now();
         let admitted_revision = store.revision().await?;
+        let admitted_time = store
+            .public_transcript_page("turn-session", None, 0)
+            .await?
+            .pending
+            .and_then(|record| record.admitted_at_unix_ms)
+            .context("missing admission time")?;
+        assert!((before..=after).contains(&u128::from(admitted_time)));
         admitted
             .checkpoint_session_turn(
                 &transcript,
@@ -11319,6 +11454,74 @@ mod tests {
             .await?;
         assert_eq!(store.revision().await?, admitted_revision);
 
+        check_turn_recovery(store, source, Some(admitted_time)).await
+    }
+
+    #[tokio::test]
+    async fn undated_pending_rows_accept_corrections_without_gaining_a_timestamp() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            for source in [
+                None,
+                Some(Box::new(ChannelSource {
+                    channel: "service".into(),
+                    conversation: "workspace:-101:thread.42".into(),
+                })),
+            ] {
+                let store = MemoryStore::temporary().await?;
+                let transcript = format!("{}/transcript/turn-session", store.history_scope());
+                let node_id = public_turn_node_id("turn-session", "turn-1")?;
+                let question = Message::text("user", "question");
+                store.append_message(&transcript, &question).await?;
+                store
+                    .fixture_insert_public_session(
+                        &SessionCatalogRecord {
+                            session_id: "turn-session".into(),
+                            mode: Mode::Ifs,
+                            label: "first question".into(),
+                            created_order: 1,
+                            updated_order: 1,
+                            lifecycle_generation: 0,
+                            lifecycle_state: SessionLifecycleState::Active,
+                            head_node_id: None,
+                            pending_node_id: Some(node_id.clone()),
+                            legacy_prefix: None,
+                            fork_provenance: None,
+                            workspace_origin: None,
+                            record_format: SESSION_CATALOG_RECORD_FORMAT.into(),
+                        },
+                        &[PublicTurnRecord {
+                            node_id,
+                            origin_session_id: "turn-session".into(),
+                            turn_id: "turn-1".into(),
+                            user_entry: Some(question),
+                            record_format: if source.is_some() {
+                                PublicTurnFormat::Channel
+                            } else {
+                                PublicTurnFormat::Original
+                            },
+                            channel_source: source.clone(),
+                            ..pending_public_turn()
+                        }],
+                    )
+                    .await?;
+                Box::pin(check_turn_recovery(store, source, None)).await?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn check_turn_recovery(
+        store: MemoryStore,
+        source: Option<Box<ChannelSource>>,
+        admitted_time: Option<u64>,
+    ) -> Result<()> {
+        let transcript = format!("{}/transcript/turn-session", store.history_scope());
+        let expected_format = match (admitted_time, &source) {
+            (Some(_), _) => PublicTurnFormat::Dated,
+            (None, Some(_)) => PublicTurnFormat::Channel,
+            (None, None) => PublicTurnFormat::Additions,
+        };
         let pending_page = store
             .public_transcript_page("turn-session", None, 16)
             .await?;
@@ -11327,6 +11530,7 @@ mod tests {
             pending_page.pending.as_ref(),
             Some(record)
                 if record.turn_id == "turn-1"
+                    && record.admitted_at_unix_ms == admitted_time
                     && record.settlement == PublicTurnSettlement::Pending
                     && record.channel_source == source
                     && record.user_entry == Some(Message::text("user", "question"))
@@ -11356,6 +11560,7 @@ mod tests {
             retryable.pending.as_ref(),
             Some(record)
                 if record.settlement == PublicTurnSettlement::Pending
+                    && record.admitted_at_unix_ms == admitted_time
                     && record.channel_source == source
                     && record.speaker_id.as_deref() == Some("kuru-interruption")
                     && record.terminal_entries
@@ -11437,7 +11642,10 @@ mod tests {
             page.records.as_slice(),
             [PublicTranscriptEntry::Turn { record }]
                 if record.turn_id == "turn-1"
+                    && record.admitted_at_unix_ms == admitted_time
                     && record.settlement == PublicTurnSettlement::Completed
+                    && record.record_format == expected_format
+                    && record.user_entry == Some(Message::text("user", "question"))
                     && record.channel_source == source
                     && record.speaker_id.as_deref() == Some("part-a")
                     && record.added_inputs.as_deref().is_some_and(|group| group.after_terminal_entries == 1)
@@ -11684,6 +11892,7 @@ mod tests {
                 if record.kind == PublicTurnKind::Continuation
                     && record.turn_id == "old-turn"
                     && record.user_entry.is_none()
+                    && record.admitted_at_unix_ms.is_none()
                     && record.terminal_entries == [Message::text("assistant", "old answer")]
         ));
         assert_eq!(
@@ -15471,12 +15680,13 @@ mod tests {
             continuation_of_node_id: None,
             predecessor_node_id: None,
             settlement: PublicTurnSettlement::Completed,
+            admitted_at_unix_ms: Some(1_765_000_000_123),
             user_entry: Some(Message::text("user", "backup question")),
             speaker_id: Some("part-a".into()),
             channel_source: None,
             added_inputs: None,
             terminal_entries: vec![Message::text("assistant", "backup answer")],
-            record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
+            record_format: PublicTurnFormat::Dated,
         };
         store
             .fixture_insert_public_session(
