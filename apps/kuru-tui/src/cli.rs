@@ -1613,7 +1613,13 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     if let Some(Command::Gateway { command }) = &cli.command {
         gateway::check(&cli, command)?;
         if let GatewayCommand::Checkins { command } = command {
-            return Box::pin(gateway::checkins::local(root, exclusion, command.clone())).await;
+            return Box::pin(gateway::checkins::local(
+                root,
+                exclusion,
+                user,
+                command.clone(),
+            ))
+            .await;
         }
         if let GatewayCommand::Run { token_stdin, .. } = command {
             let pipe = *token_stdin;

@@ -274,11 +274,35 @@ impl Checkins {
             book.current(target) && (!all || target.own),
             "off reply is not authorized"
         );
+        Ok(self.withdraw(&target.address, all, sent))
+    }
+
+    /// Check an addressed, pending platform message against current authority.
+    /// Leave both the update and any first disclosure for the live inbox.
+    pub fn pending_off(
+        &mut self,
+        book: &Book,
+        address: &Address,
+        all: bool,
+        event: Uuid,
+        sent: u64,
+        now: u64,
+    ) -> Result<usize> {
+        let sender = book.sender(address, true, event, sent, now)?;
+        match sender {
+            crate::access::Sender::Authorized { pairing, .. } if !all || pairing.own => {
+                Ok(self.withdraw(address, all, sent))
+            }
+            _ => Ok(0),
+        }
+    }
+
+    fn withdraw(&mut self, address: &Address, all: bool, sent: u64) -> usize {
         let before = self.0.plans.len();
         self.0.plans.retain(|p| {
-            p.enabled_at > sent || !(all || same_room(&p.destination.address, &target.address))
+            p.enabled_at > sent || !(all || same_room(&p.destination.address, address))
         });
-        Ok(before - self.0.plans.len())
+        before - self.0.plans.len()
     }
 
     fn authorize(&self, book: &Book, plan: Uuid) -> std::result::Result<(), Outcome> {

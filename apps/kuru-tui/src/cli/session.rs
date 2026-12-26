@@ -84,6 +84,32 @@ impl Sources {
         }
     }
 
+    /// A login job may not inherit the terminal's environment. Never drop
+    /// an explicit managed policy or substitute another user's settings.
+    pub(super) fn scheduled(
+        &self,
+        profile: &str,
+        config: Option<PathBuf>,
+        managed: Option<PathBuf>,
+    ) -> Result<Self> {
+        ensure!(
+            profile == self.user.name && config == self.user.directory,
+            "check-in profile or personal settings directory changed"
+        );
+        let mut sources = self.clone();
+        if let Some(required) = managed {
+            ensure!(
+                sources
+                    .managed
+                    .as_ref()
+                    .is_none_or(|current| *current == required),
+                "check-in managed settings directory changed"
+            );
+            sources.managed = Some(required);
+        }
+        Ok(sources)
+    }
+
     pub(super) async fn personal_keys(
         &self,
         root: &Arc<Directory>,
