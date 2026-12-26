@@ -334,7 +334,27 @@ async fn a_process_that_cannot_join_the_owned_job_never_runs() -> io::Result<()>
     let mut spec = NativeSpawnSpec::new(system_directory()?.join("cmd.exe"), system_directory()?);
     spec.lifetime = Lifetime::TrustedSupervisor;
     spec.suspended = true;
-    assert!(spec.spawn().await.is_err());
+    spec.args = ["/d", "/c", "echo", "unexpected"]
+        .map(OsString::from)
+        .to_vec();
+    // A suspended orphan would keep the inherited writer open. A resumed
+    // command would write bytes. Require EOF with neither outcome.
+    let (mut output, writer) = crate::windows::pipe::stdio(false).await?;
+    spec.stdout = Stdio::Handle(writer);
+    let error = spec
+        .spawn()
+        .await
+        .err()
+        .expect("missing Job must reject the launch");
+    assert_eq!(
+        error.raw_os_error(),
+        Some(windows_sys::Win32::Foundation::ERROR_INVALID_HANDLE as i32)
+    );
+    let mut byte = [0];
+    let count = tokio::time::timeout(Duration::from_secs(10), output.read(&mut byte))
+        .await
+        .expect("a suspended process still owns the writer")?;
+    assert_eq!(count, 0, "the rejected command ran");
     Ok(())
 }
 
