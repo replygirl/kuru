@@ -9,6 +9,9 @@ use axum::{
 
 use super::*;
 
+#[path = "chat_completions.rs"]
+mod chat_completions;
+
 #[derive(Debug)]
 struct Request {
     path: String,

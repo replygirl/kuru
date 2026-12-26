@@ -357,6 +357,79 @@ The `demo` provider is deterministic and requires no network or credentials.
 It is useful for installation, rendering and pool tests. A successful demo
 conversation is not evidence of live OpenAI authentication or inference.
 
+## Chat Completions
+
+To use a local or third-party text model, add a
+[named provider](configuration.md#named-providers) with
+`protocol = "chat-completions"` and set `api_base` to its API prefix.
+Choose an explicit ID with `kuru --provider local --model MODEL_ID`.
+Omit `api_key_env` for a keyless service. If present, that variable alone
+supplies a bearer token. Kuru does not forward a subscription login, use an
+unselected connection's key or follow redirects. Changing a workspace
+connection requires a fresh review. Endpoints for different protocols have
+separate approvals for disclosure of private context.
+
+The connector sends `GET /models` beneath that prefix. Servers without this
+operation may return HTTP 404, 405 or 501. This yields an empty listing and
+still permits an explicit model. A listing can supply `data[].id`,
+`context_window`, `max_output_tokens`, `efforts`, boolean `capabilities` and
+[`prices`](configuration.md#model-assumptions). A familiar model name
+doesn't apply a different service's price, context window or tokenizer.
+A positive `capabilities.strict_tools` enables the strict function shape for
+eligible schemas only. Missing facts remain unknown unless an exact fact
+or [configured assumption](configuration.md#model-assumptions) supplies them.
+
+Requests use [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
+at `POST /chat/completions`. Kuru sizes the serialized instructions,
+messages, function schemas and any live tool continuation with its conservative
+byte estimate. It sends the reserved answer allowance as `max_tokens`, a
+selected effort as `reasoning_effort` and requests streamed usage. The model
+must support the fields used and, for a tool round, automatic function selection.
+Use a model declaration with `tools = false` for a text-only model. Answer
+schemas use instruction guidance plus Kuru's local final-answer check.
+This route does not accept images or explicit cache boundaries.
+
+The server must stream one choice with index zero in server-sent events.
+The connector joins argument fragments by tool index. A matching finish
+reason (`stop` or `tool_calls`) and `[DONE]` are both required. It accepts a
+usage-only chunk after the finish or counts on the finishing chunk.
+Missing token counts stay unknown. Malformed calls, duplicate IDs and
+truncation fail before tool execution. The 2 MiB request and retained
+response limits apply separately. A 64 MiB wire cap bounds stream framing.
+The connection observes startup and idle bounds without a total deadline
+for an advancing stream. A terminal error cannot reroute the request.
+
+Only typed current results can answer pending call IDs. Kuru sends the
+original assistant calls followed by matched `tool` messages in call order.
+Historical tool results appear as labelled data in assistant history. Raw
+`reasoning` or `reasoning_content` remains in the connector for the issuing
+part's active tool exchange on the same model, credential and connection.
+Kuru discards it after the exchange, never emits a summary from it and
+does not reconstruct it from the transcript. A server that requires thinking
+from a previous turn or session can reject that history.
+
+### Compatibility evidence
+
+Native loopback fixtures exercise the following differences. They do not
+establish compatibility with every server release, model or chat template.
+
+| Service | Covered by a fixture |
+| --- | --- |
+| [Ollama](https://docs.ollama.com/api/openai-compatibility) | No bearer header, a separate finish chunk and private `reasoning` |
+| [vLLM](https://docs.vllm.ai/en/stable/features/tool_calling/) | Indexed parallel calls, argument fragments and a final usage-only chunk. Configure a parser that supports your model and automatic tool choice. |
+| [DeepSeek](https://api-docs.deepseek.com/guides/thinking_mode) | Private `reasoning_content` replay within a tool exchange and token counts on the final choice. Thinking mode can require reasoning from earlier assistant turns when tools are available. |
+
+No live server or hosted model has been checked for this adapter. To run the
+separate opt-in test, set `KURU_TEST_CHAT_URL` to a numeric loopback HTTP
+base such as `http://127.0.0.1:11434/v1` and `KURU_TEST_CHAT_MODEL` to a
+locally installed tool-capable model. The isolated project asks the model to
+read a fresh token from `proof.txt` and checks the reply for that token.
+
+```sh
+mise run //packages/kuru-memory:prefetch
+KURU_TEST_SUPERVISOR_PREPARED=1 mise exec -- cargo test --locked -p kuru --test trust --all-features -- real_loopback_chat_uses_file_read_for_a_fresh_proof --ignored
+```
+
 ## Function arguments on Responses
 
 Kuru asks OpenAI Responses to enforce a function's argument schema when
