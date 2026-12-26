@@ -223,6 +223,37 @@ async fn session_reset_clears_a_stale_frame_but_preserves_unrecognized_records()
 }
 
 #[tokio::test]
+async fn directly_addressed_turns_allow_other_peers_to_recover_without_buildup() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let mode = profile(false, false)?;
+        let ids = mode.roles.authored_order();
+        let root = tempfile::tempdir()?;
+        let memory = MemoryStore::temporary().await?;
+        let provider = Fake::new(|_| answer("accepted"));
+        let mut h = open(&root, &memory, &provider, mode.clone(), None).await?;
+        let direct = h.run_for("one voice", Some(&ids[0])).await?;
+        assert_eq!(direct.speaker, ids[0]);
+        let resting = h.session.paced[&ids[1]];
+        assert_eq!(resting.value, 0.125);
+        assert!(!resting.held);
+        assert!(direct.events.iter().any(|event| matches!(
+            event, Event::Condition {actor, notice: ConditionNotice::Pace {withheld: false,level,..}}
+                if actor == &ids[1] && *level == resting
+        )));
+        h.run("all voices").await?;
+        assert_eq!(h.session.paced[&ids[1]].value, 0.375);
+        h.run_for("one voice again", Some(&ids[0])).await?;
+        assert_eq!(h.session.paced[&ids[1]].value, 0.25);
+        let session = h.session.id.clone();
+        h.shutdown(false).await?;
+        drop(h);
+        let mut h = open(&root, &memory, &provider, mode.clone(), Some(&session)).await?;
+        assert_eq!(h.session.paced[&ids[1]].value, 0.25);
+        h.shutdown(false).await
+    }).await
+}
+
+#[tokio::test]
 async fn signals_limit_offers_and_dispatch_and_replay_the_original_decision() -> Result<()> {
     kuru_memory::test_support::closing(replay_conditions()).await
 }
