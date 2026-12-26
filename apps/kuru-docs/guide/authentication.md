@@ -117,9 +117,14 @@ them from session exports and memory.
 
 ### Review a destination
 
-Kuru remembers the first account for a new, empty project. Before sending
-existing project memory or conversations to an unfamiliar account, Kuru
-shows the account and asks for permission. Press Right and Enter to approve
+Kuru remembers the first destination for a new, empty project. It asks
+before sending existing project memory or conversations to a new recipient.
+
+For an API connection, check the project, provider name, protocol, origin
+and endpoint fingerprint. Type `1` and press Enter to share with this
+destination. Enter alone cancels before this session contacts the service.
+
+For ChatGPT, review the account. Press Right and Enter to approve
 it for this project. Press Enter alone or Esc to decline and keep reading.
 Use `/auth` to revisit the decision.
 
@@ -128,9 +133,10 @@ record stays outside memory backups. A restored project or an older store
 without such a record requires review. Login and model discovery do not
 send project content.
 
-If a script receives `chatgpt_destination_unconfirmed`, open `kuru` in the
-same project with the same data directory, review the destination and then
-retry. A script cannot approve an account change.
+If a script receives `chatgpt_destination_unconfirmed` or
+`provider_destination_unconfirmed`, open `kuru` in the same project with the
+same data directory and provider settings. Review the destination there
+and then retry. A script cannot approve a change.
 
 ## Sign out
 
@@ -252,8 +258,10 @@ conversation for caching. The service decides whether to cache them.
 
 For a different Messages endpoint, configure its own
 [named connection](/reference/configuration#named-providers). Review the
-destination and key variable before approving a project's connection. An
-authentication failure leaves the other connections untouched.
+destination and key variables before approving a project's connection.
+If you configure an [ordered key pool](/reference/configuration#ordered-api-keys),
+`auth` checks the first key. An authentication failure leaves the other keys
+and connections untouched.
 
 ## Use a Chat Completions server
 

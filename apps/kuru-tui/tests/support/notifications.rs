@@ -167,6 +167,9 @@ async fn real_pty_notifications_quieter_settings_forwarding_and_headless_output(
         let sandbox = Sandbox::warmed().await?;
         let config = sandbox.root.path().join("config/kuru/config.toml");
         let settings = std::fs::read_to_string(&config)?;
+        // Keep one provider destination across all preference changes.
+        // A new port requires another disclosure before the composer opens.
+        let (mut requests, _server) = scripted_provider(&sandbox, "").await?;
         let tmux = [
             ("TERM", "tmux-256color"),
             ("TMUX", "fixture"),
@@ -182,7 +185,7 @@ async fn real_pty_notifications_quieter_settings_forwarding_and_headless_output(
                 &config,
                 format!("{settings}\n[ui]\nnotifications='{mode}'\n"),
             )?;
-            let (mut terminal, mut requests, _server) = launch_with_hints(&sandbox, env).await?;
+            let mut terminal = open_terminal(&sandbox, false, env)?;
             terminal.send(b"settings\r")?;
             let held = next(&mut terminal, &mut requests, "settings", "fixture")?;
             away(&mut terminal)?;

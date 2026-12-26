@@ -464,7 +464,50 @@ async fn fixture(permission: &str) -> Result<Fixture> {
 }
 
 async fn fixture_at(permission: &str, reply: Reply, path: &str) -> Result<Fixture> {
-    configured(Fixture::new(reply).await?, permission, path)
+    let fixture = configured(Fixture::new(reply).await?, permission, path)?;
+    confirm_gateway(&fixture, &fixture.sandbox.data, Recipient::Api).await?;
+    Ok(fixture)
+}
+
+enum Recipient {
+    Api,
+    SyntheticSubscription,
+}
+
+// Pairing a remote sender does not authorize a new provider for this project.
+// Only the success fixtures supply an earlier decision from the local user.
+async fn confirm_gateway(
+    fixture: &Fixture,
+    data: &std::path::Path,
+    recipient: Recipient,
+) -> Result<()> {
+    use kuru_memory::{MemoryStore, project::Project, test_support};
+    let project = Project::from_cwd(&fixture.sandbox.project).await?;
+    let scope = project.scope();
+    let options = test_support::warmed_open_options(data.to_owned(), scope.clone()).await?;
+    let memory = MemoryStore::open(options.clone()).await?;
+    let confirmed = (|| match recipient {
+        Recipient::Api => {
+            let config: toml::Table = toml::from_str(&fs::read_to_string(&fixture.config)?)?;
+            let base = config
+                .get("api_base")
+                .and_then(toml::Value::as_str)
+                .context("missing synthetic destination")?;
+            crate::memory::confirmed_responses(data, &scope, &memory, &[base])
+        }
+        Recipient::SyntheticSubscription => {
+            crate::memory::confirmed_fixture(data, &scope, &memory, |project| {
+                Ok(vec![kuru_connectors::ContextDestination::account_key(
+                    project,
+                    "synthetic-canary-account",
+                )])
+            })
+        }
+    })();
+    let closed = memory.close().await;
+    test_support::await_managed_quiescence(&options).await?;
+    closed?;
+    confirmed
 }
 
 fn configured(fixture: Fixture, permission: &str, path: &str) -> Result<Fixture> {
@@ -941,6 +984,7 @@ async fn gateway_group_topics_and_authorized_images_stay_in_the_selected_project
         .await?;
         let before = contacts(&f).1;
         f.sandbox.project = two.clone();
+        confirm_gateway(&f, &f.sandbox.data, Recipient::SyntheticSubscription).await?;
         let env = &f.sandbox;
         // A fresh project and isolated synthetic subscription use the actual
         // image-capable transport. The API-key route above is text-only.
@@ -1135,6 +1179,27 @@ async fn gateway_replacement_has_no_prior_sender_history_and_respects_the_projec
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gateway_pairing_cannot_confirm_the_first_provider() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let f = configured(Fixture::new(Reply::Answer).await?, "allow", "effect.txt")?;
+        let env = &f.sandbox;
+        let bot = Bot::start().await?;
+        during(env, &bot, async {
+            pair(env, &bot, 1, 90, true).await?;
+            bot.expect(message(2, 90, 90, "kuru status"), 90, "Telegram can see")
+                .await?;
+            bot.expect(message(3, 90, 90, "call-write"), 90, "couldn't confirm")
+                .await?;
+            ensure!(contacts(&f) == (0, 0));
+            ensure!(!env.project.join("effect.txt").exists());
+            Ok(())
+        })
+        .await
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gateway_accepts_a_named_denial_but_never_asks_for_workspace_trust() -> Result<()> {
     kuru_memory::test_support::closing(async {
         for (reply, path, action) in [
@@ -1321,6 +1386,7 @@ async fn gateway_uses_only_the_selected_local_user() -> Result<()> {
         fs::write(settings.join("config.toml"), original)?;
         let data = f.sandbox.data.join(suffix);
         f.sandbox.root.add_data(&data);
+        confirm_gateway(&f, &data, Recipient::Api).await?;
         f.invoke(&["profiles", "use", "robin"], b"", 0).await?;
         let env = &f.sandbox;
         let bot = Bot::start().await?;

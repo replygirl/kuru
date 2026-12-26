@@ -36,6 +36,36 @@ pub enum InvocationOutcome {
     Cancelled,
 }
 
+/// Outcome of one transport attempt, independent of how the invocation or
+/// the enclosing turn later settles.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AttemptOutcome {
+    Accepted,
+    RateLimited,
+    Unavailable,
+    Rejected,
+    Failed,
+    Unconfirmed,
+}
+
+/// Keep historical duration-only records byte compatible, including
+/// the digest used to resolve an uncertain ledger settlement.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum ProviderAttempt {
+    Legacy(u64),
+    Measured(u64, AttemptOutcome),
+}
+
+impl ProviderAttempt {
+    pub const fn micros(self) -> u64 {
+        match self {
+            Self::Legacy(us) | Self::Measured(us, _) => us,
+        }
+    }
+}
+
 /// Immutable identity and historical price terms, committed before inference.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -123,10 +153,10 @@ pub struct InvocationUsage {
     pub last_usage_sequence: Option<u64>,
     pub terminal_usage: Option<Usage>,
     pub outcome: Option<InvocationOutcome>,
-    /// Ordered dispatch attempts in microseconds. `None` is unknown, including
+    /// Ordered dispatch times and outcomes. `None` is unknown, including
     /// older settlements. An empty list records a call stopped before sending.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider_attempt_us: Option<Vec<u64>>,
+    pub provider_attempt_us: Option<Vec<ProviderAttempt>>,
     pub incomplete: bool,
 }
 
@@ -217,6 +247,21 @@ pub struct ActorUsage {
     pub provider_attempts: u64,
     pub known_provider_us: Option<u64>,
     pub provider_time_complete: bool,
+    /// Detailed report only. Older rows can lack per-send outcome evidence.
+    #[serde(default)]
+    pub providers: BTreeMap<String, ProviderUsage>,
+}
+
+/// Counts for one configured route. An answered invocation may have
+/// several preceding rejections and a single terminal observation.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderUsage {
+    pub answered: u64,
+    pub attempts: u64,
+    pub rejections: u64,
+    pub unconfirmed: u64,
+    pub incomplete: bool,
 }
 
 /// On-demand projection indexed by stable part or relationship ID.

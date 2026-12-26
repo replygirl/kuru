@@ -191,3 +191,35 @@ When explicit Run receives `--output-schema PATH`, it SHALL validate a bounded l
 #### Scenario: Changed schema
 - **WHEN** a caller adds, removes or changes the schema for the same ID
 - **THEN** the request exits 2 without dispatch. An identical retry returns the stored response with its verdict without repeating provider or tool work.
+
+### Requirement: Unconfirmed API recipient in an unattended run
+
+A headless conversation MUST refuse an unknown recipient of existing project data without prompting or granting authority. It MUST preserve subscription refusal semantics and report an API refusal on standard error with status 3, a fixed error name and the next step. No key, endpoint, account identifier or prompt may appear in the refusal.
+
+#### Scenario: New, repeated and changed selection
+- **WHEN** the first direct API invocation starts in a verified empty project and a later invocation chooses the same destination
+- **THEN** the later invocation can run unattended.
+- **WHEN** a new or resumed session selects an unrecognized API recipient in that project
+- **THEN** the recipient gets no request and the caller receives `provider_destination_unconfirmed` on standard error with no standard output.
+
+### Requirement: Refuse an unknown assigned recipient without an approval channel
+
+A headless invocation MUST NOT confirm an assigned service on its own. The CLI SHALL report a structured destination refusal with status 3 before the unapproved recipient receives a request. A previous local decision for the exact project and recipient MAY be reused. A project with no history grants no right to assign additional recipients automatically.
+
+#### Scenario: Unconfirmed assigned actor
+- **WHEN** a headless turn first reaches a part assigned to an unrecognized service
+- **THEN** the service sees no traffic, the process returns a structured refusal and a later unattended run cannot inherit a grant from the refusal
+- **AND** after a local confirmation, the same assigned recipient can be used on resume or in another session
+
+### Requirement: Report unattended provider fallback
+
+Headless runs SHALL expose actor moves through the existing event and diagnostic projections, with actual per-route usage available to cost inspection. They MUST NOT grant destination authority. A missing project decision SHALL use the structured destination refusal.
+
+#### Scenario: An unapproved alternative
+- **WHEN** a headless run needs to move to a new provider
+- **THEN** it stops with status 3 and a redacted structured refusal before contacting that provider
+
+#### Scenario: Account for an approved move
+- **WHEN** a confirmed service answers after the previous entry's eligible rejection
+- **THEN** recorded usage identifies the failed service and the answering service
+- **AND** visible movement notices contain no credentials, private endpoints or remote error bodies

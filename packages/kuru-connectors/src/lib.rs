@@ -87,13 +87,14 @@ pub use permissions::{
 };
 pub use providers::{
     COMPLETION_TIMEOUT, CanaryReport, CanaryStage, CanaryState, CatalogObservation,
-    ContextDestination, ContextPrefixEstimate, Continuity, DemoProvider, Provider, ProviderEvent,
-    ProviderFailureKind, ProviderReasoningSummary, ProviderRetryOutcome, ProviderSink,
-    ResponsesProvider, SubscriptionLogin, SubscriptionSession, TextDeltaSource, WebSearch,
-    WebSearchFailure, collect_completion, collect_completion_for, discover_subscription_models,
-    largest_fitting_context_prefix, measure_provider_context, measure_provider_context_for,
-    observe_api_catalog, observe_responses_catalog, observe_subscription_catalog, provider,
-    provider_for_private_state, subscription_canary, subscription_canary_with_auth,
+    ContextDestination, ContextPrefixEstimate, Continuity, DemoProvider, MAX_ROUTE_SENDS, Provider,
+    ProviderEvent, ProviderFailureKind, ProviderReasoningSummary, ProviderRejection,
+    ProviderRetryOutcome, ProviderSink, ResponsesProvider, SubscriptionLogin, SubscriptionSession,
+    TextDeltaSource, WebSearch, WebSearchFailure, collect_completion, collect_completion_for,
+    discover_subscription_models, largest_fitting_context_prefix, measure_provider_context,
+    measure_provider_context_for, observe_api_catalog, observe_responses_catalog,
+    observe_subscription_catalog, provider, provider_for_private_state, subscription_canary,
+    subscription_canary_with_auth,
 };
 #[cfg(feature = "test-support")]
 pub use providers::{

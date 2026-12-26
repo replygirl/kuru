@@ -90,10 +90,9 @@ impl Harness {
         let Some(first) = choices.first() else {
             return Ok(());
         };
-        if choices
-            .iter()
-            .any(|part| part.choice.model != first.choice.model)
-        {
+        if choices.iter().any(|part| {
+            part.provider != self.config.provider || part.choice.model != first.choice.model
+        }) {
             return Ok(());
         }
         let model = &first.choice.model;

@@ -589,8 +589,11 @@ impl Workspace {
                 exclusion: exclusion.clone(),
                 memory: &memory,
                 scope: &scope,
-                cold: cold && resume.is_none(),
-                interactive,
+                cold: cold && resume.is_none() && delivery.is_none(),
+                terminal: interactive.then_some(crate::authentication::session::Review {
+                    workspace: root.path(),
+                    plain: cli.plain,
+                }),
                 retry,
             };
             let (provider, models, accounts) = launch.prepare(&mut config).await?;
@@ -676,6 +679,7 @@ impl Workspace {
         if let Some(metrics) = metrics {
             harness.continue_metrics(metrics);
         }
+        crate::authentication::routes::bind(&mut harness, data.clone(), exclusion.clone())?;
         crate::parents::bind(&mut harness, data.clone(), interactive)?;
         if served
             || delivery.as_ref().is_some_and(|input| {

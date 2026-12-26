@@ -594,6 +594,10 @@ pub enum Event {
         actor: String,
         detail: String,
     },
+    ProviderMoved {
+        actor: String,
+        detail: String,
+    },
     Peer {
         actor: String,
         envelope: Value,
@@ -673,6 +677,7 @@ impl Event {
             Self::Hook { .. } => "hook",
             Self::Mcp { .. } => "mcp",
             Self::LanguageServer { .. } => "lsp",
+            Self::ProviderMoved { .. } => "provider-moved",
             Self::Peer { .. } => "peer",
             Self::PeerWork { .. } => "peer-work",
             Self::Relationship { .. } => "relationship",
@@ -710,6 +715,7 @@ impl Event {
             | Self::ToolSettled { actor, .. }
             | Self::Hook { actor, .. }
             | Self::Mcp { actor, .. }
+            | Self::ProviderMoved { actor, .. }
             | Self::LanguageServer { actor, .. }
             | Self::Peer { actor, .. }
             | Self::PeerWork { actor, .. }
@@ -747,6 +753,7 @@ impl Event {
             | Self::Active { detail, .. }
             | Self::Idle { detail, .. }
             | Self::Mcp { detail, .. }
+            | Self::ProviderMoved { detail, .. }
             | Self::LanguageServer { detail, .. }
             | Self::Dream { detail, .. }
             | Self::Error { detail, .. }
@@ -951,6 +958,10 @@ impl Event {
                 actor,
                 detail: project_detail(detail),
             },
+            Self::ProviderMoved { detail, .. } => Self::ProviderMoved {
+                actor,
+                detail: exact_detail(detail),
+            },
             Self::LanguageServer { detail, .. } => Self::LanguageServer {
                 actor,
                 detail: exact_detail(detail),
@@ -1049,6 +1060,7 @@ impl Event {
             },
             "mcp" => Self::Mcp { actor, detail },
             "lsp" => Self::LanguageServer { actor, detail },
+            "provider-moved" => Self::ProviderMoved { actor, detail },
             "dream" => Self::Dream { actor, detail },
             "error" => Self::Error { actor, detail },
             "response" => Self::Response { actor },
@@ -1248,7 +1260,7 @@ impl Event {
             "state" => strict_state(&actor, &detail).unwrap_or(Self::Withheld { kind, actor }),
             "budget" => strict_budget(&actor, &detail).unwrap_or(Self::Withheld { kind, actor }),
             "active" | "idle" | "speaker-selection" | "speaker" | "tool" | "mcp" | "dream"
-            | "error" | "response" => Self::from_wire_v1(kind, actor, detail),
+            | "provider-moved" | "error" | "response" => Self::from_wire_v1(kind, actor, detail),
             _ => Self::Legacy {
                 kind,
                 actor,
@@ -1786,6 +1798,28 @@ mod tests {
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
         assert_eq!(observation.result_sha256.as_deref(), Some(digest.as_str()));
+    }
+
+    #[test]
+    fn provider_chain_replays_only_the_sanitized_move_as_a_notice() {
+        let message = "Reality · a (entry 1) rejected the request (rate limit). Using b (entry 2).";
+        for (detail, expected) in [
+            (message, message),
+            ("api_key=secret-sentinel", super::EVENT_WITHHELD),
+            ("\u{1b}[31m", super::EVENT_WITHHELD),
+        ] {
+            let event = Event::ProviderMoved {
+                actor: "actor".into(),
+                detail: detail.into(),
+            }
+            .projected();
+            let wire = serde_json::to_string(&event).unwrap();
+            assert!(!wire.contains("secret-sentinel"));
+            let replay: Event = serde_json::from_str(&wire).unwrap();
+            assert!(matches!(replay, Event::ProviderMoved { .. }));
+            assert_eq!(replay.actor(), "actor");
+            assert_eq!(replay.detail(), expected);
+        }
     }
 
     #[test]

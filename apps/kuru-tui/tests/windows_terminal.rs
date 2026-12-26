@@ -1146,6 +1146,12 @@ async fn native_conpty_session_controls_share_cli_identity_and_public_history() 
             "responses",
             &[("KURU_NATIVE_CONTROL_KEY", "fixture")],
         )?;
+        terminal.text(
+            &["Share this project", "Responses at", "Choice [2]:"],
+            sandbox.startup,
+        )?;
+        ensure!(!terminal.screen().contains("NATIVE-SESSION-ORIGIN"));
+        terminal.send(b"1\r")?;
         terminal.frame_text(&["NATIVE-SESSION-ORIGIN", "↵ send"], sandbox.startup)?;
         let submit = |terminal: &mut Terminal, command: &str| -> Result<()> {
             terminal.frame_text(&["↵ send"], READY)?;

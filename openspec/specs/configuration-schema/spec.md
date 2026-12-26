@@ -475,7 +475,7 @@ The parser and published schema SHALL accept a boolean `ui.plain`. Only the pers
 
 ### Requirement: Layer named provider connections
 
-Kuru SHALL accept up to 64 named provider sections, applying the existing configuration order and retaining the source of each effective field. A named Responses connection MUST supply its protocol, endpoint and credential environment name after layering. The parser and published schema SHALL enforce the same supported section shapes. Provider, model and effort remain top-level choices.
+Kuru SHALL accept up to 64 named provider sections, applying the existing configuration order and retaining the source of each effective field. A named Responses connection MUST supply its protocol, endpoint and one credential setting after layering. The parser and published schema SHALL enforce the same supported section shapes. Top-level provider, model and effort remain the project defaults.
 
 #### Scenario: Combine two layers
 
@@ -507,6 +507,18 @@ Kuru SHALL accept up to 64 named provider sections, applying the existing config
 - **THEN** the choice is checked against every managed lock without reading a reference
 - **AND** the edit leaves the connection settings unchanged.
 
+#### Scenario: Configure an API key pool
+
+- **WHEN** a provider section selects `api_key_pool`
+- **THEN** it MUST supply two or three distinct environment variable names in order, with no simultaneous explicit `api_key_env`, including the legacy Responses spelling
+- **AND** an empty, duplicated, interpolated, malformed or oversized pool or a subscription pool fails before activation, even in an unselected section
+
+#### Scenario: Layer a key choice
+
+- **WHEN** two sources supply a pool for the same provider
+- **THEN** the higher-precedence list replaces the earlier list as a unit and existing managed locks continue to apply
+- **AND** a section with neither choice retains the same required or optional key behavior as before
+
 ### Requirement: Per-model assumptions under named providers
 
 The parser and schema SHALL support a bounded `models` map keyed by exact model IDs within provider sections. They SHALL check optional positive limits, effort names, boolean tool support and decimal USD-per-million price strings. A declaration supplies assumptions only for that provider and SHALL NOT select a model or grant a tool.
@@ -533,3 +545,35 @@ A named provider SHALL accept the `chat-completions` protocol with its own requi
 - **WHEN** personal and workspace layers supply different fields of one Chat Completions connection
 - **THEN** the selected connection respects all ordinary typed overrides, managed constraints and validation of dormant literals
 - **AND** no connection can change the built-in Responses protocol or silently use an endpoint borrowed from another section
+
+### Requirement: Configure one provider and model per participant
+
+Kuru SHALL accept bounded `part_models` entries by mode and selector. Each selection names a configured provider, model and optional effort. A mode MAY still supply only its existing Codex model and effort. A person's settings, including older remembered Codex choices, SHALL retain their ordinary layers and remain subject to applicable managed constraints.
+
+#### Scenario: Separate two conflicting choices
+- **WHEN** a user file, a saved Codex choice and a later explicit file match the same active actor on a Codex session
+- **THEN** the explicit file wins and its removal exposes the saved pair, with the ordinary file taking effect after clear
+- **AND** within one layer the exact stable ID takes priority over a unique active name and a complete provider selection takes priority for an identical selector
+
+#### Scenario: Resolve after a membership change
+- **WHEN** a mode changes or a dream adds, retires or restores a part
+- **THEN** stable selectors stay with the original ID, names follow the unambiguous active holder and inactive selectors are reported without routing calls
+- **AND** a relationship uses its own ID and otherwise follows the same inherited choices as an unassigned part
+
+#### Scenario: Reject a malformed selection
+- **WHEN** a choice has an unknown provider, a missing model, an unsupported shape or an applicable managed conflict
+- **THEN** Kuru rejects it before dispatch and preserves existing remembered choices
+
+### Requirement: Declare an ordered fallback chain
+
+The effective configuration MAY declare `provider_chain` with two or three provider and model selections, each with optional effort. Each entry MUST name an available provider. The first entry MUST match the actor's effective provider, model and any required initial effort to authorize fallback. Neither a mode nor model output can add an alternative.
+
+#### Scenario: Reject unknown or mixed routes
+- **WHEN** a selection names an unknown route or a chain combines Codex and an OpenAI API destination
+- **THEN** validation refuses the chain identifying the offending entry without printing credentials
+- **AND** protocol and resolved destination identify the service even when the alias is unfamiliar
+
+#### Scenario: Match the first entry
+- **WHEN** the chosen provider, model or an explicitly required effort differs from the first entry
+- **THEN** the actor keeps its existing selection without activating fallback
+- **AND** omitting the chain preserves existing behavior
