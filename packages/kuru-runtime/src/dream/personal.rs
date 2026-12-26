@@ -3,7 +3,7 @@
 use super::*;
 use crate::personal::Active;
 use kuru_memory::{ActorMemory, PersonalCandidate, PersonalDream};
-use std::sync::Arc;
+use std::{convert::Infallible, sync::Arc};
 
 pub(crate) enum Companion {
     Writing(PersonalCandidate),
@@ -124,8 +124,15 @@ impl Harness {
             anyhow::bail!("personal dream is not ready for publication")
         };
         let provider = self.provider.clone();
+        let cancelled = async {
+            let stopped = cancellation.wait(std::future::pending::<Result<Infallible>>());
+            match stopped.await {
+                Err(error) => error,
+                Ok(never) => match never {},
+            }
+        };
         proof
-            .publish(&active.access, project, target, async {
+            .publish(&active.access, project, target, cancelled, async {
                 active.check_recipient(provider.as_ref()).await?;
                 cancellation.check()
             })

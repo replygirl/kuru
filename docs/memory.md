@@ -1131,9 +1131,17 @@ reverses the project's membership or stage change and leaves personal
 summaries in place. You can reject a staged dream after signing out.
 Keep the original personal store enabled here to resolve its candidate.
 
-While Kuru publishes a mixed dream, other sessions' memory requests are
-refused before they start. Nothing is read or changed, so they can be tried
-again.
+Publishing a mixed dream waits for the memory requests that are already
+running, first in the project's store and then in the personal one. A store
+that is still waiting serves every session, and new sessions can open both
+stores. Once the project's store is ready, it refuses that project's requests
+until publication ends, including while the personal store still waits. A
+refused request was not started. Nothing was read or changed, so it can be
+tried again.
+
+Cancelling the dream ends the wait. Publication does not wait for a backup.
+It stops and leaves both stores unchanged if a backup is running, or if a
+write changed a store while it waited.
 
 Close standalone readers if the stores are busy. If publication stops
 between stores, reopen the original project with the same data directory.

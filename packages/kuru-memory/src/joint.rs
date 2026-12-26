@@ -7,12 +7,12 @@ use kuru_core::{MemoryScope, MemoryScopeKind};
 use kuru_platform::fs::Directory;
 use serde::{Deserialize, Serialize};
 use std::{
-    ffi::OsStr,
-    fs::File,
+    ffi::{OsStr, OsString},
+    fs::{File, TryLockError},
     path::Path,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
-use tokio::sync::{RwLock, RwLockReadGuard};
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 const BUSY: &str = "a mixed dream needs exclusive access to both stores";
@@ -188,24 +188,44 @@ struct Locks(Vec<File>);
 
 impl Locks {
     fn hold(&mut self, data: &Path, scope: &str, exclusive: bool) -> Result<()> {
-        let storage = store::storage_directory(data, scope)?;
-        let directory =
-            files::ensure_private_directory(&storage.parent().context(MISMATCH)?.join("locks"))?;
-        let name = format!(
-            "{}.publication",
-            files::name(&storage)?.to_str().context(MISMATCH)?
-        );
-        let name = OsStr::new(&name);
-        let file = directory.lock_file(name)?;
+        let (directory, name) = lock_name(data, scope)?;
+        let file = directory.lock_file(&name)?;
         if exclusive {
             file.try_lock().context(BUSY)?;
         } else {
             file.try_lock_shared().context(BUSY)?;
         }
-        directory.verify(name, &file)?;
+        directory.verify(&name, &file)?;
         self.0.push(file);
         Ok(())
     }
+}
+
+/// Whether a coordinator is publishing or settling a dream in this store. It
+/// alone holds the publication lock exclusively, and only while it lives.
+pub(crate) async fn coordinated(data: &Path, scope: &str) -> Result<bool> {
+    let (data, scope) = (data.to_owned(), scope.to_owned());
+    tokio::task::spawn_blocking(move || {
+        let (directory, name) = lock_name(&data, &scope)?;
+        let file = directory.lock_file(&name)?;
+        match file.try_lock_shared() {
+            Ok(()) => {
+                files::release_lock(file);
+                Ok(false)
+            }
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
+    })
+    .await?
+}
+
+fn lock_name(data: &Path, scope: &str) -> Result<(Directory, OsString)> {
+    let storage = store::storage_directory(data, scope)?;
+    let directory =
+        files::ensure_private_directory(&storage.parent().context(MISMATCH)?.join("locks"))?;
+    let store = files::name(&storage)?.to_str().context(MISMATCH)?;
+    Ok((directory, format!("{store}.publication").into()))
 }
 
 impl Drop for Locks {
@@ -221,9 +241,31 @@ impl Drop for Locks {
 /// requests do no file work. The state outlives any one attachment.
 #[derive(Debug, Default)]
 pub(crate) struct Gate {
-    pub pending: RwLock<Option<Uuid>>,
+    admitted: Mutex<Admitted>,
+    /// Woken when a request or a step ends, and when a backup starts.
+    changed: Notify,
     readers: Mutex<Locks>,
 }
+
+#[derive(Debug, Default)]
+struct Admitted {
+    /// The decision this owner is prepared for.
+    pending: Option<Uuid>,
+    requests: usize,
+    backups: usize,
+    step: bool,
+    /// The running step may change what a request would see.
+    exclusive: bool,
+}
+
+/// One running ordinary request.
+pub(crate) struct Request<'a> {
+    gate: &'a Gate,
+    backup: bool,
+}
+
+/// One running dream step.
+pub(crate) struct Step<'a>(&'a Gate);
 
 impl Gate {
     pub async fn open(options: &OpenOptions) -> Result<Self> {
@@ -244,7 +286,11 @@ impl Gate {
                 None
             };
             Ok(Self {
-                pending: RwLock::new(pending),
+                admitted: Mutex::new(Admitted {
+                    pending,
+                    ..Default::default()
+                }),
+                changed: Notify::new(),
                 readers: Mutex::new(readers),
             })
         })
@@ -258,11 +304,81 @@ impl Gate {
         drop(std::mem::take(&mut *readers));
     }
 
-    /// Admit one ordinary request, or refuse it at once.
-    pub fn read(&self) -> Result<RwLockReadGuard<'_, Option<Uuid>>> {
-        let guard = self.pending.try_read().map_err(|_| PublicationPending)?;
-        ensure!(guard.is_none(), PublicationPending);
-        Ok(guard)
+    fn admitted(&self) -> MutexGuard<'_, Admitted> {
+        self.admitted.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Admit one ordinary request, or refuse it at once. A step that only
+    /// waits refuses nothing.
+    pub fn request(&self, backup: bool) -> Result<Request<'_>> {
+        let mut admitted = self.admitted();
+        ensure!(
+            admitted.pending.is_none() && !admitted.exclusive,
+            PublicationPending
+        );
+        admitted.requests += 1;
+        admitted.backups += usize::from(backup);
+        drop(admitted);
+        if backup {
+            // A step that waits for short requests must not wait for this one.
+            self.changed.notify_waiters();
+        }
+        Ok(Request { gate: self, backup })
+    }
+
+    /// Admit one dream step once no request is running. A waiting step holds
+    /// nothing, so dropping this future leaves no trace of it.
+    pub async fn step(&self, phase: Phase) -> Result<Step<'_>> {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            // Register before looking, so an end in between still wakes this.
+            changed.as_mut().enable();
+            if let Some(step) = self.try_step(phase)? {
+                return Ok(step);
+            }
+            changed.await;
+        }
+    }
+
+    fn try_step(&self, phase: Phase) -> Result<Option<Step<'_>>> {
+        let mut admitted = self.admitted();
+        if admitted.step {
+            return Ok(None);
+        }
+        // Settling a decision that never closed this owner changes nothing
+        // here, so it runs beside ordinary requests.
+        let exclusive =
+            matches!(phase, Phase::Preparing | Phase::Commit) || admitted.pending.is_some();
+        if exclusive {
+            ensure!(admitted.backups == 0, BUSY);
+            if admitted.requests > 0 {
+                return Ok(None);
+            }
+        }
+        admitted.step = true;
+        admitted.exclusive = exclusive;
+        Ok(Some(Step(self)))
+    }
+}
+
+impl Drop for Request<'_> {
+    fn drop(&mut self) {
+        let mut admitted = self.gate.admitted();
+        admitted.requests -= 1;
+        admitted.backups -= usize::from(self.backup);
+        drop(admitted);
+        self.gate.changed.notify_waiters();
+    }
+}
+
+impl Drop for Step<'_> {
+    fn drop(&mut self) {
+        let mut admitted = self.0.admitted();
+        admitted.step = false;
+        admitted.exclusive = false;
+        drop(admitted);
+        self.0.changed.notify_waiters();
     }
 }
 
@@ -379,18 +495,18 @@ impl Coordinator {
     }
 }
 
-impl Gate {
+impl Step<'_> {
     /// Each owner proves its own before and after states under exclusive
     /// admission. Another attachment cannot clear the gate by disconnecting.
     pub async fn advance(
-        &self,
+        self,
         store: &store::MemoryStore,
         id: Uuid,
         expected: &str,
         step: Phase,
     ) -> Result<()> {
         use store::CandidateTransitionObservation as Observation;
-        let mut pending = self.pending.try_write().context(BUSY)?;
+        let pending = self.0.admitted().pending;
         ensure!(pending.is_none_or(|held| held == id), MISMATCH);
         let scope = store.physical_scope();
         let decision = Decision::current(store.driver_data_root()?, scope)
@@ -414,10 +530,10 @@ impl Gate {
                         && store.revision().await? == selected.base,
                     crate::CandidateConflict
                 );
-                *pending = Some(id);
+                self.0.admitted().pending = Some(id);
             }
             Phase::Commit => {
-                ensure!(*pending == Some(id), UNSETTLED);
+                ensure!(pending == Some(id), UNSETTLED);
                 let observe = || {
                     store.candidate_transition_observation(&branch, &selected.base, &selected.head)
                 };
@@ -441,7 +557,7 @@ impl Gate {
                 ensure!(store.revision().await? == selected.head, MISMATCH);
             }
             Phase::Published | Phase::Cancelled => {
-                *pending = None;
+                self.0.admitted().pending = None;
             }
         }
         Ok(())
@@ -449,7 +565,7 @@ impl Gate {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A closed store can outlive its close in a clone or a candidate. That
@@ -470,5 +586,251 @@ mod tests {
         std::fs::rename(&data, root.path().join("moved"))?;
         assert!(retained.revision().await.is_err());
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn waiting_steps_hold_nothing_and_admitted_steps_run_alone() -> Result<()> {
+        crate::test_support::closing(async {
+            let gate = Gate::default();
+            let first = gate.request(false)?;
+            let mut waiting = Box::pin(gate.step(Phase::Preparing));
+            assert!(futures::poll!(&mut waiting).is_pending());
+            // The wait refuses nobody, and lasts until every request has ended.
+            let second = gate.request(false)?;
+            drop(first);
+            assert!(futures::poll!(&mut waiting).is_pending());
+            drop(second);
+            let step = waiting.await?;
+            let refused = gate.request(false).err().context("ran beside a step")?;
+            assert!(refused.is::<PublicationPending>(), "{refused:#}");
+            // Another step waits for this one, even to settle the decision.
+            let mut settling = Box::pin(gate.step(Phase::Cancelled));
+            assert!(futures::poll!(&mut settling).is_pending());
+            drop(step);
+            drop(settling.await?);
+
+            // A backup that starts meanwhile ends the wait. Settling a decision
+            // that never closed this owner needs no quiet moment.
+            let short = gate.request(false)?;
+            let mut waiting = Box::pin(gate.step(Phase::Preparing));
+            assert!(futures::poll!(&mut waiting).is_pending());
+            let backup = gate.request(true)?;
+            let busy = waiting.await.err().context("waited for a backup")?;
+            assert_eq!(busy.to_string(), BUSY);
+            let settling = gate.step(Phase::Cancelled).await?;
+            drop(gate.request(false)?);
+            drop((settling, short, backup));
+            gate.step(Phase::Preparing).await.map(drop)
+        })
+        .await
+    }
+
+    /// One served project owner, an ordinary client and a recorded decision.
+    pub(crate) struct Served {
+        pub(crate) options: OpenOptions,
+        pub(crate) project: std::path::PathBuf,
+        pub(crate) store: store::MemoryStore,
+        events: tokio::sync::mpsc::UnboundedReceiver<crate::service::ServeEvent>,
+        other: crate::MemoryStore,
+        selection: Selection,
+    }
+
+    impl Served {
+        async fn attach(&self) -> Result<crate::service::ServiceAttachment> {
+            crate::service::attach_or_start(&self.options, &self.project, &std::env::current_exe()?)
+                .await
+        }
+
+        fn record(&self, phase: Phase) -> Result<()> {
+            Decision {
+                format: 1,
+                selection: self.selection.clone(),
+                phase,
+            }
+            .write(&files::directory(&self.options.data_dir)?)
+        }
+
+        fn step(&self, step: Phase) -> crate::service::ServiceCall {
+            crate::service::ServiceCall::AdvanceDream {
+                decision: self.selection.id,
+                branch: self.selection.project.branch(),
+                step,
+            }
+        }
+
+        /// Work from another session, which a waiting step must not disturb.
+        async fn ordinary_work(&self) -> Result<()> {
+            for turn in 0..20 {
+                self.other
+                    .put("ordinary", &serde_json::json!(turn))
+                    .await
+                    .context("another session was refused")?;
+            }
+            Ok(())
+        }
+    }
+
+    pub(crate) async fn with_owner(
+        label: &'static str,
+        body: impl AsyncFnOnce(&mut Served) -> Result<()>,
+    ) -> Result<()> {
+        use crate::test_support;
+        test_support::warm_runtime_cache().await?;
+        let root = test_support::tempdir()?.with_depth_budget(13);
+        let project = root.path().join("project");
+        files::private_dir(&project)?;
+        let project = project.canonicalize()?;
+        let origin = crate::project::Project::resolve(&project)?;
+        let state = root.path().join("state");
+        files::private_dir(&state)?;
+        // Personal memory compares the data directory by its checked path.
+        let state = files::directory(&state)?.path().to_owned();
+        let options = test_support::warmed_open_options(state, origin.scope()).await?;
+        let deadline =
+            test_support::FixtureDeadline::start(test_support::fixture_deadline(2, 1), label);
+        let outcome = deadline
+            .serve(
+                async |served| {
+                    let _gate = crate::spawn_gate::spawning().await;
+                    let owner =
+                        crate::service::ServiceOwner::open(options.clone(), &project).await?;
+                    let store = owner.inspection_store_for_test();
+                    let (knobs, events) =
+                        test_support::observed(crate::service::Admission::Never, None);
+                    served.serve_with(owner, knobs)?;
+                    let other = crate::MemoryStore::open_managed_observed(
+                        options.clone(),
+                        project.clone(),
+                        std::env::current_exe()?,
+                    )
+                    .1
+                    .await?;
+                    let side = |scope: String, instance: &str| Side {
+                        scope,
+                        instance: instance.into(),
+                        creation: Uuid::new_v4(),
+                        base: "a".repeat(32),
+                        head: "b".repeat(32),
+                    };
+                    let selection = Selection {
+                        id: Uuid::new_v4(),
+                        workspace: origin.origin(),
+                        project: side(origin.scope(), store.service_instance()),
+                        personal: side(
+                            format!("personal/{}", "c".repeat(64)),
+                            &Uuid::new_v4().to_string(),
+                        ),
+                    };
+                    let mut fixture = Served {
+                        options: options.clone(),
+                        project: project.clone(),
+                        store,
+                        events,
+                        other,
+                        selection,
+                    };
+                    let outcome = body(&mut fixture).await;
+                    fixture.other.close().await?;
+                    outcome
+                },
+                async |served| {
+                    served
+                        .retire(
+                            &options,
+                            None,
+                            std::time::Duration::from_secs(15),
+                            "dream step fixture owner did not reap",
+                        )
+                        .await
+                },
+            )
+            .await;
+        root.release(outcome)
+    }
+
+    #[tokio::test]
+    async fn a_dream_step_gives_way_to_a_backup_without_refusing_other_sessions() -> Result<()> {
+        crate::test_support::closing(with_owner("a dream step during a backup", async |owner| {
+            let (cut, release) = owner
+                .store
+                .server_for_teardown()
+                .pause_next_backup_completed_cut()?;
+            let target = owner.options.data_dir.with_file_name("backup");
+            let mut backing_up = owner.attach().await?;
+            let backup = backing_up.call(crate::service::ServiceCall::Backup { target });
+            tokio::pin!(backup);
+            tokio::select! {
+                result = &mut backup => anyhow::bail!("backup escaped its pause: {result:?}"),
+                held = cut => held?,
+            }
+            owner.record(Phase::Preparing)?;
+            let mut coordinator = owner.attach().await?;
+            let step = coordinator.call(owner.step(Phase::Preparing));
+            let (refused, ()) = tokio::try_join!(
+                async { Ok(step.await.err().context("the step ran during a backup")) },
+                owner.ordinary_work(),
+            )?;
+            // An admitted step reports that this selection has no candidate.
+            let refused = refused?;
+            ensure!(!refused.is::<crate::CandidateConflict>(), "{refused:#}");
+            assert_eq!(
+                refused.to_string(),
+                "memory service storage operation failed"
+            );
+            // Cancelling the dream settles now, not when the backup ends.
+            owner.record(Phase::Cancelled)?;
+            coordinator.call(owner.step(Phase::Cancelled)).await?;
+            owner.ordinary_work().await?;
+            let _ = release.send(());
+            backup.await.map(drop)
+        }))
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_waiting_dream_step_refuses_no_one_and_ends_with_its_client() -> Result<()> {
+        crate::test_support::closing(with_owner(
+            "a dream step beside a running request",
+            async |owner| {
+                owner.record(Phase::Preparing)?;
+                let running = owner.store.publication_gate().request(false)?;
+                let mut coordinator = owner.attach().await?;
+                {
+                    let step = coordinator.call(owner.step(Phase::Preparing));
+                    tokio::pin!(step);
+                    tokio::select! {
+                        biased;
+                        result = &mut step => anyhow::bail!("the step did not wait: {result:?}"),
+                        result = owner.ordinary_work() => result?,
+                    }
+                }
+                // The coordinator gives up while the request still runs.
+                coordinator.close();
+                while !matches!(
+                    crate::test_support::next_event(&mut owner.events).await?,
+                    crate::service::ServeEvent::AttachmentJoined { remaining: 1 }
+                ) {}
+                owner.ordinary_work().await?;
+
+                // A step that is still wanted runs once the request ends. This
+                // selection names no candidate, so its own check then refuses it.
+                let mut coordinator = owner.attach().await?;
+                let step = coordinator.call(owner.step(Phase::Preparing));
+                tokio::pin!(step);
+                tokio::select! {
+                    biased;
+                    result = &mut step => anyhow::bail!("the step did not wait: {result:?}"),
+                    result = owner.ordinary_work() => result?,
+                }
+                drop(running);
+                let checked = step
+                    .await
+                    .err()
+                    .context("a missing candidate was accepted")?;
+                ensure!(checked.is::<crate::CandidateConflict>(), "{checked:#}");
+                owner.ordinary_work().await
+            },
+        ))
+        .await
     }
 }

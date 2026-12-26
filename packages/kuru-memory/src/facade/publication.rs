@@ -5,7 +5,7 @@ use super::*;
 mod tests;
 use crate::{
     CandidateReconciliationResult, PersonalIdentity,
-    joint::{Coordinator, Decision, Phase, Selection, Side},
+    joint::{Coordinator, Decision, Phase, Selection, Side, coordinated},
     project::PersonalAccess,
 };
 
@@ -253,12 +253,15 @@ impl PersonalDream {
     }
 
     /// The final check runs after both admissions and before the only
-    /// decision that allows either owner to advance its main revision.
+    /// decision that allows either owner to advance its main revision. Until
+    /// that decision, `cancelled` ends the publication with its error, also
+    /// while an owner still waits for running requests.
     pub async fn publish(
         &self,
         access: &PersonalAccess,
         project: &Candidate,
         target: &str,
+        cancelled: impl std::future::Future<Output = anyhow::Error> + Send,
         before_commit: impl std::future::Future<Output = Result<()>> + Send,
     ) -> Result<String> {
         let (personal, _) = self.checked(access, project).await?;
@@ -292,18 +295,25 @@ impl PersonalDream {
         let control = Coordinator::acquire(data, selection.clone()).await?;
         session.retain_publication(Some(selection.clone()))?;
         control.prepare().await?;
-        let prepared = async {
-            owners.advance(&selection, Phase::Preparing).await?;
-            root.revalidate_async().await?;
-            access.check().await?;
-            before_commit.await
-        }
-        .await;
+        let prepared = tokio::select! {
+            biased;
+            error = cancelled => Err(error),
+            prepared = async {
+                owners.advance(&selection, Phase::Preparing).await?;
+                root.revalidate_async().await?;
+                access.check().await?;
+                before_commit.await
+            } => prepared,
+        };
         if let Err(error) = prepared {
             // Failure before a decision never authorizes either transition.
             // Clear both admissions now when possible, retaining the exact
             // selection for settlement on cancellation or lost acknowledgement.
-            if owners.finish(&control, Phase::Preparing).await.is_ok() {
+            let settled = async {
+                owners.reconnect(session, &personal_main.session).await?;
+                owners.finish(&control, Phase::Preparing).await
+            };
+            if settled.await.is_ok() {
                 session.retain_publication(None)?;
             }
             return Err(error);
@@ -327,6 +337,20 @@ struct Owners {
 }
 
 impl Owners {
+    /// Replace a connection that an unfinished step closed. The owner has
+    /// dropped that step if it was still waiting, and finishes it otherwise.
+    async fn reconnect(&mut self, project: &RemoteSession, personal: &RemoteSession) -> Result<()> {
+        if !self.project.is_connected() {
+            self.project = project.factory.connect().await?;
+        }
+        if let Some(held) = &mut self.personal
+            && !held.is_connected()
+        {
+            *held = personal.factory.connect().await?;
+        }
+        Ok(())
+    }
+
     async fn advance(&mut self, selection: &Selection, step: Phase) -> Result<()> {
         let send = |side: &Side| ServiceCall::AdvanceDream {
             decision: selection.id,
@@ -431,6 +455,32 @@ async fn attach(
     service::attach_or_start_existing(&options, path, executable, &side.instance).await
 }
 
+/// Take over the decision that an ordinary open found, unless its coordinator
+/// is still at work. That coordinator settles it, and the new session is in the
+/// same position as those that were already open: each owner decides what to
+/// refuse. The record can change or go away while it is read here.
+async fn take_over(data: &Path, scope: &str) -> Result<Option<Arc<Coordinator>>> {
+    let mut failed = None;
+    loop {
+        let found = match Decision::current(data, scope).await {
+            Ok(None) => return Ok(None),
+            Ok(Some(record)) => match Coordinator::acquire(data, record.selection.clone()).await {
+                Ok(control) => return Ok(Some(control)),
+                Err(error) => (Some(record), error),
+            },
+            Err(error) => (None, error),
+        };
+        if coordinated(data, scope).await? {
+            return Ok(None);
+        }
+        // Nobody is at work. The same result twice is a real failure.
+        let (record, error) = found;
+        if failed.replace(record.clone()) == Some(record) {
+            return Err(error);
+        }
+    }
+}
+
 /// Open only original checked stores. Do not load a project's configuration
 /// or provision a replacement when the other half cannot be identified.
 pub(super) async fn recover(
@@ -439,16 +489,14 @@ pub(super) async fn recover(
     held: Option<Selection>,
 ) -> Result<()> {
     let data = &options.data_dir;
-    let selection = match held {
-        Some(selection) => selection,
-        None => {
-            let Some(record) = Decision::current(data, &options.project_scope).await? else {
-                return Ok(());
-            };
-            record.selection
-        }
+    let control = match held {
+        Some(selection) => Coordinator::acquire(data, selection).await?,
+        None => match take_over(data, &options.project_scope).await? {
+            Some(control) => control,
+            None => return Ok(()),
+        },
     };
-    let control = Coordinator::acquire(data, selection.clone()).await?;
+    let selection = control.selection.clone();
     let Some(record) = Decision::current(data, &selection.project.scope).await? else {
         // An earlier recovery may have finished between lookup and lock.
         ensure!(
