@@ -181,7 +181,7 @@ The reader SHALL support the same shared stores, visibility rules, consolidation
 
 ### Requirement: Declarative equal-peer work
 
-Each flow SHALL expose independent, closed, serializable choices for order, symmetric workspace tool participation, handoff destinations and relative use, result routing, speaker contributions and background command result and takeover access. Defaults SHALL permit every built-in part to act under runtime permissions and use peers only. Validation MUST reject standing tool privilege, supervision and invalid handoff weights by statement before activation.
+Each flow SHALL expose independent, closed, serializable choices for order, symmetric workspace tool participation, handoff destinations and relative use, worker limits, result routing, speaker contributions and background command result and takeover access. Defaults SHALL permit every built-in part to act under runtime permissions and use peers only. Validation MUST reject standing tool privilege, supervision, invalid worker limits and invalid handoff weights by statement before activation.
 
 #### Scenario: Peer work by default
 - **WHEN** a built-in mode uses the default declarations
@@ -199,6 +199,17 @@ Each flow SHALL expose independent, closed, serializable choices for order, symm
 #### Scenario: Future background work
 - **WHEN** a profile declares which other peers may receive background results and which may take over a command
 - **THEN** these independent choices retain their values through serialization without activating a command service.
+
+#### Scenario: A limited worker mode
+
+- **WHEN** a declaration permits workers and specifies `work.workers` as positive depth and direct fan-out up to three and four respectively
+- **THEN** both limits survive resolution and round-trip serialization
+- **AND** a lower bound of zero, a value over the runtime limit or an unexpected field fails preflight at that statement
+
+#### Scenario: Limits without a destination
+
+- **WHEN** a mode specifies limits and still permits only peers
+- **THEN** the runtime offers no delegation tool to its parts
 
 ### Requirement: Eligible speaking identities and facing dynamics
 

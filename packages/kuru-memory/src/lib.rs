@@ -32,7 +32,7 @@ pub use facade::{
     LegacyInventoryScope, LegacyProjectInventory, LegacyScopeStatus, MemoryStore, MemoryView,
     PersonalCandidate, PersonalDream, PersonalStore, RecordedReflection, SelectedAbandonResolution,
     SelectedAbandonUncertain, SessionDriver, StateReadCut, UsageLedger, WorkerInfo, WorkerOrigin,
-    WorkerOutcome, WorkerTranscript, WorkerWriter, Workers, addition_rewrite_key,
+    WorkerOutcome, WorkerPage, WorkerTranscript, WorkerWriter, Workers, addition_rewrite_key,
     pre_turn_rewrite_key,
 };
 pub use joint::PublicationPending;

@@ -33,7 +33,7 @@ mod workers;
 pub use personal::PersonalStore;
 pub use publication::{PersonalCandidate, PersonalDream};
 pub use workers::{
-    WorkerInfo, WorkerOrigin, WorkerOutcome, WorkerTranscript, WorkerWriter, Workers,
+    WorkerInfo, WorkerOrigin, WorkerOutcome, WorkerPage, WorkerTranscript, WorkerWriter, Workers,
 };
 #[cfg(test)]
 mod message_tests;

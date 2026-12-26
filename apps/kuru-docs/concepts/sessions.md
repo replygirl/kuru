@@ -138,6 +138,34 @@ You can resume from a script too:
 kuru --resume SESSION_ID run "Continue from our last turn."
 ```
 
+## Inspect private worker transcripts
+
+If a part [delegated a task](../reference/tools#temporary-workers), enter
+`/workers` when the session is idle. This works after you resume the
+conversation, too. Select a worker and press Enter to see its brief,
+the part that started it and any parent worker. Use ↑ and ↓ to move
+between replies, tool calls and results. Page Up and Page Down scroll a
+long entry. Press ← to return to the list, → for the next page when
+available, or Esc to close.
+
+Each page groups workers by turn ID and lists them in start order within
+each turn. A turn can span pages. The panel keeps the revision you opened. Reopen it to refresh. An
+**unconfirmed** outcome means Kuru has no final receipt. Inspect any
+effects before repeating work.
+
+For a private copy, list the worker IDs for one session and select one.
+Choose a new file in a directory you trust. The JSON can contain sensitive
+tool arguments and output.
+
+```sh
+kuru sessions workers SESSION_ID
+kuru sessions worker-export SESSION_ID WORKER_ID --output private-worker.json
+```
+
+The list contains metadata only. An ordinary session export or fork omits
+these transcripts. Removing a session keeps them under the original ID.
+Purging the project deletes the stored originals. Copies you saved remain.
+
 ## Retry the last submitted turn
 
 Each new local CLI or terminal submission receives its own turn ID. Scripted
@@ -276,7 +304,8 @@ JSON output includes the session, speaker, response text, relationship, token
 counts, compatibility `limited` status, explicit `limit_reasons`,
 `response_outcome`, and the projected event trace. New results distinguish
 `tool-calls` and `peer-rounds` from an `empty` response. Delegation can also
-reach `handoff-share`, `worker-fan-out` or `worker-requests`. An older
+reach `handoff-share`, `worker-fan-out` or `worker-requests`. Nested workers
+can reach `worker-depth`. A full transcript reports `worker-transcript`. An older
 limited result with no stored cause reports `legacy-unspecified`.
 
 The [configuration reference](/reference/configuration) describes the budgets and where these settings are stored.

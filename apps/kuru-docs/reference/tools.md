@@ -55,6 +55,30 @@ can answer on the matching receipt. A permitted clarification takes an
 ordinary tool call. The question and answer remain private to their
 intended recipients.
 
+## Temporary workers
+
+Where [the mode permits it](./configuration#worker-handoffs), `delegate`
+starts a worker for a specific brief. Review the whole brief before
+approving. It can contain up to 4,096 UTF-8 bytes. An approval saved for
+the session can also cover later briefs. The worker receives the brief,
+applicable user and project instructions, and its own tool results.
+Only the brief and returned result enter its requester's history.
+
+A worker can use permitted file, search, language server, shell and web
+fetch tools under the initiating part's grants. Prompts such as **worker 1
+for workshop.reader** identify both. Shell authority still applies.
+A worker cannot ask you questions. Its background commands stop when
+it finishes, and cancelling the turn also cancels its workers.
+
+Each worker gets up to eight model requests including retries. Every
+start and tool call spends the same turn allowance as the parts' calls.
+The requester receives up to 8 KiB of the result. Use `/cost` for usage
+and [`/workers`](../concepts/sessions#inspect-private-worker-transcripts)
+for private exchanges. A turn can answer with `"limited": true` in
+`run --json`. Check `limit_reasons` for `worker-requests`,
+`worker-transcript`, `worker-depth` or `worker-fan-out`. A turn can also
+run out of a handoff share (`handoff-share`) or tool calls (`tool-calls`).
+
 ## Tool cards
 
 Use <kbd>F6</kbd> to bring the next call into view or
@@ -184,24 +208,25 @@ use its summary. Tool results stay out of the public transcript.
 
 A [`[[permissions]]` rule](./configuration#tool-permissions) can `allow`, `ask`, or `deny` any of these by exact name, and can additionally pattern-match file mutations — `file_write`, `file_edit` (sharing `file_write`'s selector), and `file_delete` — by anchored, project-relative path. Absent a matching rule, reads and listing stay allowed; `file_write`/`file_edit`/`file_delete` fall back to `allow_write`, while `shell` and `web_fetch` ask for approval. Add an explicit `deny` rule to refuse a tool outright.
 
-| Tool          | Arguments                                                       | Permission fallback                       |
-| ------------- | --------------------------------------------------------------- | ----------------------------------------- |
-| `file_read`   | `path`, optional `offset`, `limit`                              | Always allowed (project read)             |
-| `image_read`  | `path`                                                          | Project image and file read               |
-| `lsp`         | `operation`, `path`, optional `line`, `column`                  | Configured server and file read           |
-| `file_list`   | `path`                                                          | Always allowed (project listing)          |
-| `grep`        | `pattern`, optional `path`, `include_hidden`, `include_ignored` | Per-candidate project read                |
-| `glob`        | `pattern`, optional `path`, `include_hidden`, `include_ignored` | Per-candidate project discovery           |
-| `file_write`  | `path`, `content`                                               | `allow_write` → ask                       |
-| `file_edit`   | `path`, `hunks`                                                 | `allow_write` → ask (shares `file_write`) |
-| `file_delete` | `path`                                                          | `allow_write` → ask                       |
-| `shell`       | `command`, optional `timeout_ms`                                | `allow_shell` → ask                       |
-| `shell_start` | `command`                                                       | Same as `shell`                           |
-| `shell_poll`  | `handle`                                                        | Authorized reader of this session job     |
-| `shell_kill`  | `handle`                                                        | Authorized controller of this session job |
-| `ask_user`    | `question`                                                      | Allow (requires a person to answer)       |
-| `web_fetch`   | `url`                                                           | Ask                                       |
-| `web_search`  | `query`                                                         | Ask (ChatGPT subscription)                |
+| Tool          | Arguments                                                       | Permission fallback                            |
+| ------------- | --------------------------------------------------------------- | ---------------------------------------------- |
+| `file_read`   | `path`, optional `offset`, `limit`                              | Always allowed (project read)                  |
+| `image_read`  | `path`                                                          | Project image and file read                    |
+| `lsp`         | `operation`, `path`, optional `line`, `column`                  | Configured server and file read                |
+| `file_list`   | `path`                                                          | Always allowed (project listing)               |
+| `grep`        | `pattern`, optional `path`, `include_hidden`, `include_ignored` | Per-candidate project read                     |
+| `glob`        | `pattern`, optional `path`, `include_hidden`, `include_ignored` | Per-candidate project discovery                |
+| `file_write`  | `path`, `content`                                               | `allow_write` → ask                            |
+| `file_edit`   | `path`, `hunks`                                                 | `allow_write` → ask (shares `file_write`)      |
+| `file_delete` | `path`                                                          | `allow_write` → ask                            |
+| `shell`       | `command`, optional `timeout_ms`                                | `allow_shell` → ask                            |
+| `shell_start` | `command`                                                       | Same as `shell`                                |
+| `shell_poll`  | `handle`                                                        | Authorized reader of this session job          |
+| `shell_kill`  | `handle`                                                        | Authorized controller of this session job      |
+| `ask_user`    | `question`                                                      | Allow (requires a person to answer)            |
+| `delegate`    | `brief`                                                         | Ask (requires an active turn and mode support) |
+| `web_fetch`   | `url`                                                           | Ask                                            |
+| `web_search`  | `query`                                                         | Ask (ChatGPT subscription)                     |
 
 `file_read` returns its plain text response when called with only `path`. Supplying `offset` or `limit` selects a page of one-based logical UTF-8 text lines: the JSON page carries `text`, `offset`, `limit`, `line_count`, `next_offset` when more lines remain, and `omitted_lines`; pass `next_offset` back as the next call's `offset` to continue. `offset`/`limit` must be positive integers; offset zero, a limit outside 1–10,000, an out-of-range page, binary content, more than 100,000 lines, or a file over 2 MiB fails without returning partial page metadata.
 

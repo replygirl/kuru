@@ -1525,7 +1525,7 @@ Kuru SHALL expose `ask_user` as a native tool under the mode's ordinary eligibil
 
 ### Requirement: Owned shell jobs across turns
 
-Kuru SHALL expose distinct `shell_start`, `shell_poll` and `shell_kill` operations under normal tool permissions, hooks, budgets and receipts. Each start MUST satisfy shell authority for the effective command and retain the owning session barrier and native process tree. A successful start SHALL return an opaque session handle without awaiting exit. Turn completion and elapsed time MUST NOT stop an admitted job.
+Kuru SHALL expose distinct `shell_start`, `shell_poll` and `shell_kill` operations under normal tool permissions, hooks, budgets and receipts. Each start MUST satisfy shell authority for the effective command and retain the owning session barrier and native process tree. A successful start SHALL return an opaque session handle without awaiting exit. Turn completion and elapsed time MUST NOT stop an admitted job started by a part.
 
 #### Scenario: Start requested or rewritten
 
@@ -1549,6 +1549,13 @@ Kuru SHALL expose distinct `shell_start`, `shell_poll` and `shell_kill` operatio
 
 - **WHEN** a start would exceed the bounded live and retained capacity or a later operation supplies a missing, evicted or different session's handle
 - **THEN** Kuru refuses without starting or controlling a process or revealing output from another job
+
+#### Scenario: Temporary worker owns a command
+
+- **WHEN** a worker starts a command in an authorized session
+- **THEN** the same admission limits and retained native ownership cover the command, and only that worker can exercise its handle
+- **AND** the worker closes its owned commands when it finishes, fails or is cancelled, without affecting the part's jobs
+- **AND** unresolved cleanup retains the native owner and session barrier until verified
 
 ### Requirement: Protect standing user configuration
 

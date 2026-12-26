@@ -496,6 +496,7 @@ impl View {
             self.cancel_recall();
             self.edits = edit::Edits::default();
             self.images = Default::default();
+            self.review = None;
             self.session = session;
             self.tool_cards.clear();
             self.selected_tool_card = None;
@@ -2131,8 +2132,10 @@ fn outcome_summary(output: &TurnOutput) -> Option<String> {
                     TurnLimitReason::ToolCalls => "tool-call budget reached",
                     TurnLimitReason::PeerRounds => "peer-round budget reached",
                     TurnLimitReason::HandoffShare => "mode handoff share reached",
+                    TurnLimitReason::WorkerDepth => "worker depth limit reached",
                     TurnLimitReason::WorkerFanOut => "worker fan-out limit reached",
                     TurnLimitReason::WorkerRequests => "worker request limit reached",
+                    TurnLimitReason::WorkerTranscript => "worker transcript limit reached",
                     TurnLimitReason::LegacyUnspecified => "legacy limit · cause unspecified",
                 };
                 if !labels.contains(&label) {
@@ -5219,6 +5222,7 @@ async fn dispatch_command(
             | CommandId::Dreams
             | CommandId::UndoDream
             | CommandId::Search
+            | CommandId::Workers
     ) || (request.id == CommandId::Personal && request.args.trim() == "profile")
     {
         let panel = inspection::Panel::open(harness, request, inspection, cancellation).await;
@@ -5262,6 +5266,7 @@ async fn dispatch_command(
         | CommandId::Relationships
         | CommandId::Dreams
         | CommandId::UndoDream
+        | CommandId::Workers
         | CommandId::Search
         | CommandId::Retry => anyhow::bail!("request requires a separate dispatch path"),
         CommandId::Drivers => {

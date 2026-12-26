@@ -49,7 +49,7 @@ fn open(sandbox: &Sandbox, _label: &str) -> Result<Terminal> {
     }
 }
 
-fn panel(terminal: &mut Terminal, words: &[&str]) -> Result<()> {
+pub(super) fn panel(terminal: &mut Terminal, words: &[&str]) -> Result<()> {
     overlay(terminal, words, &["Esc close", "Esc cancel"])
 }
 

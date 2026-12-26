@@ -72,6 +72,7 @@ current model while idle.
 | `/condition signal NAME VALUE CONFIDENCE` | Supply a declared signal while idle |
 | `/condition frame NAME` | Choose an available frame while idle |
 | `/units` | Inspect standing and manage membership changes |
+| `/workers` | Inspect private worker transcripts in this session |
 | `/profile [NAME]` | List conversation profiles or choose one for the next turn |
 | `/exercise [NAME]` | List available exercises or opt into one in this session |
 | `/exercise exit` | Leave the exercise and cancel any running turn |
@@ -670,6 +671,8 @@ kuru sessions restore SESSION_ID
 kuru sessions fork SESSION_ID SETTLED_NODE_ID --label "New branch"
 kuru sessions export SESSION_ID --format jsonl --output transcript.jsonl
 kuru sessions export SESSION_ID --format markdown --output transcript.md
+kuru sessions workers SESSION_ID
+kuru sessions worker-export SESSION_ID WORKER_ID --output private-worker.json
 kuru --continue --provider demo run "Continue the latest active session."
 kuru --resume SESSION_ID --provider demo run "Continue from our last turn."
 kuru --resume SESSION_ID --provider demo run "Continue from our last turn." --turn-id TURN_ID
@@ -926,16 +929,32 @@ status 3, empty stdout and a JSON error on stderr.
 When a [mode allows delegation](configuration.md#worker-handoffs), review
 the entire brief before allowing a temporary worker to start. The worker
 sees that text and applicable user and project instructions. Remove secrets before
-sharing a task. Its answer goes back to the initiating part. Activity
+sharing a task. Its answer goes back to whoever asked, which may be
+another worker. Each worker has its own brief and transcript. Activity
 shows the worker number, state and request count. The private transcript
 stays out of the public conversation, session exports and forks.
+
+When idle, use `/workers` to inspect [private worker transcripts](memory.md#private-worker-transcripts).
+Select a worker with ↑ or ↓, then press Enter to see its brief. Move between
+entries with ↑ or ↓, scroll with Page Up or Page Down and return to the list
+with ←. Use → for the next page of workers when offered. Esc closes the
+panel. **Unconfirmed** means Kuru has no final receipt for that worker.
+
+Workers can use [workspace tools](architecture.md#temporary-workers)
+under the initiating part's permissions. A review such as **worker 1 for
+workshop.reader** names both. Check the requested path or command before granting
+access. A worker cannot ask you a question. Its background commands stay
+private to that worker and stop when it finishes.
 
 A worker that reaches its [limits](architecture.md#temporary-workers)
 returns a limited result. An otherwise successful `run --json` can still
 contain `"limited": true`. Check `limit_reasons` for `worker-requests`,
-`worker-fan-out`, `handoff-share` or the shared tool limit. In headless use,
-a missing approval yields a `permission_required` worker event without
-starting that worker. Streamed terminal records include `worker_refusals`
+`worker-transcript`, `worker-depth`, `worker-fan-out`, `handoff-share` or
+the shared tool limit. A refused child can leave the turn limited even
+when its requester returns an answer. In headless use, a missing approval
+yields a `permission_required` worker event and blocks the proposed start
+or operation.
+Streamed terminal records include `worker_refusals`
 counts for missing permission and denial when either occurred.
 
 For a [hosted search](protocols.md#hosted-web-search), ask a part to

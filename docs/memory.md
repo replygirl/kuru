@@ -575,11 +575,23 @@ the brief, ordered private replies and tool exchanges, and the last confirmed
 outcome. An unfinished record means no final checkpoint was confirmed.
 Reading it never restarts the work.
 
-The project owner can select a session with `MemoryStore::workers`, list
-metadata with `visit`, and `read` one worker ID. A read follows pages at a
-single committed revision. The brief is limited to 4 KiB and the subsequent
-typed messages to 1 MiB in total. Treat this content as private even when
-the public answer mentions the result.
+Use `/workers` in the session or list its worker IDs from a terminal.
+Both views group each page by turn ID and show workers in start order
+within a turn. A turn can span pages. The pages follow the private index,
+so the first page may include workers from different times.
+The list contains identities and outcomes only. To save a private JSON copy,
+select one ID and an unused path in a directory you trust.
+
+```sh
+kuru sessions workers SESSION_ID
+kuru sessions worker-export SESSION_ID WORKER_ID --output private-worker.json
+```
+
+The export includes the revision, identity, brief and ordered messages.
+It can contain sensitive tool arguments and results. The brief is limited
+to 4 KiB and the subsequent typed messages to 1 MiB in total. In the
+terminal, each list and the transcripts you open from it share one committed
+revision. Reopen the list to refresh it.
 
 Part history, memory search, session exports and forks omit these records.
 Removing a session keeps them under its original ID. Project backups can

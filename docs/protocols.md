@@ -533,6 +533,10 @@ entry to admit another. Session change, loss of ownership and shutdown
 stop the owned trees. No saved handle can recover process control after
 reopening. Replaying a completed start reuses its receipt.
 
+Temporary workers share this eight-command limit. Their handles can
+be used only by the same worker and do not appear in `/jobs`. Kuru
+stops the worker's remaining commands before confirming its result.
+
 ### Public questions from parts
 
 The native `ask_user` tool accepts a single nonempty `question` of at most
@@ -688,6 +692,10 @@ tool class or bypass its proposal cap and candidate validation.
 The `delegate` handoff hides its brief and result from hooks at every level.
 Hooks receive `{}` for the arguments and a private result marker with the
 error status. A rewrite with nonempty arguments fails before dispatch.
+Tool calls inside the worker run normal tool hooks under the initiating part, with
+the worker invocation and a runtime-assigned tool call ID. The original
+provider ID stays in the worker transcript. A hook can see that private
+tool exchange. Its annotations stay out of part memory.
 
 A `pre_turn` rewrite value is `{ "input": string }` (1–131,072 bytes, not blank).
 The final rewritten input replaces the original in every provider projection of

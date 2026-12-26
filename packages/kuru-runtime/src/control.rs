@@ -398,6 +398,24 @@ mod tests {
     #[test]
     fn control_events_keep_private_routing_and_argument_data_out_of_public_status() {
         let actor = "PRIVATE_ACTOR".to_owned();
+        let worker = public_status(&Event::Interaction {
+            actor: actor.clone(),
+            notice: crate::InteractionNotice::Worker {
+                ordinal: 2,
+                state: crate::WorkerState::Unconfirmed,
+                requests: 3,
+            },
+        });
+        assert_eq!(
+            worker,
+            Some(json!({
+                "phase":"worker", "actor":public::public_actor(&actor), "worker":2,
+                "state":"unconfirmed", "requests":3
+            }))
+        );
+        for method in ["workers", "worker_export"] {
+            assert!(serde_json::from_value::<catalog::Operation>(json!({(method): {}})).is_err());
+        }
         assert!(
             public_status(&Event::Peer {
                 actor: actor.clone(),
