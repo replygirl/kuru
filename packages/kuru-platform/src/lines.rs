@@ -81,7 +81,7 @@ mod tests {
             frames(Cursor::new("one\n\n1234567\n")).await,
             [line("one\n"), line("\n"), line("1234567\n")]
         );
-        for unusable in ["one\n12345678\nlater\n", "one\nunfinished"] {
+        for unusable in ["one\n12345678\nlater\n", "one\ntail"] {
             assert_eq!(
                 frames(Cursor::new(unusable)).await,
                 [line("one\n"), Err(ErrorKind::InvalidData)],
