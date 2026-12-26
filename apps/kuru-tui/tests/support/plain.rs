@@ -273,7 +273,17 @@ async fn native_plain_numbers_are_independent_of_approval_and_send_keys() -> Res
         control(&mut term, 't')?;
         let _held = next(&mut term, &mut rx, "cancel", "fixture")?;
         control(&mut term, 'c')?;
-        settled(&mut term, pos, &["Cancelled"], "You>")?;
+        pos = settled(&mut term, pos, &["Cancelled", "Turn interrupted"], "You>")?;
+        term.send(b"after stop")?;
+        control(&mut term, 't')?;
+        next(&mut term, &mut rx, "after stop", "fixture")?
+            .send(Some("AFTER_STOP_OK"))
+            .unwrap();
+        settled(&mut term, pos, &["AFTER_STOP_OK"], "You>")?;
+        #[cfg(unix)]
+        assert_eq!(wire(&term).matches("Turn interrupted").count(), 1);
+        #[cfg(windows)]
+        assert_eq!(term.screen().matches("Turn interrupted").count(), 1);
         control(&mut term, 'c')?;
         finish(&mut term)
     })

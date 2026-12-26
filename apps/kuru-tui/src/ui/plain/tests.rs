@@ -228,8 +228,8 @@ fn settled_projection_binds_the_same_message_once_and_preserves_distinct_local_r
     v.transcript.push(("user".into(), "text".into()));
     v.transcript.bind_user("plain-session", "origin", "main");
     assert_eq!(paint(&mut p, &mut v).matches("You: text").count(), 1);
-    v.active_operation_id = Some("origin".into());
-    v.active_source_view = Some("main".into());
+    v.active_operation_id = Some("retry-control-id".into());
+    v.active_transcript_turn = Some(("origin".into(), "main".into()));
     v.complete_turn(TurnOutput {
         session: v.session.clone(),
         speaker: "part-a".into(),
@@ -242,6 +242,10 @@ fn settled_projection_binds_the_same_message_once_and_preserves_distinct_local_r
         response_outcome: Some(kuru_runtime::ResponseOutcome::Text),
         events: vec![],
     });
+    assert_eq!(
+        v.transcript.items[2].turn_key, v.transcript.items[1].turn_key,
+        "the retry answer belongs to the recorded submission"
+    );
     let result = paint(&mut p, &mut v);
     assert!(
         result.contains("Speaker ")
