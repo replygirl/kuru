@@ -1,6 +1,6 @@
 //! Coalesced tool previews and source-free shell failure diagnostics.
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::sync::{
     Arc, Mutex, MutexGuard,
     atomic::{AtomicU64, Ordering},
@@ -270,8 +270,11 @@ impl ShellCapture {
                     clock.advance();
                 }
                 if let Some(job) = job {
-                    let mut projection = self.projection.take().expect("shell capture is active");
-                    job.publish(stream, projection.recent(true)?);
+                    let projection = self
+                        .projection
+                        .take()
+                        .context("shell capture was already finished")?;
+                    job.publish(stream, projection.finish_recent()?);
                     // Background text has a single destination. The ordinary
                     // result and diagnostics carry no second copy.
                     self.text = Some(String::new());
@@ -284,10 +287,10 @@ impl ShellCapture {
             let projection = self
                 .projection
                 .as_mut()
-                .expect("shell capture was already finished");
+                .context("shell capture was already finished")?;
             projection.push(&buffer[..count])?;
             if let Some(job) = job {
-                job.publish(stream, projection.recent(false)?);
+                job.publish(stream, projection.recent());
             } else if let Some(progress) = progress {
                 let preview = self.preview_projection.get_or_insert_with(|| {
                     redaction::StreamingProjection::new(MAX_SHELL_PREVIEW_BYTES)
@@ -325,16 +328,26 @@ impl ShellCapture {
         self.text = Some(
             self.projection
                 .take()
-                .expect("shell capture was already finished")
+                .context("shell capture was already finished")?
                 .finish()?,
         );
         Ok(())
     }
 
-    pub(crate) fn text(&self) -> &str {
+    pub(crate) fn text(&self) -> Result<&str> {
         self.text
             .as_deref()
-            .expect("shell capture was not finalized")
+            .context("shell capture was not finalized")
+    }
+
+    pub(crate) fn output(&self, stderr: &Self, status: std::process::ExitStatus) -> Result<String> {
+        Ok(serde_json::json!({
+            "exit_code": status.code(),
+            "success": status.success(),
+            "stdout": self.text()?,
+            "stderr": stderr.text()?,
+        })
+        .to_string())
     }
 
     #[cfg(test)]
@@ -462,13 +475,14 @@ mod tests {
         capture
             .read_with_progress(&mut reader, Some(&progress), ShellStream::Stderr, None)
             .await?;
-        assert!(capture.eof() && capture.text().contains("end"));
-        assert!(!capture.text().contains("sk-proj-"));
+        assert!(capture.eof() && capture.text().unwrap().contains("end"));
+        assert!(!capture.text().unwrap().contains("sk-proj-"));
         Ok(())
     }
 
     #[test]
     fn diagnostic_never_finalizes_partial_stderr() {
+        assert!(ShellCapture::new().text().is_err());
         let capture = ShellCapture::new();
         let error = failure(ShellFailureCategory::TimedOut, &capture);
         assert_eq!(error.to_string(), "shell timed out; stderr: <pending EOF>");
