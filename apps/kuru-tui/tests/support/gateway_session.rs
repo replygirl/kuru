@@ -156,17 +156,24 @@ async fn send(State(state): State<Arc<Mutex<Script>>>, Json(body): Json<Value>) 
     ok(receipt)
 }
 
+fn wide_photo() -> Vec<u8> {
+    kuru_connectors::images::fixture_png(4096, 4)
+}
+
 async fn photo(State(state): State<Arc<Mutex<Script>>>) -> Response {
     state.lock().unwrap().downloads += 1;
-    let png = kuru_connectors::images::fixture_png(2, 2);
-    ([(axum::http::header::CONTENT_TYPE, "image/png")], png).into_response()
+    (
+        [(axum::http::header::CONTENT_TYPE, "image/png")],
+        wide_photo(),
+    )
+        .into_response()
 }
 
 async fn metadata(State(state): State<Arc<Mutex<Script>>>, Json(request): Json<Value>) -> Response {
     let id = &request["file_id"];
     if id == "image_1" {
         return ok(
-            json!({"file_id":id,"file_unique_id":format!("stable-{}", id.as_str().unwrap()),"file_path":"photos/fixture.png","file_size":kuru_connectors::images::fixture_png(2,2).len()}),
+            json!({"file_id":id,"file_unique_id":format!("stable-{}", id.as_str().unwrap()),"file_path":"photos/fixture.png","file_size":wide_photo().len()}),
         );
     }
     state.lock().unwrap().voice_files += 1;
@@ -991,12 +998,14 @@ async fn gateway_group_topics_and_authorized_images_stay_in_the_selected_project
             ensure!(one.join("effect.txt").is_file() && !two.join("effect.txt").exists());
             fs::write(one.join("effect.txt"), "first project")?;
             let used = contacts(&f);
-            bot.expect(
-                photo(35, 90, "/ask@KuruBot UNAVAILABLE"),
-                -71,
-                "Image input is unavailable",
-            )
-            .await?;
+            let unsupported = bot
+                .expect(
+                    photo(35, 90, "/ask@KuruBot UNAVAILABLE"),
+                    -71,
+                    "Image input is unavailable",
+                )
+                .await?;
+            ensure!(!unsupported.contains("Image scaled"));
             bot.wait(|s| s.queue.is_empty()).await?;
             ensure!(contacts(&f) == used);
             Ok(())
@@ -1026,7 +1035,7 @@ async fn gateway_group_topics_and_authorized_images_stay_in_the_selected_project
             bot.expect(image.clone(), -71, "Other members").await?;
             let answer = bot.sent(index + 1, -71).await?;
             ensure!(
-                answer == "PUBLIC_HTTP_ANSWER",
+                answer == "PUBLIC_HTTP_ANSWER\n[Image scaled from 4096×4 to 2048×2.]",
                 "image response: {answer:?}, {} downloads, {:?} provider contacts",
                 bot.state.lock().unwrap().downloads,
                 contacts(&f)
@@ -1039,9 +1048,10 @@ async fn gateway_group_topics_and_authorized_images_stay_in_the_selected_project
             let used = contacts(&f);
             let mut retry = image;
             retry["update_id"] = json!(42);
-            bot.expect(retry, -71, "Recovered previous result").await?;
+            let recovered = bot.expect(retry, -71, "Recovered previous result").await?;
+            ensure!(recovered == "PUBLIC_HTTP_ANSWER\n[Recovered previous result.]");
             bot.wait(|s| s.queue.is_empty()).await?;
-            ensure!(contacts(&f) == used);
+            ensure!(contacts(&f) == used && bot.count() == index + 3);
             {
                 let script = bot.state.lock().unwrap();
                 ensure!(script.downloads == 3);
@@ -1090,11 +1100,11 @@ async fn gateway_group_topics_and_authorized_images_stay_in_the_selected_project
                 && !first.contains("UNPAIRED_MARKER")
                 && !first.contains("UNADDRESSED_MARKER")
         );
-        ensure!(
-            second.contains("GROUP_TWO")
-                && second.contains("input_image")
-                && !second.contains("GROUP_ONE")
-        );
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let pixels = STANDARD.encode(kuru_connectors::images::fixture_png(2048, 2));
+        ensure!(second.contains("GROUP_TWO") && !second.contains("GROUP_ONE"));
+        ensure!(second.contains("input_image") && second.contains(&pixels));
+        ensure!(!second.contains("Image scaled") && !second.contains("4096×4"));
         for body in [first, second] {
             ensure!(!body.contains(SYNTHETIC))
         }

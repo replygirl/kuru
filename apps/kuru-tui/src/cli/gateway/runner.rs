@@ -579,6 +579,7 @@ impl Runner<'_> {
             target: &target,
             fresh,
         };
+        let scaling = images.items().first().and_then(scaling_notice);
         let admission = Box::pin(self.service.open(input, images)).await;
         let work = dispatch::Work {
             prompt,
@@ -615,7 +616,12 @@ impl Runner<'_> {
         let (message, reading, state) = match result {
             Ok(reply) => {
                 let reading = self.service.voice().and_then(|mode| mode.reading(&reply));
-                (public(reply), reading, State::Connected)
+                let new_answer = fresh && !reply.reused;
+                let mut message = public(reply);
+                if new_answer && let Some(notice) = scaling {
+                    message.push_str(&notice);
+                }
+                (message, reading, State::Connected)
             }
             Err(_) => (
                 "Kuru couldn't confirm this turn. Check the session, permissions and workspace on the local machine before resending.".into(),
@@ -668,6 +674,13 @@ impl Runner<'_> {
     }
 }
 
+fn scaling_notice(image: &PreparedImage) -> Option<String> {
+    let (w, h) = image.original_dimensions();
+    let (width, height) = image.dimensions();
+    ((w, h) != (width, height))
+        .then(|| format!("\n[Image scaled from {w}×{h} to {width}×{height}.]"))
+}
+
 fn public(reply: Reply) -> String {
     let mut message = reply.text;
     if reply.truncated {
@@ -686,6 +699,27 @@ fn public(reply: Reply) -> String {
         "[No public response.]".into()
     } else {
         message
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+    use kuru_connectors::images::fixture_png;
+
+    #[tokio::test]
+    async fn scaling_notice_only_reports_a_reduction_in_the_original_orientation() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            let small = PreparedImage::from_bytes(fixture_png(3, 2)).await?;
+            assert!(scaling_notice(&small).is_none());
+            let tall = PreparedImage::from_bytes(fixture_png(4, 4096)).await?;
+            assert_eq!(
+                scaling_notice(&tall).as_deref(),
+                Some("\n[Image scaled from 4×4096 to 2×2048.]")
+            );
+            Ok(())
+        })
+        .await
     }
 }
 
