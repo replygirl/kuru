@@ -951,15 +951,19 @@ or replaced store requires a fresh `/personal on` in each project. Inspect
 the current identity and recipient before choosing again.
 
 Each mode names which parts, relationships and shared stores can keep
-records across projects. The four built-in modes currently keep their
-notes and stores in the project. Choosing personal memory never moves
+records across projects. Built-in modes keep notes and stores in the
+project. Choosing personal memory never moves
 existing records. A mode selecting personal notes or stores can read up
 to 16 recent records per permitted location. Each personal write requires
 an explicit `personal` scope when the actor calls `remember`. A withheld
 location stays inaccessible, including for writes. Parent project reads
-and personal reads have independent controls. When an actor can use
-personal memory, project history keeps the tool call ID and name but
-omits arguments for writing or revising notes.
+and personal reads have independent controls.
+
+When an actor can write personal notes or stores, project history keeps
+the call ID and name and omits note arguments and accompanying text.
+A profile suggestion also hides any note arguments in that same reply.
+Profile access alone leaves ordinary project-only note calls intact when
+they occur separately.
 
 If a choice or recipient changes during a turn, Kuru checks it again
 before sending more personal context, including a retry. It cannot
@@ -969,7 +973,8 @@ reply, even after you turn off personal memory.
 A part can answer you and save something in one step. Text beside a call to
 `remember_profile`, or beside a personal or classified note, could repeat what
 the call keeps private. Kuru does not show that text. It tells the part so and
-asks for the answer again. An unclear destination counts as private. Text
+asks for the answer again. An unclear destination counts as private, such as
+a note without a scope from a part that also has personal storage. Text
 beside an ordinary project note or any other call is shown.
 
 When replaying private history or compressing it for context, Kuru keeps
@@ -1006,8 +1011,13 @@ entry or discards a pending suggestion. Earlier wording can survive in
 revisions, backups and exports. Personal backup, restore and purge include
 the profile. Export includes current entries and pending suggestions.
 
-Modes grant reading and direct writing separately. The default grants
-neither. An approved reader receives up to 16 recent eligible entries,
+In IFS, each eligible active part can read confirmed entries and suggest
+additions or corrections. You decide what to confirm. Even a direct
+addition from another mode stays out of IFS prompts until you confirm it.
+
+Modes grant reading and direct writing separately. Omitting
+`memory.profile` grants neither permission. An approved reader receives
+up to 16 recent eligible entries,
 subject to the context budget. A direct writer can add an entry without
 prompting you. Parts cannot change existing entries. A mode can limit
 reading to human-confirmed entries and let readers suggest changes.
