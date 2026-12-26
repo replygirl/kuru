@@ -149,6 +149,7 @@ impl Review<'_> {
 
 pub(crate) struct Launch<'a> {
     pub profile: Option<&'a str>,
+    pub explicit_data: bool,
     pub data: Arc<Directory>,
     pub exclusion: Arc<DirectoryExclusion>,
     pub memory: &'a MemoryStore,
@@ -237,8 +238,8 @@ impl Launch<'_> {
         };
         ensure!(
             interactive || login.is_some(),
-            "ChatGPT is not authenticated. Run {} login.",
-            crate::cli::profiles::command(self.profile)
+            "ChatGPT is not authenticated. Run {}.",
+            crate::cli::profiles::command(self.profile, self.explicit_data, "login")
         );
         let provider = Arc::new(SubscriptionSession::default());
         let destinations = Destinations::project(self.data.clone(), self.scope, self.memory)?;
