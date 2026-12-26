@@ -284,25 +284,16 @@ fn unpack<T: serde::de::DeserializeOwned>(token: &str) -> Result<T> {
 
 use matching::{Matches, Record};
 
-/// Search consumes opened text. The service never exposes this boundary or
-/// accepts a caller-specified transformation.
-type OpenText<'a> = &'a (dyn Fn(&str, i64, String) -> Result<String> + Sync);
-
 struct Scan<'a> {
     pool: &'a MemoryPool,
     scope: &'a str,
     actor: Option<&'a Principal>,
     through: i64,
     matches: Matches<'a>,
-    open: OpenText<'a>,
 }
 
 impl MemoryStore {
     pub(crate) async fn search(&self, read: Read) -> Result<SearchPage> {
-        Box::pin(self.search_with(read, &|_, _, text| Ok(text))).await
-    }
-
-    async fn search_with(&self, read: Read, open: OpenText<'_>) -> Result<SearchPage> {
         self.readable()?;
         ensure!(self.branch == "main", "search requires live memory");
         let scope = self.history_scope();
@@ -329,10 +320,10 @@ impl MemoryStore {
             } else if pinned == &head {
                 i64::MAX
             } else {
-                migrations::commit_hash(pinned)?;
+                let pinned = self.pool.values.physical(migrations::commit_hash(pinned)?);
                 let base: Option<String> = sqlx::query_scalar("SELECT DOLT_MERGE_BASE(?, ?)")
                     .bind(pinned)
-                    .bind(&head)
+                    .bind(self.pool.values.physical(&head))
                     .fetch_one(self.pool.as_ref())
                     .await?;
                 ensure!(
@@ -342,7 +333,7 @@ impl MemoryStore {
                 crate::pool::advanced();
                 let high: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                     "SELECT MAX(sequence) FROM messages AS OF '{}'",
-                    migrations::commit_hash(pinned)?
+                    pinned
                 )))
                 .fetch_one(self.pool.as_ref())
                 .await?;
@@ -356,7 +347,6 @@ impl MemoryStore {
                 actor: read.actor.as_deref(),
                 through,
                 matches,
-                open,
             };
             Box::pin(scan.records()).await?;
             if !scope.starts_with("personal/") {

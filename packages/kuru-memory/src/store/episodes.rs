@@ -175,6 +175,7 @@ pub(super) fn decode(
 }
 
 pub(super) fn row_mark(
+    codec: &Values,
     namespace: &str,
     role: &str,
     row: &sqlx::mysql::MySqlRow,
@@ -183,7 +184,14 @@ pub(super) fn row_mark(
     if version < migrations::EPISODE_VERSION {
         return Ok(None);
     }
-    let mark = decode(namespace, role, row.try_get("derived")?)?;
+    let mark = decode(
+        namespace,
+        role,
+        codec.optional(
+            Cell::Derived(row.try_get("sequence")?),
+            row.try_get("derived")?,
+        )?,
+    )?;
     if let Some(Derived::Episode { session, .. } | Derived::Digest { session, .. }) =
         mark.as_deref()
     {
@@ -277,18 +285,19 @@ impl MemoryStore {
         let revision = self.revision().await?;
         let pool = self.pool.as_ref();
         crate::pool::within(QUERY_TIMEOUT, async {
-            let namespace = history.location(pool, &revision).await?;
+            let at=pool.values.physical(&revision);
+            let namespace = history.location(pool, at).await?;
+            let key=key(history,session)?;
             let stored: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT value FROM state AS OF '{revision}' WHERE `key` = ?"
+                "SELECT value FROM state AS OF '{at}' WHERE `key` = ?"
             )))
-            .bind(key(history, session)?.as_bytes())
+            .bind(key.as_bytes())
             .fetch_optional(pool)
             .await?;
             crate::pool::advanced();
             let previous: Option<Cursor> =
-                stored.as_deref().map(serde_json::from_str).transpose()?;
+                pool.values.optional(Cell::State(key.as_bytes()),stored)?.as_deref().map(serde_json::from_str).transpose()?;
             let after = previous.as_ref().and_then(|c| c.through);
-            let at = revision.as_str();
             let namespace = namespace.as_str();
             let endpoint = |order: &'static str| async move {
                 let mut query = sqlx::QueryBuilder::<MySql>::new(format!(
@@ -385,7 +394,7 @@ impl MemoryStore {
 }
 
 impl Write {
-    pub(super) async fn apply(self, tx: &mut Transaction<'_, MySql>) -> Result<()> {
+    pub(super) async fn apply(self, codec: &Values, tx: &mut Transaction<'_, MySql>) -> Result<()> {
         let Reflection {
             history,
             session,
@@ -402,13 +411,14 @@ impl Write {
                 .fetch_one(Observed(tx))
                 .await?;
             ensure!(
-                window.revision == revision,
+                window.revision == codec.logical(&revision),
                 "episode history changed during preparation"
             );
             let cursor = Cursor {
                 through: window.span.as_ref().map(|span| span.last.sequence),
             };
             versioned_state::upsert(
+                codec,
                 tx,
                 true,
                 vec![(key(&history, &session)?, serde_json::to_string(&cursor)?)],
@@ -421,7 +431,7 @@ impl Write {
                 "invalid dream summary"
             );
             if !personal {
-                layout::check_notes(tx, &namespace).await?;
+                layout::check_notes(codec, tx, &namespace).await?;
             }
             let mark = window.span.map(|span| Derived::Episode {
                 history,
@@ -432,9 +442,13 @@ impl Write {
             });
             let encoded = mark.as_ref().map(serde_json::to_string).transpose()?;
             decode(&namespace, "dream", encoded.clone())?;
-            sqlx::query("INSERT INTO messages (namespace, session_id, role, content, derived) VALUES (?, ?, 'dream', ?, ?)")
-                .bind(namespace.as_bytes()).bind(session.as_bytes()).bind(text).bind(encoded)
-                .execute(Observed(tx)).await?;
+            MessageInsert {
+                session: Some(&session),
+                derived: encoded.as_deref(),
+                ..MessageInsert::new(&namespace, "dream", &text)
+            }
+            .insert(codec, tx)
+            .await?;
         }
         Ok(())
     }
@@ -442,22 +456,20 @@ impl Write {
 
 pub(super) async fn append(
     tx: &mut Transaction<'_, MySql>,
-    store: Option<&MemoryStore>,
+    store: &MemoryStore,
     namespace: &str,
     session: &str,
     role: &str,
     format: &str,
     content: &str,
 ) -> Result<()> {
-    if let Some(turn) = store.and_then(|store| store.origin_turn(namespace, session, role)) {
-        sqlx::query("INSERT INTO messages (namespace, session_id, role, content_format, content, origin_turn) VALUES (?, ?, ?, ?, ?, ?)")
-            .bind(namespace.as_bytes()).bind(session.as_bytes()).bind(role.as_bytes()).bind(format).bind(content).bind(turn.as_bytes())
-            .execute(Observed(tx)).await?;
-    } else {
-        // Candidates and historical views may predate the source column.
-        sqlx::query("INSERT INTO messages (namespace, session_id, role, content_format, content) VALUES (?, ?, ?, ?, ?)")
-            .bind(namespace.as_bytes()).bind(session.as_bytes()).bind(role.as_bytes()).bind(format).bind(content)
-            .execute(Observed(tx)).await?;
+    MessageInsert {
+        session: Some(session),
+        format: Some(format),
+        turn: store.origin_turn(namespace, session, role),
+        ..MessageInsert::new(namespace, role, content)
     }
+    .insert(&store.pool.values, tx)
+    .await?;
     Ok(())
 }

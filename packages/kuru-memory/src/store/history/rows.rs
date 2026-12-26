@@ -83,6 +83,33 @@ pub(super) fn derived_column(side: &str, version: i32) -> String {
     }
 }
 
+/// Two authenticated representations of the same wording may have distinct
+/// nonces, for instance after an edit followed by a selective restoration.
+fn same_values(codec: &Values, row: &sqlx::mysql::MySqlRow, sequence: i64) -> Result<bool> {
+    if row.try_get::<Option<i64>, _>("unchanged")? != Some(1) {
+        return Ok(false);
+    }
+    if !codec.sealed() {
+        return Ok(true);
+    }
+    for (field, left, right) in [
+        (Cell::Message(sequence), "old_content", "new_content"),
+        (Cell::Origin(sequence), "old_origin", "new_origin"),
+        (Cell::Derived(sequence), "old_derived", "new_derived"),
+    ] {
+        let a = row.try_get::<Option<String>, _>(left)?;
+        let b = row.try_get::<Option<String>, _>(right)?;
+        ensure!(
+            a.as_deref() != Some("") && b.as_deref() != Some(""),
+            "oversized protected message history"
+        );
+        if codec.optional(field, a)? != codec.optional(field, b)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub(super) async fn messages(
     pool: &MemoryPool,
     from: &Snapshot<'_>,
@@ -97,22 +124,67 @@ pub(super) async fn messages(
             "NULL".to_owned()
         }
     };
-    let sql = format!(
+    let (from_origin, to_origin) = (
+        origin_column("from_", from.cut.version),
+        origin_column("to_", to.cut.version),
+    );
+    let (from_derived, to_derived) = (
+        derived_column("from_", from.cut.version),
+        derived_column("to_", to.cut.version),
+    );
+    let (fields, words) = if pool.values.sealed() {
+        let mut projection = String::new();
+        for (value, old, new, bound) in [
+            (
+                "content",
+                "from_content",
+                "to_content",
+                MAX_SESSION_SOURCE_BYTES,
+            ),
+            ("origin", &from_origin, &to_origin, items::MAX_ORIGIN),
+            ("derived", &from_derived, &to_derived, episodes::MAX_DERIVED),
+        ] {
+            // Only two differing payloads at the same address could mask
+            // an unchanged logical value. Never ship either side of an
+            // addition or removal, or unbounded malformed data, to the owner.
+            let bound = pool.values.stored_len(bound);
+            for (side, field) in [("old", old), ("new", new)] {
+                projection.push_str(&format!(
+                    ",IF(from_role NOT IN ('note','dream') OR from_sequence IS NULL OR
+                         to_sequence IS NULL OR (BINARY {old} <=> BINARY {new}),
+                         NULL, IF(OCTET_LENGTH({field}) > {bound}, '', {field})) AS {side}_{value}"
+                ));
+            }
+        }
+        (
+            projection,
+            format!(
+                " AND (from_role IN ('note','dream') OR
+                (BINARY from_content = BINARY to_content
+                AND (BINARY {from_origin} <=> BINARY {to_origin})
+                AND (BINARY {from_derived} <=> BINARY {to_derived})))"
+            ),
+        )
+    } else {
+        (
+            String::new(),
+            format!(
+                " AND BINARY from_content = BINARY to_content
+              AND (BINARY {from_origin} <=> BINARY {to_origin})
+              AND (BINARY {from_derived} <=> BINARY {to_derived})"
+            ),
+        )
+    };
+    let sql=format!(
         "SELECT COALESCE(from_sequence, to_sequence) AS seq, from_namespace, to_namespace,
          CAST((COALESCE(from_role, to_role) = 'transfer'
               AND COALESCE(to_role, from_role) = 'transfer') AS SIGNED) AS transfer,
-         CAST((BINARY from_role = BINARY to_role AND BINARY from_content = BINARY to_content
-              AND {} = {} AND ({} <=> {}) AND (BINARY {} <=> BINARY {})
-              AND (BINARY {} <=> BINARY {})) AS SIGNED) AS unchanged
+         CAST((BINARY from_role = BINARY to_role AND {} = {} AND ({} <=> {}) {words}) AS SIGNED) AS unchanged{fields}
          FROM DOLT_DIFF('{}','{}','messages') ORDER BY seq",
         format_column("from_", from.cut.version),
         format_column("to_", to.cut.version),
         session("from", from.cut.version),
         session("to", to.cut.version),
-        origin_column("from_", from.cut.version),
-        origin_column("to_", to.cut.version),
-        derived_column("from_", from.cut.version),
-        derived_column("to_", to.cut.version),
         from.cut.hash,
         to.cut.hash
     );
@@ -132,7 +204,7 @@ pub(super) async fn messages(
             let old = old.map(|ns| from.message(&ns, seq)).transpose()?;
             let new = new.map(|ns| to.message(&ns, seq)).transpose()?;
             if old == new {
-                if row.try_get::<Option<i64>, _>("unchanged")? != Some(1) {
+                if !same_values(&pool.values, &row, seq)? {
                     let (owner, key) = new.context("missing message address")?;
                     result.push(owner, RecordChange::new(RecordAction::Changed, key))?;
                 }
@@ -185,12 +257,21 @@ async fn fill_excerpts(
         return Ok(());
     }
     let fmt = format_column("", snapshot.cut.version);
+    // Opening a prefix of a sealed field would bypass authentication.
     let mut query = QueryBuilder::<MySql>::new(format!(
         "SELECT sequence, role, {fmt} AS fmt,
-         CASE WHEN {fmt} = 'text-v1' THEN LEFT(content, {})
-              WHEN OCTET_LENGTH(content) <= 8192 THEN content END AS preview
+         CASE WHEN {fmt} = 'text-v1' THEN {}
+              WHEN OCTET_LENGTH(content) <= {} THEN content END AS preview
          FROM messages AS OF '{}' WHERE role IN ('note','dream') AND sequence IN (",
-        CHARS + 1,
+        if pool.values.sealed() {
+            format!(
+                "IF(OCTET_LENGTH(content) <= {}, content, NULL)",
+                pool.values.stored_len(MAX_STATE_BATCH_BYTES)
+            )
+        } else {
+            format!("LEFT(content, {})", CHARS + 1)
+        },
+        pool.values.stored_len(8192),
         snapshot.cut.hash,
     ));
     let mut ids = query.separated(", ");
@@ -205,6 +286,9 @@ async fn fill_excerpts(
             continue;
         };
         let role = String::from_utf8(row.try_get("role")?)?;
+        let text = pool
+            .values
+            .read(Cell::Message(row.try_get("sequence")?), text)?;
         let message = decode_message(role, &row.try_get::<String, _>("fmt")?, &text)?;
         let Some(plain) = message.plain_text() else {
             continue;
@@ -223,7 +307,8 @@ async fn fill_excerpts(
 
 // A layout move can re-key a summary without changing its range, producer or
 // contents. Compare such pairs in the engine's ordered change stream, keeping
-// at most one pending row. No summary text crosses the SQL boundary.
+// at most one pending row. Plain images compare SQL digests. Sealed images
+// authenticate the full value and compare its digest in the owner.
 pub(super) async fn summaries(
     pool: &MemoryPool,
     from: &Snapshot<'_>,
@@ -279,7 +364,12 @@ pub(super) async fn summaries(
          COALESCE(from_source_revision,to_source_revision) AS source_ref,
          COALESCE(from_source_view,to_source_view) AS source_branch,
          COALESCE(from_turn_id,to_turn_id) AS turn_ref,
-         SHA2(COALESCE(from_summary,to_summary),256) AS digest,"
+         {} AS digest,",
+                if pool.values.sealed() {
+                    "COALESCE(from_summary,to_summary)"
+                } else {
+                    "SHA2(COALESCE(from_summary,to_summary),256)"
+                }
             ),
             "invocation, session_ref, last_seq, id",
         )
@@ -313,7 +403,16 @@ pub(super) async fn summaries(
             row.try_get::<i64, _>("last_seq")?,
             row.try_get::<i64, _>("prior_seq")?,
             row.try_get::<String, _>("source_ref")?,
-            row.try_get::<String, _>("digest")?,
+            if pool.values.sealed() {
+                let id: String = row.try_get("id")?;
+                provenance::sha(
+                    &pool
+                        .values
+                        .read(Cell::Summary(&id), row.try_get("digest")?)?,
+                )
+            } else {
+                row.try_get::<String, _>("digest")?
+            },
             row.try_get::<String, _>("source_branch")?,
             row.try_get::<Option<Vec<u8>>, _>("turn_ref")?,
             row.try_get::<Option<Vec<u8>>, _>("operation_ref")?,

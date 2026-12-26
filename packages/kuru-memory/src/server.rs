@@ -294,6 +294,7 @@ impl BackupConnection {
 struct ServerInner {
     directory: PathBuf,
     identity: Identity,
+    values: crate::sealing::Values,
     endpoint: Endpoint,
     read_only: bool,
     image_runtime: crate::backup::ImageRuntime,
@@ -494,6 +495,8 @@ fn observe_supervisor(
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Identity {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sealed: Option<crate::sealing::Descriptor>,
     version: u32,
     instance: String,
     project_scope: String,
@@ -523,6 +526,24 @@ struct SourceIdentity {
 }
 
 impl Identity {
+    /// Carry a digest of the authenticated endpoint and its SQL provenance
+    /// across lifecycle acquisition. The child needs no key or wrapped value.
+    fn seal_fingerprint(&self) -> Result<Option<[u8; 32]>> {
+        use sha2::{Digest, Sha256};
+        self.sealed
+            .as_ref()
+            .map(|descriptor| {
+                let checked = serde_json::to_vec(&(
+                    &self.instance,
+                    &self.project_scope,
+                    self.sql_identity(),
+                    descriptor,
+                ))?;
+                Ok(Sha256::digest(checked).into())
+            })
+            .transpose()
+    }
+
     fn sql_identity(&self) -> (&str, &str) {
         self.source
             .as_ref()
@@ -542,6 +563,9 @@ struct Endpoint {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
+    /// Authenticated identity fingerprint only. Old ordinary starts send no additional field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expected_seal: Option<[u8; 32]>,
     /// A legacy opener reads one terminal frame. Never send it progress.
     #[serde(default)]
     observe_progress: bool,
@@ -635,6 +659,10 @@ impl Server {
 
     pub(crate) fn instance(&self) -> &str {
         &self.0.identity.instance
+    }
+
+    pub(crate) fn sealed(&self) -> bool {
+        self.0.values.sealed()
     }
 
     pub(crate) fn sql_origin(&self) -> (&str, &str) {
@@ -742,21 +770,29 @@ impl Server {
     }
 
     pub async fn open(options: ServerOptions) -> Result<Self> {
-        Self::open_inner(options, Arc::new(StdMutex::new(None))).await
+        Self::open_authorized(options, None, &Default::default()).await
     }
 
     /// Start an owning sidecar while retaining a project startup lock through
     /// every await and any supervisor-reaper handoff.  Store migration and
     /// staging callers use this before the server can spawn or authenticate.
     pub(crate) async fn open_with_guard(options: ServerOptions, guard: File) -> Result<Self> {
-        Self::open_inner(options, Arc::new(StdMutex::new(Some(guard)))).await
+        Self::open_authorized(options, Some(guard), &Default::default()).await
     }
 
-    async fn open_inner(
+    pub(crate) async fn open_authorized(
         options: ServerOptions,
-        reap_guard: Arc<StdMutex<Option<File>>>,
+        guard: Option<File>,
+        access: &crate::sealing::Access,
     ) -> Result<Self> {
-        Self::open_inner_with_probe_delay(options, reap_guard, None, None).await
+        Self::open_inner_with_probe_delay(
+            options,
+            Arc::new(StdMutex::new(guard)),
+            access,
+            None,
+            None,
+        )
+        .await
     }
 
     #[cfg(test)]
@@ -769,6 +805,7 @@ impl Server {
         Self::open_inner_with_probe_delay(
             options,
             Arc::new(StdMutex::new(None)),
+            &Default::default(),
             Some((delay, entered)),
             Some(spawn_guard),
         )
@@ -778,6 +815,7 @@ impl Server {
     async fn open_inner_with_probe_delay(
         options: ServerOptions,
         reap_guard: Arc<StdMutex<Option<File>>>,
+        access: &crate::sealing::Access,
         _initial_probe_delay: Option<(Duration, Arc<AtomicBool>)>,
         _test_spawn_guard: Option<tokio::sync::RwLockReadGuard<'static, ()>>,
     ) -> Result<Self> {
@@ -803,9 +841,18 @@ impl Server {
         if let Some(expected) = &options.expected_instance {
             require_existing_instance(&directory, &options.project_scope, expected)?;
         }
+        let mut values = crate::sealing::Values::default();
+        let mut expected_seal = None;
         if let Some(identity) = load_identity(&directory, &options.project_scope)
             .context("read memory identity before supervisor startup")?
         {
+            if let Some(descriptor) = &identity.sealed {
+                let (instance, scope) = identity.sql_identity();
+                values = access.open(descriptor, instance, scope).await?;
+                expected_seal = identity.seal_fingerprint()?;
+            } else {
+                access.plain()?;
+            }
             // Validate a published endpoint even for a writer, but only readers
             // may borrow another parent's lifetime. A writer must wait for the
             // stable lease and retain its own supervisor before exposing pools.
@@ -817,6 +864,7 @@ impl Server {
                 return Ok(Self::new(
                     directory,
                     identity,
+                    values,
                     endpoint,
                     options.read_only,
                     None,
@@ -827,11 +875,16 @@ impl Server {
                 ));
             }
         } else {
+            ensure!(
+                access.recovery.is_none(),
+                "recovery requires an existing store"
+            );
             ensure!(!options.read_only, "memory has not been initialized");
         }
 
         let request = Request {
             observe_progress: true,
+            expected_seal,
             expected_instance: options.expected_instance.clone(),
             binary: options.binary.clone(),
             directory: directory.clone(),
@@ -1034,6 +1087,10 @@ impl Server {
             let identity = load_identity(&directory, &options.project_scope)
                 .context("read memory identity after supervisor readiness")?
                 .context("memory identity missing after startup")?;
+            ensure!(
+                identity.seal_fingerprint()? == expected_seal,
+                crate::MemoryKeyRefusal::Changed
+            );
             let probe = connect_pool_with_timeout(
                 &identity,
                 &endpoint,
@@ -1101,6 +1158,7 @@ impl Server {
         Ok(Self::new(
             directory,
             identity,
+            values,
             endpoint,
             options.read_only,
             owner,
@@ -1118,6 +1176,7 @@ impl Server {
     fn new(
         directory: PathBuf,
         identity: Identity,
+        values: crate::sealing::Values,
         endpoint: Endpoint,
         read_only: bool,
         owner: Option<Owner>,
@@ -1129,6 +1188,7 @@ impl Server {
         Self(Arc::new(ServerInner {
             directory,
             identity,
+            values,
             endpoint,
             read_only,
             image_runtime,
@@ -1185,6 +1245,7 @@ impl Server {
     }
 
     pub async fn pool(&self, branch: &str) -> Result<Arc<MemoryPool>> {
+        let branch = self.0.values.physical(branch);
         #[cfg(test)]
         self.0
             .pool_requests
@@ -1233,6 +1294,7 @@ impl Server {
             .await
             .context("memory branch pool creation budget elapsed")??
         };
+        self.0.values.load_revisions(&pool).await?;
         let pool = Arc::new(pool);
         pools.insert(branch.to_owned(), Arc::downgrade(&pool));
         Ok(pool)
@@ -1257,7 +1319,12 @@ impl Server {
         )
         .await
         .context("authenticate memory branch pool")?;
-        Ok(MemoryPool::new(pool, branch, observation))
+        Ok(MemoryPool::new(
+            pool,
+            branch,
+            observation,
+            self.0.values.clone(),
+        ))
     }
 
     /// The connection observation of the live pool for `branch`.
@@ -2005,13 +2072,35 @@ pub(crate) fn require_existing_instance(
 }
 
 fn validate_identity(identity: &Identity) -> Result<()> {
+    if identity.sealed.is_some() {
+        ensure!(
+            identity.template.is_none() && identity.project_scope.starts_with("project/"),
+            crate::MemoryKeyRefusal::Changed
+        );
+    }
+    crate::sealing::check_origin(identity.sql_identity().0, identity.sealed.as_ref())?;
     ensure!(
         matches!(
-            (identity.version, &identity.source),
-            (1, None) | (2, Some(_))
+            (
+                identity.version,
+                &identity.source,
+                identity.sealed.is_some()
+            ),
+            (1, None, false) | (2, Some(_), false) | (3, None, true) | (4 | 5, Some(_), true)
         ),
         "memory project identity format mismatch"
     );
+    if identity.version == 5 {
+        let link = identity
+            .sealed
+            .as_ref()
+            .and_then(|s| s.history.as_ref())
+            .context(crate::MemoryKeyRefusal::Changed)?;
+        ensure!(
+            identity.instance == link.instance && identity.project_scope == link.scope,
+            crate::MemoryKeyRefusal::Changed
+        );
+    }
     Uuid::parse_str(&identity.instance).context("invalid memory instance identity")?;
     for secret in [&identity.password, &identity.reader_password] {
         ensure!(
@@ -2038,6 +2127,46 @@ fn validate_identity(identity: &Identity) -> Result<()> {
     Ok(())
 }
 
+/// Only an unused private stage can acquire a new wrapped key. A descriptor
+/// is durable before either schema creation or legacy ingestion begins.
+pub(crate) fn seed_sealed_identity(
+    directory: &Path,
+    scope: &str,
+    key: &crate::sealing::DirectoryKey,
+) -> Result<()> {
+    let stage = files::directory(directory)?;
+    ensure!(
+        fs::read_dir(directory)?.next().is_none(),
+        "sealed stage is already occupied"
+    );
+    let instance = crate::sealing::sql_instance();
+    let values = key.store(&instance, scope)?;
+    let identity = Identity {
+        version: 3,
+        instance,
+        project_scope: scope.to_owned(),
+        password: secret(),
+        reader_password: secret(),
+        initialized: false,
+        template: None,
+        source: None,
+        sealed: Some(
+            values
+                .descriptor()
+                .context("missing sealed stage identity")?
+                .clone(),
+        ),
+    };
+    validate_identity(&identity)?;
+    files::write_in(
+        &stage,
+        std::ffi::OsStr::new("identity.json"),
+        &serde_json::to_vec(&identity)?,
+    )?;
+    stage.revalidate()?;
+    Ok(())
+}
+
 /// A published format-2 activation must match the separately stored live
 /// identity before any supervisor can open the copied SQL history. The SQL
 /// origin and immediate source are distinct after backup-of-restore chains.
@@ -2051,7 +2180,7 @@ pub(crate) fn verify_restored_identity(
     let identity = load_identity(directory, target_scope)?
         .context("restored project lacks its fresh live identity")?;
     ensure!(
-        identity.version == 2 && identity.initialized,
+        matches!(identity.version, 2 | 4 | 5) && identity.initialized,
         "restored project identity is incomplete"
     );
     let origin = identity
@@ -2069,10 +2198,46 @@ pub(crate) fn verify_restored_identity(
     Ok(())
 }
 
+/// Under exclusive stage ownership after the reconstruction engine has
+/// retired. Keep the former live instance so its accepted operations still
+/// reconcile, and require the distinct protected identity inside SQL.
+#[cfg(test)]
+pub(crate) fn finish_protected_identity(
+    directory: &Path,
+    origin_scope: &str,
+    origin_instance: &str,
+    key: &crate::sealing::DirectoryKey,
+    history: crate::sealing::history::History,
+) -> Result<()> {
+    let mut identity =
+        load_identity(directory, origin_scope)?.context(crate::MemoryKeyRefusal::Changed)?;
+    ensure!(
+        identity.version == 3 && identity.initialized && identity.instance == origin_instance,
+        crate::MemoryKeyRefusal::Changed
+    );
+    let record = identity
+        .sealed
+        .as_ref()
+        .context(crate::MemoryKeyRefusal::Changed)?;
+    let mut next = history.instance.clone();
+    let mut scope = history.scope.clone();
+    identity.sealed = Some(record.link(key, identity.sql_identity(), history)?);
+    std::mem::swap(&mut identity.instance, &mut next);
+    std::mem::swap(&mut identity.project_scope, &mut scope);
+    identity.source = Some(SourceIdentity {
+        instance: next,
+        project_scope: scope,
+    });
+    identity.version = 5;
+    validate_identity(&identity)?;
+    write_record(&directory.join("identity.json"), &identity)
+}
+
 pub(crate) fn verify_unrestored_identity(directory: &Path, scope: &str) -> Result<()> {
     if let Some(identity) = load_identity(directory, scope)? {
         ensure!(
-            identity.version == 1 && identity.source.is_none(),
+            (matches!(identity.version, 1 | 3) && identity.source.is_none())
+                || (identity.version == 5 && identity.sql_identity().1 == scope),
             "ordinary activation cannot open a restored live identity"
         );
     }
@@ -2087,6 +2252,7 @@ pub(crate) fn stage_restored_identity(
     target_scope: &str,
     origin_instance: &str,
     origin_scope: &str,
+    sealed: Option<crate::sealing::Descriptor>,
 ) -> Result<()> {
     prepare_directory(directory, false)?;
     crate::backup::check_origin(target_scope, origin_scope)?;
@@ -2101,13 +2267,14 @@ pub(crate) fn stage_restored_identity(
     )?;
     data.revalidate()?;
     let identity = Identity {
-        version: 2,
+        version: if sealed.is_some() { 4 } else { 2 },
         instance: Uuid::new_v4().to_string(),
         project_scope: target_scope.to_owned(),
         password: secret(),
         reader_password: secret(),
         initialized: false,
         template: None,
+        sealed,
         source: Some(SourceIdentity {
             instance: origin_instance.to_owned(),
             project_scope: origin_scope.to_owned(),
@@ -2158,6 +2325,7 @@ pub(crate) fn write_template_stage_identity(
         reader_password: secret(),
         initialized: false,
         template: Some(template.to_owned()),
+        sealed: None,
         source: None,
     };
     validate_identity(&identity)?;
@@ -2181,6 +2349,7 @@ pub(crate) fn write_template_build_identity(directory: &Path, template: &str) ->
         reader_password: secret(),
         initialized: false,
         template: Some(template.to_owned()),
+        sealed: None,
         source: None,
     };
     validate_identity(&identity)?;
@@ -2276,6 +2445,7 @@ pub(crate) fn write_initialized_identity(
         reader_password: secret(),
         initialized: true,
         template: None,
+        sealed: None,
         source: None,
     };
     validate_identity(&identity)?;
@@ -3363,8 +3533,18 @@ async fn supervise_with_port_hook<
         require_existing_instance(&request.directory, &request.project_scope, expected)?;
     }
     let mut identity = match load_identity(&request.directory, &request.project_scope)? {
-        Some(identity) => identity,
+        Some(identity) => {
+            ensure!(
+                identity.seal_fingerprint()? == request.expected_seal,
+                crate::MemoryKeyRefusal::Changed
+            );
+            identity
+        }
         None => {
+            ensure!(
+                request.expected_seal.is_none(),
+                crate::MemoryKeyRefusal::Changed
+            );
             ensure!(!request.read_only, "memory has not been initialized");
             ensure!(
                 !request.directory.join("data").exists(),
@@ -3378,6 +3558,7 @@ async fn supervise_with_port_hook<
                 reader_password: secret(),
                 initialized: false,
                 template: None,
+                sealed: None,
                 source: None,
             };
             write_record(&request.directory.join("identity.json"), &identity)?;
@@ -4165,6 +4346,7 @@ pub(crate) mod adoption_fault {
     pub(crate) async fn supervise_once(options: &ServerOptions, fault: Fault) -> Result<Outcome> {
         let request = Request {
             observe_progress: false,
+            expected_seal: None,
             expected_instance: None,
             binary: options.binary.clone(),
             directory: fs::canonicalize(&options.directory)?,
@@ -4245,6 +4427,7 @@ mod stale_endpoint_tests {
             reader_password: secret(),
             initialized: true,
             template: None,
+            sealed: None,
             source: None,
         };
         let listener = TcpListener::bind("127.0.0.1:0")

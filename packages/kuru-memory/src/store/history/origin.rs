@@ -63,7 +63,7 @@ impl MemoryStore {
             // pool to the selected immutable commit even when main advances.
             let pool = self.shared.server.pool(cut.hash).await?;
             ensure!(
-                revision(&pool).await? == cut.hash,
+                native_revision(&pool).await? == cut.hash,
                 HistoryRefusal::Unavailable
             );
             let captured = Self {
@@ -202,7 +202,7 @@ impl MemoryStore {
             }
         };
         Ok(OriginWrite {
-            revision: hash,
+            revision: self.pool.values.logical(&hash).to_owned(),
             producer,
             writer,
             invocation_id: None,
@@ -275,7 +275,7 @@ impl MemoryStore {
                     .writes
                     .map(|w| w.writer);
                 return Ok(OriginWrite {
-                    revision: hash,
+                    revision: self.pool.values.logical(&hash).to_owned(),
                     producer,
                     writer,
                     invocation_id: Some(invocation),

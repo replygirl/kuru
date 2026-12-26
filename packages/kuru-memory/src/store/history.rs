@@ -113,11 +113,14 @@ struct HistoricalCut<'a> {
 }
 
 impl<'a> HistoricalCut<'a> {
-    async fn select(memory: &MemoryStore, target: &'a RevisionTarget) -> Result<Self> {
+    async fn select(memory: &'a MemoryStore, target: &'a RevisionTarget) -> Result<Self> {
         memory.readable()?;
         ensure!(memory.branch == "main", HistoryRefusal::Unavailable);
         // Only these canonical, reachable literals may enter AS OF or DOLT_DIFF.
-        let hash = migrations::commit_hash(target.hash()).map_err(|_| HistoryRefusal::Invalid)?;
+        let hash = memory
+            .pool
+            .values
+            .physical(migrations::commit_hash(target.hash()).map_err(|_| HistoryRefusal::Invalid)?);
         if matches!(target, RevisionTarget::Main { .. }) {
             let found =
                 sqlx::query("SELECT commit_hash FROM dolt_log WHERE commit_hash = ? LIMIT 1")

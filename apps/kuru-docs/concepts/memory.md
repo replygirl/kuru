@@ -813,7 +813,7 @@ last time, records the ones it accepted, then reopens the upgraded store. Until
 that writable open, a read-only command reports
 `memory schema version 7 requires writable upgrade to 8` and changes nothing,
 just as it does for any pending schema step. Projects created after the update
-start at schema 14.
+start at schema 15.
 
 Schema 9 adds a version to each project state row. Existing values keep their
 exact bytes and start at version zero; every overwrite advances the version,
@@ -851,6 +851,10 @@ guessed attribution. Exports and backups retain the new evidence.
 
 Schema 14 stores links between digests and the records they summarize.
 Earlier notes keep their original content and sequence.
+
+Schema 15 reserves extra storage for protected session labels. The 1,024-byte
+UTF-8 limit stays the same. Existing labels keep their exact text and the
+upgrade leaves plaintext projects unsealed.
 
 Use `kuru memory backup PATH` to capture a restorable native image while other
 sessions continue writing, and `kuru memory verify PATH` to check it through an

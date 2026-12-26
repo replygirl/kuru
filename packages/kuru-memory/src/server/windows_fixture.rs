@@ -67,6 +67,7 @@ pub(crate) async fn partial_readiness(
     let request = Request {
         observe_progress: false,
         expected_instance: None,
+        expected_seal: None,
         binary: options.binary,
         directory: directory.clone(),
         project_scope: options.project_scope,

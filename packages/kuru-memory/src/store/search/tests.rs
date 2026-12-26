@@ -3,6 +3,16 @@ use crate as kuru_memory;
 use crate::test_support;
 use serde_json::json;
 
+mod sealed;
+
+async fn both_stores<F>(word: &str, case: impl Fn(MemoryStore) -> F) -> Result<()>
+where
+    F: std::future::Future<Output = Result<()>>,
+{
+    Box::pin(case(MemoryStore::temporary().await?)).await?;
+    sealed_tests::exercise(word, case).await
+}
+
 fn find(needle: &str) -> SearchRequest {
     SearchRequest::Find {
         query: SearchQuery::new(needle.into()),
@@ -150,8 +160,7 @@ async fn managed_search_finds_distant_rows_and_reopens_without_mutating_the_revi
 
 #[tokio::test]
 async fn part_scopes_continuations_and_reopen_to_current_eligible_words() -> Result<()> {
-    kuru_memory::test_support::closing(async {
-        let memory = MemoryStore::temporary().await?;
+    kuru_memory::test_support::closing(both_stores("vermilion secret", |memory| async move {
         let scope = temporary_scope();
         let notes = format!("{scope}/ifs/identity/owner/notes");
         let history = format!("{scope}/ifs/identity/owner");
@@ -254,14 +263,13 @@ async fn part_scopes_continuations_and_reopen_to_current_eligible_words() -> Res
         assert_eq!(page.hits.len(), 2);
         assert!(page.hits.iter().all(|h| !h.excerpt.contains("secret")));
         memory.close().await
-    })
+    }))
     .await
 }
 
 #[tokio::test]
 async fn human_matches_decoded_words_and_requested_tool_results_once() -> Result<()> {
-    kuru_memory::test_support::closing(async {
-        let memory = MemoryStore::temporary().await?;
+    kuru_memory::test_support::closing(both_stores("case alias", |memory| async move {
         let scope = temporary_scope();
         let path = format!("{scope}/ifs/identity/owner");
         let other = format!("{scope}/ifs/identity/peer");
@@ -377,14 +385,13 @@ async fn human_matches_decoded_words_and_requested_tool_results_once() -> Result
         assert_eq!(hit.excerpt, "result sentinel");
         assert_eq!(memory.search(human(open(&hit))).await?.hits[0], hit);
         memory.close().await
-    })
+    }))
     .await
 }
 
 #[tokio::test]
 async fn current_summary_search_crosses_sessions_only_with_its_own_grant() -> Result<()> {
-    kuru_memory::test_support::closing(async {
-        let memory = MemoryStore::temporary().await?;
+    kuru_memory::test_support::closing(both_stores("prior decision", |memory| async move {
         let path = format!("{}/ifs/identity/owner", temporary_scope());
         let session = "before";
         memory
@@ -430,7 +437,7 @@ async fn current_summary_search_crosses_sessions_only_with_its_own_grant() -> Re
         denied.request = open(summary);
         assert!(memory.search(denied).await.is_err());
         memory.close().await
-    })
+    }))
     .await
 }
 
@@ -438,13 +445,10 @@ async fn current_summary_search_crosses_sessions_only_with_its_own_grant() -> Re
 async fn owner_search_over_authenticated_fixture_does_not_write_readable_text() -> Result<()> {
     kuru_memory::test_support::closing(async {
         use crate::test_support::engine_contract::{needles, scan};
-        use ring::{
-            aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey},
-            rand::{SecureRandom, SystemRandom},
-        };
         let root = test_support::tempdir()?;
         let private = root.path().join("private");
-        let options = test_support::warmed_open_options(private.clone(), temporary_scope()).await?;
+        let mut options =
+            test_support::warmed_open_options(private.clone(), temporary_scope()).await?;
         let namespace = format!("{}/ifs/identity/owner/notes", temporary_scope());
         let marker = "canary-983b59e9 no disk copy";
         let plain = MemoryStore::temporary().await?;
@@ -455,43 +459,16 @@ async fn owner_search_over_authenticated_fixture_does_not_write_readable_text() 
             .hits
             .remove(0);
         plain.close().await?;
-        let mut key = [0u8; 32];
-        SystemRandom::new().fill(&mut key).unwrap();
-        let key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &key).unwrap());
-        // The fixture seals exactly one value under this single-use key.
-        let mut sealed = marker.as_bytes().to_vec();
-        key.seal_in_place_append_tag(
-            Nonce::assume_unique_for_key([0; 12]),
-            Aad::from(namespace.as_bytes()),
-            &mut sealed,
-        )
-        .unwrap();
+        crate::sealing::tests::provision(&mut options).await?;
         let memory = MemoryStore::open(options).await?;
-        memory
-            .append(&namespace, "note", &URL_SAFE_NO_PAD.encode(&sealed))
-            .await?;
+        memory.append(&namespace, "note", marker).await?;
         let query = human(find("canary-983b59e9"));
-        assert!(memory.search(query.clone()).await?.hits.is_empty());
-        let decrypt = |path: &str, _sequence: i64, encoded: String| -> Result<String> {
-            let mut bytes = URL_SAFE_NO_PAD.decode(&encoded)?;
-            let value = key
-                .open_in_place(
-                    Nonce::assume_unique_for_key([0; 12]),
-                    Aad::from(path.as_bytes()),
-                    &mut bytes,
-                )
-                .map_err(|_| anyhow::anyhow!("fixture authentication failed"))?;
-            Ok(String::from_utf8(value.to_vec())?)
-        };
-        let page = memory.search_with(query, &decrypt).await?;
+        let page = memory.search(query).await?;
         let hit = &page.hits[0];
         assert_eq!(hit.excerpt, expected.excerpt);
         assert_eq!(hit.address, expected.address);
         assert_eq!(hit.owner, expected.owner);
-        assert_eq!(
-            memory.search_with(human(open(hit)), &decrypt).await?.hits[0],
-            *hit
-        );
+        assert_eq!(memory.search(human(open(hit))).await?.hits[0], *hit);
         memory.close().await?;
         let (files, matches) =
             tokio::task::spawn_blocking(move || scan(&private, &needles("decrypted", marker)))

@@ -12,6 +12,7 @@ pub mod pool;
 mod progress;
 pub mod project;
 pub mod provision;
+mod sealing;
 pub mod server;
 pub mod service;
 mod session_driver;
@@ -20,6 +21,7 @@ mod spawn_gate;
 mod store;
 
 pub use backup::{BackupCancellation, BackupResult, RestoreResult};
+pub use sealing::KeyRefusal as MemoryKeyRefusal;
 
 pub use facade::{
     ActiveExportSnapshot, ActiveTransfer, ActorMemory, ActorProfile, Candidate,

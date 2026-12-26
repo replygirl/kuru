@@ -1830,3 +1830,27 @@ A digest SHALL be an added record in the candidate's own notes. It MUST name the
 
 - **WHEN** a person reverses a membership change made in the same dream
 - **THEN** the digest and its sources remain in memory
+
+### Requirement: Protected value capacity
+
+The next checked storage schema SHALL allow protected values to retain every accepted logical length. SQL filters and page limits MUST account for authenticated framing without widening the logical budgets. Upgrade MUST preserve ordinary unsealed values and keep older supported snapshots readable.
+
+#### Scenario: Full label
+- **WHEN** a session with the maximum accepted UTF-8 label is saved under sealing
+- **THEN** it reopens unchanged while a label over the established maximum remains inadmissible
+
+### Requirement: Revision identity across sealing
+
+Sealing a project MUST preserve checked logical revision references and pending receipt resolution across the change in native hashes. Each translated revision MUST still meet the selected branch and reachability checks. A restored copy MUST retain historical reads and receive fresh store authority.
+
+#### Scenario: An acknowledged write loses its reply
+- **WHEN** the same checked project probes that operation after sealing
+- **THEN** the original request proves its result, a different request is rejected and no mutation runs again
+
+#### Scenario: Checked historical read
+- **WHEN** a caller selects a prior revision after sealing or restoring a protected backup
+- **THEN** the exact logical cut resolves with its original content and the owner's normal selection rules
+
+#### Scenario: Damaged mapping
+- **WHEN** a protected store cannot prove its complete recorded mapping
+- **THEN** admission fails before a translated revision can authorize a read or write

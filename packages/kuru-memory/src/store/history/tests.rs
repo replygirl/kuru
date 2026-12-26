@@ -1,4 +1,5 @@
 use super::*;
+use crate as kuru_memory;
 
 async fn candidate_target(candidate: &Candidate) -> Result<RevisionTarget> {
     Ok(RevisionTarget::Candidate {
@@ -146,12 +147,24 @@ async fn main(memory: &MemoryStore) -> Result<RevisionTarget> {
 #[tokio::test]
 async fn changes_use_logical_addresses_through_two_layouts_and_keep_memory_kinds_distinct()
 -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        Box::pin(history_case(MemoryStore::temporary().await?)).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn sealed_edit_layout_history_and_selective_revert_agree() -> Result<()> {
+    kuru_memory::test_support::closing(sealed_tests::exercise("private compaction", history_case))
+        .await
+}
+
+async fn history_case(memory: MemoryStore) -> Result<()> {
     use kuru_core::{
         MemoryLayout, ModeProfile, Relationship, RelationshipKind, visibility::summary_namespace,
     };
     use serde_json::json;
 
-    let memory = MemoryStore::temporary().await?;
     let scope = memory.history_scope();
     let a = main(&memory).await?;
     let mode = Mode::Ifs;
@@ -403,6 +416,10 @@ async fn changes_use_logical_addresses_through_two_layouts_and_keep_memory_kinds
         })
         .await?;
     let edited = memory.revision().await?;
+    let evidence = memory.note_edits(&after.notes, seq, 1).await?;
+    ensure!(evidence.truncated && evidence.entries.len() == 1);
+    assert_eq!(evidence.entries[0].revision, edited);
+    assert_eq!(evidence.entries[0].previous, literal);
     memory.forget_note(&after.notes, sequence).await?;
     memory.put(&keys.state_report(id), &reports(0.75)).await?;
     let c = main(&memory).await?;
@@ -744,7 +761,19 @@ fn many_large_groups_have_an_exact_prefix_within_the_serialized_budget() -> Resu
 #[tokio::test]
 async fn selective_restore_recovers_private_classification_and_rejects_reclassification()
 -> Result<()> {
-    let mut memory = MemoryStore::temporary().await?;
+    kuru_memory::test_support::closing(async {
+        Box::pin(classified_case(MemoryStore::temporary().await?)).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn sealed_typed_restore_preserves_the_historical_classification() -> Result<()> {
+    kuru_memory::test_support::closing(sealed_tests::exercise("leave forgotten", classified_case))
+        .await
+}
+
+async fn classified_case(mut memory: MemoryStore) -> Result<()> {
     let scope = memory.history_scope().to_owned();
     let mode = Mode::Ifs;
     let profile = kuru_core::ModeProfile::builtin(mode);

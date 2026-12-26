@@ -92,7 +92,13 @@ impl Scan<'_> {
             .fetch_optional(self.pool)
             .await?;
         crate::pool::advanced();
-        let rewrite = raw.as_deref().map(serde_json::from_str).transpose()?;
+        let rewrite = self
+            .pool
+            .values
+            .optional(Cell::State(key.as_bytes()), raw)?
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()?;
         turn.visible_input(&key, rewrite, user, addition)
     }
 
@@ -292,7 +298,10 @@ impl Scan<'_> {
                 .context("missing transcript source")?;
             let sequence = row.try_get("sequence")?;
             stream.before = sequence;
-            let content = (self.open)(&stream.namespace, sequence, row.try_get("content")?)?;
+            let content = self
+                .pool
+                .values
+                .read(Cell::Message(sequence), row.try_get("content")?)?;
             let raw = decode_message(
                 String::from_utf8(row.try_get("role")?)?,
                 &row.try_get::<String, _>("content_format")?,

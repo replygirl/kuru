@@ -8,6 +8,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use super::{MemoryStore, QUERY_TIMEOUT, Shared, decode_message, migrations, revision};
+use crate::sealing::Cell;
 
 const PAGE_SIZE: i64 = 256;
 
@@ -402,16 +403,25 @@ async fn messages(
             } else {
                 "text-v1".into()
             };
-            let content: String = row.try_get("content")?;
+            let content = pool
+                .values
+                .read(Cell::Message(sequence), row.try_get("content")?)?;
             decode_message(role.clone(), &content_format, &content)
                 .with_context(|| format!("invalid export message sequence {sequence}"))?;
             let namespace = String::from_utf8(row.try_get("namespace")?)
                 .context("export message namespace is not UTF-8")?;
             let item_origin =
-                super::items::row_origin(&namespace, &role, &row, schema_version)?.map(Box::new);
+                super::items::row_origin(&pool.values, &namespace, &role, &row, schema_version)?
+                    .map(Box::new);
             Ok(StorageRecord::Message {
                 origin_turn: super::episodes::row_turn(&row, schema_version)?,
-                derived: super::episodes::row_mark(&namespace, &role, &row, schema_version)?,
+                derived: super::episodes::row_mark(
+                    &pool.values,
+                    &namespace,
+                    &role,
+                    &row,
+                    schema_version,
+                )?,
                 sequence,
                 namespace,
                 item_origin,
@@ -460,7 +470,9 @@ async fn state(pool: &MemoryPool, after: Option<Vec<u8>>) -> Result<Vec<StorageR
         .map(|row| {
             let key =
                 String::from_utf8(row.try_get("key")?).context("export state key is not UTF-8")?;
-            let raw: String = row.try_get("value")?;
+            let raw = pool
+                .values
+                .read(Cell::State(key.as_bytes()), row.try_get("value")?)?;
             Ok(StorageRecord::State {
                 key,
                 value: serde_json::from_str(&raw).context("export state contains invalid JSON")?,
@@ -526,7 +538,9 @@ async fn context_summaries(
                 operation_id: optional_utf8("operation_id")?,
                 producer_actor_id: optional_utf8("producer_actor_id")?,
                 invocation_id: utf8("invocation_id")?,
-                summary: row.try_get("summary")?,
+                summary: pool
+                    .values
+                    .read(Cell::Summary(&summary_id), row.try_get("summary")?)?,
             };
             super::validate_context_summary(&record)?;
             let record_format: String = row.try_get("record_format")?;
@@ -605,7 +619,7 @@ pub(super) async fn session_catalog(
         .into_iter()
         .map(|row| {
             Ok(StorageRecord::SessionCatalog {
-                record: super::decode_session_catalog_row(&row)?,
+                record: super::decode_session_catalog_row(&pool.values, &row)?,
             })
         })
         .collect()
@@ -627,7 +641,7 @@ async fn public_turns(pool: &MemoryPool, after: Option<String>) -> Result<Vec<St
         .into_iter()
         .map(|row| {
             Ok(StorageRecord::PublicTurn {
-                record: super::decode_public_turn_row(&row)?,
+                record: super::decode_public_turn_row(&pool.values, &row)?,
             })
         })
         .collect()
