@@ -2789,4 +2789,99 @@ async fn sibling() {}
     assert_eq!(select(&before, &tree().await, "ok", 0).await, [full]);
     repo.write("packages/kuru-core/src/protocol/other\nname.txt", "extra");
     assert_eq!(select(&before, &tree().await, "ok", 0).await, [full]);
+
+    // A second start() hides the caller even across the test-file pass.
+    let task = "//packages/kuru-platform:test";
+    let constructor = "packages/kuru-platform/tests/support/peer.rs";
+    let implementation = "impl Peer {\n    fn start() { listen(1); }\n}\n";
+    repo.write(constructor, implementation);
+    let tests = "packages/kuru-platform/tests/client.rs";
+    let clients = r#"impl Other {
+    fn start() { listen(2); }
+}
+impl Pair {
+    fn start() { Peer::start(); }
+}
+#[test]
+fn uses_peer() { Pair::start(); }
+#[test]
+fn independent() { Other::start(); }
+#[test]
+fn changed() { check(1); }
+"#;
+    repo.write(tests, clients);
+    let before = tree().await;
+    repo.write(
+        constructor,
+        &implementation.replace("listen(1)", "listen(3)"),
+    );
+    repo.write(tests, &clients.replace("check(1)", "check(2)"));
+    let after = tree().await;
+    assert_eq!(
+        select_for(&before, &after, task, "ok", 0).await,
+        [format!("run {task} -- -- changed uses_peer")]
+    );
+
+    // A test binary dispatches to another mode and passes the helper as
+    // a function value. Only that case and the other binary's own users
+    // should observe edits to their respective support code.
+    repo.write(
+        "packages/kuru-platform/Cargo.toml",
+        "[[bin]]\nname = \"fixture-one\"\npath = \"tests/one.rs\"\n\
+         [[bin]]\npath = \"tests/two.rs\"\nname = \"fixture-two\"\n",
+    );
+    let support = "packages/kuru-platform/src/lib.rs";
+    let helpers = "pub fn inspect_native() { check(1); }\npub fn launch_native() { check(2); }\n";
+    repo.write(support, helpers);
+    repo.write(
+        "packages/kuru-platform/tests/two.rs",
+        "fn main() { lib::launch_native(); }\n",
+    );
+    repo.write(
+        "packages/kuru-platform/tests/one.rs",
+        r#"fn main() {
+    match arg {
+        "parent" => {
+            launch("child");
+        }
+        "child" => {
+            catch_unwind(
+                lib::inspect_native,
+            );
+        }
+        "other" => {}
+    }
+}
+"#,
+    );
+    let calls = r#"#[test]
+fn dispatched() { launch(env!("CARGO_BIN_EXE_fixture-one"), "parent"); }
+#[test]
+fn unrelated() { launch(env!("CARGO_BIN_EXE_fixture-one"), "other"); }
+#[test]
+fn second() { launch(env!("CARGO_BIN_EXE_fixture-two")); }
+#[test]
+fn changed() { check(1); }
+"#;
+    repo.write(tests, calls);
+    let before = tree().await;
+    repo.write(tests, &calls.replace("check(1)", "check(2)"));
+    for (from, expected) in [("check(1)", "dispatched"), ("check(2)", "second")] {
+        repo.write(support, &helpers.replace(from, "check(3)"));
+        let after = tree().await;
+        assert_eq!(
+            select_for(&before, &after, task, "ok", 0).await,
+            [format!("run {task} -- -- changed {expected}")]
+        );
+    }
+    repo.write(support, helpers);
+    repo.write(
+        "packages/kuru-platform/tests/two.rs",
+        "fn main() { start(); }\n",
+    );
+    let after = tree().await;
+    assert_eq!(
+        select_for(&before, &after, task, "ok", 0).await,
+        [format!("run {task} -- -- changed second")]
+    );
 }

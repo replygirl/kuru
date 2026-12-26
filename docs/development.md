@@ -121,6 +121,16 @@ across files still rely on the package trace. The file pass can only add
 matches to an existing filter. When the package trace has no matches,
 the full-package fallback still applies.
 
+Within a package's integration tests the trace also follows explicit
+calls such as `Peer::start()` through a simple `impl Peer` block, even
+when another fixture has a `start` method. For Cargo `[[bin]]` targets
+under `tests/` it connects a library helper to users of the corresponding
+`CARGO_BIN_EXE_…` variable. A direct edit to the binary's source selects
+all its callers. Where a fixture dispatches on string literals,
+the trace follows those modes, including a fixture launching itself with
+another mode. Dynamic dispatch, inferred receivers, and aliased fixture
+paths can still require a broader check.
+
 A derived CLI parser can inspect a complete command tree without naming
 each subcommand. The selector follows a changed Rust type through named
 fields of structs and enum variants to calls such as `Cli::command()` or
