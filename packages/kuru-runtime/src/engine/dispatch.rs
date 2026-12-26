@@ -110,9 +110,11 @@ impl Harness {
                     .next()
                     .is_none()
             {
-                // The actor lost its only note destination. Match the offer
-                // built by describe_memory even for an invented proposal.
-                catalog.to_mut().retain(|tool| tool.name != "remember");
+                // describe_memory removed both tools when this actor lost
+                // its only note destination. Refuse invented proposals too.
+                catalog.to_mut().retain(|tool| {
+                    !matches!(tool.name.as_str(), "remember" | tool_results::SEARCH)
+                });
             }
         }
         let offered = match self.profile.work.workspace {

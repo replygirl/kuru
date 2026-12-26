@@ -17,6 +17,7 @@ mod items;
 mod joint;
 mod observation;
 mod profile;
+mod search;
 mod transfer;
 mod trial;
 pub use inspection::{
@@ -149,7 +150,7 @@ pub(crate) fn is_pre_turn_rewrite_record(message: &Message) -> bool {
 }
 
 /// Format of the turn-scoped pre-turn rewrite record.
-pub(crate) const PRE_TURN_REWRITE_FORMAT: u64 = 1;
+pub(crate) use kuru_memory::PRE_TURN_REWRITE_FORMAT;
 
 /// State key of the turn-scoped pre-turn rewrite record for one primary
 /// public turn node. The record holds the final rewritten input (never the
@@ -3057,6 +3058,8 @@ impl Harness {
                 // denial may repeat them in the otherwise durable receipt.
                 if call.name == "remember_profile" {
                     reason = "profile action denied by pre-tool hook".into();
+                } else if call.name == tool_results::SEARCH {
+                    reason = "memory search denied by pre-tool hook".into();
                 }
                 Ok(ToolHookAdmission::Settled(
                     call,
@@ -3133,6 +3136,9 @@ impl Harness {
         // annotations could echo a rewritten private value into this project.
         if call.name == "remember_profile" && !run.annotations.is_empty() {
             self.withhold(actor, "hook-annotation", "personal-profile");
+            run.annotations.clear();
+        } else if call.name == tool_results::SEARCH && !run.annotations.is_empty() {
+            self.withhold(actor, "hook-annotation", "memory-search");
             run.annotations.clear();
         }
         let persistence = self
@@ -5690,6 +5696,16 @@ impl Harness {
         if grant.uses_personal() {
             if personal.is_some() {
                 profile::offer(&mut tools, grant.profile());
+                if (grant.personal_notes() && grant.notes() || grant.profile().read.is_some())
+                    && let Some(tool) = tools
+                        .iter_mut()
+                        .find(|tool| tool.name == tool_results::SEARCH)
+                {
+                    tool.parameters["properties"]["scope"] =
+                        json!({"type":"string","enum":["project","personal"]});
+                    tool.description
+                        .push_str(" Use scope personal for eligible personal memory separately.");
+                }
             }
             crate::personal::describe_memory(&mut tools, grant, personal.is_some(), &stores);
         }
@@ -7126,6 +7142,9 @@ impl Harness {
         self.reconcile().await?;
         cancellation.check()?;
         match call.name.as_str() {
+            tool_results::SEARCH => {
+                Box::pin(self.search_memory(sender, call, speaking, cancellation)).await
+            }
             tool_results::READ => self.tool_results.read(
                 self.tool_batches.result_context(sender, call),
                 &call.arguments,
@@ -7876,6 +7895,7 @@ fn cognition_tools(edges: &kuru_core::edges::Edges) -> Vec<ToolSpec> {
             json!({"text":{"type":"string"}}),
             &["text"],
         ),
+        search::tool(),
     ]
 }
 fn external_tool() -> ToolSpec {
@@ -7943,6 +7963,7 @@ fn is_cognitive(name: &str) -> bool {
             | "remember_profile"
             | "revise_note"
             | "a2a_send"
+            | tool_results::SEARCH
             | tool_results::READ
     )
 }

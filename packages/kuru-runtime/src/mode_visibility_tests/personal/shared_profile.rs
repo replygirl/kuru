@@ -136,6 +136,7 @@ async fn writer(
     assert!(request.instructions.contains(WRITTEN));
     assert!(!offered(request));
     assert!(serde_json::to_string(&read)?.contains("tool is not offered"));
+    Box::pin(search::personal(harness, provider, reader)).await?;
     let denied = asks(harness, provider, peer, "no access").await?;
     withheld(&denied);
     assert!(!offered(first(&denied)));
@@ -386,6 +387,16 @@ async fn proposals(harness: &mut Harness, provider: &Recorder, foreign: i64) -> 
     provider.replace.store(false, Ordering::Release);
     let stable = harness.inspect_profile(None).await?;
     assert_eq!(stable.page().revision, current.page().revision);
+    *provider.action.lock().unwrap() = Some(Action::RerouteProfile(ToolCall {
+        name: crate::tool_results::SEARCH.into(),
+        id: "rerouted-search".into(),
+        arguments: json!({"scope":"personal","query":PROPOSAL}),
+    }));
+    let _ = harness.run_for("search after reroute", Some(reader)).await;
+    let after = provider.take();
+    assert_eq!(after.iter().filter(|r| speaking(r)).count(), 1);
+    assert!(!serde_json::to_string(&after)?.contains("untrusted_data"));
+    provider.replace.store(false, Ordering::Release);
     Ok(())
 }
 

@@ -15,6 +15,8 @@ kuru memory status
 kuru memory history [--limit N]
 kuru memory history --revision HASH
 kuru memory history --check-wording
+kuru memory search [--owner ID] [--session ID] [--kind KIND] [--tools] TEXT
+kuru memory search --open SOURCE
 kuru memory diff FROM TO [--owner ID] [--limit N]
 kuru memory blame ID --note SEQUENCE [--at REVISION]
 kuru memory blame ID --summary SUMMARY_ID [--at REVISION]
@@ -167,6 +169,81 @@ revision before the mode next runs. Their owners and session limits stay the
 same. Close competing sessions or resolve a pending dream before retrying a
 blocked move. If Kuru names an owner with no destination, the previous layout
 and its data remain available.
+
+### Search retained words
+
+Search an existing project without a provider or a new session. Use
+`/search` while idle for the same query in a private terminal panel.
+Select a hit with ↑ or ↓, press Enter to check and open its source, use ←
+to return, and use → or ← for the next or previous page. Esc closes the
+panel. The query never becomes a turn or a saved composer prompt. Ctrl+F
+in the transcript still searches only that transcript.
+
+```sh
+kuru memory search "design decision"
+kuru memory search --owner ID --session SESSION --kind note "release date"
+kuru memory search --tools --order oldest --limit 5 "binary missing"
+kuru memory search --tools --order oldest --cursor NEXT "binary missing"
+kuru memory search --open SOURCE
+kuru memory --personal search --kind profile "short examples"
+```
+
+Project search covers retained messages across modes and sessions, notes
+with the transfers a part holds,
+episodes, digests, current context summaries and state reports. The kind
+names are `message`, `note`, `episode`, `digest`, `summary`, `report`,
+`profile` and `tool`. Include tool results with `--tools` or select
+`--kind tool`. A search never includes a dream candidate, reasoning, images,
+tool arguments or provider state. A stored call and its companion text
+are excluded together. The person's search can include the original public
+input to a hook. A part only sees the input projected for that part.
+Search a personal store separately with `memory --personal search`. This
+local read includes personal notes and current profile entries, leaves
+pending suggestions out, and never enables a project. Neither command
+adds matches from ancestor directories.
+
+Use 1 to 512 bytes of text with up to 16 distinct whitespace-separated
+terms. Search lowercases Unicode, keeps punctuation literal and requires
+every term as a substring. Exact phrases rank first, then the number of
+matched occurrences (up to 16 per term), with newer sequences winning ties.
+Use `--order newest` or `--order oldest` for sequence order alone. Current
+summaries use the sequence of their last source. Without an owner filter,
+identical spoken lines copied across streams in the same session and role
+appear once. Earlier records with no known session show `null`.
+
+Each JSON hit includes an excerpt around a match, available ownership,
+session and mode, its logical address and a `source` token. Message addresses
+use the [stable message ID](#addressing-a-stored-message). Pass the token
+to `--open` under the same authority to check that the source still exists
+and the wording still matches. Open shows the first 8 KiB and marks
+longer sources as truncated. Rerun the original query with `--cursor`
+and its `next` token for another page. Keep the authority, terms, filters
+and order unchanged. A page holds up to 64 KiB and 1 to 50 hits, ten by
+default. Search scans beyond the recent history window and keeps the best
+1,024 matches. If `truncated` is true, narrow the query. A continuation
+keeps the original revision's high-water mark and rechecks the eligible
+matches against current contents. New appends need a fresh query. A stale
+selection or cursor requires starting again.
+
+A part with the `remember` tool may use `memory_search` for its eligible
+history and public conversation in the current session, its own notes,
+episodes, digests, summaries and permitted state timeline. It may target
+an unattended item. The item's visibility rules apply before matching.
+A fork includes the conversation it inherited. Those hits name the session
+they came from.
+An approved recipient, a project choice and a mode grant are all required
+for separate personal recall. A search page is private data for the next
+request. The project saves a receipt without the words or query. A part
+can repeat words in its reply. [Configured hooks](protocols.md) can see
+the arguments. Check command-line history before putting sensitive words
+in a shell command.
+
+The memory owner matches opened text in bounded batches. There is no
+search index or extra readable copy on disk. A forget changes current
+results. A promotion or compensating revision changes them to match the
+resulting live store. Undo retains episodes and digests. Backups, exports
+and older revisions retain their existing contents. Purge removes the
+selected store. A separate backup or export remains wherever you wrote it.
 
 ### Compare memory revisions
 

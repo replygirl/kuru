@@ -1646,31 +1646,7 @@ async fn provider_user_entry(
                 .map_err(Into::into)
         })
         .await?;
-    let Some(rewrite) = rewrite else {
-        ensure!(addition.is_none(), "added input lacks its private rewrite");
-        return Ok(user.clone());
-    };
-    ensure!(
-        rewrite["format"] == crate::engine::PRE_TURN_REWRITE_FORMAT
-            && rewrite["session_id"] == record.origin_session_id.as_str()
-            && rewrite["turn_id"] == record.turn_id.as_str()
-            && addition
-                .is_none_or(|index| rewrite["addition"] == index && rewrite["cleared"] != true),
-        "pre-turn rewrite record {key} does not match public turn {} (node {})",
-        record.turn_id,
-        record.node_id
-    );
-    // A tombstone: the latest attempt of this turn sent the original input.
-    if rewrite["cleared"] == true {
-        return Ok(user.clone());
-    }
-    let input = rewrite["input"].as_str().with_context(|| {
-        format!(
-            "pre-turn rewrite record {key} for public turn {} (node {}) lacks its rewritten input",
-            record.turn_id, record.node_id
-        )
-    })?;
-    Ok(Message::text("user", input))
+    record.visible_input(&key, rewrite, user, addition)
 }
 
 async fn read_private_context(
@@ -2403,6 +2379,7 @@ fn private_arguments(name: &str, arguments: &Value, privacy: HistoryPrivacy) -> 
             | "pass_carried"
             | "release_carried"
             | "remember_profile"
+            | crate::tool_results::SEARCH
             | "joint_bid"
             | "end_conflict"
     ) || (privacy.mail
@@ -2642,6 +2619,7 @@ mod tool_receipt_tests {
         for name in [
             "remember",
             "remember_profile",
+            crate::tool_results::SEARCH,
             "revise_note",
             "pass_carried",
             "release_carried",
@@ -2742,6 +2720,7 @@ mod tool_receipt_tests {
         for (name, scope, protected) in [
             ("remember", Some("personal"), false),
             ("remember_profile", None, false),
+            (crate::tool_results::SEARCH, None, false),
             ("remember", None, true),
             ("revise_note", None, true),
             ("joint_bid", None, false),

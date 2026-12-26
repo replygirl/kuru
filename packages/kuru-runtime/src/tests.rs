@@ -50,6 +50,7 @@ mod experience;
 mod expression;
 mod facing;
 mod fixture_mode;
+mod fork_search;
 mod interaction;
 mod item_transfers;
 mod items;

@@ -60,6 +60,10 @@ pub use store::reports::{
     ReportSource, StateReport, TimedReport, TimelineEntry, TimelinePage, decode_report,
     report_value,
 };
+pub use store::search::{
+    PRE_TURN_REWRITE_FORMAT, SearchAddress, SearchHit, SearchKind, SearchOrder, SearchPage,
+    SearchQuery, SearchRefusal, SearchRequest,
+};
 pub use store::{
     CandidateConflict, CandidateInventoryPage, CandidateReconciliationResult, CandidateRefRefusal,
     CandidateRefRejected, CandidateRefState, CandidateRefStatus, ContextSummaryCheckpoint,

@@ -566,6 +566,24 @@ pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
                 cursor: Some(profile_cursor()),
             },
         },
+        ViewOperation::Search {
+            read: Box::new(crate::store::search::Read {
+                actor: Some(Box::new(crate::store::search::Principal {
+                    project: "scope".into(),
+                    mode: Mode::Ifs,
+                    actor: "part".into(),
+                    session: "session".into(),
+                    history: true,
+                    transcript: true,
+                    cross_session: false,
+                    notes: true,
+                    timeline: true,
+                    profile: Some(kuru_core::ProfileRead::Confirmed),
+                    items: None,
+                })),
+                request: search_query(),
+            }),
+        },
         ViewOperation::ChangeProfile {
             change: crate::store::profile::Change::Suggest {
                 value: profile_value(),
@@ -1064,6 +1082,7 @@ const CLASSIFICATION: &[(&str, bool, Option<&str>)] = &[
     ("view.consolidate", true, Some("view.consolidate")),
     ("view.digest_dependents", false, None),
     ("view.profile_page", false, None),
+    ("view.search", false, None),
     ("view.change_profile", true, Some("view.change_profile")),
     ("view.episode_window", false, None),
     ("view.reflect", true, Some("view.reflect")),
@@ -1313,6 +1332,22 @@ fn wire_modes() -> Result<Vec<String>> {
 
 fn wire_enums() -> Result<Vec<(&'static str, Vec<String>)>> {
     Ok(vec![
+        (
+            "search_kind",
+            serde_variants::<crate::SearchKind>("SearchKind", unknown_unit())?,
+        ),
+        (
+            "search_order",
+            serde_variants::<crate::SearchOrder>("SearchOrder", unknown_unit())?,
+        ),
+        (
+            "search_address",
+            serde_variants::<crate::SearchAddress>("SearchAddress", unknown_tag("type"))?,
+        ),
+        (
+            "search_request",
+            serde_variants::<crate::SearchRequest>("SearchRequest", unknown_tag("action"))?,
+        ),
         (
             "profile_query",
             serde_variants::<crate::store::profile::Query>("Query", unknown_tag("kind"))?,
@@ -1849,6 +1884,18 @@ fn sampled(
     Ok(())
 }
 
+fn search_query() -> crate::SearchRequest {
+    crate::SearchRequest::Find {
+        query: crate::SearchQuery {
+            owner: Some("part".into()),
+            session: Some("session".into()),
+            kind: Some(crate::SearchKind::Episode),
+            cursor: Some("cursor".into()),
+            ..crate::SearchQuery::new("query".into())
+        },
+    }
+}
+
 fn profile_value() -> crate::ProfileValue {
     crate::ProfileValue {
         kind: crate::ProfileKind::Preference,
@@ -1915,6 +1962,36 @@ fn wire_surface() -> Result<String> {
     }
     lines.push(String::new());
     let sets = [
+        (
+            "search_address",
+            internal(
+                &[
+                    crate::SearchAddress::Message {
+                        id: crate::MessageId {
+                            namespace: message_scope().namespace,
+                            sequence: 1,
+                        },
+                    },
+                    crate::SearchAddress::Summary { id: "id".into() },
+                    crate::SearchAddress::Profile {
+                        reference: "reference".into(),
+                    },
+                ],
+                "type",
+            )?,
+        ),
+        (
+            "search_request",
+            internal(
+                &[
+                    search_query(),
+                    crate::SearchRequest::Open {
+                        source: "source".into(),
+                    },
+                ],
+                "action",
+            )?,
+        ),
         (
             "profile_query",
             internal(
@@ -2362,6 +2439,25 @@ fn wire_surface() -> Result<String> {
         ))?)
     ));
     profile_shapes(&mut lines)?;
+    lines.push(format!(
+        "reply search {}",
+        shape(&serde_json::to_value(ServiceValue::Search(
+            crate::SearchPage {
+                revision: "revision".into(),
+                hits: vec![crate::SearchHit {
+                    kind: crate::SearchKind::Summary,
+                    owner: "part".into(),
+                    mode: Some(Mode::Ifs),
+                    session: Some("session".into()),
+                    address: crate::SearchAddress::Summary { id: "id".into() },
+                    excerpt: "excerpt".into(),
+                    source: "source".into(),
+                }],
+                next: Some("cursor".into()),
+                truncated: false,
+            }
+        ))?)
+    ));
     lines.push(format!(
         "reply episode_window {}",
         shape(&serde_json::to_value(ServiceValue::EpisodeWindow(Some(

@@ -584,6 +584,9 @@ pub enum ViewOperation {
     ProfilePage {
         query: crate::store::profile::Query,
     },
+    Search {
+        read: Box<crate::store::search::Read>,
+    },
     ChangeProfile {
         change: crate::store::profile::Change,
     },
@@ -718,6 +721,7 @@ impl ViewOperation {
             | Self::EpisodeWindow { .. }
             | Self::DigestWindow { .. }
             | Self::ProfilePage { .. }
+            | Self::Search { .. }
             | Self::DigestDependents { .. } => C::READ,
             Self::ChangeProfile { .. } => C::write(Receipt::Unit("view.change_profile")),
             Self::Consolidate { .. } => C::write(Receipt::Unit("view.consolidate")),
@@ -882,6 +886,7 @@ pub enum ServiceValue {
     DigestWindow(Option<Box<crate::store::digests::Window>>),
     DigestDependents(Vec<i64>),
     ProfilePage(crate::ProfilePage),
+    Search(crate::SearchPage),
     NoteEdits(crate::NoteEdits),
     StoredValue(Option<Value>),
     VersionedValue(Option<crate::VersionedValue>),
@@ -2078,6 +2083,7 @@ fn admit_personal(scope: &str, call: &ServiceCall) -> Result<()> {
             operation,
         } => match operation.as_ref() {
             ViewOperation::ProfilePage { query } => query.check(scope),
+            ViewOperation::Search { read } => read.check(scope),
             ViewOperation::ChangeProfile { change } => change.check(scope, writes.as_deref()),
             ViewOperation::AppendSessionMessage {
                 namespace,
@@ -2195,6 +2201,15 @@ async fn process<S: AsyncRead + AsyncWrite + Unpin>(
         }
         call => match progress::reporting(&call) {
             progress::Reporting::None => dispatch(store, state, retirement, id, call).await,
+            progress::Reporting::Observe => {
+                progress::observe(
+                    client,
+                    &authority.service_generation,
+                    id,
+                    dispatch(store, state, retirement, id, call),
+                )
+                .await
+            }
             progress::Reporting::Dispatch => {
                 progress::serve(
                     client,
@@ -3865,6 +3880,9 @@ async fn dispatch_view(store: &MemoryStore, operation: ViewOperation) -> Result<
         } => ServiceValue::DigestDependents(store.digest_dependents(&namespace, sequence).await?),
         ViewOperation::ProfilePage { query } => {
             ServiceValue::ProfilePage(Box::pin(store.profile_page(query)).await?)
+        }
+        ViewOperation::Search { read } => {
+            ServiceValue::Search(Box::pin(store.search(*read)).await?)
         }
         ViewOperation::ChangeProfile { change } => {
             Box::pin(store.change_profile(change)).await?;

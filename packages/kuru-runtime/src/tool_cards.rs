@@ -647,6 +647,7 @@ mod tests {
             "joint_bid",
             "record_finding",
             "remember",
+            crate::tool_results::SEARCH,
             "revise_note",
             "a2a_send",
         ] {

@@ -2567,12 +2567,14 @@ name = "kuru-memory"
 version = "0.12.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "flate2",
  "futures",
  "kuru-archive",
  "kuru-core",
  "kuru-platform",
  "nix 0.31.3",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

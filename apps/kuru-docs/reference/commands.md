@@ -191,7 +191,7 @@ Queue controls pause during an instruction or permission review.
 
 - `/help`, `/auth`, `/clients`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
   The roster and usage reflect the last settled state.
-- Use `/drivers`, `/face` and `/observe` while idle.
+- Use `/drivers`, `/face`, `/observe` and `/search` while idle.
 - While busy, Kuru refuses session commands, `/login`, `/logout`, `/parents`, `/personal` and
   pickers including `/relationships`, `/dreams` and `/undo-dream`. The draft stays editable.
 - Shell drafts beginning with `!` stay in the composer for explicit submission.
@@ -304,6 +304,7 @@ the session and select the saved text.
 | `/memory-candidate-status BRANCH`            | Recheck one exact retained candidate ref                                                                            |
 | `/memory-candidate-abandon BRANCH BASE HEAD` | Explicitly abandon the exact inspected candidate                                                                    |
 | `/retry`                                     | Safely retry the last durably retained local submission                                                             |
+| `/search [FILTERS] TEXT`                     | [Search project memory](../concepts/memory#search-retained-words) while idle and open a source                      |
 | `/cost`                                      | Show session and part usage, price estimates and provider time                                                      |
 | `/permissions`                               | Inspect session and saved tool grants                                                                               |
 | `/tools`                                     | Inspect built-in and effective MCP tool aliases and their current status                                            |
@@ -422,6 +423,7 @@ Provider time adds each send attempt, including retries, and excludes queueing, 
 | `kuru memory candidate-status BRANCH`                          | Recheck one exact retained candidate ref                                                                                                                                                                                                                                                                                |
 | `kuru memory candidate-abandon BRANCH --base BASE --head HEAD` | Explicitly abandon the exact inspected candidate                                                                                                                                                                                                                                                                        |
 | `kuru memory notes ID`                                         | Read notes, episodes and digests for one identity. Use `--limit` from 1–1000 (default 100) and `--cursor TOKEN` for earlier pages                                                                                                                                                                                       |
+| `kuru memory search TEXT`                                      | [Search retained words](../concepts/memory#search-retained-words), filter by owner, session or kind, or open a hit with `--open SOURCE`. Use `kuru memory --personal search TEXT` for a separate personal search                                                                                                        |
 | `kuru memory timeline ID [--limit N] [--cursor NEXT]`          | Read state reports from newest to oldest in pages of 1–1024 (default 50)                                                                                                                                                                                                                                                |
 | `kuru memory edit ID --note SEQUENCE --text TEXT`              | Replace the wording of one active note, preserving its sequence and earlier revisions                                                                                                                                                                                                                                   |
 | `kuru memory edits ID --note SEQUENCE`                         | Show earlier wording, editor and revision, newest first. Use `--limit` from 1 through 100 (default 20)                                                                                                                                                                                                                  |

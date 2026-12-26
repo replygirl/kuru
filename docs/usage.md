@@ -87,6 +87,7 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/cost` | Inspect session and part usage, estimated prices and provider time |
 | `/metrics [json]` | Show settled operation counts and durations in this invocation |
 | `/retry` | Retry the last local submission when its exact durable turn is safe to reuse |
+| `/search [--owner ID] [--session ID] [--kind KIND] [--tools] TEXT` | [Search retained words](memory.md#search-retained-words) while idle and press Enter to open a source |
 | `/dream` | Run consolidation and show the published counts |
 | `/dreams [BRANCH]` | Read published changes or inspect a retained dream candidate |
 | `/undo-dream` | Review and confirm undo of the latest membership, stage or learned value change |
@@ -761,7 +762,7 @@ before adding `--apply TOKEN`. Later notes stay current and absent notes
 stay forgotten unless selected individually.
 
 For [personal records](memory.md#inspect-remove-and-recover-personal-records),
-use `kuru memory --personal` before `profile`, `status`, `history`, `notes`, `forget`,
+use `kuru memory --personal` before `profile`, `status`, `history`, `notes`, `search`, `forget`,
 `export`, `backup`, `verify`, `restore` or `purge`. Use an exact owner ID or
 `store/NAME` with the selected mode. Personal controls default to `ifs` and
 do not load workspace settings. Project purge leaves personal records in place.

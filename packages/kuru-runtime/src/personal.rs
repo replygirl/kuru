@@ -441,7 +441,9 @@ pub(crate) fn describe_memory(
     };
     if grant.personal_notes() && !enabled {
         if stores.is_empty() && tool.parameters["properties"].get("share_for").is_none() {
-            tools.retain(|tool| tool.name != "remember");
+            tools.retain(|tool| {
+                !matches!(tool.name.as_str(), "remember" | crate::tool_results::SEARCH)
+            });
         } else {
             tool.description.push_str(
                 " Private notes are unavailable. Choose a permitted store or peer contribution.",

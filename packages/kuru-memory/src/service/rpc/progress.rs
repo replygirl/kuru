@@ -78,11 +78,17 @@ where
 pub(super) enum Reporting {
     None,
     Dispatch,
+    Observe,
     WatchPeer,
 }
 
 pub(super) fn reporting(call: &ServiceCall) -> Reporting {
     match call {
+        ServiceCall::View { operation, .. }
+            if matches!(operation.as_ref(), ViewOperation::Search { .. }) =>
+        {
+            Reporting::Observe
+        }
         ServiceCall::SelectSessionDriver { .. }
         | ServiceCall::AdvanceDream { .. }
         | ServiceCall::AppendMessage { .. }
@@ -189,6 +195,33 @@ pub(super) async fn serve<S: AsyncWrite + Unpin, T>(
         .await
 }
 
+async fn departure(reader: &mut (impl AsyncRead + Unpin)) -> OutcomeClientLeft {
+    match reader.read(&mut [0u8; 1]).await {
+        Ok(0) | Err(_) => OutcomeClientLeft::Gone,
+        Ok(_) => OutcomeClientLeft::ProtocolViolation,
+    }
+}
+
+/// An observational scan has no effect to settle. Stop on connection loss,
+/// including a reader that keeps its send half open but won't take progress.
+pub(super) async fn observe<S: AsyncRead + AsyncWrite + Unpin, T>(
+    client: &mut S,
+    generation: &str,
+    id: Uuid,
+    read: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let (mut reader, mut writer) = tokio::io::split(client);
+    serve(&mut writer, generation, id, None, async {
+        tokio::select! {
+            biased;
+            () = reply_failed() => Err(OutcomeClientLeft::Gone.into()),
+            reason = departure(&mut reader) => Err(reason.into()),
+            result = read => result,
+        }
+    })
+    .await
+}
+
 /// Serve progress only for unpublished preparation. A blocked final progress
 /// frame must settle before the caller can make an exclusive publication.
 pub(super) async fn prepare_backup<S: AsyncRead + AsyncWrite + Unpin, T>(
@@ -198,13 +231,6 @@ pub(super) async fn prepare_backup<S: AsyncRead + AsyncWrite + Unpin, T>(
     cancellation: &crate::BackupCancellation,
     preparing: impl Future<Output = Result<T>>,
 ) -> Result<T> {
-    async fn departure(reader: &mut (impl AsyncRead + Unpin)) -> OutcomeClientLeft {
-        match reader.read(&mut [0u8; 1]).await {
-            Ok(0) | Err(_) => OutcomeClientLeft::Gone,
-            Ok(_) => OutcomeClientLeft::ProtocolViolation,
-        }
-    }
-
     let (mut reader, mut writer) = tokio::io::split(client);
     let prepared = serve(&mut writer, generation, id, None, async {
         tokio::pin!(preparing);
@@ -272,6 +298,22 @@ mod tests {
                 limit: 1,
             },
         )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn interrupted_search_drops_the_scan_on_departure_or_blocked_progress() -> Result<()> {
+        for departed in [true, false] {
+            let (client, mut owner) = tokio::io::duplex(1);
+            let peer = (!departed).then_some(client);
+            let scan = observe(&mut owner, "current", Uuid::new_v4(), async {
+                advanced();
+                std::future::pending::<Result<()>>().await
+            });
+            let result = tokio::time::timeout(OPERATION_TIMEOUT * 2, scan).await?;
+            ensure!(result.unwrap_err().is::<OutcomeClientLeft>());
+            drop(peer);
+        }
+        Ok(())
     }
 
     #[tokio::test(start_paused = true)]
