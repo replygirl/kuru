@@ -8,6 +8,7 @@ mod compatibility;
 mod file_edits;
 mod hooks;
 mod http;
+pub mod images;
 mod instruction_review;
 mod mcp;
 pub use mcp::server as mcp_server;

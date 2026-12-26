@@ -14,8 +14,7 @@ omitting it retains the legacy success default, while a nonboolean flag refuses
 the receipt before inference. An old message that happens to contain JSON remains text, and an
 unsupported content block fails before provider dispatch rather than being
 silently discarded. The CLI returns a settled text answer; the TUI can display a
-provisional preview of the selected speaker's stream. Image input remains
-unsupported.
+provisional preview of the selected speaker's stream.
 
 `CompletionRequest.current_message_count` identifies the retained suffix from
 the current actor invocation. Native continuation matches only that suffix,
@@ -26,6 +25,38 @@ the connector does not infer a native continuation from historical content.
 A continuation belongs to the request's `actor` key. Consultations and
 compactions use separate keys, so neither one disturbs a part that is still
 waiting for its own tool results.
+
+## Subscription image input
+
+The `codex` connector accepts [image inputs](https://developers.openai.com/api/docs/guides/images-vision?api-mode=responses)
+in a typed user message and in a matching, successful native
+[function output](https://developers.openai.com/api/docs/guides/function-calling).
+Each image occupies an `input_image` block with a PNG data URL. A text
+mention or JSON field never loads an image. Demo and API-key requests
+refuse image blocks before inference. A model explicitly excluding images
+also refuses them. A missing modality list leaves support unknown.
+
+Kuru detects PNG, JPEG, WebP and GIF by file content. It rejects animation,
+unreadable data, files over 20 MiB and dimensions over 65,535 pixels per
+side. The decoded buffer and the equivalent RGBA canvas must each fit
+128 MiB. Preparation applies orientation, fits the image proportionally
+within 2048 by 2048 pixels and returns the source and final sizes. The
+prepared PNG contains 8-bit RGB or RGBA pixels without file metadata.
+Redaction does not scan pixels.
+
+One message can carry up to 14 MiB of Base64 image data. Kuru keeps the
+2 MiB text and framing limit and separately bounds selected image URLs to
+32 MiB and total decoded RGBA work to 128 MiB per request. The provider
+limit is 1,500 images and 512 MB of total request data, subject to lower
+advertised `max_input_images` or `max_payload_bytes` values. These checks
+are independent of the model's context window.
+
+Kuru estimates one visual token per 32 by 32 pixel patch, rounding up
+each axis. Only the data URLs are excluded from text sizing. The final
+byte count includes them. This local estimate can differ from a model's
+own resizing, tiling and billing rules. Native continuation preserves
+each image for the actor that received it. Diagnostics carry counts and
+sizes without image contents.
 
 ## OpenAI authentication and models
 
