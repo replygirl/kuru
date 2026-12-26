@@ -2270,8 +2270,12 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 let host = permission_host(exclusion.clone(), root.clone(), &config, &snapshot, matches!(name.as_str(), "file_write" | "file_edit" | "file_delete"))?;
                 let result = async {
                     let arguments = serde_json::from_str(args)?;
-                    let catalog = host.catalog().await?;
-                    report_mcp_statuses(catalog.mcp(), &config.ui);
+                    // A resource carries the exact alias and address. The host
+                    // approves both before discovering just that alias.
+                    if name != "resource_read" {
+                        let catalog = host.catalog().await?;
+                        report_mcp_statuses(catalog.mcp(), &config.ui);
+                    }
                     host.execute(name, arguments).await
                 }
                 .await;

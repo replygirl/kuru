@@ -1,0 +1,13 @@
+# Verification
+
+## 1. Checked text [critical]
+
+- [x] 1.1 @integration (agent) Record stdio and HTTP retrieval with checked selectors and arguments -> Both native stdio and HTTP emitted only the exact alias's selected resources/read or prompts/get parameters. Omitted required and undeclared arguments, unknown addresses and synthetic model prompt calls failed before body requests. The CLI did not contact a sibling when reading one alias.
+- [x] 1.2 @integration (agent) Exercise changed identity, unsupported and oversized content, secrets and interrupted requests -> Tests rejected mismatched URIs, mixed media, forged roles, oversized text and unapproved calls. Split synthetic credentials were redacted. Cancelling a parked stdio prompt released its invocation barrier before return. Aborting a pending HTTP read emitted one read and one session DELETE. Failed refresh retained its live tool but no resource route.
+- [x] 1.3 @regression (agent) answer a resource read and a prompt request with a JSON-RPC error, then call a tool on the same alias -> The first version stopped the stdio process or deleted the HTTP session, and every later call on the alias failed. One process and one HTTP session now serve both refusals and the following tool call. The refusal reports no server text and is no longer recorded as an unknown outcome.
+- [x] 1.4 @regression (agent) return HTTP 404 for a session-bound resource read and prompt request -> The first version left the alias unavailable. Each now fails once, renews the session and lists it again without repeating the request. A tool call on the new session then succeeded.
+
+## 2. Resource tools [critical]
+
+- [x] 2.1 @eval (agent) Run a scripted part and observe refreshed offers and model history -> A real memory turn with a recording provider saw one listing and reading pair, an eligible URI and one projected read. A refresh leaving only a denied address removed both tools. No prompt name, restricted address or fixture secret appeared in the provider requests. A separate direct actor call to a retired URI failed without another fetch.
+- [x] 2.2 @e2e (agent) Use native CLI invocations against isolated servers, check documents and run static and targeted regression checks -> On macOS, the direct CLI saw zero server contact for a denied or unattended read and only the selected server for an approved read. 145 connector, eight runtime MCP, five native CLI and two real PTY checks passed. Host and Windows-target lint, locked checks, docs and formatting passed. Native Windows, Linux and workspace coverage remain with CI. No live services or credentials were used.

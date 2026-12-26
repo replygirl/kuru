@@ -19,7 +19,7 @@ fn assert_retained(catalog: &McpCatalog, name: &str) {
     assert_eq!(catalog.tools[0].name, name);
     assert_eq!(
         catalog.statuses[0].diagnostic(),
-        Some("MCP refresh failed. Using the last listing on this session.")
+        Some("MCP refresh failed. Using the last tool listing on this session.")
     );
     assert!(!catalog.tools[0].description.contains("stale"));
 }

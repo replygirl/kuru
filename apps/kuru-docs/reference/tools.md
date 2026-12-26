@@ -15,6 +15,11 @@ built-ins, filtered MCP metadata, and a `disabled`, `live`, `stale`, or
 tool on a live MCP alias; names are generated to stay distinct across servers.
 Stale cached metadata is inspectable but cannot be routed or treated as a grant.
 
+For a server with readable resources, use [`resource_list` and
+`resource_read`](./mcp#read-a-resource). These take the server alias and,
+for a read, the exact listed URI. Select reads with an `mcp_resource`
+permission rule.
+
 ## Tools during a turn
 
 Any participating part with workspace tool access can propose native tools,

@@ -833,7 +833,7 @@ with up to 4 KiB per supplied text field and 256 KiB of field data overall.
 ### Connect to external servers
 
 Both stdio and Streamable HTTP transports initialize the server, send
-`notifications/initialized`, discover paginated tools, and call `tools/call`.
+`notifications/initialized`, discover each advertised list and call `tools/call`.
 The preferred protocol version is `2025-11-25`; the adapter also accepts
 `2025-06-18`, `2025-03-26` and `2024-11-05`. HTTP sessions preserve the negotiated
 session ID and version headers and are closed when possible. Stdio subprocesses
@@ -856,6 +856,7 @@ requests. Stdio also drains notifications when idle. Both transports answer
 `ping` and reject `sampling/createMessage` as unsupported.
 
 An MCP [tool list change](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
+or the corresponding resource or prompt list change
 sets a pending refresh for that alias. Kuru checks for changes before the
 next provider request or parallel wave and refreshes each changed alias
 once. A notice received during refresh waits for the following wave.
@@ -864,7 +865,8 @@ next offer shows the tools of the new session.
 Already proposed calls keep their original names and hook selection.
 
 On Streamable HTTP versions from March through November 2025, a server
-advertising `tools.listChanged` also gets a separate listening GET with
+advertising `tools.listChanged`, `resources.listChanged` or
+`prompts.listChanged` also gets a separate listening GET with
 the negotiated headers. This connection can remain quiet between calls.
 Each event is bounded independently. After a disconnect Kuru reconnects
 with its own last complete event ID when present, observes `retry` and
@@ -908,13 +910,13 @@ response limit ends recovery. Resuming only reads the outstanding response.
 HTTP 404 on a listing or call carrying a session ID retires that session. Kuru tries
 one new initialization without the expired ID and restarts discovery at page
 one. Only the complete, validated and filtered catalog restores routes. An
-expired tool call reports failure even when renewal succeeds. Check the effect
-before deciding whether to try it again.
+expired tool call, resource read or prompt request reports failure even when
+renewal succeeds. Check the effect before deciding whether to try it again.
 
 Each tool receives a stable namespaced identifier derived from the configured
 server alias and original tool name. Its description retains both names. This
-prevents collisions with built-ins and between servers. A server must advertise
-tools capability and valid input schemas. Kuru detects 60 seconds of silence
+prevents collisions with built-ins and between servers. Each tool must
+provide a valid input schema. Kuru detects 60 seconds of silence
 on each HTTP read or stdio read, write or flush. HTTP connection setup has
 its own 10-second stall limit. A call can last longer while it reports
 progress, logs or sends the client requests. The 2 MiB
@@ -929,7 +931,7 @@ separately, so one failed server does not hide
 built-in tools or tools from healthy servers.
 
 If a live server rejects a listing or supplies invalid pages, Kuru can keep
-the previous complete catalog on that same stdio worker or HTTP session ID.
+the previous complete tool catalog on that same stdio worker or HTTP session ID.
 The alias stays live with a refresh diagnostic only while its reviewed
 workspace, credential context and published routes still match. Partial
 results never replace known tools. An ambiguous reply, lost session or
@@ -938,15 +940,114 @@ inspection only until a complete live discovery succeeds. The status of a
 stale or degraded alias names the cause when Kuru knows it, such as a scope
 step-up, an HTTP status or a command that did not start. A failed listing
 over HTTP is described without the endpoint or the server's own message.
-Kuru retains at most 2 MiB of listing metadata per alias for this recovery.
+Kuru retains at most 2 MiB of tool metadata per alias for this recovery.
 A larger listing can still serve its fresh offer. When possible, Kuru keeps
 only its names for stale inspection after a failure.
 After an authority change the running process may also display prior names
 alone. These names never enter model or hook offers. Only a complete stale
 entry with matching authority can appear in an offer, marked unavailable.
 
-The adapter is a tools client. It does not implement every optional MCP surface,
-such as prompts/resources UI, elicitation or sampling. For HTTP authorization,
+The client also accepts servers that only advertise
+[resources](https://modelcontextprotocol.io/specification/2025-11-25/server/resources)
+or [prompts](https://modelcontextprotocol.io/specification/2025-11-25/server/prompts).
+Each of `tools/list`, `resources/list` and `prompts/list` has its own cursor,
+with at most 100 continuations and 10,000 entries per list. Resource and
+prompt pages share a 2 MiB limit and prompts may describe at most 10,000
+arguments in total. URI, prompt and argument identities must be unique in
+their respective lists. A URI can name a user, as database addresses do. A
+password or recognized secret in one invalidates the whole listing. After an
+unsuccessful refresh, only tools can keep their previous live routes. Kuru
+refetches older private catalogs. A private catalog holds up to 256 resources
+and 256 prompts in a 512 KiB record. When a longer listing does not fit, only
+the tools remain for stale inspection. Inspection does not issue
+`resources/read` or `prompts/get` or subscribe to changes to an individual
+resource. It never grants the server instruction authority.
+
+With a live eligible resource, workspace-capable parts can use
+`resource_list` and `resource_read`. Try the same calls directly on a
+configured server named `reference`.
+
+```sh
+kuru tool resource_list --args '{"alias":"reference"}'
+kuru tool resource_read --args '{"alias":"reference","uri":"docs:handbook"}'
+```
+
+The optional alias narrows the listing. Each page examines 32 entries,
+omitting denied addresses. Pass a numeric `next_offset` back as `offset`
+until it is null. The selected read requires an alias and exact URI.
+An `mcp_resource` decision precedes opening the selected server for a direct
+read. The connector sends `resources/read` to that server only. It never
+opens a local file or contacts a web address named by the URI.
+
+Prompt retrieval uses a distinct user path with the `mcp_prompt` selector.
+`prompts/get` accepts only declared string arguments and requires each
+mandatory argument. Returned user and assistant text becomes ordinary
+untrusted data. Server roles cannot create instructions or tool grants.
+
+Both operations require a fresh, matching live listing. Results identify
+the alias and URI or original prompt name and mark the text untrusted.
+Kuru redacts recognized secrets and refuses unsupported media, mismatched
+URIs, empty text and bodies whose text or projected JSON exceeds 128 KiB.
+When the server answers with an error, such as for a missing resource, Kuru
+reports the refusal and keeps the session and its tools.
+Cancellation and transport failures never replay a fetch.
+
+In the local terminal, submit `/mcp prompt ALIAS NAME [JSON]` or include
+`[[mcp:ALIAS:URI]]` in a draft. Use Enter on macOS or Linux and F9 on
+Windows. The active driver holds its session through foreground review and
+cleanup. Esc, a failed selection or an expanded message over 128 KiB stops
+the submission and returns the draft to the composer. The local history keeps the original draft while the
+admitted turn shows the attributed text. Server roles, shell prefixes and
+commands inside the response confer no authority. References in Markdown
+code, escaped markers, command expansions and relay submissions stay
+literal. Kuru reads up to eight distinct resources per message.
+
+### MCP questions
+
+The outbound client supports
+[form elicitation](https://modelcontextprotocol.io/specification/2025-06-18/client/elicitation)
+on the 2025-06-18 and 2025-11-25 revisions and
+[URL elicitation](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation)
+on 2025-11-25. It accepts `elicitation/create` only during the originating
+`tools/call` on stdio or the HTTP response stream. It answers that server
+request ID once. Waiting for a human pauses the inactivity check and leaves
+call cancellation available.
+
+Only a turn submitted by the original terminal can open a private question.
+No attached client, delegated reviewer, model, default value or approval
+can provide an answer. Headless calls and lost respondents return `cancel`.
+Kuru does not add private answers to model requests, transcripts or control
+events. Treat the remote tool like any recipient of your data.
+
+Review the displayed alias and fields. Tab moves to the next field and
+Shift+Tab to the previous field. Ctrl+U clears the field. The page follows the
+field being edited. PageDown and PageUp move through the rest. Once every page
+has been on screen, F9 on the last page sends the displayed response or opens
+the complete reviewed HTTPS URL through the desktop. Ctrl+D returns `decline` and Esc returns
+`cancel`. No URL prefetch, browser automation or credential handoff occurs.
+
+On 2025-11-25 a server can also refuse a tool call with error `-32042` and
+list the links a person must open first. The server has not run the call.
+Kuru offers those links in order under the same review and limits, keeps the
+session and reports the call as failed. It never sends the call again itself.
+Ask for the same work again after finishing in the browser. A run without a
+person reports the refusal and opens nothing. One link that Kuru cannot show
+withholds the whole list. For a resource or prompt the same error is an
+ordinary refusal and offers no link.
+
+Each call accepts up to eight requests, each with up to 16 KiB of parameters.
+The message can use that whole size and have several lines. Names, titles,
+descriptions and choices are single lines of up to 1 KiB. Kuru refuses a
+request with other control characters, hidden text or a recognized secret.
+Forms allow 16 flat fields of text, numeric, boolean or single or multiple
+choice type. A blank optional field is omitted. Multiple choices use a JSON
+string array. Field values are limited to 4 KiB each. String formats are
+display hints. Nested objects, pattern constraints, recognized secret names
+and unsafe targets are refused. Links are at most 2 KiB.
+
+### MCP authorization
+
+The client refuses sampling. For HTTP authorization,
 Kuru applies the MCP 2026-07-28 authorization contract over the existing
 negotiated transport without claiming full 2026 stateless-wire support. It
 validates protected-resource and authorization-server discovery, resource

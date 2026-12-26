@@ -106,3 +106,32 @@ Kuru SHALL refresh a changed MCP alias before the next provider offer using the 
 
 - **WHEN** a new notification arrives during an outstanding listing operation
 - **THEN** it remains pending for the next offer boundary, and no wave waits for an unending series of relistings
+
+### Requirement: Inspect MCP resources and prompts
+
+Discovery SHALL list the tools, resources and prompts an enabled, admitted MCP server advertises, including on a server with no tools. Each listing uses bounded pagination, checked metadata, isolation and the alias's existing transport and cache. Inspection SHALL distinguish server aliases, exact addresses, prompt names and argument descriptions, without fetching any content.
+
+#### Scenario: A server offers only resources and prompts
+
+- **WHEN** such a server connects over stdio or Streamable HTTP
+- **THEN** Kuru requests the advertised lists, includes both in catalog inspection and never requests tools or a body
+
+#### Scenario: Unavailable or changing content
+
+- **WHEN** a list changes, fails validation, is unavailable or a prior cache record lacks this contract
+- **THEN** Kuru refreshes only affected aliases under existing bounds, treats incompatible cache data as a miss and keeps unavailable metadata separate from live offers
+- **AND** one failed alias cannot remove another's listings or revive its own authority through cache data
+
+### Requirement: Offer native MCP resource tools
+
+Kuru SHALL offer resource listing and reading to workspace-capable parts when active catalogs provide resources. Listing SHALL page through checked metadata without fetching bodies or offering denied addresses. A prompt SHALL never become a model-invocable command.
+
+#### Scenario: Fresh and changed offers
+
+- **WHEN** discovery or a server refresh adds or removes the last resource listing
+- **THEN** the next eligible provider offer reflects the change once and preserves unrelated tools
+
+#### Scenario: Unavailable content
+
+- **WHEN** content is stale, on a disabled server or outside the current authority
+- **THEN** no resource or prompt can be retrieved using that listing

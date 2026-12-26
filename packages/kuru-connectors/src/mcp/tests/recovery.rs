@@ -192,7 +192,7 @@ async fn progress_on_sse_is_current_monotone_and_absent_from_settled_content() {
     let preview = crate::ToolProgress::new();
     for progress in [Some(&preview), None] {
         let McpExecution::Success(settled) = hosts
-            .execute_held(name, json!({}), None, None, progress)
+            .execute_held(name, json!({}), None, None, progress, None)
             .await
             .unwrap()
         else {
