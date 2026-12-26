@@ -370,22 +370,24 @@ impl Runner<'_> {
                     continue;
                 }
             };
-            if delay.0 != 0 {
+            if delay.0 != 0 && !inbox.source.replaying() {
                 *delay = Backoff::default();
                 self.service.report(State::Connected).await?;
             }
-            match progress {
+            let caught_up = match progress {
                 Poll::Idle => {
-                    // Every earlier row has settled, so this was an empty
-                    // page. The service already held it for the long poll.
+                    // Empty Telegram page or verified end of Discord replay.
                     self.service.receiver.access(|_| Ok(())).await?;
-                    ready.send_if_modified(|state| !std::mem::replace(state, true));
+                    true
                 }
                 Poll::Blocked => {
                     bail!("gateway cannot advance while a delivery is unsettled")
                 }
                 Poll::Update(row) => {
-                    ready.send_replace(self.service.channel != Channel::Telegram);
+                    let push = self.service.channel != Channel::Telegram;
+                    if !push {
+                        ready.send_replace(false);
+                    }
                     match row.message {
                         Ok(Some(event)) => {
                             let off = super::review::off(&event.body).is_some();
@@ -401,7 +403,13 @@ impl Runner<'_> {
                         Err(_) => self.service.report(State::Invalid).await?,
                     }
                     inbox.source.settle(row.receipt)?;
+                    // A permission review may have consumed the recovery
+                    // while handling this update. Settle the row first.
+                    push && !inbox.source.replaying() && inbox.interrupted.is_none()
                 }
+            };
+            if caught_up && !inbox.source.disconnected() {
+                ready.send_if_modified(|state| !std::mem::replace(state, true));
             }
         }
     }

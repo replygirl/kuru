@@ -1317,7 +1317,10 @@ The client runs one Gateway session. It sends heartbeats during long turns.
 It can queue eight messages and hold one more while disconnected. When
 space returns it tries to [resume](https://docs.discord.com/developers/events/gateway#resuming)
 from the retained sequence. Connection failures back off and retry that
-sequence. A temporary failure to check a DM's recipient keeps the message
+sequence. After a reported outage, the receiver waits for Discord's
+`RESUMED` event and processes queued messages before checking for due
+check-ins. A replayed message alone cannot restart scheduled contact.
+A temporary failure to check a DM's recipient keeps the message
 pending and private. If Discord expires the session, Kuru reports the gap
 and reconnects. Messages sent during that gap can be lost. Kuru does not
 save the socket token, sequence or resume address in conversation memory.
