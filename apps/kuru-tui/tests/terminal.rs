@@ -77,6 +77,8 @@ mod mouse;
 mod notes;
 #[path = "support/notice_https.rs"]
 mod notice_https;
+#[path = "support/npm_install.rs"]
+mod npm_install;
 #[path = "support/queue.rs"]
 mod queue;
 #[path = "support/terminal.rs"]

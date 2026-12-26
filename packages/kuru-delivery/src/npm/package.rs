@@ -139,3 +139,48 @@ pub fn assemble(directory: &Path, version: Version, output: &Path) -> Result<()>
     let _ = temporary.keep();
     Ok(())
 }
+
+/// Test inputs keep ordinary native CI and staged acceptance distinct.
+/// Either one must match this host and supply the exact bytes under test.
+#[cfg(feature = "test-support")]
+pub enum NativeInput<'a> {
+    Build(&'a Path),
+    Release(&'a Path),
+}
+
+/// Reuse the publication encoders without packaging foreign executables on
+/// every runner. A failed test owns and discards the entire temporary directory.
+#[cfg(feature = "test-support")]
+pub async fn assemble_host(
+    input: NativeInput<'_>,
+    triple: &str,
+    version: Version,
+    output: &Path,
+) -> Result<Vec<u8>> {
+    let target = targets::host()?;
+    ensure!(
+        triple == target.triple,
+        "npm fixture target differs from host"
+    );
+    let bytes = match input {
+        NativeInput::Build(path) => crate::archive::build_snapshot(path)?,
+        NativeInput::Release(directory) => {
+            ensure!(
+                directory.is_absolute(),
+                "expected an absolute candidate directory"
+            );
+            crate::archive::verified_binary(
+                directory
+                    .to_str()
+                    .context("candidate directory is not UTF-8")?,
+                &version.to_string(),
+                triple,
+            )
+            .await?
+        }
+    };
+    std::fs::create_dir(output)?;
+    carrier(output, version, target, &bytes)?;
+    launcher(output, version)?;
+    Ok(bytes)
+}
