@@ -165,12 +165,11 @@ impl Report {
         }
     }
 
-    fn print(&self, json: bool, profile: Option<&str>) -> Result<()> {
+    fn print(&self, json: bool, profile: Option<&str>, explicit_data: bool) -> Result<()> {
         if json {
             println!("{}", serde_json::to_string(self)?);
         } else {
             println!("Kuru doctor (schema {})", self.schema_version);
-            let command = cli::profiles::command(profile);
             let online = self
                 .checks
                 .iter()
@@ -203,7 +202,7 @@ impl Report {
                     } else {
                         human_condition(check.condition)
                     },
-                    human_action(check.action, &command)
+                    human_action(check.action, profile, explicit_data)
                 );
                 if let Some(location) = check.credential_location {
                     println!("  Sign-in storage · {location}");
@@ -313,14 +312,18 @@ fn human_condition(value: Condition) -> &'static str {
     }
 }
 
-fn human_action(value: Action, command: &str) -> String {
+fn human_action(value: Action, profile: Option<&str>, explicit_data: bool) -> String {
+    let command = |action: &str| cli::profiles::command(profile, explicit_data, action);
     match value {
         Action::None => "No action is indicated.",
         Action::SignIn => {
-            return format!("Run `{command} login` to sign in to the ChatGPT subscription route.");
+            return format!(
+                "Run {} to sign in to the ChatGPT subscription route.",
+                command("login")
+            );
         }
         Action::SelectProvider => {
-            return format!("Run `{command} --provider NAME doctor` to check one.");
+            return format!("Run {} to check one.", command("--provider NAME doctor"));
         }
         Action::ConfigureProviderKey => {
             "Configure the selected provider's API-key environment variable."
@@ -329,7 +332,10 @@ fn human_action(value: Action, command: &str) -> String {
             "Configure the selected Responses API-key environment variable."
         }
         Action::ReviewWorkspaceTrust => {
-            return format!("Review the exact workspace manifest with `{command} trust status`.");
+            return format!(
+                "Review the exact workspace manifest with {}.",
+                command("trust status")
+            );
         }
         Action::CheckConfiguration => "Correct the local configuration and run the doctor again.",
         Action::OpenProjectNormally => "Open the project normally to activate its memory store.",
@@ -338,7 +344,8 @@ fn human_action(value: Action, command: &str) -> String {
         }
         Action::ResumeSealing => {
             return format!(
-                "Preserve the memory directories and retry `{command} memory seal --yes`."
+                "Preserve the memory directories and retry {}.",
+                command("memory seal --yes")
             );
         }
         Action::RetryInspection => {
@@ -347,11 +354,17 @@ fn human_action(value: Action, command: &str) -> String {
         Action::ReinstallKuru => "Reinstall Kuru from a verified release.",
         Action::UpgradeKuru => "Open this memory with a newer Kuru.",
         Action::RetryOnline => {
-            return format!("Check connectivity and retry `{command} doctor --online`.");
+            return format!(
+                "Check connectivity and retry {}.",
+                command("doctor --online")
+            );
         }
         Action::CheckProvider => "Check the selected provider and model listing access.",
         Action::RefreshSignIn => {
-            return format!("Run `{command} --provider codex models` to allow a refresh.");
+            return format!(
+                "Run {} to allow a refresh.",
+                command("--provider codex models")
+            );
         }
         Action::ReviewUpdate => "Review the update command in the installation guide.",
         Action::CheckInvocation => {
@@ -423,7 +436,7 @@ fn invocation_failure(json: bool) -> Result<()> {
             Action::CheckInvocation,
         )],
     };
-    report.print(json, None)?;
+    report.print(json, None, false)?;
     Err(report.exit_code.into())
 }
 
@@ -570,7 +583,7 @@ async fn run(
         checks.extend(observations);
     }
     let report = Report::new(checks);
-    report.print(json, user.launch_override(cli))?;
+    report.print(json, user.launch_override(cli), cli.data_dir.is_some())?;
     match report.exit_code {
         DoctorExit::Healthy => Ok(()),
         code => Err(code.into()),

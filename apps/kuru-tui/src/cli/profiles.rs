@@ -278,23 +278,37 @@ fn check_default(path: &Path, users: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn command(profile: Option<&str>) -> String {
-    match profile {
+/// Keep follow-up commands in the selected store. Never interpolate a
+/// private or shell-sensitive path. A copied command that needs the base
+/// intentionally cannot run until the final argument has been supplied.
+pub(crate) fn command(profile: Option<&str>, data_dir: bool, action: &str) -> String {
+    let prefix = match profile {
         Some(name) => format!("kuru --profile {name}"),
         None => "kuru".into(),
+    };
+    if data_dir {
+        format!("`{prefix} {action} --data-dir` followed by the same data directory")
+    } else {
+        format!("`{prefix} {action}`")
     }
 }
 
 pub(super) fn personal_purge(cli: &Cli) -> String {
-    let prefix = command(Some(cli.local_user()));
-    let confirm = format!("{prefix} memory --personal purge --yes");
-    if cli.data_dir.is_some() {
-        // Do not print a private or shell-sensitive path. Copying just the
-        // command cannot work until the missing argument is supplied.
-        format!("`{confirm} --data-dir` followed by the same data directory")
-    } else {
-        format!("`{confirm}`")
-    }
+    command(
+        Some(cli.local_user()),
+        cli.data_dir.is_some(),
+        "memory --personal purge --yes",
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn guidance_without_a_data_override_keeps_complete_commands() {
+    assert_eq!(command(None, false, "login"), "`kuru login`");
+    assert_eq!(
+        command(Some(DEFAULT), false, "trust approve"),
+        "`kuru --profile default trust approve`"
+    );
 }
 
 fn checked_external(path: &Path, personal: Option<&Path>) -> Result<()> {
