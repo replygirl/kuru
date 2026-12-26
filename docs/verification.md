@@ -1,6 +1,6 @@
 # Verification record
 
-## Application duration review (2026-12-22)
+## Application duration review (2026-12-26)
 
 The review covered fixed and derived deadlines, native waits, clock comparisons
 and installer settings. Paths are relative to each crate's `src/`. Tests, CI and
@@ -16,6 +16,9 @@ operation. Expiry never grants ownership or proves an accepted effect.
 | Terminal `cli.rs` | One typed candidate outcome replaces the 35 s loop and 100 ms poll. `selected_abandon_waits_for_proof_and_returns_uncertainty_immediately` accepted proof at 36 s and reported uncertainty immediately. |
 | Terminal `exit_dream/{control,launch}.rs` | 5 s without handshake or failed Windows worker exit. Acknowledged work can outlive the foreground. |
 | Terminal `ui.rs`, connectors `file_edits/diff.rs` | Display only. 25/100 ms input polls, 80/250 ms paints, 1 s counters, 5 s notices. Preview fallback limits grouping to 2 s and inline work to 75 ms. |
+| Terminal `control/{endpoint,io,pixels}.rs` | A 10 s connection or transfer stall ends a handshake, image frame or output wait. Windows retries an idle accept. Ordinary input can stay idle. Partial reads survived cancellation, slow writes reached the final flush and silent peers timed out. |
+| Terminal `ui.rs`, `ui/voice/jobs.rs`, `cli/sealing.rs`, platform `audio.rs` | The 200 ms animation, 16 ms voice poll and 100 ms key poll pace display and cancellation. A device that stops advancing for 5 s fails. The 100 ms playback tail drains buffered audio. Cancellation releases the device immediately. |
+| Terminal `cli/gateway/{review,runner,scheduled}.rs` | Pending Telegram decisions repoll at 500 ms. Recheck authority at 2 s intervals and scheduled work once per minute. Reconnection backs off from 1 to 30 s and respects longer service minima. The controlled clock crossed a four-hour reset and stopped during a wait. |
 
 ### Memory
 
@@ -30,6 +33,7 @@ operation. Expiry never grants ownership or proves an accepted effect.
 | `migration.rs` | 30 s snapshot or read stall, 5 s locked source, 10 ms retry pacing. Progressing imports preserved committed WAL data. |
 | `provision.rs`, `files.rs`, `store/creation_template.rs` | 180 s contended lock, 15 s silent probe, 10 ms quiescence check, 20/25 ms retries. Proven no-move or held-name recovery allows 2 s, shared during synchronous cancellation. Continued refusal preserves evidence. |
 | `backup.rs`, `backup/{capture,native,progress}.rs` | 4 h worker inactivity plus 35 s reply margin, 30 s stalled validation start, 13 s cleanup inactivity, 10 ms polling. Image growth renewed the wait. Published output survived a lost reply. |
+| `personal.rs`, `sealing.rs`, `store/seal.rs`, `service/starter.rs` | Reuse the startup inactivity setting for obtaining access or waiting on startup progress. The default is 30 s. |
 
 ### Connectors and native platform
 
@@ -42,6 +46,20 @@ operation. Expiry never grants ownership or proves an accepted effect.
 | `command_time.rs`, `hooks.rs`, `tools.rs`, core `config.rs` | Default hook/shell silence 5/30 s. Configured per-call limits up to 120 s and optional hook aggregate up to 600 s are explicit policy. Active commands passed defaults. |
 | `native_cleanup.rs`, `rpc.rs`, `process.rs`, `{unix,windows}_shell.rs`, `hooks.rs` | 5 s stalled cleanup, 300 ms stdio exit and 1 s stderr inactivity. 10/50 ms polling and 100 ms–1 s retained-owner backoff. Actual exit and shrinking groups or Jobs advance cleanup. |
 | Platform `unix.rs`, `unix/{snapshot,attached}.rs`, `windows/{pipe,process,attached}.rs`, `fs/windows.rs` | 2 s without a complete process listing. Partial membership grants no authority. 5 s stalled pipe rendezvous or Unix editor cleanup. 5/10/25 ms polling. Editing waits for child exit. |
+| `providers/subscription/dictation.rs` | Uploaded audio renews the 600 s wait for response headers. Remaining response reads use the ordinary bounded provider path. |
+| `lsp.rs`, `mcp/stream/listen.rs`, `mcp/content.rs` | Without a diagnostics response, 3 s of publication silence ends the evidence wait. MCP notices back off from 1 s to the 60 s I/O interval, respecting longer peer retry delays. A server-specified cache lifetime controls reuse. |
+| Platform `clipboard/linux.rs`, `secret/linux.rs` | A 5 s clipboard stall ends a transfer. Poll slices of 1–50 ms let the user cancel. One Secret Service method gets 30 s to reply. |
+| Platform `scheduler.rs`, `scheduler/{unix,windows}.rs` | Registration helpers provide no progress stream. Allow 30 s for their exit and poll at 20 ms on Unix. One-minute scheduler ticks provide wake-ups. Registration limits never time the check-in itself. |
+
+### Messaging gateways
+
+| Source in `kuru-gateway` | Classification and observation |
+| --- | --- |
+| `http.rs`, `discord.rs`, `slack.rs`, `telegram.rs`, `http/upload.rs` | Allow 10 s for HTTP connection setup. Discord, Slack and Telegram detect read silence at 20, 30 and 35 s. A Telegram long poll requests 20 s. Uploads detect 35 s of inactivity across the exchange. |
+| `socket.rs`, `socket/progress.rs`, `slack/socket.rs` | Allow 15 s to connect. Traffic renews the 15 s upgrade, greeting and write waits. Control traffic alone cannot satisfy the greeting. Established Slack sockets probe after 45 s of silence, then allow 15 s for progress. A split greeting crossed 18 s. A stalled socket expired. |
+| `discord/socket.rs` | Discord specifies a heartbeat interval of 1–120 s. Jitter spreads the first heartbeat. A missing acknowledgement at the next beat ends the link. The interval also caps a send. Resume pacing starts at 250–499 ms and doubles up to six times. |
+| `wire/reply.rs` | Honor a rate limit for a rejected reply part with a 100 ms floor. A delay over two minutes declines automatic resend. The receiver still observes the service's full reconnect delay. |
+| `access.rs`, `access/deliveries.rs`, `telegram/inbox.rs`, `checkins.rs` | Policy and protocol windows. Pairing codes expire in 15 min. Messages can be up to 24 h old or 5 min ahead. Telegram checks its idle cursor against 24 h of retention. The daily allowance uses UTC days and the user selects the delivery interval. |
 
 ### Delivery
 
