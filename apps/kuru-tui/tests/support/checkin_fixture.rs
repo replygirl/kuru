@@ -20,13 +20,6 @@ pub(super) async fn seed(data: &Path, root: &Path) -> Result<Uuid> {
 }
 
 pub(super) async fn seed_with_session(data: &Path, root: &Path, due: Option<Uuid>) -> Result<Uuid> {
-    let project = Project::from_cwd(root).await?;
-    let workspace = Workspace {
-        root: project.workspace().to_owned(),
-        identity: project.workspace_root().identity().to_bytes(),
-        scope: project.scope(),
-    };
-    let mut book = Book::empty();
     let address = Address {
         installation: Installation {
             channel: Channel::Telegram,
@@ -39,6 +32,22 @@ pub(super) async fn seed_with_session(data: &Path, root: &Path, due: Option<Uuid
             thread: None,
         },
     };
+    seed_at(data, root, due, address).await
+}
+
+pub(super) async fn seed_at(
+    data: &Path,
+    root: &Path,
+    due: Option<Uuid>,
+    address: Address,
+) -> Result<Uuid> {
+    let project = Project::from_cwd(root).await?;
+    let workspace = Workspace {
+        root: project.workspace().to_owned(),
+        identity: project.workspace_root().identity().to_bytes(),
+        scope: project.scope(),
+    };
+    let mut book = Book::empty();
     let Decision::Invite(code) = book.receive(&address, true, Uuid::new_v4(), 1, 1)? else {
         bail!("missing fixture invitation")
     };

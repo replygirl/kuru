@@ -41,6 +41,7 @@ pub enum Packet<'a> {
 
 pub enum Poll {
     Update(Box<Delivery>),
+    /// An empty Telegram page or a verified Discord recovery after replay.
     Idle,
     Blocked,
 }
@@ -204,10 +205,15 @@ impl Inbox {
                     message: row.message,
                 },
             },
-            Self::Discord(source) => Delivery {
-                receipt: Receipt(Acknowledgement::Push(Channel::Discord)),
-                message: Ok(Some(source.next().await?)),
-            },
+            Self::Discord(source) => {
+                let Some(message) = source.poll().await? else {
+                    return Ok(Poll::Idle);
+                };
+                Delivery {
+                    receipt: Receipt(Acknowledgement::Push(Channel::Discord)),
+                    message: Ok(Some(message)),
+                }
+            }
             Self::Slack(source) => Delivery {
                 receipt: Receipt(Acknowledgement::Push(Channel::Slack)),
                 message: Ok(Some(source.next().await?)),
@@ -223,6 +229,11 @@ impl Inbox {
             | (Self::Slack(_), Acknowledgement::Push(Channel::Slack)) => Ok(()),
             _ => Err(Issue::Invalid),
         }
+    }
+
+    /// A replayed update by itself cannot restore scheduled contact.
+    pub fn replaying(&self) -> bool {
+        matches!(self, Self::Discord(source) if source.replaying())
     }
 
     /// Reconnect a closed stream only after consuming its last queued event.
