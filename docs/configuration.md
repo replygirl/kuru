@@ -584,7 +584,7 @@ deny also removes the tool from discovery. The client’s name has no authority.
 
 See [serving a pool](protocols.md#serve-a-pool-over-stdio) for an example.
 
-Selectors use exact native names (`file_read`, `file_list`, `grep`, `glob`, `lsp`,
+Selectors use exact native names (`file_read`, `image_read`, `file_list`, `grep`, `glob`, `lsp`,
 `file_write`, `file_delete`, `shell`, `web_fetch`), an MCP configuration alias and original server tool
 name, or an outbound A2A configuration alias. To write an MCP rule, copy
 `mcp.alias` and `mcp.original_name` from `kuru tools` into the selector's
@@ -593,6 +593,11 @@ project-relative path; they cannot authorize an outside or protected target.
 Shell commands and MCP arguments do not have pattern matching.
 `file_edit` is an exact-context mutation and uses the same `file_write` native
 permission selector for its target; no separate path grant is inferred.
+
+`image_read` checks every matching `file_read` and `image_read` rule.
+A deny wins over an ask and an ask wins over an allow. Set a path-specific
+`image_read` ask for screenshots that could show secrets. An actor reaching
+a new directory still needs separate trust for its project instructions.
 
 Up to 128 rules are supported. File patterns contain at most 512 Unicode
 characters: `*` and `?` match within one path segment, while a whole-segment

@@ -54,6 +54,7 @@ use crate::{
 mod accounts;
 mod ansi16;
 mod arrangement;
+mod attachments;
 mod background;
 mod composer;
 mod conversation;
@@ -299,6 +300,9 @@ pub(crate) enum DispatchOutcome {
     Notes(Box<notes::Panel>),
     Shell(Option<kuru_runtime::UserShellEvidence>),
     McpInput(Option<mcp_input::Prepared>),
+    Image(Result<kuru_connectors::images::PreparedImage>),
+    /// A local message that was refused before the session recorded it.
+    Unsent(Box<attachments::Unsent>),
     Session {
         initial: Box<InitialViewData>,
         notice: String,
@@ -320,7 +324,7 @@ impl DispatchOutcome {
     fn keeps_queue(&self, session: &str) -> bool {
         match self {
             Self::Turn(turn) => turn.output.session == session,
-            Self::Command(_) | Self::Report { .. } | Self::Retry(_) => true,
+            Self::Command(_) | Self::Report { .. } | Self::Image(_) | Self::Retry(_) => true,
             Self::Account(feedback) => feedback.keep_queue,
             Self::Shell(result) => result.as_ref().is_some_and(|r| r.exit_code == Some(0)),
             Self::McpInput(input) => input.as_ref().is_some_and(|i| i.session == session),
@@ -329,6 +333,7 @@ impl DispatchOutcome {
             | Self::SessionBoundaries { .. }
             | Self::Workspace(_)
             | Self::Notes(_)
+            | Self::Unsent(_)
             | Self::Review(_) => false,
         }
     }
@@ -384,6 +389,7 @@ pub struct View {
     saved_input: Option<(SavedDraft, edit::Edits)>,
     account: accounts::Panel,
     queue: queue::Queue,
+    images: attachments::Draft,
     naming_fork: Option<String>,
     paste_chips: composer::PasteChips,
     edits: edit::Edits,
@@ -473,6 +479,7 @@ impl View {
         if self.session != session {
             self.cancel_recall();
             self.edits = edit::Edits::default();
+            self.images = Default::default();
             self.session = session;
             self.tool_cards.clear();
             self.selected_tool_card = None;
@@ -515,6 +522,7 @@ impl View {
             saved_input: None,
             account: accounts::Panel::default(),
             queue: queue::Queue::default(),
+            images: Default::default(),
             naming_fork: None,
             paste_chips: composer::PasteChips::default(),
             edits: edit::Edits::default(),
@@ -1373,6 +1381,8 @@ impl View {
 
     fn idle_composer(&self) -> bool {
         !self.busy
+            && self.images.panel.is_none()
+            && self.images.loading.is_none()
             && !self.account.reviewing
             && self.review.is_none()
             && self.notes.is_none()
@@ -1961,7 +1971,11 @@ impl View {
                 self.insert("\n")
             }
             #[cfg(windows)]
-            KeyCode::Enter if self.input.starts_with('!') || mcp_input::selected(&self.input) => {
+            KeyCode::Enter
+                if self.input.starts_with('!')
+                    || mcp_input::selected(&self.input)
+                    || self.images_for_draft() =>
+            {
                 self.insert("\n")
             }
             KeyCode::Enter => return self.submit_input(),
@@ -1970,7 +1984,7 @@ impl View {
                     || self.input.starts_with('!')
                     || (cfg!(windows)
                         && key.modifiers.is_empty()
-                        && mcp_input::selected(&self.input)) =>
+                        && (mcp_input::selected(&self.input) || self.images_for_draft())) =>
             {
                 return self.submit_or_queue(false);
             }
@@ -2108,6 +2122,7 @@ fn grant_scope_label(scope: &GrantScope) -> String {
     let selector = match scope.selector() {
         PermissionSelector::Native { name } => match name {
             NativeTool::FileRead => "native file read".to_owned(),
+            NativeTool::ImageRead => "native image read (pixels are not redacted)".to_owned(),
             NativeTool::Lsp => "native language server file query".to_owned(),
             NativeTool::FileList => "native file list".to_owned(),
             NativeTool::Grep => "native grep".to_owned(),
@@ -3393,7 +3408,10 @@ async fn apply_completion(
     let mut can_continue = message
         .as_ref()
         .is_ok_and(|result| result.keeps_queue(&view.session));
-    let inspecting = matches!(&message, Ok(DispatchOutcome::Review(_)));
+    let inspecting = matches!(
+        &message,
+        Ok(DispatchOutcome::Review(_) | DispatchOutcome::Image(_))
+    );
     let notices = if inspecting {
         vec![]
     } else {
@@ -3420,14 +3438,17 @@ async fn apply_completion(
             present_settled_compactions(events, view, notices);
         }
         view.settle();
-        message?;
+        if let DispatchOutcome::Unsent(unsent) = message? {
+            return Err(unsent.error);
+        }
         return Ok(CompletionState::Settled {
             quit: true,
             activity_closed: activity.closed,
         });
     }
     let mut report_usage = None;
-    let mut unsent = view.queue.fetching.take();
+    let mut fetched_draft = view.queue.fetching.take();
+    let mut unsent = None;
     match message {
         Ok(DispatchOutcome::Workspace(_)) => {
             view.notify("Use kuru --resume SESSION to open this workspace.");
@@ -3443,9 +3464,18 @@ async fn apply_completion(
             view.status = "Complete · PageDown for details".into();
             view.completion_locked = true;
         }
+        Ok(DispatchOutcome::Image(image)) => view.captured_image(image),
+        Ok(DispatchOutcome::Unsent(returned)) => {
+            view.transcript
+                .push(("error".into(), format!("{:#}", returned.error)));
+            view.show_scene = false;
+            view.status = "Not sent · details in conversation".into();
+            view.completion_locked = true;
+            unsent = Some(returned);
+        }
         Ok(DispatchOutcome::McpInput(prepared)) => {
             if let Some(input) = prepared.filter(|_| can_continue) {
-                unsent = None;
+                fetched_draft = None;
                 view.enqueue_prompt(input.draft, Some((input.session, input.expanded)));
             } else {
                 view.status = "Cancelled · MCP content was not submitted".into();
@@ -3578,7 +3608,7 @@ async fn apply_completion(
             view.completion_locked = true;
         }
     }
-    if let Some(draft) = unsent {
+    if let Some(draft) = fetched_draft {
         view.return_draft(draft);
     }
     if !notices.is_empty() {
@@ -3608,6 +3638,10 @@ async fn apply_completion(
     }
     if !can_continue {
         view.withdraw_queue();
+    }
+    // This message came before everything in the queue.
+    if let Some(unsent) = unsent {
+        view.return_unsent(*unsent);
     }
     view.settle();
     Ok(CompletionState::Settled {
@@ -3918,11 +3952,24 @@ where
                 // A retry runs stored text, but its questions still belong here.
                 let own=turn.sender()==surface.client.id();
                 let local=own && !retry;
-                let prepared=if local { view.queue.take_prepared(turn.id(), &view.session, turn.text()) } else {None};
-                let visible=prepared.as_deref().unwrap_or(turn.text()).to_owned();
-                let expanded=if local{
-                    prepared.or_else(||view.command_registry.custom(turn.text()).map(|(entry,args)|commands::expand_custom(entry,args)))
-                }else{None};
+                let prepared=if local { view.queue.take_prepared(turn.id(), &view.session, turn.text()) } else {Ok(None)};
+                let mut visible=turn.text().to_owned();
+                let (expanded,images)=match prepared {
+                    Ok(Some(queue::Prepared::Expanded(text)))=>{
+                        visible.clone_from(&text);
+                        (Some(text),None)
+                    }
+                    Ok(Some(queue::Prepared::Images(group,labels)))=>{
+                        for _ in group.items() {visible.push_str("\n[image: image/png]");}
+                        (None,Some(attachments::Selection {text:turn.text().to_owned(),group,labels}))
+                    }
+                    Ok(None) if local=>(view.command_registry.custom(turn.text()).map(|(entry,args)|commands::expand_custom(entry,args)),None),
+                    Ok(None)=>(None,None),
+                    Err(())=>{
+                        turn.cancellation().cancel();
+                        (None,None)
+                    }
+                };
                 view.drain_inputs();
                 // The conversation already has the text of a stored submission.
                 if !retry { view.transcript.push(("user".into(),visible)); }
@@ -3954,7 +4001,11 @@ where
                 let tx=tx.clone();
                 let respondent=own.then(||questions.start(None));
                 job=Some(tokio::spawn(async move {
-                    let result=turn.run_with_questions(&mut *harness.lock().await,expanded.as_deref(),respondent).await.map(DispatchOutcome::Turn);
+                    let mut harness=harness.lock().await;
+                    let id=turn.id().to_string();
+                    let result=turn.run_with_attachments(&mut harness,expanded.as_deref(),images.as_ref().map(|images|&images.group),respondent).await;
+                    let result=attachments::outcome(&harness,&id,images,result).await;
+                    drop(harness);
                     let _=tx.send((generation,result)).await;
                 }));
                 dirty=true;
@@ -4097,10 +4148,50 @@ where
                         dirty = true;
                         continue;
                     }
+                    match view.image_event(&event) {
+                        attachments::Action::Pass=>{}
+                        attachments::Action::Render=>{dirty=true;continue;}
+                        attachments::Action::Read(source)=>{
+                            dirty=true;
+                            let Ok(guard)=surface.client.local_operation(false) else {
+                                if let Some(panel)=view.images.panel.as_mut() {panel.hint=Some("Wait for the current submission");}
+                                continue;
+                            };
+                            surface.operation=Some(guard);
+                            view.images.panel=None;
+                            view.images.loading=Some(source.label());
+                            view.begin_operation();
+                            view.status="Reading image · Esc cancels".into();
+                            generation=generation.wrapping_add(1);
+                            view.active_operation_id=None;
+                            view.active_source_view=None;
+                            preview_fence.start(generation,None);
+                            preview_paint.clear();
+                            let harness=harness.clone();
+                            let tx=tx.clone();
+                            let token=CancellationToken::new();
+                            cancellation=Some(token.clone());
+                            let (approval_tx,receiver)=mpsc::channel(1);
+                            approval_rx=Some(receiver);
+                            job=Some(tokio::spawn(async move{
+                                let approval=ApprovalSender::new(approval_tx);
+                                let image=match source {
+                                    attachments::Source::File(path) => Box::pin(harness.lock().await.capture_image(&path,&token,&approval)).await,
+                                    attachments::Source::Clipboard => {
+                                        let check=token.clone();
+                                        let image=kuru_connectors::images::PreparedImage::from_clipboard(move || check.is_cancelled()).await;
+                                        if token.is_cancelled(){Err(anyhow::anyhow!("Selection cancelled"))}else{image}
+                                    }
+                                };
+                                let _=tx.send((generation,Ok(DispatchOutcome::Image(image)))).await;
+                            }));
+                            continue;
+                        }
+                    }
                     if !view.busy && view.account.ready() && view.idle_composer()
                         && matches!(event, TerminalEvent::Key(KeyEvent { code, kind: KeyEventKind::Press, modifiers, .. })
                             if modifiers.is_empty() && (code == KeyCode::Enter ||
-                                (cfg!(windows) && code == KeyCode::F(9) && mcp_input::selected(&view.input))))
+                                (cfg!(windows) && code == KeyCode::F(9) && (mcp_input::selected(&view.input)||view.images_for_draft()))))
                         && view.sends_context()
                         && let Some(account) = &account && !account.current().await {
                         view.account_feedback(crate::authentication::session::Feedback::signed_out(
@@ -4184,7 +4275,7 @@ where
                         terminal_signals.suspend()?;
                         let switch = terminal_signals.switches.as_deref_mut().context("workspace switch unavailable")?;
                         let source = harness.lock().await.memory().clone();
-                        match Box::pin(switch.launcher.transfer(&source, *destination)).await {
+                        match Box::pin(switch.launcher.transfer(&source, *destination,None)).await {
                             Ok(next) => {
                                 switch.next = Some(next);
                                 switch.carry = Some(view.take_workspace_draft());
@@ -6545,7 +6636,7 @@ mod tests {
                 (true, None)
             );
             assert!(view.sends_context());
-            let submit = key(queue::RUN_SHELL);
+            let submit = key(queue::EXPLICIT_SUBMIT);
             view.busy = true;
             assert!(view.key(submit).is_none());
             assert!(view.key(key(KeyCode::F(9))).is_none());
@@ -6571,7 +6662,7 @@ mod tests {
     #[test]
     fn shell_draft_needs_an_explicit_idle_key_and_never_queues() {
         let mut view = fixture();
-        let submit = key(queue::RUN_SHELL);
+        let submit = key(queue::EXPLICIT_SUBMIT);
         let press = TerminalEvent::Key(submit);
         let pasted = TerminalEvent::Paste("!echo literal".into());
         assert!(view.take_shell_draft(&pasted).is_none());

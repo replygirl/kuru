@@ -39,7 +39,20 @@ impl PublicTurnRecord {
             self.turn_id, self.node_id
         )
     })?;
-        Ok(Message::text("user", input))
+        let mut projected = user.clone();
+        let [kuru_core::ContentBlock::Text { text }, following @ ..] =
+            projected.blocks.as_mut_slice()
+        else {
+            anyhow::bail!("pre-turn rewrite requires a text-led user entry");
+        };
+        ensure!(
+            following
+                .iter()
+                .all(|block| matches!(block, kuru_core::ContentBlock::Image { .. })),
+            "pre-turn rewrite would obscure structured user input"
+        );
+        input.clone_into(text);
+        Ok(projected)
     }
 }
 

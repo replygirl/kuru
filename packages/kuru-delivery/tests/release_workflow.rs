@@ -1714,12 +1714,18 @@ fn native_workflow_partitions_every_os_and_keeps_the_aggregate_fail_closed() {
         .filter_map(|line| line.strip_prefix("    timeout-minutes: "))
         .collect();
     assert_eq!(timeout, ["55"]);
-    // The apt step's backstop, at step indentation; its derivation lives at the site.
-    let backstop: Vec<_> = shards
-        .lines()
-        .filter_map(|line| line.strip_prefix("        timeout-minutes: "))
-        .collect();
-    assert_eq!(backstop, ["13"]);
+    // Check the backstop for each setup step independently of their order.
+    for (name, minutes) in [
+        ("Install Ubuntu native secret-store fixture tools", "13"),
+        ("Ensure an isolated X11 display for clipboard tests", "4"),
+    ] {
+        let step = named_step(&steps, name);
+        assert!(step.contains("if: runner.os == 'Linux'"));
+        assert!(
+            step.lines()
+                .any(|line| line.trim() == format!("timeout-minutes: {minutes}"))
+        );
+    }
     let deadlines: Vec<_> = shards
         .lines()
         .filter_map(|line| line.trim().strip_prefix("KURU_COVERAGE_JOB_MINUTES: \""))

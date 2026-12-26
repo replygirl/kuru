@@ -33,7 +33,7 @@ fn finish_dispatch(result: anyhow::Result<()>) -> anyhow::Result<std::process::E
     {
         // All authority cleanup completed before the CLI returned this typed
         // status. Only a stdout/stdin-only OS thread may remain kernel-blocked.
-        if let Some(report) = kuru::cli::destination_refusal_json(error) {
+        if let Some(report) = kuru::cli::headless_refusal_json(error) {
             eprintln!("{report}");
         } else {
             eprintln!("Error: {error:#}");

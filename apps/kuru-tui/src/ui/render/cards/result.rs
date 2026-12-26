@@ -143,6 +143,21 @@ impl Output<'_, '_> {
                     self.show(&format!("{}  {path}", kind.as_str().unwrap_or("?")), TEXT);
                 }
             }
+            "image_read"
+                if let (Some(width), Some(height), Some(original_width), Some(original_height)) = (
+                    value["width"].as_u64(),
+                    value["height"].as_u64(),
+                    value["original_width"].as_u64(),
+                    value["original_height"].as_u64(),
+                ) =>
+            {
+                let dimensions = if (width, height) == (original_width, original_height) {
+                    format!("{width}×{height}")
+                } else {
+                    format!("{original_width}×{original_height} → {width}×{height}")
+                };
+                self.show(&format!("PNG · {dimensions} · private image"), TEXT);
+            }
             "file_read"
                 if let (Some(offset), Some(count), Some(text)) = (
                     value["offset"].as_u64(),

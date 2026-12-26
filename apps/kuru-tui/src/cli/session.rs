@@ -2,9 +2,9 @@
 //! and the checked project service can cross a worktree boundary.
 
 use super::*;
+use crate::headless::{RunInput, RunSignal};
 use crate::{authentication::session::Terminal, memory_notice::MemoryNotice};
 use kuru_memory::SessionCatalogRecord;
-use kuru_runtime::ControlledTurnOutput;
 
 #[derive(Clone)]
 pub(super) struct Sources {
@@ -116,6 +116,7 @@ pub(super) struct Workspace {
     pub config: Config,
     pub preferences: ProjectPreferences,
     pub memory: MemoryStore,
+    pub images: kuru_connectors::images::Attachments,
 }
 
 pub(crate) struct Ready {
@@ -124,7 +125,7 @@ pub(crate) struct Ready {
     pub(super) root: Arc<Directory>,
     pub(super) harness: Harness,
     pub(super) controls: Option<Controls>,
-    pub(super) stored: Option<Result<ControlledTurnOutput>>,
+    pub(super) input: RunInput,
 }
 
 pub(crate) struct Controls {
@@ -169,6 +170,7 @@ impl Launcher {
         &self,
         current: &MemoryStore,
         destination: Destination,
+        signal: Option<&mut RunSignal>,
     ) -> Result<Box<Ready>> {
         let Destination { project, selected } = destination;
         self.check_destination(&project).await?;
@@ -211,9 +213,16 @@ impl Launcher {
                 config,
                 preferences,
                 memory: memory.clone(),
+                images: Default::default(),
             };
-            self.start(target, Some(&selected.session_id), Some(&selected), false)
-                .await
+            self.start(
+                target,
+                Some(&selected.session_id),
+                Some(&selected),
+                false,
+                signal,
+            )
+            .await
         }
         .await;
         match outcome {
@@ -224,11 +233,36 @@ impl Launcher {
 
     pub(super) async fn start(
         &self,
-        workspace: Workspace,
+        mut workspace: Workspace,
         resume: Option<&str>,
         expected: Option<&SessionCatalogRecord>,
         cold: bool,
+        signal: Option<&mut RunSignal>,
     ) -> Result<Box<Ready>> {
+        // Only the chosen, trusted workspace may interpret an attachment
+        // path. On resume this can be a different physical checkout.
+        if let Some(Command::Run { images, .. }) = &self.cli.command
+            && !images.is_empty()
+        {
+            workspace.project.revalidate_async().await?;
+            let tools = permission_host(
+                workspace
+                    .snapshot
+                    .directory_exclusion()
+                    .context("image input needs a checked state directory")?
+                    .clone(),
+                workspace.project.workspace_root(),
+                &workspace.config,
+                &workspace.snapshot,
+                false,
+            )?;
+            workspace.images = Box::pin(crate::headless::capture_images(
+                &tools,
+                images,
+                signal.context("image input needs a cancellation signal")?,
+            ))
+            .await?;
+        }
         workspace
             .start(
                 &self.cli,
@@ -258,6 +292,7 @@ impl Workspace {
             mut config,
             preferences,
             memory,
+            images,
         } = self;
         project.revalidate_async().await?;
         let root = project.workspace_root();
@@ -292,7 +327,10 @@ impl Workspace {
                     prompt: Some(prompt),
                     turn_id: Some(id),
                     ..
-                }) if resume.is_some() => admission.stored_local_turn(prompt, id).await.transpose(),
+                }) if resume.is_some() => admission
+                    .stored_local_turn_with_images(prompt, id, &images)
+                    .await
+                    .transpose(),
                 _ => None,
             };
             if stored.is_none() {
@@ -401,7 +439,7 @@ impl Workspace {
             login_provider: provider,
             harness,
             controls,
-            stored,
+            input: RunInput { images, stored },
         }))
     }
 }

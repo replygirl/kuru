@@ -8,6 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
+use kuru_connectors::images::RequestLimit;
 use kuru_connectors::{
     ContextDestination, Provider, ProviderEvent, ProviderReasoningSummary, ProviderSilence,
     ProviderSink, STREAM_IDLE_TIMEOUT, ToolResultBudget, collect_completion_for,
@@ -587,6 +588,9 @@ impl WorkerSource {
         #[cfg(test)]
         let worker_started_work = self.started_work.clone();
         let task = tokio::spawn(async move {
+            // The same actor can draft and then speak in a single turn.
+            // Remember successful delivery without retaining any pixels.
+            let mut attached_turn: Option<(String, String)> = None;
             while let Some(command) = rx.recv().await {
                 let (mut work, mut reply) = match command {
                     ActorCommand::Work(work, reply) => (*work, reply),
@@ -672,6 +676,21 @@ impl WorkerSource {
                         .iter()
                         .map(normalize_current_receipt)
                         .collect::<Result<Vec<_>>>()?;
+                    let already_attached = attached_turn.as_ref().is_some_and(|(session, op)| {
+                        *session == work.invocation.session_id
+                            && *op == work.invocation.operation_id
+                    });
+                    let repeated = |message: &Message| {
+                        already_attached && message.role == "user" && message.has_images()
+                    };
+                    let dedup_attachment = |private: &mut Vec<Message>| {
+                        if already_attached
+                            && let Some(input) = required.iter().find(|input| repeated(input))
+                            && let Some(index) = private.iter().rposition(|entry| entry == input)
+                        {
+                            private.remove(index);
+                        }
+                    };
                     let saved_receipts = if work.tool_batches.is_some() {
                         required
                             .iter()
@@ -778,16 +797,22 @@ impl WorkerSource {
                     if !work.received.is_empty() {
                         optional_notes.splice(..0, work.received.iter().cloned());
                     }
-                    let (mut optional_public, omitted_public_rows) = if grant.transcript()
-                        && !work.digest_only
-                    {
-                        read_public_window(&work.memory, PUBLIC_WINDOW, &work.cancellation).await?
-                    } else {
-                        (vec![], 0)
-                    };
+                    let (mut optional_public, omitted_public_rows) =
+                        if grant.transcript() && !work.digest_only {
+                            read_public_window(
+                                &work.memory,
+                                PUBLIC_WINDOW,
+                                &required,
+                                &work.cancellation,
+                            )
+                            .await?
+                        } else {
+                            (vec![], 0)
+                        };
                     #[cfg(test)]
                     work.step_timings
                         .mark(format!("{identity}: notes and public transcript read"));
+                    dedup_attachment(&mut optional_private);
                     let (full_request, _) = ordinary_request(
                         &work,
                         &namespace,
@@ -798,18 +823,64 @@ impl WorkerSource {
                         &optional_private,
                         &required,
                     )?;
-                    let full_estimate = work
+                    let mut full_estimate = work
                         .cancellation
                         .wait(measure_provider_context_for(
                             provider.as_ref(),
                             &full_request,
                             parents.destination.as_ref(),
                         ))
-                        .await?;
-                    let threshold_reached =
-                        work.compaction_policy.threshold_reached(&full_estimate)?;
-                    let hard_overflow = full_estimate.ensure_fits().is_err();
-                    if (threshold_reached || hard_overflow)
+                        .await;
+                    // Compaction reads private rows only. It cannot make room
+                    // among pictures that come from the public transcript.
+                    let shown_again = reattached(&optional_public, &optional_private);
+                    if !shown_again.is_empty()
+                        && full_estimate
+                            .as_ref()
+                            .is_err_and(|error| error.is::<RequestLimit>())
+                    {
+                        let own_public = optional_public
+                            .iter()
+                            .enumerate()
+                            .filter(|(index, _)| !shown_again.contains(index))
+                            .map(|(_, message)| message.clone())
+                            .collect::<Vec<_>>();
+                        let (own_request, _) = ordinary_request(
+                            &work,
+                            &namespace,
+                            &own_public,
+                            &optional_notes,
+                            retained_summary.as_ref(),
+                            &optional_shared_summaries,
+                            &optional_private,
+                            &required,
+                        )?;
+                        full_estimate = work
+                            .cancellation
+                            .wait(measure_provider_context_for(
+                                provider.as_ref(),
+                                &own_request,
+                                parents.destination.as_ref(),
+                            ))
+                            .await;
+                    }
+                    let needs_compaction = match full_estimate {
+                        Ok(estimate) => {
+                            work.compaction_policy.threshold_reached(&estimate)?
+                                || estimate.ensure_fits().is_err()
+                        }
+                        Err(error) if error.is::<RequestLimit>() => {
+                            compaction_source.as_ref().is_some_and(|source| {
+                                source
+                                    .snapshot
+                                    .rows
+                                    .iter()
+                                    .any(|row| row.message.has_images())
+                            })
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    if needs_compaction
                         && grant.can_compact()
                         && compaction_source
                             .as_ref()
@@ -835,6 +906,7 @@ impl WorkerSource {
                             optional_shared_summaries = shared;
                             omitted_summary_rows = omitted_shared;
                             optional_private = messages;
+                            dedup_attachment(&mut optional_private);
                             omitted_private_rows = omitted;
                         }
                     }
@@ -844,11 +916,20 @@ impl WorkerSource {
                     let isolated = work.digest_only
                         || (grant.personal_notes() && work.invocation.phase == UsagePhase::Dream);
                     for input in &work.inputs {
-                        if isolated || (work.tool_batches.is_some() && input.role == "tool") {
+                        if isolated
+                            || repeated(input)
+                            || (work.tool_batches.is_some() && input.role == "tool")
+                        {
                             continue;
                         }
                         work.cancellation.check()?;
                         work.memory.append(input).await.map_err(MemoryFailure)?;
+                        if input.role == "user" && input.has_images() {
+                            attached_turn = Some((
+                                work.invocation.session_id.clone(),
+                                work.invocation.operation_id.clone(),
+                            ));
+                        }
                         work.cancellation.check()?;
                     }
                     #[cfg(test)]
@@ -903,8 +984,20 @@ impl WorkerSource {
                                     &request,
                                     parents.destination.as_ref(),
                                 ))
-                                .await?;
-                            if let Err(error) = estimate.ensure_fits() {
+                                .await;
+                            if let Some(error) = request_overflow(estimate)? {
+                                // Text cannot make room for pictures. Give up
+                                // old pictures before any other history.
+                                if error.is::<RequestLimit>()
+                                    && let Some((public, private)) = omit_oldest_image(
+                                        &mut optional_public,
+                                        &mut optional_private,
+                                    )
+                                {
+                                    observer.omitted_public_rows += public;
+                                    observer.omitted_private_rows += private;
+                                    continue;
+                                }
                                 if !parents.cuts.is_empty() {
                                     let keep = parents
                                         .fit(
@@ -953,7 +1046,7 @@ impl WorkerSource {
                                     observer.omitted_note_rows += 1;
                                     continue;
                                 }
-                                return Err(error.into());
+                                return Err(error);
                             }
                             if admitted.is_none() {
                                 work.ledger
@@ -1160,6 +1253,7 @@ impl WorkerSource {
                                 &work.invocation,
                                 &message.blocks,
                                 budget,
+                                work.tools.iter().any(|tool| tool.name == "image_read"),
                             )?;
                             work.memory
                                 .authored(&work.writer)?
@@ -1443,8 +1537,8 @@ impl ParentBudget {
                     &request,
                     self.destination.as_ref(),
                 ))
-                .await?;
-            if estimate.ensure_fits().is_ok() {
+                .await;
+            if request_overflow(estimate)?.is_none() {
                 low = middle;
             } else {
                 high = middle;
@@ -1585,6 +1679,7 @@ async fn read_notes(
 async fn read_public_window(
     memory: &ActorMemory,
     limit: usize,
+    required: &[Message],
     cancellation: &CancellationToken,
 ) -> Result<(Vec<Message>, u64)> {
     let page = cancellation
@@ -1597,14 +1692,26 @@ async fn read_public_window(
         })
         .await?;
     let omitted = page.total_rows.saturating_sub(page.records.len() as u64);
+    let resuming = page
+        .pending
+        .as_ref()
+        .and_then(|node| node.continuation_of_node_id.as_deref());
     let mut visible = Vec::new();
     for entry in page.records.into_iter().rev() {
         match entry {
             PublicTranscriptEntry::Turn { mut record } => {
                 if let Some(user) = &record.user_entry {
-                    visible.push(
-                        provider_user_entry(memory, &record, user, None, cancellation).await?,
-                    );
+                    let user =
+                        provider_user_entry(memory, &record, user, None, cancellation).await?;
+                    // A continuation of an older interrupted turn can see
+                    // its own primary in the public suffix. That exact
+                    // attachment is already mandatory in this request.
+                    if !(resuming == Some(record.node_id.as_str())
+                        && user.has_images()
+                        && required.contains(&user))
+                    {
+                        visible.push(user);
+                    }
                 }
                 if let Some(group) = &record.added_inputs {
                     let prior = usize::from(group.after_terminal_entries);
@@ -1864,6 +1971,7 @@ fn ordinary_request(
     }
     messages.extend(summary.cloned());
     messages.extend_from_slice(shared_summaries);
+    append_public_images(&mut messages, public, private);
     messages.extend_from_slice(private);
     messages.extend(required.iter().cloned());
     // Retain the checked offer for admission. Providers still receive the
@@ -1910,6 +2018,62 @@ fn ordinary_request(
         },
         inventory,
     ))
+}
+
+/// Only capacity refusals can be remedied by reducing optional context.
+/// Invalid media, an incompatible route or a failed measurement must surface.
+fn request_overflow(estimate: Result<kuru_core::ContextEstimate>) -> Result<Option<anyhow::Error>> {
+    match estimate {
+        Ok(estimate) => Ok(estimate.ensure_fits().err().map(Into::into)),
+        Err(error) if error.is::<RequestLimit>() => Ok(Some(error)),
+        Err(error) => Err(error),
+    }
+}
+
+/// Public history normally travels in the instruction text. A recipient
+/// without its own copy needs a native visual message too. Match occurrences
+/// one at a time so repeating an image in another turn keeps that evidence.
+fn reattached(public: &[Message], private: &[Message]) -> Vec<usize> {
+    let visual = |m: &Message| m.role == "user" && m.has_images();
+    if !public.iter().any(visual) {
+        return Vec::new();
+    }
+    let mut selected = private.iter().filter(|m| visual(m)).collect::<Vec<_>>();
+    let mut alone = Vec::new();
+    for (index, message) in public.iter().enumerate().filter(|(_, m)| visual(m)) {
+        if let Some(copy) = selected.iter().position(|other| *other == message) {
+            selected.swap_remove(copy);
+        } else {
+            alone.push(index);
+        }
+    }
+    alone
+}
+
+fn append_public_images(out: &mut Vec<Message>, public: &[Message], private: &[Message]) {
+    out.extend(
+        reattached(public, private)
+            .into_iter()
+            .map(|index| public[index].clone()),
+    );
+}
+
+/// Leave out one whole optional message with pictures: first those that this
+/// part never received itself, then its own, oldest first. Its public copy goes
+/// with it, or the same pictures would return from the public transcript.
+/// Returns the number of public and private rows left out.
+fn omit_oldest_image(public: &mut Vec<Message>, private: &mut Vec<Message>) -> Option<(u64, u64)> {
+    if let Some(&index) = reattached(public, private).first() {
+        public.remove(index);
+        return Some((1, 0));
+    }
+    let index = private.iter().position(Message::has_images)?;
+    let message = private.remove(index);
+    let copy = public.iter().position(|other| *other == message);
+    if let Some(index) = copy {
+        public.remove(index);
+    }
+    Some((u64::from(copy.is_some()), 1))
 }
 
 /// Messages a provider request may carry: everything except durable pre-turn
@@ -2231,7 +2395,15 @@ fn normalize_current_receipt(message: &Message) -> Result<Message> {
         return Ok(message.clone());
     }
     match message.blocks.as_slice() {
-        [ContentBlock::ToolResult { call_id, .. }] => {
+        [ContentBlock::ToolResult { call_id, .. }]
+        | [
+            ContentBlock::ToolResult {
+                call_id,
+                is_error: false,
+                ..
+            },
+            ContentBlock::Image { .. },
+        ] => {
             ensure!(
                 !call_id.is_empty() && call_id.len() <= 256,
                 "invalid current tool receipt call ID"
@@ -2312,6 +2484,19 @@ fn source_inventory(
         .iter()
         .filter(|message| message.role == "tool")
         .collect::<Vec<_>>();
+    // The connector supplies visual cost separately. Preserve byte-for-byte
+    // accounting for ordinary calls without serializing any image as text.
+    fn text_size<T: std::borrow::Borrow<Message> + serde::Serialize>(rows: &[T]) -> Result<usize> {
+        if rows.iter().any(|row| row.borrow().has_images()) {
+            let projected = rows
+                .iter()
+                .map(|row| row.borrow().prompt_projection())
+                .collect::<Vec<_>>();
+            Ok(serde_json::to_vec(&projected)?.len())
+        } else {
+            Ok(serde_json::to_vec(rows)?.len())
+        }
+    }
     let summary_bytes = summary
         .map(serde_json::to_vec)
         .transpose()?
@@ -2355,19 +2540,19 @@ fn source_inventory(
         )?,
         item(
             ContextSourceKind::PrivateHistory,
-            serde_json::to_vec(private)?.len(),
+            text_size(private)?,
             private.len(),
             false,
         )?,
         item(
             ContextSourceKind::CurrentInput,
-            serde_json::to_vec(&current)?.len(),
+            text_size(&current)?,
             current.len(),
             true,
         )?,
         item(
             ContextSourceKind::RequiredReceipts,
-            serde_json::to_vec(&receipts)?.len(),
+            text_size(&receipts)?,
             receipts.len(),
             true,
         )?,
@@ -2568,6 +2753,47 @@ fn durable_completion_blocks(
 impl Drop for Worker {
     fn drop(&mut self) {
         self.task.abort();
+    }
+}
+
+#[cfg(test)]
+mod image_history_tests {
+    use super::*;
+    use kuru_core::ContentBlock;
+
+    fn picture(role: &str, name: &str) -> Message {
+        let mut message = Message::text(role, name);
+        message.blocks.push(ContentBlock::Image {
+            media_type: "image/png".into(),
+            data_base64: name.into(),
+        });
+        message
+    }
+
+    #[test]
+    fn old_pictures_leave_with_their_copies_and_text_stays() {
+        let text = |value: &str| Message::text("user", value);
+        let mut public = vec![
+            text("hello"),
+            picture("user", "aaaa"),
+            picture("user", "bbbb"),
+            picture("user", "aaaa"),
+        ];
+        let mut private = vec![
+            text("private"),
+            picture("user", "aaaa"),
+            picture("tool", "cccc"),
+        ];
+        // The part has one of the two equal pictures. The later one and the
+        // picture it never received are shown again from the transcript.
+        assert_eq!(reattached(&public, &private), [2, 3]);
+        let mut omitted = Vec::new();
+        while let Some(rows) = omit_oldest_image(&mut public, &mut private) {
+            omitted.push(rows);
+        }
+        assert_eq!(omitted, [(1, 0), (1, 0), (1, 1), (0, 1)]);
+        assert_eq!(public, [text("hello")]);
+        assert_eq!(private, [text("private")]);
     }
 }
 

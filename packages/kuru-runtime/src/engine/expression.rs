@@ -310,7 +310,7 @@ impl Harness {
             reply.session == self.session.id,
             "reply belongs to another session"
         );
-        Ok((reference.mode, project_turn_output(reply)))
+        Ok((reference.mode, project_turn_output(*reply)))
     }
 
     pub async fn reply_drivers(&self, number: Option<usize>) -> Result<Vec<String>> {
