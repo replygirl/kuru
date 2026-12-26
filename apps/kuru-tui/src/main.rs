@@ -50,6 +50,21 @@ async fn dispatch() -> anyhow::Result<()> {
     {
         return kuru_memory::test_support::installed_memory_key(std::env::args_os().skip(2)).await;
     }
+    #[cfg(feature = "test-support")]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(
+            "--internal-subscription-cleanup-fixture",
+        ))
+    {
+        let mut arguments = std::env::args_os().skip(2);
+        let (Some(data), Some(project), None) =
+            (arguments.next(), arguments.next(), arguments.next())
+        else {
+            anyhow::bail!("invalid subscription fixture arguments")
+        };
+        return kuru_connectors::AuthManager::retire_test_subscription(data.into(), project.into())
+            .await;
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--internal-exit-dream"))
     {
         return Box::pin(kuru::exit_dream::worker(std::env::args_os().nth(2))).await;

@@ -30,6 +30,8 @@ mod images;
 mod jobs;
 #[path = "accounts/questions.rs"]
 mod questions;
+#[path = "accounts/storage.rs"]
+mod storage;
 #[path = "accounts/web_search.rs"]
 mod web_search;
 
@@ -53,6 +55,7 @@ struct Provider {
     entered: Notify,
     revoke: AtomicU16,
     catalogs: AtomicUsize,
+    storage: storage::Activity,
     requests: Mutex<Vec<(String, String)>>,
 }
 
@@ -62,20 +65,26 @@ impl Provider {
     }
 }
 
-async fn tokens(State(provider): State<Arc<Provider>>) -> Json<Value> {
+async fn tokens(State(provider): State<Arc<Provider>>, body: axum::body::Bytes) -> Json<Value> {
+    let rotation = provider.storage.issue(&body).await;
     let account = if provider.second.load(SeqCst) {
         SECOND
     } else {
         FIRST
     };
     let jwt = format!("e30.{}.c2ln", URL_SAFE_NO_PAD.encode(serde_json::to_vec(
-        &json!({"exp":4_102_444_800u64,"https://api.openai.com/auth":{"chatgpt_account_id":account}})
+        &json!({"exp":4_102_444_800u64, "rotation": rotation,"https://api.openai.com/auth":{"chatgpt_account_id":account}})
     ).unwrap()));
-    Json(json!({"access_token":jwt, "id_token":jwt, "refresh_token":"fixture-refresh-private"}))
+    Json(
+        json!({"access_token":jwt, "id_token":jwt, "refresh_token":format!("fixture-refresh-private-{rotation}")}),
+    )
 }
 
 async fn catalog(State(provider): State<Arc<Provider>>) -> Response {
     provider.catalogs.fetch_add(1, SeqCst);
+    if provider.storage.challenge().await {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
     if provider.fail_catalog.load(SeqCst) {
         return (StatusCode::BAD_REQUEST, "PRIVATE_CATALOG_ERROR").into_response();
     }
@@ -160,6 +169,7 @@ async fn complete(
 struct Issuer {
     address: String,
     callback: String,
+    storage: &'static str,
     provider: Arc<Provider>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -175,6 +185,7 @@ impl Issuer {
     async fn start() -> Result<Self> {
         let provider = Arc::new(Provider::default());
         provider.revoke.store(200, SeqCst);
+        let counter = Arc::clone(&provider);
         let router = Router::new()
             .route("/api/accounts/deviceauth/usercode", post(|State(p): State<Arc<Provider>>| async move {
                 let expiry = if p.expire.load(SeqCst) { 1 } else { 600 };
@@ -194,7 +205,11 @@ impl Issuer {
             .route("/backend-api/codex/responses", post(complete))
             .route("/v1/models", get(|| async {Json(json!({"data":[{"id":"fixture"}]}))}))
             .route("/v1/responses", post(complete))
-            .with_state(provider.clone());
+            .with_state(provider.clone())
+            .layer(axum::middleware::from_fn(move |request, next: axum::middleware::Next| {
+                counter.storage.contacts.fetch_add(1, SeqCst);
+                async move { next.run(request).await }
+            }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?.to_string();
         let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -203,12 +218,14 @@ impl Issuer {
             provider,
             task,
             callback: "0".into(),
+            storage: "file",
         })
     }
 
-    fn env(&self) -> [(&str, &str); 4] {
+    fn env(&self) -> [(&str, &str); 5] {
         [
             ("KURU_TEST_CHATGPT_ADDRESS", &self.address),
+            ("KURU_TEST_CHATGPT_STORAGE", self.storage),
             ("KURU_TEST_CHATGPT_CALLBACK_PORT", &self.callback),
             ("KURU_PROJECT_API_KEY", KEY),
             ("NO_PROXY", "*"),
@@ -355,7 +372,12 @@ async fn signed_out_draft_native_login_status_and_logout() -> Result<()> {
             frame(&mut terminal, &[CODE, "/codex/device"], "First draft")?;
             frame(
                 &mut terminal,
-                &["Signed in to ChatGPT", "future-model", "↵ send"],
+                &[
+                    "Signed in to ChatGPT",
+                    "private credential file",
+                    "future-model",
+                    "↵ send",
+                ],
                 "First draft",
             )?;
             ensure!(issuer.provider.calls() == 0);
@@ -369,10 +391,12 @@ async fn signed_out_draft_native_login_status_and_logout() -> Result<()> {
                     FIRST,
                     "4102444800",
                     "api_key_available: false",
+                    "Sign-in storage · private credential file",
                 ],
                 "",
             )?;
             let status = issuer.status(&sandbox)?;
+            ensure!(status["credential_location"] == "private_file");
             ensure!(status["authenticated"] == true && status["account_id"] == FIRST);
             ensure!(
                 status["expires_at"] == 4_102_444_800u64 && status["api_key_available"] == false

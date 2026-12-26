@@ -24,6 +24,30 @@ fn contents(mut file: File) -> Vec<u8> {
     bytes
 }
 
+#[cfg(feature = "test-support")]
+#[test]
+fn a_persistent_identity_ignores_only_what_a_restart_can_change() {
+    let (_temporary, directory) = fixture();
+    let identity = directory.identity();
+    let remounted = identity.on_volume(0x0102_0304_0506_0708);
+    assert_ne!(identity, remounted);
+    assert_eq!(
+        identity.to_persistent_bytes() == remounted.to_persistent_bytes(),
+        cfg!(unix)
+    );
+    assert_eq!(
+        identity.to_persistent_bytes()[8..],
+        identity.to_bytes()[8..]
+    );
+    let child = directory
+        .create_private_directory(OsStr::new("child"))
+        .unwrap();
+    assert_ne!(
+        child.identity().to_persistent_bytes(),
+        identity.to_persistent_bytes()
+    );
+}
+
 #[test]
 fn copied_access_rejects_other_source_aliases_and_other_stage_before_publication() {
     use kuru_platform::fs::{copy_file_access, finalize_file_access, verify_file_access};

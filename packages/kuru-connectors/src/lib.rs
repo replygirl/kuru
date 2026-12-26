@@ -18,6 +18,7 @@ mod mcp_cache;
 mod mcp_credentials;
 mod mcp_oauth;
 mod native_cleanup;
+mod native_vault;
 pub mod permissions;
 #[cfg(windows)]
 mod process;
@@ -42,7 +43,10 @@ mod windows_shell;
 mod test_support;
 
 pub use a2a::{PreparedA2a, a2a_send};
-pub use auth::{AuthManager, AuthStatus, BrowserLogin, ChatGptRevocation, DeviceLogin, LoginIssue};
+pub use auth::{
+    AuthManager, AuthStatus, BrowserLogin, ChatGptRevocation, CredentialIssue, CredentialLocation,
+    DeviceLogin, LoginIssue,
+};
 pub use compatibility::{CompatibilityCode, ConnectorIncompatibility, incompatibility};
 pub use file_edits::{
     CheckpointDiff, CheckpointDiffReader, CheckpointState, CheckpointStore, CheckpointSummary,

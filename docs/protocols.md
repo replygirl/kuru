@@ -122,11 +122,24 @@ headers or further body data, with a separate response byte limit. Refresh
 permission limits starting each POST. The owner settles a sent rotation even
 after that permission expires or its caller leaves.
 
-The private auth store is `auth/openai` beneath Kuru's data directory, outside
-the project tool root. Only Kuru's store participates in login and refresh;
-another application's tokens are never imported. Session revisions prevent a
-late login or refresh from overwriting logout or a newer sign-in. An uncertain
-refresh outcome requires sign-in again rather than replaying the token exchange.
+The private `auth/openai` directory beneath Kuru's data directory contains
+the authentication lease and one credential slot. A native marker binds the
+physical directory to an opaque account under `io.kuru.chatgpt`. On macOS and
+Linux it identifies the directory by inode number alone, because a restart can
+change the device number. On Windows it uses the volume serial number and file
+ID. A private file holds the sign-in on hosts without a credential facility. The first
+ordinary use on a capable host verifies the old file's complete native copy
+before atomically replacing the slot. The original file remains authoritative
+until then. A fresh sign-in uses an empty revision for that step. Inspection
+never moves a file or completes an interrupted native publication.
+
+Native token bytes are split into generation-checked parts. The same lease
+orders migration, rotation and sign-out. Kuru confirms the active generation
+and checks session revisions before publication. A late login or refresh
+cannot overwrite logout or a newer sign-in. An uncertain refresh requires
+sign-in again to avoid replaying a possibly consumed token. A locked, denied
+or unavailable native service prevents access and never selects file storage.
+No other application's credentials participate.
 
 The subscription route is a fixed compatibility dependency: client
 `app_EMoamEEZ73f0CkXaXp7hrann`, issuer `https://auth.openai.com`, backend

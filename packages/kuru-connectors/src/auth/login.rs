@@ -27,7 +27,7 @@ pub struct BrowserLogin {
     redirect: String,
     state: String,
     verifier: String,
-    revision: Option<String>,
+    base: super::LoginBase,
     deadline: Instant,
 }
 impl BrowserLogin {
@@ -59,7 +59,7 @@ impl BrowserLogin {
             "Authorization received; return to Kuru for the result.",
         )
         .await;
-        self.manager.activate(tokens, self.revision).await
+        self.manager.activate(tokens, self.base).await
     }
 
     // Only a validated callback ends the authorization wait. A partial or
@@ -103,7 +103,7 @@ impl BrowserLogin {
 }
 
 pub(super) async fn browser(manager: AuthManager) -> Result<BrowserLogin> {
-    let revision = manager.read_record().await?.map(|record| record.revision);
+    let base = manager.login_base().await?;
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, manager.inner.callback_port))
         .await
         .context(super::LoginIssue::CallbackUnavailable)?;
@@ -134,7 +134,7 @@ pub(super) async fn browser(manager: AuthManager) -> Result<BrowserLogin> {
         redirect,
         state,
         verifier,
-        revision,
+        base,
         deadline,
     })
 }
@@ -256,7 +256,7 @@ pub struct DeviceLogin {
     user_code: String,
     device_auth_id: String,
     interval: Duration,
-    revision: Option<String>,
+    base: super::LoginBase,
     deadline: Instant,
 }
 impl DeviceLogin {
@@ -293,14 +293,14 @@ impl DeviceLogin {
             let verifier = nonempty(&value, "code_verifier")?;
             let redirect = format!("{}/deviceauth/callback", self.manager.inner.issuer);
             let tokens = http::exchange(&self.manager, code, verifier, &redirect).await?;
-            return self.manager.activate(tokens, self.revision).await;
+            return self.manager.activate(tokens, self.base).await;
         }
     }
 }
 
 pub(super) async fn device(manager: AuthManager) -> Result<DeviceLogin> {
     let started = Instant::now();
-    let revision = manager.read_record().await?.map(|record| record.revision);
+    let base = manager.login_base().await?;
     let response = http::post_json(
         &manager,
         "/api/accounts/deviceauth/usercode",
@@ -336,7 +336,7 @@ pub(super) async fn device(manager: AuthManager) -> Result<DeviceLogin> {
         user_code,
         device_auth_id,
         interval,
-        revision,
+        base,
         deadline,
     })
 }

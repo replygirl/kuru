@@ -2031,6 +2031,25 @@ local test leaves the keychain alone. Tests of a prebuilt
 `KURU_EMBEDDED_TEST_BINARY` keep both original cold launches without any
 test-support command or credential requirement.
 
+Subscription keychain checks use the separate `io.kuru.fixture.chatgpt`
+service. Only the fixture constructor selects it. Shipped builds also enable
+`kuru-platform/test-support`, so that feature must never change the service
+that a production constructor opens. The operating system test creates a fresh
+synthetic account, reopens it through a second handle and deletes that exact
+generation. It opens the production service without reading an item.
+Native CI requires the check. To run it locally on a desktop credential store,
+use `KURU_TEST_NATIVE_SUBSCRIPTION=1 mise exec -- cargo test -p kuru-platform --locked --all-features --lib -- subscription_records_are_disjoint`.
+The ordinary framing and interruption tests run with in-memory entries.
+
+For the CLI and terminal journey, run
+`KURU_TEST_NATIVE_SUBSCRIPTION=1 mise run //apps/kuru-tui:test`. The loopback
+issuer checks two simultaneous clients, refresh during logout, restart and
+a process exit on each side of marker publication. The test executable uses
+its own synthetic service and deletes only the checked signed-out generation.
+CI requires these checks. Local checks without the opt-in exercise an absent
+facility and fixed refusal cases without touching the keychain. Never point
+these fixtures at an existing data directory.
+
 In `ci.yml`, only each installation job's `Verify
 installed offline runtime` step and the Linux arm64 `native-build` job run it
 against a release build; `release.yml`
