@@ -2049,7 +2049,10 @@ esac
     let select_for = async |base: &str, head: &str, task: &str, outcome: &str, expected: i32| {
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/support/pr-tests.sh");
         let mut command = command::rooted(root, "bash");
+        // Full-suite fallback inherits the caller's input. Leave the script's
+        // own filter stream intact for the stub's read above.
         command
+            .stdin(std::process::Stdio::null())
             .args([script, base, head, task])
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")

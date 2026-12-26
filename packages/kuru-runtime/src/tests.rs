@@ -1096,6 +1096,49 @@ async fn tool_calls_execute_and_feed_real_outputs_back_only_to_speaker() {
     .await
 }
 
+// Keep the first call gated until the second actually settles. Step marks
+// and events renew the same silence budget as the subsequent join.
+async fn wait_for_search(
+    mut events: tokio::sync::broadcast::Receiver<crate::Event>,
+    expected: &str,
+    task: &mut tokio::task::JoinHandle<(Harness, Result<crate::TurnOutput>)>,
+    watch: &mut crate::progress_wait::TaskWatch,
+    gap: Duration,
+) {
+    use crate::progress_wait::{Waited, describe_result, until_event};
+    use tokio::sync::broadcast::error::TryRecvError;
+
+    let settled = || loop {
+        match events.try_recv() {
+            Ok(crate::Event::ToolSettled { observation, .. }) => {
+                assert_eq!(
+                    observation.call_id, expected,
+                    "the held read settled before the released search"
+                );
+                return true;
+            }
+            Ok(_) => {}
+            Err(TryRecvError::Empty) => return false,
+            Err(error) => panic!("lost events while waiting for {expected}: {error}"),
+        }
+    };
+    let reason = match until_event(task, settled, || watch.progress(), gap).await {
+        Waited::Reached => return,
+        Waited::Finished(Ok((_, output))) => {
+            format!("turn ended with {}", describe_result(&output))
+        }
+        Waited::Finished(Err(error)) => format!("turn task failed: {error}"),
+        Waited::Stalled { progress_changes } => {
+            task.abort();
+            format!("no progress for {gap:?} after {progress_changes} changes")
+        }
+    };
+    panic!(
+        "{expected} did not settle while the first read was held: {reason}\n{}",
+        watch.report()
+    );
+}
+
 #[tokio::test]
 async fn authorized_native_reads_overlap_but_feed_results_back_in_provider_order() {
     kuru_memory::test_support::closing(async {
@@ -1163,7 +1206,7 @@ async fn authorized_native_reads_overlap_but_feed_results_back_in_provider_order
         .unwrap();
         let actor_id = harness.topology.parts[0].id.clone();
         let controlled_actor = actor_id.clone();
-        let mut events = harness.subscribe();
+        let events = harness.subscribe();
         let mut watch = crate::progress_wait::TaskWatch::attach(&mut harness);
         let gap = crate::progress_wait::unhooked_gap_bound(&watch.hooks);
         let mut task = tokio::spawn(async move {
@@ -1197,22 +1240,7 @@ async fn authorized_native_reads_overlap_but_feed_results_back_in_provider_order
         assert_eq!(contexts[0].1.session_id, contexts[1].1.session_id);
         assert_eq!(contexts[0].1.invocation_id, contexts[1].1.invocation_id);
         gate.release_named("grep");
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if let crate::Event::ToolSettled { observation, .. } = events.recv().await.unwrap()
-                {
-                    assert_ne!(
-                        observation.call_id, "parallel-first",
-                        "the held first call settled before the released second call"
-                    );
-                    if observation.call_id == "parallel-second" {
-                        break;
-                    }
-                }
-            }
-        })
-        .await
-        .expect("the separately released search call did not settle");
+        wait_for_search(events, "parallel-second", &mut task, &mut watch, gap).await;
         gate.release_named("first.txt");
         let (mut harness, output) = crate::progress_wait::join_on_progress(
             &mut task,
@@ -1286,11 +1314,9 @@ async fn authorized_web_fetch_overlaps_checked_search_and_keeps_result_order() {
         // are bounded by the test's own gate and request waits, not by this fixture.
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
-        // The client sends its headers inside web fetch's 20 s `FETCH_TIMEOUT`
-        // (kuru-connectors src/web_fetch.rs:24, crate-private), which the memory
-        // startup budget behind `turn_admission_deadline` exceeds, so a stalled
-        // send reports the client's own error first.
-        tokio::time::timeout(turn_admission_deadline(), async {
+            // Keep the header wait within the same fixture budget as the
+            // request observer below. Web fetch also has its own idle guard.
+            tokio::time::timeout(turn_admission_deadline(), async {
                 let mut request = Vec::new();
                 let mut buffer = [0_u8; 1024];
                 while !request.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -1311,17 +1337,17 @@ async fn authorized_web_fetch_overlaps_checked_search_and_keeps_result_order() {
             .expect("web overlap request exceeded its bound");
             request_seen.send(()).unwrap();
             response_held.await.unwrap();
-            tokio::time::timeout(Duration::from_secs(10), async {
-                stream
-                    .write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 7\r\nConnection: close\r\n\r\nfetched",
-                    )
-                    .await
-                    .unwrap();
-                stream.shutdown().await.unwrap();
-            })
+            // Require the entire framed response. The client can close as
+            // soon as it has read those bytes, so drop the stream afterwards.
+            tokio::time::timeout(
+                turn_admission_deadline(),
+                stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 7\r\nConnection: close\r\n\r\nfetched",
+                ),
+            )
             .await
-            .expect("web overlap response exceeded its bound");
+            .expect("web overlap response exceeded its bound")
+            .expect("failed to write the complete web overlap response");
         });
 
         let issued = Arc::new(AtomicBool::new(false));
@@ -1385,7 +1411,7 @@ async fn authorized_web_fetch_overlaps_checked_search_and_keeps_result_order() {
             .with_parallel_read_test_gate(gate.clone())
             .with_web_fetch_test_route("parallel.fixture", address);
         let memory = MemoryStore::temporary().await.unwrap();
-    let mut harness = Harness::with_tool_host(
+        let mut harness = Harness::with_tool_host(
             config,
             directory.path(),
             memory.clone(),
@@ -1396,10 +1422,10 @@ async fn authorized_web_fetch_overlaps_checked_search_and_keeps_result_order() {
         .await
         .unwrap();
         let actor = harness.topology.parts[0].id.clone();
-        let mut events = harness.subscribe();
-    let mut watch = crate::progress_wait::TaskWatch::attach(&mut harness);
-    let gap = crate::progress_wait::unhooked_gap_bound(&watch.hooks);
-    let mut task = tokio::spawn(async move {
+        let events = harness.subscribe();
+        let mut watch = crate::progress_wait::TaskWatch::attach(&mut harness);
+        let gap = crate::progress_wait::unhooked_gap_bound(&watch.hooks);
+        let mut task = tokio::spawn(async move {
             let mut harness = harness;
             let output = harness
                 .run_controlled(
@@ -1415,26 +1441,13 @@ async fn authorized_web_fetch_overlaps_checked_search_and_keeps_result_order() {
             .await
             .expect("web and search calls did not reach checked execution together");
         gate.release_named("web_fetch");
-    // After the release, the client's send runs inside web fetch's 20 s
-    // `FETCH_TIMEOUT` (kuru-connectors src/web_fetch.rs:24, crate-private),
-    // which the memory startup budget behind `turn_admission_deadline` exceeds.
-    tokio::time::timeout(turn_admission_deadline(), request_observed)
+        tokio::time::timeout(turn_admission_deadline(), request_observed)
             .await
             .expect("authorized web call did not reach its isolated transport")
             .expect("web overlap server dropped before observing the request");
         gate.release_named("grep");
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if let crate::Event::ToolSettled { observation, .. } = events.recv().await.unwrap()
-                    && observation.call_id == "search-second"
-                {
-                    break;
-                }
-            }
-    })
-    .await
-    .expect("search did not settle while the web response remained held");
-    response_release.send(()).unwrap();
+        wait_for_search(events, "search-second", &mut task, &mut watch, gap).await;
+        response_release.send(()).unwrap();
     let (mut harness, output) = crate::progress_wait::join_on_progress(
         &mut task,
         &mut watch,
