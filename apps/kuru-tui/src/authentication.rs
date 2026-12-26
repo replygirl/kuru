@@ -24,20 +24,17 @@ pub(crate) async fn run(
     configured_api_key_env: Option<&str>,
     exclusion: Arc<DirectoryExclusion>,
 ) -> Result<()> {
-    let api_key = if let Some(name) = configured_api_key_env {
-        match std::env::var(name) {
-            Ok(value) => Some(value),
-            Err(std::env::VarError::NotPresent) => None,
-            Err(_) => {
-                bail!("configured API-key environment variable must contain valid text")
-            }
-        }
-    } else {
-        None
-    };
-    let auth = AuthManager::for_private_state(exclusion, api_key)?;
+    let api_key_available = configured_api_key_env
+        .map(AuthManager::api_key_available)
+        .transpose()?
+        .unwrap_or(false);
+    let auth = AuthManager::for_private_state(exclusion, None)?;
     match command {
-        Command::Auth => println!("{}", serde_json::to_string_pretty(&auth.status().await?)?),
+        Command::Auth => {
+            let mut status = auth.status().await?;
+            status.api_key_available = api_key_available;
+            println!("{}", serde_json::to_string_pretty(&status)?);
+        }
         Command::Logout => {
             let remote = auth
                 .logout_with_cancel(async {

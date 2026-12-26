@@ -108,6 +108,7 @@ impl Peers {
             .env_remove("KURU_MANAGED_CONFIG")
             .env_remove("OPENAI_API_KEY")
             .env("KURU_DOCTOR_FAKE_KEY", "responses-private-sentinel")
+            .env("KURU_DOCTOR_BLANK_KEY", " \t ")
             .env("KURU_TEST_CHATGPT_BASE", &self.base)
             .env(
                 "KURU_TEST_UPDATE_NOTICE_ENDPOINT",
@@ -125,6 +126,7 @@ impl Peers {
                 "https://",
                 "synthetic-canary",
                 "KURU_DOCTOR_FAKE_KEY",
+                "KURU_DOCTOR_BLANK_KEY",
                 "responses-private-sentinel",
                 "PRIVATE_PROVIDER",
                 "PRIVATE_HOSTILE",
@@ -369,6 +371,26 @@ async fn online_doctor_skips_unapproved_routes_and_expired_grants() -> Result<()
             .await?;
         ensure!(check(&report(&once, 0)?, "provider_catalog")?["condition"] == "catalog_accepted");
         peers.check_catalog(false)?;
+        ensure!(!data.exists());
+
+        let blank = peers
+            .run(
+                dir,
+                "/current",
+                &[
+                    "--trust-workspace-once",
+                    "-c",
+                    "api_key_env='KURU_DOCTOR_BLANK_KEY'",
+                    "doctor",
+                    "--online",
+                    "--json",
+                ],
+            )
+            .await?;
+        let blank = report(&blank, 3)?;
+        ensure!(check(&blank, "responses_route")?["condition"] == "route_key_absent");
+        ensure!(check(&blank, "provider_catalog")?["condition"] == "catalog_skipped");
+        ensure!(peers.requests.lock().unwrap().is_empty());
         ensure!(!data.exists());
 
         fs::write(path, "provider='codex'\n")?;
