@@ -1,13 +1,18 @@
 # Authentication & models
 
-Kuru has four built-in providers and supports [named connections](/reference/configuration#named-providers). The peer pool, memories, and tool permissions belong to Kuru regardless of which provider you choose.
+Use `--provider NAME` to choose a built-in provider or a
+[named connection](/reference/configuration#named-providers). Kuru manages
+the parts, memory and tool permissions for every provider.
 
-| Provider    | Authentication                     | Use                                                        |
-| ----------- | ---------------------------------- | ---------------------------------------------------------- |
-| `codex`     | ChatGPT browser or device sign-in  | Direct ChatGPT subscription requests; the default provider |
-| `responses` | API key in an environment variable | Direct OpenAI Responses API access                         |
-| `anthropic` | API key in an environment variable | Anthropic Messages with a model you select                 |
-| `demo`      | None                               | Deterministic offline exploration                          |
+| Provider    | Authentication                     | Use                                             |
+| ----------- | ---------------------------------- | ----------------------------------------------- |
+| `codex`     | ChatGPT browser or device sign-in  | Direct ChatGPT subscription requests by default |
+| `responses` | API key in an environment variable | Direct OpenAI Responses API access              |
+| `anthropic` | API key in an environment variable | Anthropic Messages with a model you select      |
+| `demo`      | None                               | Deterministic offline exploration               |
+
+For a [Chat Completions server](#use-a-chat-completions-server), create a
+named connection. You can omit the key if the server allows it.
 
 ## Sign in with ChatGPT
 
@@ -82,9 +87,12 @@ Older file backups may still contain tokens. Other processes running as
 you, including approved shell commands, may be able to ask the operating
 system for your credentials. Kuru never imports other applications' logins.
 
-`kuru auth` prints redacted local status as JSON without creating credentials
-or opening project memory. Sessions refresh when needed. Kuru does not switch
-providers automatically.
+`kuru auth` prints local status as JSON without creating credentials or
+opening project memory. It omits tokens and keys but can include your
+account ID and session expiry. Keep the output private. To check an API
+connection, run `kuru --provider NAME auth`. It checks only local key
+presence and uses the first configured variable in a key pool. To check
+catalog access, use [`kuru --provider NAME doctor --online`](./troubleshooting#online-checks).
 
 ### Check subscription access
 
@@ -107,26 +115,31 @@ If Kuru holds a draft because you are signed out, type `/login` directly
 after the notice. Your text comes back so you can press Enter to send it.
 Additional messages submitted during login wait in order and return to
 the draft if sign-in fails, you cancel or the account changes. A successful
-login refreshes the subscription model and effort pickers. If discovery
-fails, retry with `/model` while signed in.
+login on `codex` refreshes the model and effort pickers. If discovery
+fails, retry with `/model` while signed in. Signing in from a session on
+another provider leaves that provider selected.
 
 `/auth` shows the local account, expiry, authentication and API-key
 availability, even during a turn. Wait until work settles to sign in or
-sign out. Kuru keeps sign-in details in the temporary panel and excludes
-them from session exports and memory.
+sign out. Kuru keeps these details out of session exports and memory.
+In [plain mode](../reference/commands#accessibility), sign-in links,
+device codes and account details can remain in terminal scrollback.
 
 ### Review a destination
 
-Kuru remembers the first destination for a new, empty project. It asks
-before sending existing project memory or conversations to a new recipient.
+Kuru can remember the first destination when you start a new, empty
+project. It asks before sending existing project memory or conversations
+to a new recipient. This decision is separate from workspace trust.
 
-For an API connection, check the project, provider name, protocol, origin
-and endpoint fingerprint. Type `1` and press Enter to share with this
-destination. Enter alone cancels before this session contacts the service.
-
-For ChatGPT, review the account. Press Right and Enter to approve
-it for this project. Press Enter alone or Esc to decline and keep reading.
-Use `/auth` to revisit the decision.
+- **When starting an API session**, check the project, provider name,
+  protocol, origin and endpoint fingerprint. Type `1` and press Enter to
+  share. Enter alone cancels.
+- **In chat**, check the ChatGPT account or the destination shown for a
+  part. With the default keys, press Right to select Yes and Enter to
+  confirm. Esc declines. In plain mode, choose **Select Yes for review**
+  and then **Confirm sharing**, or choose **Decline**. Type the number
+  shown for each choice and press Enter. Use `/auth` to revisit a pending
+  ChatGPT account decision.
 
 The decision covers new and resumed sessions in that project. The private
 record stays outside memory backups. A restored project or an older store
@@ -135,8 +148,23 @@ send project content.
 
 If a script receives `chatgpt_destination_unconfirmed` or
 `provider_destination_unconfirmed`, open `kuru` in the same project with the
-same data directory and provider settings. Review the destination there
-and then retry. A script cannot approve a change.
+same [local user](../concepts/data-privacy#local-user-profiles), data
+directory and provider settings. A part's assigned provider or fallback can
+ask for review when that part needs it. A script cannot approve a change.
+Check the session for completed work before retrying.
+
+### Can a request go to another provider?
+
+Check `/model @` for [assignments by part](../reference/configuration#assign-a-provider-to-a-part).
+One part can use a different service from the session default. You can
+also configure [ordered API keys](../reference/configuration#ordered-api-keys)
+for one service or a [fallback provider](../reference/configuration#choose-a-fallback-provider).
+
+If a service rejects a request because of a rate limit or temporary
+outage, Kuru can try the next configured key or provider after retries.
+Each new destination needs its own sharing decision. A sign-in failure,
+an interrupted stream or an uncertain outcome stops the request.
+Use `/cost` to see which providers took part.
 
 ## Sign out
 
@@ -190,13 +218,12 @@ Kuru's own session.
 kuru --provider codex models
 ```
 
-Kuru reads the current provider catalog and preserves its advertised model IDs and reasoning effort values. Availability depends on the provider and your account. Use the catalog rather than a fixed list in documentation.
-
-Every ordinary startup and `kuru models` invocation fetches the live catalog,
-so newly advertised models appear without updating Kuru. There is no daily disk
-cache. Select exact IDs, such as `gpt-6.1-sol` or `gpt-6-luna`, when your account
-advertises them. Kuru has no `astra`, `sol`, `terra`, or `luna` shorthand aliases;
-explicit model IDs remain unchanged.
+Run `kuru --provider NAME models` to see the model IDs and reasoning
+efforts the selected provider advertises for your account.
+This checks only that provider. The demo catalog is local.
+A Chat Completions server can work without a listing if you give a model
+ID. Use exact IDs such as `gpt-6.1-sol` or `gpt-6-luna` when advertised.
+Kuru has no `astra`, `sol`, `terra` or `luna` shorthand aliases.
 
 The pinned catalog supplies verified API limits and prices for
 [GPT-6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol) and
@@ -205,13 +232,20 @@ subscription prices labelled API-equivalent. Subscription limits come from the
 subscription catalog. New models remain selectable when pinned prices or
 tokenizer mappings are absent; context sizing then uses its labelled fallback.
 
-In the terminal, <kbd>F2</kbd> selects a model and <kbd>F3</kbd> selects effort. Both pickers accept a typed filter. Selecting `default` clears the explicit effort setting. To choose values for one invocation:
+With the default shortcuts, <kbd>F2</kbd> selects a model and <kbd>F3</kbd>
+selects effort. In plain mode, send an empty line at **You>** and choose
+**Model** or **Effort**. Both pickers accept a typed filter. Selecting
+`default` clears the explicit effort setting.
+
+For one invocation, pass the values on the command line.
 
 ```sh
 kuru --provider codex --model MODEL_ID --effort EFFORT
 ```
 
-Replace `MODEL_ID` and `EFFORT` with advertised values. Terminal choices are remembered for the project; command-line overrides are temporary. See [configuration precedence](/reference/configuration#precedence).
+Replace `MODEL_ID` and `EFFORT` with advertised values. Kuru remembers
+terminal choices for the project. Command-line overrides are temporary.
+See [configuration precedence](/reference/configuration#precedence).
 
 ## Use the Responses API
 
