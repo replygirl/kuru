@@ -145,7 +145,7 @@ async fn a_refused_refresh_is_named_on_an_alias_that_still_holds_a_login() {
     let resource = format!("{base}/mcp");
     let mut credential = fixture_credential(&store, "test", &resource, unix_time().unwrap() + 300);
     credential.issuer = oauth_binding(b"issuer", &issuer);
-    store
+    let generation = store
         .acquire("test")
         .await
         .unwrap()
@@ -159,10 +159,30 @@ async fn a_refused_refresh_is_named_on_an_alias_that_still_holds_a_login() {
         ..Default::default()
     });
     let hosts = McpHosts::new(project.path(), &config).unwrap();
-    hosts.install_credentials(store).unwrap();
-    let status = hosts.oauth_status("test").await.unwrap();
-    hosts.shutdown().await.unwrap();
+    hosts.install_credentials(store.clone()).unwrap();
+    let status = hosts.oauth_status("test").await;
+    let stopped = hosts.shutdown().await;
     server.abort();
+    // A failed refresh must leave precisely the original generation.
+    store
+        .acquire("test")
+        .await
+        .unwrap()
+        .delete(generation)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .acquire("test")
+            .await
+            .unwrap()
+            .get()
+            .await
+            .unwrap()
+            .is_none()
+    );
+    stopped.unwrap();
+    let status = status.unwrap();
     assert_eq!(status.state, "authorized");
     assert_eq!(status.availability, McpAvailability::Degraded);
     assert_eq!(
