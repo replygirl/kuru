@@ -340,6 +340,7 @@ async fn tool_loop_replaces_preview_and_partial_call_has_no_authority() {
         .unwrap();
         let target = harness.topology.parts[0].id.clone();
         let mut progress = harness.subscribe_progress();
+        let mut display = harness.speaking_summaries();
         let mut events = harness.subscribe();
         let run_target = target.clone();
         let run = tokio::spawn(async move {
@@ -379,6 +380,12 @@ async fn tool_loop_replaces_preview_and_partial_call_has_no_authority() {
         let (mut harness, result) = run.await.unwrap();
         assert_eq!(result.unwrap().output.text, "settled-two");
         assert!(progress.borrow_and_update().is_none());
+        // A slow reader only drains after both rounds and preview reset.
+        let summary = display.try_recv().unwrap();
+        assert_eq!(summary.turn_id, "tool-turn");
+        assert_eq!(summary.actor, target);
+        assert_eq!(summary.text, "VISIBLE-SUMMARY");
+        assert!(display.try_recv().is_err());
         assert!(
             harness
                 .topology

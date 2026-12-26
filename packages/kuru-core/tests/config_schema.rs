@@ -324,6 +324,67 @@ fn theme_configuration_has_schema_parity_layered_leaves_and_no_authority_claim()
 }
 
 #[test]
+fn plain_is_captured_from_the_personal_file_alone() {
+    let validator = schema();
+    let dir = TempDir::new().unwrap();
+    let project = dir.path().join("project");
+    let shared = project.join(".kuru/config.toml");
+    let discovered = project.join(".kuru/config.local.toml");
+    let user = dir.path().join("home/config.toml");
+    let explicit = dir.path().join("explicit.toml");
+    let managed = dir.path().join("managed.toml");
+    let read = |other: &str, typed_config| {
+        ConfigSnapshot::parse_with_layers(
+            Some(&user),
+            &project,
+            Some((&discovered, other)),
+            Some(&explicit),
+            Some(&managed),
+            InvocationOverrides {
+                typed_config,
+                ..InvocationOverrides::default()
+            },
+        )
+    };
+    for chosen in [true, false] {
+        let personal = format!("[ui]\nplain={chosen}");
+        let other = format!("[ui]\nplain={}", !chosen);
+        assert!(validator.is_valid(&json_from_toml(&personal)));
+        write(&user, &personal);
+        write(&shared, &other);
+        write(&explicit, &other);
+        write(
+            &managed,
+            &format!(
+                "[defaults.ui]\nplain={}\n[constraints.ui]\nplain={}",
+                !chosen, !chosen
+            ),
+        );
+        let snapshot = read(&other, vec!["ui.theme='light'".into()]).unwrap();
+        write(&user, &other);
+        assert_eq!(snapshot.personal_plain(), chosen);
+        let ui = snapshot.finalize(&Default::default()).unwrap().ui;
+        assert_eq!(ui.plain, chosen);
+        assert_eq!(ui.theme, kuru_core::UiThemeName::Light);
+        for assignment in ["ui.plain=true", "ui={plain=false}"] {
+            assert!(
+                read(&other, vec![assignment.into()])
+                    .unwrap_err()
+                    .to_string()
+                    .contains("--plain")
+            );
+        }
+    }
+    assert!(!parse_config("[ui]\nplain=true").unwrap().ui.plain);
+    for malformed in ["ui.plain='yes'", "ui.plain=1", "ui.plain={}"] {
+        assert!(!validator.is_valid(&json_from_toml(malformed)));
+        assert!(parse_config(malformed).is_err());
+        write(&user, malformed);
+        assert!(read("", vec![]).is_err());
+    }
+}
+
+#[test]
 fn notification_preferences_match_the_schema_and_layering() {
     use kuru_core::UiNotifications::{Bell, Desktop, Off};
     let validator = schema();

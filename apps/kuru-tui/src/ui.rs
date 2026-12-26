@@ -76,6 +76,7 @@ mod notes;
 mod palette;
 use palette::CommandCompletion;
 mod control;
+mod plain;
 mod pointer;
 mod question;
 mod queue;
@@ -382,6 +383,7 @@ pub struct InitialViewData {
 #[derive(Debug, Clone)]
 pub struct View {
     keys: Keys,
+    linear: bool,
     profile: String,
     exercise: Option<kuru_runtime::ExerciseProgress>,
     procedure: Option<kuru_runtime::ExerciseProgress>,
@@ -521,6 +523,7 @@ impl View {
         let show_scene = transcript.is_empty();
         Self {
             keys: Keys::default(),
+            linear: false,
             completion_metadata: BTreeMap::new(),
             compaction_notices_seen: BTreeSet::new(),
             tool_cards: Vec::new(),
@@ -1298,6 +1301,11 @@ impl View {
             } => (kind, actor, detail),
             Event::Withheld { kind, actor } => (kind, actor, "[event detail withheld]".into()),
         };
+        // The linear presenter announces each call from its checked card.
+        // Reading the activity mirror as well would announce it twice.
+        if self.linear && matches!(kind.as_str(), "tool" | "tool-observation") {
+            return;
+        }
         let activity_status = format!("{} · {}", kind, self.actor_name(&actor));
         if !self.completion_locked {
             self.status = activity_status.clone();
@@ -1865,7 +1873,8 @@ impl View {
             self.theme_command("");
             return None;
         }
-        if self.naming_fork.is_none()
+        if !self.linear
+            && self.naming_fork.is_none()
             && !self.transcript_navigation.selection.keyboard
             && (self.mention_key(key) || self.palette_key(key, &mut composer))
         {
@@ -2772,6 +2781,8 @@ fn editor_rows(
 /// Own terminal initialization and exact console restoration across errors.
 pub struct TerminalSession {
     restored: bool,
+    linear: bool,
+    report_events: bool,
     title: terminal_integration::SavedTitle,
     #[cfg(windows)]
     console: kuru_platform::windows::console::ConsoleModeGuard,
@@ -2781,17 +2792,23 @@ pub struct TerminalSession {
 
 impl TerminalSession {
     pub fn enter(output: &mut impl io::Write) -> Result<Self> {
+        Self::begin(output, false)
+    }
+
+    fn begin(output: &mut impl io::Write, linear: bool) -> Result<Self> {
         // The guard precedes raw mode and every escape write: even partial
         // initialization must restore the caller's original native state.
         #[cfg(windows)]
         let console = kuru_platform::windows::console::ConsoleModeGuard::capture()?;
         let mut guard = Self {
             restored: false,
+            linear,
+            report_events: !linear || std::env::var("TERM").as_deref() != Ok("dumb"),
             title: terminal_integration::SavedTitle::default(),
             #[cfg(windows)]
             // The alternate buffer and our first frame can both replace
             // the original attributes. Keep the caller's colors for F1 too.
-            background: (ColorDepth::from_environment() != ColorDepth::None)
+            background: (!linear && ColorDepth::from_environment() != ColorDepth::None)
                 .then(|| console.background_rgb().ok()).flatten(),
             #[cfg(windows)]
             console,
@@ -2803,8 +2820,19 @@ impl TerminalSession {
     fn activate(&mut self, output: &mut impl io::Write) -> Result<()> {
         self.restored = false;
         enable_raw_mode()?;
+        if !self.report_events {
+            return Ok(());
+        }
         #[cfg(windows)]
         self.console.enable_virtual_terminal_output()?;
+        if self.linear {
+            execute!(
+                output,
+                event::EnableBracketedPaste,
+                event::EnableFocusChange
+            )?;
+            return Ok(());
+        }
         execute!(
             output,
             EnterAlternateScreen,
@@ -2821,6 +2849,9 @@ impl TerminalSession {
     pub fn set_mouse_capture(&self, output: &mut impl io::Write, capture: bool) -> io::Result<()> {
         if self.restored {
             return Err(io::Error::other("terminal session already restored"));
+        }
+        if self.linear {
+            return Ok(());
         }
         if capture {
             return execute!(output, event::EnableMouseCapture);
@@ -2839,13 +2870,23 @@ impl TerminalSession {
         }
         let raw = disable_raw_mode();
         let title = self.title.restore(&mut io::stdout());
-        let screen = execute!(
-            io::stdout(),
-            LeaveAlternateScreen,
-            event::DisableBracketedPaste,
-            event::DisableFocusChange,
-            event::DisableMouseCapture
-        );
+        let screen = if !self.report_events {
+            Ok(())
+        } else if self.linear {
+            execute!(
+                io::stdout(),
+                event::DisableBracketedPaste,
+                event::DisableFocusChange
+            )
+        } else {
+            execute!(
+                io::stdout(),
+                LeaveAlternateScreen,
+                event::DisableBracketedPaste,
+                event::DisableFocusChange,
+                event::DisableMouseCapture
+            )
+        };
         #[cfg(windows)]
         let modes = self.console.restore();
         raw?;
@@ -2922,18 +2963,27 @@ pub(crate) async fn run_session(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         "interactive mode requires a terminal; use kuru run PROMPT"
     );
-    let mut guard = TerminalSession::enter(&mut io::stdout())?;
-    let color_depth = ColorDepth::from_environment();
+    let linear = switches.as_ref().is_some_and(|s| s.launcher.plain());
+    let mut guard = TerminalSession::begin(&mut io::stdout(), linear)?;
+    let color_depth = if linear {
+        ColorDepth::None
+    } else {
+        ColorDepth::from_environment()
+    };
     let mut signals = terminal_integration::Signals::interactive(
         &mut guard,
         color_depth,
         harness.config.ui.notifications,
         accounts,
     );
-    let mut terminal = Terminal::new(CrosstermBackend::new(ansi16::Writer::new(
-        io::stdout(),
-        color_depth == ColorDepth::Ansi16,
-    )))?;
+    let mut terminal = if linear {
+        None
+    } else {
+        Some(Terminal::new(CrosstermBackend::new(ansi16::Writer::new(
+            io::stdout(),
+            color_depth == ColorDepth::Ansi16,
+        )))?)
+    };
     signals.switches = switches;
     signals.local = local;
     signals.directory = directory;
@@ -2945,7 +2995,7 @@ pub(crate) async fn run_session(
     // One allocation per terminal session keeps the event loop and its
     // command futures off the caller's stack, including single-thread hosts.
     let result = Box::pin(run_loop_with_stream_and_notice(
-        &mut terminal,
+        terminal.as_mut(),
         harness,
         models,
         streams,
@@ -3788,7 +3838,7 @@ where
     S: Stream<Item = io::Result<TerminalEvent>> + Unpin,
 {
     run_loop_with_stream_and_notice(
-        terminal,
+        Some(terminal),
         harness,
         models,
         std::iter::once(input),
@@ -3806,7 +3856,7 @@ where
     reason = "one terminal loop owns its existing runtime inputs and paired terminal signals"
 )]
 async fn run_loop_with_stream_and_notice<B, S>(
-    terminal: &mut Terminal<B>,
+    terminal: Option<&mut Terminal<B>>,
     mut harness: Harness,
     models: Vec<ModelInfo>,
     mut streams: impl Iterator<Item = S>,
@@ -3832,6 +3882,8 @@ where
     let mut detach = false;
     let mut public_source = crate::public_transcript::Source::capture(&harness);
     let mut view = View::from_initial(initial, models).with_command_registry(registry);
+    view.linear = terminal.is_none();
+    let mut display = plain::Display::new(terminal, &mut harness);
     if let Some(switches) = terminal_signals.switches.as_ref() {
         view.keys = switches.keys.clone();
     }
@@ -3952,10 +4004,7 @@ where
                         view.accept_diff(request);
                     }
                 }
-                let size = terminal
-                    .size()
-                    .map_err(|error| anyhow::anyhow!("terminal size: {error}"))?;
-                render::clamp_scroll(&mut view, size.into());
+                display.clamp(&mut view)?;
                 if public_read.is_none() {
                     let request = if let Some(cursor) = view.transcript_navigation.restore.take() {
                         Some((PublicReadKind::Restore, cursor))
@@ -3992,12 +4041,7 @@ where
                     &view.session,
                     std::mem::take(&mut view.notification_pending),
                 )?;
-                let mut targets = std::mem::take(&mut view.targets);
-                terminal
-                    .draw(|frame| render::draw_with_targets(frame, &view, &mut targets))
-                    .map_err(|error| anyhow::anyhow!("terminal draw: {error}"))?;
-                view.targets = targets;
-                dirty = background.after_frame(&mut io::stdout(), terminal_signals.session.as_deref(), &mut view)?;
+                dirty = display.paint(&mut view, &terminal_signals, &mut background, notice.as_ref())?;
                 if preview_paint.pending {
                     preview_paint.painted(TokioInstant::now());
                 }
@@ -4098,6 +4142,7 @@ where
             let wake = if let Some(text) = queued {
                 LoopWake::Regular(Wake::Queued(text))
             } else { tokio::select! {
+                ()=display.summary_ready(), if view.linear => { dirty = true; continue; },
                 Some(event)=surface.client.observe(),if !quit_pending=>{
                     dirty|=surface.observe(&mut view,event);
                     continue;
@@ -4233,7 +4278,8 @@ where
                     scheduler.served(WakeSource::Terminal);
                     if quit_pending { continue; }
                     #[cfg(unix)]
-                    if background.capture(&mut view, &event, &mut dirty) { continue; }
+                    if !view.linear && background.capture(&mut view, &event, &mut dirty) { continue; }
+                    let Some(event) = display.input(&mut view, event) else { dirty=true; continue; };
                     if view.question.is_some() && questions.input(&mut view, &event, |url| async move {
                         crate::authentication::open_browser(&url).await
                     }) {
@@ -4319,7 +4365,7 @@ where
                         if view.idle_composer() && let Some(directory) = directory {
                             // Dropping EventStream also shuts down its polling thread.
                             drop(input);
-                            terminal.show_cursor().context("release terminal cursor")?;
+                            display.release()?;
                             terminal_signals.suspend()?;
                             if edit_draft {
                                 let draft = view.input.clone();
@@ -4338,10 +4384,9 @@ where
                             terminal_signals.resume(view.mouse_released)?;
                             // Fullscreen resize invalidates the frame and picks up any
                             // resize during editing without querying a terminal cursor.
-                            let area = terminal.size().context("size after editor")?;
-                            terminal.resize(area.into()).context("redraw after editor")?;
+                            display.resume()?;
                             input = streams.next().context("resume terminal input")?;
-                            view.advance_animation(started.elapsed());
+                            if !view.linear { view.advance_animation(started.elapsed()); }
                         } else {
                             view.notify("Editor needs an idle interactive composer");
                         }
@@ -4365,6 +4410,7 @@ where
                 }
                 Wake::Completion(Some(mut completion)) => {
                     scheduler.served(WakeSource::Completion);
+                    display.drain_summaries(&view)?;
                     if completion.0 == generation {
                         {
                             let active=harness.lock().await;
@@ -4390,7 +4436,7 @@ where
                         // Workspace preflight reads a normal terminal. Stop the raw
                         // input reader before offering any new trust decision.
                         drop(input);
-                        terminal.show_cursor().context("release terminal cursor")?;
+                        display.release()?;
                         terminal_signals.suspend()?;
                         let switch = terminal_signals.switches.as_deref_mut().context("workspace switch unavailable")?;
                         let source = harness.lock().await.memory().clone();
@@ -4405,8 +4451,7 @@ where
                             }
                             Err(error) => {
                                 terminal_signals.resume(view.mouse_released)?;
-                                let area = terminal.size().context("size after workspace review")?;
-                                terminal.resize(area.into()).context("redraw after workspace review")?;
+                                display.resume()?;
                                 input = streams.next().context("resume terminal input")?;
                                 completion.1 = Err(error);
                             }
@@ -4432,14 +4477,13 @@ where
                             if let Some(message) = closing_notice.take() {
                                 view.notify(message);
                             }
-                            let size = terminal.size()?;
-                            render::clamp_scroll(&mut view, size.into());
+                            display.clamp(&mut view)?;
                             terminal_signals.present(
                                 &mut io::stdout(),
                                 &view.session,
                                 std::mem::take(&mut view.notification_pending),
                             )?;
-                            terminal.draw(|frame| draw(frame, &view))?;
+                            display.finish(&mut view)?;
                             return Ok(());
                         }
                         CompletionState::Settled {
@@ -4501,6 +4545,10 @@ where
                 Wake::Animation => {
                     scheduler.served(WakeSource::Animation);
                     dirty |= view.account.refresh_guide();
+                    if view.linear {
+                        animation_at = TokioInstant::now() + Duration::from_millis(200);
+                        continue;
+                    }
                     dirty |= view.advance_animation(started.elapsed())
                         || preview_paint.due(TokioInstant::now());
                     let delay = if view.busy {

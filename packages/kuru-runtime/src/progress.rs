@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use kuru_connectors::{ProviderEvent, ProviderSink};
 use kuru_core::{ContextEstimate, ContextSourceSize, UsagePhase};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 const TEXT_LIMIT: usize = 8 * 1024;
 const SUMMARY_LIMIT: usize = 2 * 1024;
@@ -27,6 +27,18 @@ pub struct FacingProgress {
     pub summary_truncated: bool,
     pub activity: String,
     pub activity_truncated: bool,
+}
+
+/// The visible summary at the end of one successful speaking request.
+/// Only streaming text from the active preview can enter this local channel.
+/// This is transient terminal output. Never forward it to history or clients.
+#[derive(Debug)]
+pub struct SpeakingSummary {
+    pub turn_id: String,
+    pub actor: String,
+    pub request_round: u32,
+    pub text: String,
+    pub truncated: bool,
 }
 
 /// Bounded, replaceable facts for one prepared provider request. No request
@@ -105,6 +117,36 @@ impl ProgressTurn {
         };
         descriptor.publish("", false, "", false, RESPONDING, false);
         descriptor
+    }
+
+    pub(crate) fn offer_summary(
+        &self,
+        actor: &str,
+        round: u32,
+        output: &mpsc::Sender<SpeakingSummary>,
+    ) {
+        // Reserve before looking at the watch slot. A slow or closed
+        // presenter cannot delay a provider or allocate another preview.
+        let Ok(slot) = output.try_reserve() else {
+            return;
+        };
+        let Ok(shared) = self.shared.try_lock() else {
+            return;
+        };
+        if shared.active
+            && let Some(visible) = shared.sender.borrow().as_ref()
+            && visible.turn_id == self.turn_id
+            && visible.request_round == round
+            && !visible.summary_tail.trim().is_empty()
+        {
+            slot.send(SpeakingSummary {
+                turn_id: self.turn_id.clone(),
+                actor: actor.to_owned(),
+                request_round: round,
+                text: visible.summary_tail.clone(),
+                truncated: visible.summary_truncated,
+            });
+        }
     }
 
     pub(crate) fn finish(&self) {
@@ -275,6 +317,45 @@ mod tests {
         drop(turn);
         observer.text("late");
         assert!(receiver.borrow().is_none());
+    }
+
+    #[test]
+    fn plain_summary_delivery_is_bounded_fenced_and_never_waits() {
+        let (sender, _) = watch::channel(None);
+        let turn = ProgressTurn::new(sender, "turn".into());
+        let (output, mut reader) = mpsc::channel(2);
+        let mut first = turn.round(1).observer();
+        first.text("unfinished answer");
+        turn.offer_summary("a", 1, &output);
+        first.summary("visible-one");
+        turn.offer_summary("a", 2, &output);
+        assert!(reader.try_recv().is_err());
+        turn.offer_summary("a", 1, &output);
+        turn.round(2)
+            .observer()
+            .summary(&"猫".repeat(SUMMARY_LIMIT));
+        turn.offer_summary("b", 2, &output);
+        // This deliberately leaves the receiver full until after the send.
+        turn.offer_summary("b", 2, &output);
+        let item = reader.try_recv().unwrap();
+        assert_eq!(
+            (
+                item.turn_id.as_str(),
+                item.actor.as_str(),
+                item.request_round
+            ),
+            ("turn", "a", 1)
+        );
+        assert_eq!(item.text, "visible-one");
+        assert!(!item.truncated);
+        let item = reader.try_recv().unwrap();
+        assert_eq!(item.actor, "b");
+        assert!(item.truncated && item.text.len() <= SUMMARY_LIMIT);
+        turn.finish();
+        turn.offer_summary("b", 2, &output);
+        assert!(reader.try_recv().is_err());
+        drop(reader);
+        turn.offer_summary("b", 2, &output);
     }
 
     #[tokio::test]

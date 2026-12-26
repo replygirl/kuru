@@ -128,6 +128,8 @@ fn score(path: &str, query: &str) -> Option<(u8, usize)> {
     Some((3, gaps))
 }
 
+pub(super) const PAGE: usize = 7;
+
 impl Picker {
     fn query<'a>(&self, input: &'a str, cursor: usize) -> Option<&'a str> {
         input.get(self.start..cursor)?.strip_prefix('@')
@@ -254,8 +256,8 @@ impl View {
             }
             KeyAction::MentionPrevious => picker.selected = picker.selected.saturating_sub(1),
             KeyAction::MentionNext => picker.selected = (picker.selected + 1).min(last),
-            KeyAction::MentionPageUp => picker.selected = picker.selected.saturating_sub(7),
-            KeyAction::MentionPageDown => picker.selected = (picker.selected + 7).min(last),
+            KeyAction::MentionPageUp => picker.selected = picker.selected.saturating_sub(PAGE),
+            KeyAction::MentionPageDown => picker.selected = (picker.selected + PAGE).min(last),
             KeyAction::MentionInsert => {
                 let Some(path) = picker.path(picker.selected) else {
                     return true;

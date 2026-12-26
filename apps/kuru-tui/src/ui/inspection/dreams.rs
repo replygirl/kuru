@@ -380,29 +380,50 @@ impl Page {
         )
     }
 
-    pub(super) fn help(&self, keys: &crate::ui::Keys, panel: &Panel) -> String {
-        let actions = match self {
-            Self::Candidate { confirm: true, .. } => return legend!(keys, "Discard the entire candidate and its summaries? ", ReviewConfirm => "F2", " reject · ", ReviewClose => "Esc", " cancel · ", DeclineDream => "n", " decline").into(),
-            Self::Log { confirm: true, .. } => return legend!(keys, "Restore membership, stages and values? Summaries and later work stay. ", ReviewConfirm => "F2", " undo · ", ReviewClose => "Esc", " cancel · ", DeclineDream => "n", " decline").into(),
-            Self::Log { undo: Some((i, _)), .. } if *i == panel.selected => legend!(keys, "", UndoDream => "u", " undo · ", ReviewSwitch => "Tab", " candidates · "),
-            Self::Log { .. } => legend!(keys, "", ReviewSwitch => "Tab", " candidates · "),
-            Self::Candidates if !panel.rows.is_empty() => legend!(keys, "", ReviewInspect => "Enter", " inspect · ", ReviewSwitch => "Tab", " history · "),
-            Self::Candidate { review, .. } if review.proposed.is_some() => legend!(keys, "", AcceptDream => "F3", " accept whole · ", RejectDream => "r", " reject · ", ReviewBack => "←", " candidates · ", ReviewSwitch => "Tab", " history · "),
-            Self::Candidate { .. } => legend!(keys, "", ReviewBack => "←", " candidates · ", ReviewSwitch => "Tab", " history · "),
-            Self::Outcome(DreamOutcome::Unresolved) => legend!(keys, "", ReviewConfirm => "F2", " check outcome · "),
-            Self::Candidates | Self::Outcome(_) => legend!(keys, "", ReviewSwitch => "Tab", " history · "),
-        };
-        let next = if panel.older.is_some() {
-            legend!(keys, "", ReviewNextPage => "→", " next · ")
-        } else {
-            "".into()
-        };
-        format!(
-            "{actions}{next}{} close",
-            keys.hint(crate::ui::KeyAction::ReviewClose, "Esc")
-        )
+    pub(super) fn guide(&self, panel: &Panel) -> Guide {
+        use KeyAction::*;
+        let mut g = Guide::default();
+        if self.confirming() {
+            if matches!(self, Self::Candidate { .. }) {
+                g.question = "Discard the entire candidate and its summaries? ";
+                g.add(ReviewConfirm, "F2", "reject");
+            } else {
+                g.question =
+                    "Restore membership, stages and values? Summaries and later work stay. ";
+                g.add(ReviewConfirm, "F2", "undo");
+            }
+            g.add(ReviewClose, "Esc", "cancel");
+            g.add(DeclineDream, "n", "decline");
+            return g;
+        }
+        match self {
+            Self::Log { undo, .. } => {
+                if matches!(undo, Some((i,_)) if *i == panel.selected) {
+                    g.add(UndoDream, "u", "undo");
+                }
+                g.add(ReviewSwitch, "Tab", "candidates");
+            }
+            Self::Outcome(DreamOutcome::Unresolved) => g.add(ReviewConfirm, "F2", "check outcome"),
+            Self::Candidates | Self::Candidate { .. } | Self::Outcome(_) => {
+                if matches!(self, Self::Candidates) && !panel.rows.is_empty() {
+                    g.add(ReviewInspect, "Enter", "inspect");
+                }
+                if let Self::Candidate { review, .. } = self {
+                    if review.proposed.is_some() {
+                        g.add(AcceptDream, "F3", "accept whole");
+                        g.add(RejectDream, "r", "reject");
+                    }
+                    g.add(ReviewBack, "←", "candidates");
+                }
+                g.add(ReviewSwitch, "Tab", "history");
+            }
+        }
+        if panel.older.is_some() {
+            g.add(ReviewNextPage, "→", "next");
+        }
+        g.close();
+        g
     }
-
     pub(super) fn key(
         &mut self,
         code: KeyCode,

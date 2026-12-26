@@ -40,7 +40,8 @@ impl CommandCompletion {
 
 impl View {
     pub(super) fn palette(&self) -> Option<&CommandCompletion> {
-        if self.transcript_navigation.selection.keyboard
+        if self.linear
+            || self.transcript_navigation.selection.keyboard
             || self.instruction_prompt.is_some()
             || self.permission_prompt.is_some()
             || self.permission_rows.is_some()
@@ -193,6 +194,16 @@ impl View {
             _ => return false,
         }
         true
+    }
+
+    /// Fill a numbered selection without ever submitting a command.
+    pub(super) fn fill_numbered(&mut self, index: usize) {
+        if let Some(list) = &mut self.command_completion
+            && index < list.hits.len()
+        {
+            list.selected = Some(index);
+            self.fill_suggestion(false);
+        }
     }
 
     fn fill_suggestion(&mut self, enter: bool) -> bool {

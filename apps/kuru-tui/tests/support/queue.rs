@@ -73,6 +73,7 @@ async fn respond(State(tx): State<mpsc::Sender<Request>>, Json(body): Json<Value
         .as_str()
         .is_some_and(|s| s.contains("Phase: speak and act"));
     let exchange = crossed_question(&body);
+    let with_summary = contains(&body["input"], "summary rounds");
     let text = if speaking {
         let (finish, wait) = oneshot::channel();
         if tx.send(Request { body, finish }).await.is_err() {
@@ -89,17 +90,33 @@ async fn respond(State(tx): State<mpsc::Sender<Request>>, Json(body): Json<Value
     } else {
         "peer"
     };
-    let output = if let Some(exchange) = exchange {
+    let mut output = if let Some(exchange) = exchange {
         exchange
     } else if let Some(id) = text.strip_prefix("inspect:") {
         json!([{"type":"function_call","call_id":id,"name":"file_list",
             "arguments":json!({"path":"."}).to_string()}])
+    } else if text == "read:nested" {
+        json!([{"type":"function_call","call_id":"nested","name":"file_read",
+            "arguments":json!({"path":"src/inside.txt"}).to_string()}])
     } else if let Some(content) = text.strip_prefix("write:") {
         json!([{"type":"function_call","call_id":content,"name":"file_write",
             "arguments":json!({"path":"queued.txt","content":content}).to_string()}])
     } else {
         json!([{"type":"message","content":[{"type":"output_text","text":text}]}])
     };
+    let mut stream = String::new();
+    if with_summary {
+        let detail = if !speaking {
+            "PRIVATE_PEER_SUMMARY"
+        } else if text.starts_with("inspect:") {
+            "FIRST_VISIBLE_SUMMARY"
+        } else {
+            "LAST_VISIBLE_SUMMARY"
+        };
+        let delta = json!({"type":"response.reasoning_summary_text.delta","item_id":"reasoning-id","output_index":0,"summary_index":0,"delta":detail});
+        stream = format!("data: {delta}\n\n");
+        output.as_array_mut().unwrap().insert(0,json!({"type":"reasoning","id":"reasoning-id","summary":[{"type":"summary_text","text":detail}],"encrypted_content":"PRIVATE_NATIVE_BYTES"}));
+    }
     let event = json!({"type":"response.completed","response":{
         "id":"test-queue","status":"completed",
         "output":output,
@@ -107,7 +124,7 @@ async fn respond(State(tx): State<mpsc::Sender<Request>>, Json(body): Json<Value
     }});
     (
         [("content-type", "text/event-stream")],
-        format!("data: {event}\n\n"),
+        format!("{stream}data: {event}\n\n"),
     )
         .into_response()
 }
@@ -176,6 +193,15 @@ fn open_terminal(sandbox: &Sandbox, resume: bool, hints: &[(&str, &str)]) -> Res
 }
 
 fn spawn_terminal(sandbox: &Sandbox, resume: bool, hints: &[(&str, &str)]) -> Result<Terminal> {
+    spawn_chat(sandbox, resume, hints, &[])
+}
+
+fn spawn_chat(
+    sandbox: &Sandbox,
+    resume: bool,
+    hints: &[(&str, &str)],
+    extra: &[&str],
+) -> Result<Terminal> {
     let config = config_path(sandbox);
     let mut args = vec![
         "--model",
@@ -185,6 +211,7 @@ fn spawn_terminal(sandbox: &Sandbox, resume: bool, hints: &[(&str, &str)]) -> Re
         "--config",
         config.to_str().context("fixture path")?,
     ];
+    args.extend_from_slice(extra);
     if resume {
         args.push("--continue");
     }
@@ -322,6 +349,8 @@ mod mentions;
 mod notifications;
 #[path = "palette.rs"]
 mod palette;
+#[path = "plain.rs"]
+mod plain;
 #[path = "themes.rs"]
 mod themes;
 #[cfg(windows)]
