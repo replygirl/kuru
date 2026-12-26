@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![cfg(all(windows, feature = "tooling"))]
 
 use anyhow::{Context, Result, ensure};

@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![cfg(feature = "tooling")]
 
 use std::{
@@ -359,7 +360,11 @@ fn repo_cli_checks_actual_owned_manifests_and_reports_drift() {
     write(
         fixture.root.path(),
         "Cargo.toml",
-        "[workspace]\nmembers=['apps/example']\n[workspace.dependencies]\nserde='=1.0.229'\n",
+        concat!(
+            "[workspace]\nmembers=['apps/example']\n[workspace.dependencies]\nserde='=1.0.229'\n",
+            "[workspace.lints.clippy]\n",
+            include_str!("support/panic-lints.toml")
+        ),
     );
     write(
         fixture.root.path(),
@@ -386,7 +391,7 @@ fn repo_cli_checks_actual_owned_manifests_and_reports_drift() {
     write(
         fixture.root.path(),
         "apps/example/Cargo.toml",
-        "[package]\nname='example'\nversion='0.1.0'\n[dependencies]\nserde.workspace=true\n",
+        "[package]\nname='example'\nversion='0.1.0'\n[lints]\nworkspace=true\n[dependencies]\nserde.workspace=true\n",
     );
     write(
         fixture.root.path(),

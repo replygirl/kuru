@@ -1,3 +1,9 @@
+#![cfg(test)]
+#![allow(
+    clippy::unreachable,
+    reason = "unexpected fixture variants must fail the test"
+)]
+
 use std::sync::Arc;
 
 use kuru_core::{

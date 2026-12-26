@@ -1612,6 +1612,49 @@ that observe peer routing, context isolation, persistence, bounded failure,
 protocol payloads and real CLI output. Live authenticated-provider checks are
 separate from deterministic fixture tests and must be reported accurately.
 
+## Panic policy
+
+Return a useful error for invalid input, unavailable resources and failed
+operations. Check indexes and byte boundaries before using external values
+from providers, files, shared state or peer replies. Preserve enough evidence
+to reconcile a write that may already have happened. Reuse a poisoned lock's
+contents only when every partial update leaves those contents valid. If a
+writer could have split an invariant, return an error and treat its state as
+uncertain.
+
+Cargo denies Clippy's `unwrap_used`, `expect_used`, `panic`, `unreachable`,
+`todo` and `unimplemented` in shipped code. This includes build scripts,
+delivery and repository tooling, even when a tool lives under `tests/`.
+Inherit the workspace lint table. The platform package repeats these denies
+alongside its separate native unsafe-code policy.
+
+When code depends on a proved invariant and has no useful recovery path,
+put the proof on one `let` binding that calls `expect` directly. Explain what
+guarantees the value and why it cannot change before the call. For example,
+the directory walker always retains a root anchor.
+
+```rust
+#[expect(clippy::expect_used, reason = "construction stores the root and descent never removes it")]
+let root = self.anchors.last().expect("retained root");
+```
+
+An unused expectation fails strict lint. Test functions, modules under
+`#[cfg(test)]`, integration test targets and helpers built only with
+`test-support` may assert fixture invariants. Put `#![cfg(test)]` at the
+top of an integration test that defines helpers so Clippy recognizes their
+scope. Keep extra fixture allowances on the gated code itself.
+
+`mise run lint:tooling` checks manifest inheritance, visible Rust attributes
+and command flags in Cargo, mise, workflows and shell scripts. It rejects
+blanket exemptions and missing reasons. Clippy runs on Linux and the
+Windows target. The first native macOS pull request batch also lints the
+selected Rust packages, and the macOS installation job runs the Rust lint
+aggregate in CI. Release acceptance reuses the checked commit.
+
+These checks cannot prove the stated invariant or find every possible
+panic. They do not cover unchecked indexing, errors in dependencies,
+macro-generated exceptions or flags supplied outside the repository.
+
 ## Lint configuration and Windows-target lint
 
 The root `clippy.toml` is the workspace's only Clippy configuration. Clippy

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use kuru_delivery::command::BlockingCommand as Command;
 use std::path::Path;
 

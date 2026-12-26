@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use anyhow::{Context, Result, ensure};
 use kuru_memory::project::{Project, WorkspaceOrigin};
 use std::{

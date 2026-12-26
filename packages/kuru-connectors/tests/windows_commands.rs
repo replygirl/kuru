@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![cfg(windows)]
 #![forbid(unsafe_code)]
 

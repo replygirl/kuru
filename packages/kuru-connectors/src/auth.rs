@@ -173,7 +173,8 @@ impl AuthManager {
                 .and_then(|value| value.parse::<std::net::SocketAddrV4>().ok())
                 .filter(|value| *value.ip() == std::net::Ipv4Addr::LOCALHOST && value.port() != 0)
                 .context("test issuer must use IPv4 loopback")?;
-            let settings = Arc::get_mut(&mut manager.inner).unwrap();
+            let settings = Arc::get_mut(&mut manager.inner)
+                .context("test issuer requires exclusive access during setup")?;
             settings.store.set_loopback_fixture()?;
             settings.issuer = format!("http://{address}");
             settings.callback_port = std::env::var_os("KURU_TEST_CHATGPT_CALLBACK_PORT")
@@ -259,7 +260,7 @@ impl AuthManager {
             .store
             .lease(true, manager.inner.http_timeout)
             .await?
-            .expect("test credential directory was created");
+            .context("test credential directory was not created")?;
         lease.write(&store::Record::new(Some(session))?).await
     }
 

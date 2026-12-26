@@ -43,14 +43,11 @@ fn main() -> io::Result<()> {
         ));
     }
     let result = run(&executable);
-    if let Err(error) = &result {
+    if let (Err(error), Some(directory)) = (&result, executable.parent()) {
         // Keep unexpected fixture failures beside its transcript so the
         // owning test can distinguish them from deliberate stderr steps.
         let _ = fs::write(
-            executable
-                .parent()
-                .unwrap()
-                .join(format!("{}.error", process::id())),
+            directory.join(format!("{}.error", process::id())),
             error.to_string(),
         );
     }
@@ -58,7 +55,9 @@ fn main() -> io::Result<()> {
 }
 
 fn run(executable: &Path) -> io::Result<()> {
-    let directory = executable.parent().expect("fixture directory");
+    let directory = executable
+        .parent()
+        .ok_or_else(|| io::Error::other("fixture directory"))?;
     fs::write(
         directory.join(format!("{}.started", process::id())),
         format!(
@@ -157,7 +156,7 @@ fn run(executable: &Path) -> io::Result<()> {
                 output.flush()?;
             }
             "repeat" => {
-                let count = argument.parse::<usize>().expect("repeat count");
+                let count = argument.parse::<usize>().map_err(io::Error::other)?;
                 output.write_all(&vec![b'x'; count])?;
                 output.write_all(b"\n")?;
                 output.flush()?;
@@ -167,7 +166,7 @@ fn run(executable: &Path) -> io::Result<()> {
                 errors.flush()?;
             }
             "stderr-repeat" => {
-                let count = argument.parse::<usize>().expect("stderr repeat count");
+                let count = argument.parse::<usize>().map_err(io::Error::other)?;
                 errors.write_all(&vec![b'x'; count])?;
                 errors.write_all(b"\n")?;
                 errors.flush()?;
@@ -177,7 +176,7 @@ fn run(executable: &Path) -> io::Result<()> {
                 errors.flush()?;
             }
             "hold-stderr" => {
-                let milliseconds = argument.parse::<u64>().expect("hold duration");
+                let milliseconds = argument.parse::<u64>().map_err(io::Error::other)?;
                 process::Command::new(std::env::current_exe()?)
                     .arg("--hold-stderr")
                     .arg(milliseconds.to_string())
@@ -187,7 +186,7 @@ fn run(executable: &Path) -> io::Result<()> {
             }
             "sleep" => {
                 thread::sleep(Duration::from_millis(
-                    argument.parse().expect("milliseconds"),
+                    argument.parse().map_err(io::Error::other)?,
                 ));
             }
             "park" => {
@@ -201,9 +200,10 @@ fn run(executable: &Path) -> io::Result<()> {
                 // the product's budget for the request this peer holds, so a
                 // release after it serves nothing; the peer then fails rather
                 // than outlive an owner that was killed before its cleanup.
-                let (name, milliseconds) =
-                    argument.split_once(' ').expect("release name and bound");
-                let bound = Duration::from_millis(milliseconds.parse().expect("release bound"));
+                let (name, milliseconds) = argument
+                    .split_once(' ')
+                    .ok_or_else(|| io::Error::other("release name and bound"))?;
+                let bound = Duration::from_millis(milliseconds.parse().map_err(io::Error::other)?);
                 let deadline = Instant::now() + bound;
                 let release = directory.join(format!("{name}.release"));
                 while !release.try_exists()? {

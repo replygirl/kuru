@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![cfg(all(windows, feature = "test-support"))]
 
 use kuru_platform::windows::pipe::Pipe;

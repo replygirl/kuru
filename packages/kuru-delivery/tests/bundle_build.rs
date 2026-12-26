@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![cfg(feature = "tooling")]
 
 use kuru_delivery::command::Command;

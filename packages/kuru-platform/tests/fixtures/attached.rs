@@ -37,11 +37,11 @@ pub(super) fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         match mode.as_str() {
             "stop" => {
                 raise(Signal::SIGSTOP)?;
-                panic!("user suspension was resumed");
+                return Err("user suspension was resumed".into());
             }
             "resume" => raise(Signal::SIGTTIN)?,
             "exit" => {}
-            _ => panic!("unexpected child mode"),
+            _ => return Err("unexpected child mode".into()),
         }
         assert_eq!(tcgetpgrp(&input)?, getpgrp());
         return Ok(ExitCode::from(17));
@@ -61,7 +61,10 @@ pub(super) fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         );
         if mode == "stop" {
             assert_eq!(
-                result.unwrap_err().to_string(),
+                result
+                    .err()
+                    .ok_or("suspended program succeeded")?
+                    .to_string(),
                 "foreground program suspended"
             );
         } else {

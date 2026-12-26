@@ -366,6 +366,10 @@ pub(super) fn queue_input(
 /// actual restore/Drop and native record contents
 /// without requiring the CI host itself to have terminal standard handles.
 #[cfg(feature = "test-support")]
+#[allow(
+    clippy::unwrap_used,
+    reason = "the private console fixture asserts exact outcomes after mode restoration"
+)]
 pub fn verify_private_console_fixture() -> io::Result<()> {
     use std::fs::OpenOptions;
     use windows_sys::Win32::{

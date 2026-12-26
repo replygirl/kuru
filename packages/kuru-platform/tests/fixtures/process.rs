@@ -290,9 +290,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 file.read_exact(&mut after)?;
                 assert_eq!(checked_path, invocation, "checked current-image pathname");
                 assert_eq!(&before, b"MZ", "read the actual Windows executable header");
-                assert_eq!(
-                    refusal.unwrap_err().kind(),
-                    std::io::ErrorKind::PermissionDenied
+                assert!(
+                    matches!(&refusal, Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied),
+                    "unexpected current-image write result {refusal:?}"
                 );
                 assert_eq!(
                     after, before,

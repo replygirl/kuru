@@ -243,6 +243,10 @@ impl Frames {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unreachable,
+    reason = "unexpected fixture branches must fail the test"
+)]
 mod tests;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

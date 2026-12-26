@@ -115,6 +115,10 @@ mod mode_baseline_tests;
 mod mode_policy_tests;
 
 #[cfg(test)]
+#[allow(
+    clippy::unreachable,
+    reason = "unexpected fixture branches must fail the test"
+)]
 mod mode_visibility_tests;
 
 #[cfg(test)]
@@ -130,6 +134,10 @@ mod development_tests;
 mod progress_tests;
 
 #[cfg(test)]
+#[allow(
+    clippy::unreachable,
+    reason = "unexpected fixture branches must fail the test"
+)]
 mod permission_tests;
 
 #[cfg(test)]
@@ -145,6 +153,10 @@ mod actor_recovery_tests;
 mod step_timings;
 
 #[cfg(test)]
+#[allow(
+    clippy::unreachable,
+    reason = "unexpected fixture branches must fail the test"
+)]
 mod progress_wait;
 
 #[cfg(test)]
@@ -163,10 +175,15 @@ fn poison<T>(state: &std::sync::Mutex<T>) {
 mod reasoning_summary_tests;
 
 #[cfg(test)]
+#[allow(
+    clippy::unreachable,
+    reason = "unexpected fixture branches must fail the test"
+)]
 mod hook_tests;
 
 #[cfg(test)]
 mod hook_platform_tests;
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
+#[cfg(windows)]
 mod windows_tool_tests;

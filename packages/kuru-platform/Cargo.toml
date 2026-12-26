@@ -116,3 +116,12 @@ tempfile.workspace = true
 # implementation modules may override this crate's deny with a local allow.
 [lints.rust]
 unsafe_code = "deny"
+
+# Mirror the workspace rules while retaining the separate native unsafe policy.
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"

@@ -1,3 +1,8 @@
+#![cfg(test)]
+#![allow(
+    clippy::unreachable,
+    reason = "unexpected fixture variants must fail the test"
+)]
 #![cfg(feature = "tooling")]
 
 use kuru_delivery::command::Command;

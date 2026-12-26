@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![cfg(feature = "tooling")]
 use axum::{
     Router,
@@ -2690,6 +2691,10 @@ fn native_workflow_installs_and_accepts_the_previous_release_update_on_every_os(
     assert!(pr.contains(
         "Run selected static checks\n        if: runner.os == 'Linux' && matrix.batch.id == 1"
     ));
+    assert!(
+        pr.contains("runner.os == 'macOS' && matrix.batch.id == 1 && matrix.batch.tests != ''")
+    );
+    assert!(pr.contains("//apps/*:lint|//packages/*:lint) mise run \"$task\""));
     assert!(!pr.contains("needs.plan.outputs.tests"));
     assert!(pr.contains("runs-on: ${{ matrix.os }}"));
     assert!(pr.contains("pr-tests.sh HEAD^1 HEAD \"$task\""));
@@ -2728,6 +2733,12 @@ fn native_workflow_installs_and_accepts_the_previous_release_update_on_every_os(
     assert!(!workflow.contains("windows-install"));
     assert_eq!(workflow.matches("\n  install:\n").count(), 1);
     let install = workflow_job(&workflow, "install", "native-gate");
+    let mac = install.split_once("Lint native macOS Rust").unwrap().1;
+    assert!(
+        mac.starts_with("\n        if: runner.os == 'macOS' && inputs.artifact-prefix == 'ci'")
+    );
+    assert!(mac.contains("mise run lint:rust"));
+    assert_eq!(workflow.matches("mise run lint:rust").count(), 1);
     let header = install.split("    steps:\n").next().unwrap();
     assert!(header.starts_with("    needs: dolt-windows-arm64\n    if: ${{ inputs.install && "));
     for required in ["runs-on: ${{ inputs.os }}", "timeout-minutes: 45"] {

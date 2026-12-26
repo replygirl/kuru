@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::{collections::BTreeSet, fmt::Write as _};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

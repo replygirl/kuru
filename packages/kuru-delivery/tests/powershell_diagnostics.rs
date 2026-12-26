@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![cfg(feature = "tooling")]
 
 #[path = "support/launch_budget.rs"]

@@ -217,7 +217,8 @@ impl Reader {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 #[allow(
     dead_code,
     reason = "the shared PTY driver also exercises full conversations"

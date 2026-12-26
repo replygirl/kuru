@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![cfg(all(unix, feature = "tooling"))]
 
 use std::{

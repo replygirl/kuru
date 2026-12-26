@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![cfg(unix)]
 
 use kuru_platform::unix::{GroupObservation, observe_group_after_reap, own_uids, snapshot};

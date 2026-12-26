@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::{collections::BTreeMap, fs, path::Path};
 
 use kuru_core::{

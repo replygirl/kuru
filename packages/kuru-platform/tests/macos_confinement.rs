@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![cfg(all(target_os = "macos", feature = "test-support"))]
 
 use kuru_platform::unix::{

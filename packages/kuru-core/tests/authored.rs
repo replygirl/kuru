@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use anyhow::{Result, ensure};
 use kuru_core::{
     Config, Mode,

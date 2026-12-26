@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![cfg(windows)]
 
 #[path = "../../../packages/kuru-delivery/tests/support/mise_acceptance.rs"]

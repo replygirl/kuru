@@ -89,6 +89,10 @@ mod sealed_tests;
 
 #[cfg(test)]
 #[path = "store/candidate_reconciliation_tests.rs"]
+#[allow(
+    clippy::unreachable,
+    reason = "unexpected fixture branches must fail the test"
+)]
 mod candidate_reconciliation_tests;
 #[cfg(test)]
 #[path = "store/doctor_tests.rs"]
@@ -9472,6 +9476,10 @@ pub(crate) fn test_supervisor() -> Result<PathBuf> {
 pub(crate) use tests::{hold_startup_lock, released_v1};
 
 #[cfg(test)]
+#[allow(
+    clippy::unreachable,
+    reason = "unexpected fixture branches must fail the test"
+)]
 mod tests {
     use super::*;
     use crate as kuru_memory;

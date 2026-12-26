@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Compiler-free installed-runtime acceptance. This fixture sets offline=true
 //! and removes PATH tools; it does not install an OS egress firewall. Runtime
 //! download removal is also checked in the owning memory package/source review.

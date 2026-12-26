@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![cfg(unix)]
 
 #[cfg(all(

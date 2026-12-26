@@ -1,3 +1,9 @@
+#![cfg(feature = "test-support")]
+#![allow(
+    clippy::expect_used,
+    reason = "the isolated CLI fixture requires its harness environment"
+)]
+
 #[cfg(not(windows))]
 fn main() {}
 

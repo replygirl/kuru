@@ -2095,6 +2095,10 @@ struct SettledCompletion {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unreachable,
+    reason = "unexpected fixture branches must fail the test"
+)]
 mod tests {
     use super::*;
     use crate::test_support::{HttpFixture, Reply, request};

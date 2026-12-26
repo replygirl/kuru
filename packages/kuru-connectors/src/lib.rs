@@ -29,6 +29,10 @@ mod retry;
 mod rpc;
 mod shell_diagnostic;
 #[cfg(any(test, feature = "test-support"))]
+#[allow(
+    clippy::expect_used,
+    reason = "a failed PowerShell fixture warm-up must fail the test"
+)]
 pub mod shell_warmup;
 pub mod speech;
 mod tool_output;

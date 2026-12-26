@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 #[cfg(windows)]
 use kuru_platform::fs::retained_file_info;
 use kuru_platform::fs::{

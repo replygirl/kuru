@@ -101,4 +101,10 @@ pub use store::{MemorySchema, NewerMemorySchema};
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_budgets;
 #[cfg(any(test, feature = "test-support"))]
+#[allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "isolated memory fixtures fail the owning test on setup or teardown failure"
+)]
 pub mod test_support;

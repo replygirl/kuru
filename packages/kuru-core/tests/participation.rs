@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use anyhow::Result;
 use kuru_core::{
     ActivationFade, ActivationPolicy, Mode, ModeProfile, ModelPreference, PriorActivation,

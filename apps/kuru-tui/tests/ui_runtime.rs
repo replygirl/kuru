@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::sync::Arc;
 
 use kuru::ui::{View, draw, project_initial_view, project_runtime_snapshot};
