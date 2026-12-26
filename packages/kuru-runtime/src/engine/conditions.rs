@@ -546,7 +546,9 @@ impl Harness {
             if !eligible.contains(id) {
                 continue;
             }
-            let withheld = !plan.asked.contains(id) && id != speaker;
+            // A person choosing one voice did not ask the mode to hold
+            // anyone back. Unaddressed peers take their usual idle tick.
+            let withheld = !plan.addressed && !plan.asked.contains(id) && id != speaker;
             let input = self.raw_activation(id, plan.asked.contains(id));
             let Some(level) = self.paced_level(id, input, withheld) else {
                 continue;
