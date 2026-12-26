@@ -5961,7 +5961,8 @@ mod tests {
             channel_source: None,
             added_inputs: None,
             terminal_entries: vec![Message::text("assistant", "answer")],
-            record_format: kuru_memory::PUBLIC_TURN_RECORD_FORMAT.into(),
+            admitted_at_unix_ms: None,
+            record_format: kuru_memory::PublicTurnFormat::Original,
         };
         let runtime = RuntimeSnapshot {
             profile: "default".into(),
@@ -7566,7 +7567,8 @@ mod tests {
             channel_source: None,
             added_inputs: None,
             terminal_entries: vec![Message::text("tool", "excluded payload")],
-            record_format: kuru_memory::PUBLIC_TURN_RECORD_FORMAT.into(),
+            admitted_at_unix_ms: None,
+            record_format: kuru_memory::PublicTurnFormat::Original,
         };
         let label = boundary_label(&row);
         assert!(label.starts_with("part-b · interrupted · 履歴 new "));
@@ -9989,7 +9991,8 @@ mod tests {
                     channel_source: None,
                     added_inputs: None,
                     terminal_entries: vec![Message::text("assistant", format!("answer-{turn}"))],
-                    record_format: kuru_memory::PUBLIC_TURN_RECORD_FORMAT.into(),
+                    admitted_at_unix_ms: None,
+                    record_format: kuru_memory::PublicTurnFormat::Original,
                 },
             }],
             total_rows: 3,

@@ -4,8 +4,6 @@
 
 use super::*;
 
-pub(super) const FORMAT: &str = "public_turn.v2";
-pub(super) const CHANNEL_FORMAT: &str = "public_turn.v3";
 pub const MAX_TURN_ADDITIONS: usize = MAX_SESSION_SOURCE_ROWS;
 
 /// Display coordinates of an inbound message. A room ID can itself identify
@@ -55,31 +53,75 @@ struct ChannelEntry<S, M> {
     message: M,
 }
 
-pub(super) fn encode_user(message: &Message, source: Option<&ChannelSource>) -> Result<String> {
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DatedEntry<S, M> {
+    admitted_at_unix_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<S>,
+    message: M,
+}
+
+pub(super) fn encode_admission(
+    message: &Message,
+    source: Option<&ChannelSource>,
+) -> Result<String> {
+    let admitted_at_unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis()
+        .try_into()?;
+    encode_user(message, Some(admitted_at_unix_ms), source)
+}
+
+pub(super) fn encode_user(
+    message: &Message,
+    time: Option<u64>,
+    source: Option<&ChannelSource>,
+) -> Result<String> {
     if let Some(source) = source {
         source.validate()?;
+    }
+    if let Some(admitted_at_unix_ms) = time {
+        Ok(serde_json::to_string(&DatedEntry {
+            admitted_at_unix_ms,
+            source,
+            message,
+        })?)
+    } else if let Some(source) = source {
         Ok(serde_json::to_string(&ChannelEntry { source, message })?)
     } else {
         Ok(serde_json::to_string(message)?)
     }
 }
 
-pub(super) fn decode_user(
-    format: &str,
-    entry: Option<&str>,
-) -> Result<(Option<Message>, Option<Box<ChannelSource>>)> {
-    if format == CHANNEL_FORMAT {
+type UserEntry = (Option<Message>, Option<u64>, Option<Box<ChannelSource>>);
+
+pub(super) fn decode_user(format: PublicTurnFormat, entry: Option<&str>) -> Result<UserEntry> {
+    if format == PublicTurnFormat::Dated {
+        let DatedEntry {
+            message,
+            admitted_at_unix_ms,
+            source,
+        }: DatedEntry<Box<ChannelSource>, Message> =
+            serde_json::from_str(entry.context("dated turn has no user entry")?)
+                .context("stored dated entry is malformed")?;
+        if let Some(source) = &source {
+            source.validate()?;
+        }
+        Ok((Some(message), Some(admitted_at_unix_ms), source))
+    } else if format == PublicTurnFormat::Channel {
         let ChannelEntry { source, message }: ChannelEntry<Box<ChannelSource>, Message> =
             serde_json::from_str(entry.context("stored channel turn has no user entry")?)
                 .context("stored channel entry is malformed")?;
         source.validate()?;
-        Ok((Some(message), Some(source)))
+        Ok((Some(message), None, Some(source)))
     } else {
         Ok((
             entry
                 .map(serde_json::from_str)
                 .transpose()
                 .context("stored public user entry is malformed")?,
+            None,
             None,
         ))
     }
@@ -155,7 +197,10 @@ struct Body<A, T> {
 }
 
 pub(super) fn encode(record: &PublicTurnRecord) -> Result<String> {
-    if record.added_inputs.is_some() || record.channel_source.is_some() {
+    if record.added_inputs.is_some()
+        || record.admitted_at_unix_ms.is_some()
+        || record.channel_source.is_some()
+    {
         Ok(serde_json::to_string(&Body {
             added_inputs: &record.added_inputs,
             terminal_entries: &record.terminal_entries,
@@ -166,18 +211,18 @@ pub(super) fn encode(record: &PublicTurnRecord) -> Result<String> {
 }
 
 pub(super) fn decode(
-    format: &str,
+    format: PublicTurnFormat,
     body: Option<&str>,
 ) -> Result<(Option<Box<TurnAdditions>>, Vec<Message>)> {
     match format {
-        PUBLIC_TURN_RECORD_FORMAT => Ok((
+        PublicTurnFormat::Original => Ok((
             None,
             body.map(serde_json::from_str)
                 .transpose()
                 .context("stored public terminal entries are malformed")?
                 .unwrap_or_default(),
         )),
-        FORMAT => {
+        PublicTurnFormat::Additions => {
             let Body {
                 added_inputs,
                 terminal_entries,
@@ -185,32 +230,40 @@ pub(super) fn decode(
                 .context("stored public additions are malformed")?;
             Ok((Some(added_inputs), terminal_entries))
         }
-        CHANNEL_FORMAT => {
+        PublicTurnFormat::Dated | PublicTurnFormat::Channel => {
             let Some(body) = body else {
                 return Ok((None, Vec::new()));
             };
             let Body {
                 added_inputs,
                 terminal_entries,
-            } = serde_json::from_str(body).context("stored channel turn result is malformed")?;
+            } = serde_json::from_str(body).context("stored public turn result is malformed")?;
             Ok((added_inputs, terminal_entries))
         }
-        _ => bail!("public turn format is unsupported"),
     }
 }
 
 pub(super) fn validate(record: &PublicTurnRecord) -> Result<()> {
-    let expected = if let Some(source) = &record.channel_source {
+    if let Some(source) = &record.channel_source {
         source.validate()?;
         ensure!(
-            record.kind == PublicTurnKind::Primary,
+            record.kind == PublicTurnKind::Primary && record.user_entry.is_some(),
             "channel source requires a primary user entry"
         );
-        CHANNEL_FORMAT
+    }
+    let expected = if let Some(time) = record.admitted_at_unix_ms {
+        // Keep the human calendar representable through 9999-12-31 UTC.
+        ensure!(
+            record.user_entry.is_some() && time <= 253_402_300_799_999,
+            "invalid public admission time"
+        );
+        PublicTurnFormat::Dated
+    } else if record.channel_source.is_some() {
+        PublicTurnFormat::Channel
     } else if record.added_inputs.is_some() {
-        FORMAT
+        PublicTurnFormat::Additions
     } else {
-        PUBLIC_TURN_RECORD_FORMAT
+        PublicTurnFormat::Original
     };
     ensure!(
         record.record_format == expected,

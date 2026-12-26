@@ -3738,9 +3738,9 @@ async fn normal_cli_exports_large_parent_and_fork_in_complete_chronological_reco
     kuru_memory::test_support::closing(async {
         use kuru_core::{Message, Mode};
         use kuru_memory::{
-            MemoryStore, PUBLIC_TURN_RECORD_FORMAT, PublicTurnKind, PublicTurnRecord,
-            PublicTurnSettlement, SESSION_CATALOG_RECORD_FORMAT, SessionCatalogRecord,
-            SessionLifecycleState, SessionTurnCheckpoint, public_turn_node_id,
+            MemoryStore, PublicTurnFormat, PublicTurnKind, PublicTurnRecord, PublicTurnSettlement,
+            SESSION_CATALOG_RECORD_FORMAT, SessionCatalogRecord, SessionLifecycleState,
+            SessionTurnCheckpoint, public_turn_node_id,
         };
         use kuru_runtime::project_scope;
         use std::io::{BufRead, BufReader};
@@ -3780,12 +3780,12 @@ async fn normal_cli_exports_large_parent_and_fork_in_complete_chronological_reco
                     "assistant",
                     format!("answer-{index:04}:{large_answer}"),
                 )],
+                admitted_at_unix_ms: None,
                 record_format: if index == 1_023 {
-                    "public_turn.v3"
+                    PublicTurnFormat::Channel
                 } else {
-                    PUBLIC_TURN_RECORD_FORMAT
-                }
-                .into(),
+                    PublicTurnFormat::Original
+                },
             });
             predecessor = Some(node_id);
         }
