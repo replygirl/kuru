@@ -243,6 +243,11 @@ native-test platforms; see
 Keep blocking work off async threads and retain ownership through cancellation.
 Document an unavoidable synchronous check on its own statement as described in
 [blocking work on async paths](docs/development.md#blocking-work-on-async-paths).
+Return errors for fallible operations in shipped code, including tooling.
+The [panic policy](docs/development.md#panic-policy) covers the six shared
+Clippy restrictions, their test-only scope and reviewed invariants. On a
+poisoned lock, recover only when every possible partial update preserves valid
+state. Otherwise fail the operation and keep its effects explicitly uncertain.
 Keep these scheduling units explicit instead of invoking
 `check` from hooks or workflows. The optional local `mise run check` aggregate
 uses the same task dependencies. Coverage already runs the behavioral suite; do

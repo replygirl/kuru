@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![cfg(feature = "tooling")]
 //! The open-time harness driven end to end against the delivery fixture,
 //! which stands in for `kuru` as a live subprocess with streamed stderr.

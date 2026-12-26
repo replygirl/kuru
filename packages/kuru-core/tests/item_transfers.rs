@@ -1,3 +1,9 @@
+#![cfg(test)]
+#![allow(
+    clippy::unreachable,
+    reason = "unexpected fixture variants must fail the test"
+)]
+
 use anyhow::Result;
 use kuru_core::{
     Mode, Part, canonical_peer_instruction,

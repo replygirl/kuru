@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![cfg(feature = "tooling")]
 
 use anyhow::{Context, Result, ensure};

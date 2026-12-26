@@ -33,10 +33,10 @@ fn plain_editor_handoff_remeasures_the_terminal() {
     state.echo.columns = usize::MAX;
     let mut display = Display::<ratatui::backend::TestBackend>::Linear(Box::new(state));
     display.resume().unwrap();
-    let Display::Linear(state) = display else {
-        unreachable!()
-    };
-    assert_eq!(state.echo.columns, echo::Echo::open().columns);
+    assert!(matches!(
+        display,
+        Display::Linear(state) if state.echo.columns == echo::Echo::open().columns
+    ));
 }
 
 #[test]

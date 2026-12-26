@@ -1144,6 +1144,10 @@ pub fn pool_acquire_timeout(error: &anyhow::Error) -> Option<&PoolAcquireTimedOu
 mod cancellation_tests;
 
 #[cfg(test)]
+#[allow(
+    clippy::unreachable,
+    reason = "unexpected fixture branches must fail the test"
+)]
 mod tests {
     use super::*;
 
