@@ -1165,7 +1165,7 @@ fn wide(value: &OsStr) -> io::Result<Vec<u16>> {
     Ok(result)
 }
 
-fn command_line(executable: &OsStr, args: &[OsString]) -> io::Result<Vec<u16>> {
+pub(crate) fn command_line(executable: &OsStr, args: &[OsString]) -> io::Result<Vec<u16>> {
     let mut result = Vec::new();
     for argument in std::iter::once(executable).chain(args.iter().map(OsString::as_os_str)) {
         if !result.is_empty() {
