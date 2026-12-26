@@ -144,7 +144,12 @@ impl Request {
     pub(crate) fn refusable(&self) -> bool {
         matches!(
             self.method,
-            "tools/list" | "resources/list" | "prompts/list" | "resources/read" | "prompts/get"
+            "tools/list"
+                | "tools/call"
+                | "resources/list"
+                | "prompts/list"
+                | "resources/read"
+                | "prompts/get"
         )
     }
 
