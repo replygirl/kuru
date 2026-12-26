@@ -300,6 +300,9 @@ fn decisions(p: &ModeProfile) -> Result<Vec<(&'static str, String)>> {
                 restricted,
                 first,
                 rule.audible(first),
+                // A peer outside a directly addressed request recovers
+                // instead of accumulating a withheld contribution.
+                rule.tick(Some(first), None, false, 0),
                 next,
                 rule.audible(next),
                 resting,
