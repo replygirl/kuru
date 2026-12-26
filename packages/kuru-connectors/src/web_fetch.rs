@@ -88,13 +88,13 @@ async fn fetch_with_resolver(
     idle: Duration,
 ) -> Result<Value> {
     let mut url = parse_url(value)?;
-    for redirects in 0..=MAX_REDIRECTS {
+    let mut remaining = MAX_REDIRECTS;
+    loop {
         let response = request(&url, resolver, idle).await?;
         if response.status().is_redirection() {
-            ensure!(
-                redirects < MAX_REDIRECTS,
-                "web fetch exceeded redirect limit"
-            );
+            remaining = remaining
+                .checked_sub(1)
+                .context("web fetch exceeded redirect limit")?;
             let location = response
                 .headers()
                 .get(header::LOCATION)
@@ -111,7 +111,6 @@ async fn fetch_with_resolver(
         );
         return body(response).await;
     }
-    unreachable!("redirect count is bounded")
 }
 
 pub(crate) fn parse_url(value: &str) -> Result<Url> {

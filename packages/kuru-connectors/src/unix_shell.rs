@@ -25,7 +25,6 @@ use kuru_platform::{
         Termination,
     },
 };
-use serde_json::json;
 use tokio::{sync::oneshot, time::sleep};
 
 #[cfg(test)]
@@ -1345,13 +1344,7 @@ fn finish_with_cleanup(
                     _ => Err(shell_failure(category, &primary.stderr)),
                 }
             } else {
-                Ok(json!({
-                    "exit_code": status.code(),
-                    "success": status.success(),
-                    "stdout": primary.stdout.text(),
-                    "stderr": primary.stderr.text(),
-                })
-                .to_string())
+                primary.stdout.output(&primary.stderr, status)
             };
             finish.complete(result);
             true

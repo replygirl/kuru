@@ -474,16 +474,22 @@ fn project_checked_page(
             reason: "checked snapshot exceeds the 2 MiB diff scan limit",
         };
     }
-    if before.contains(&0) || std::str::from_utf8(before).is_err() {
+    let Some(before_text) = std::str::from_utf8(before)
+        .ok()
+        .filter(|_| !before.contains(&0))
+    else {
         return CheckpointDiff::Unavailable {
             reason: "checked before snapshot is binary",
         };
-    }
-    if after.contains(&0) || std::str::from_utf8(after).is_err() {
+    };
+    let Some(after_text) = std::str::from_utf8(after)
+        .ok()
+        .filter(|_| !after.contains(&0))
+    else {
         return CheckpointDiff::Unavailable {
             reason: "checked after snapshot is binary",
         };
-    }
+    };
     let line_count = |bytes: &[u8]| {
         bytes.iter().filter(|&&byte| byte == b'\n').count()
             + usize::from(!bytes.is_empty() && !bytes.ends_with(b"\n"))
@@ -504,8 +510,8 @@ fn project_checked_page(
     // still controls projection. Scanner growth is capped at six times the
     // already checked 2 MiB input. Matching runs on the projected text.
     let (Ok(before), Ok(after)) = (
-        crate::redaction::text(std::str::from_utf8(before).expect("validated UTF-8")),
-        crate::redaction::text(std::str::from_utf8(after).expect("validated UTF-8")),
+        crate::redaction::text(before_text),
+        crate::redaction::text(after_text),
     ) else {
         return CheckpointDiff::Unavailable {
             reason: "checked snapshot cannot be safely projected",
@@ -1090,14 +1096,15 @@ impl CheckpointLease<'_> {
                 // its file receives the ordinary target ACL/mode. A replacement
                 // copies its exact existing access policy; a create obtains the
                 // checked parent's inherited policy from an empty template.
-                let stage = stage.expect("staged result has a bound private directory");
+                let stage =
+                    stage.context("missing private file stage. Inspect the retained checkpoint")?;
                 let mut candidate = stage.create_new(OsStr::new("payload"))?;
                 candidate.write_all(&bytes)?;
                 let access_source = before
                     .as_ref()
                     .map(|original| &original.file)
                     .or(template.as_ref())
-                    .expect("replace has an original; create has an empty template");
+                    .context("missing file access source. Inspect the retained checkpoint")?;
                 let access_token = copy_file_access(access_source, &candidate)?;
                 stage.revalidate()?;
                 unchanged_target(parent, name, &mut before)?;
@@ -1118,7 +1125,7 @@ impl CheckpointLease<'_> {
                     .as_ref()
                     .map(|original| &original.file)
                     .or(template.as_ref())
-                    .expect("replace has an original; create has an empty template");
+                    .context("missing file access source. Inspect the retained checkpoint")?;
                 verify_file_access(access_source, &access_token)?;
                 if let Err(error) = parent.publish_file_with_access(
                     &source,

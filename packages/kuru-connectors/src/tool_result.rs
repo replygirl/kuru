@@ -520,12 +520,12 @@ fn structured_cut(
     out["omitted_bytes"] = json!(omitted);
     if listing {
         out["entries"] = kept;
-    } else if let Value::Object(mut fields) = kept {
+    } else if let (Value::Object(mut fields), Value::Object(metadata)) = (kept, &mut out) {
         if fields.contains_key("matches") {
-            out.as_object_mut().unwrap().remove("matches");
+            metadata.remove("matches");
         }
-        fields.append(out.as_object_mut().unwrap());
-        out = Value::Object(fields);
+        fields.append(metadata);
+        *metadata = fields;
     }
     out.to_string()
 }

@@ -872,7 +872,10 @@ impl ToolHost {
     ) -> Result<()> {
         let invocation = PermissionInvocation::new(selector, None, arguments)?;
         match self.permissions.authorize(&invocation, approval).await? {
-            outcome if outcome.is_authorized() => {
+            PermissionOutcome::Authorized
+            | PermissionOutcome::OnceAuthorized
+            | PermissionOutcome::SessionAuthorized
+            | PermissionOutcome::PersistentAuthorized => {
                 self.files.check_root().await?;
                 Ok(())
             }
@@ -886,7 +889,6 @@ impl ToolHost {
                 String::new(),
             )
             .into()),
-            _ => unreachable!("permission service returned an invalid outcome"),
         }
     }
 
@@ -1673,7 +1675,7 @@ impl ToolHost {
                 .await
                 .map_err(ToolFailure::built_in)?;
             match decision {
-                outcome if outcome.is_authorized() => {
+                PermissionOutcome::Authorized | PermissionOutcome::OnceAuthorized | PermissionOutcome::SessionAuthorized | PermissionOutcome::PersistentAuthorized => {
                     // Permission storage or a foreground answer may have waited.
                     // Re-derive the checked facts before dispatch so a changed
                     // path spelling, case alias, parent, or MCP route cannot
@@ -1757,7 +1759,6 @@ impl ToolHost {
                         "foreground permission approval is required"
                     )));
                 }
-                _ => unreachable!("permission service returned an invalid outcome"),
             }
             let authorized_target = invocation.target().cloned();
             self.execute_inner(name, args, reviews, actor, origin, authorized_target.as_ref(), shell, &mut instructions, progress, hold, effect).await
@@ -2566,7 +2567,10 @@ impl ToolHost {
             args,
         )?;
         match self.permissions.authorize(&invocation, approval).await? {
-            outcome if outcome.is_authorized() => {
+            outcome @ (PermissionOutcome::Authorized
+            | PermissionOutcome::OnceAuthorized
+            | PermissionOutcome::SessionAuthorized
+            | PermissionOutcome::PersistentAuthorized) => {
                 // Automatic decisions are checked together at the capture or
                 // result boundary. Recheck immediately after a foreground wait.
                 if !matches!(outcome, PermissionOutcome::Authorized) {
@@ -2576,7 +2580,6 @@ impl ToolHost {
             }
             PermissionOutcome::Denied => Ok(SearchCandidateAccess::Denied),
             PermissionOutcome::PermissionRequired => Ok(SearchCandidateAccess::PermissionRequired),
-            _ => unreachable!("permission service returned an invalid outcome"),
         }
     }
 
@@ -3598,7 +3601,7 @@ pub(crate) async fn windows_shell_owned(
     match result {
         Ok(status) => {
             cleanup?;
-            Ok(json!({"exit_code":status.code(),"success":status.success(),"stdout":out.text(),"stderr":err.text()}).to_string())
+            out.output(&err, status)
         }
         Err(category) => {
             if cleanup.is_err() {
@@ -3740,7 +3743,7 @@ mod tests {
         assert_eq!(capture.bytes, b"accepted output!");
         assert!(capture.eof());
         capture.finish().unwrap();
-        assert_eq!(capture.text(), "accepted output!");
+        assert_eq!(capture.text().unwrap(), "accepted output!");
         producer.await.unwrap();
     }
 
@@ -3751,7 +3754,7 @@ mod tests {
         let mut capture = ShellCapture::new();
         capture.read(&mut source).await.unwrap();
         capture.finish().unwrap();
-        let text = capture.text();
+        let text = capture.text().unwrap();
         assert!(text.len() <= MAX_BYTES);
         assert!(text.starts_with('x'));
         assert!(text.ends_with('x'));
@@ -3797,7 +3800,7 @@ mod tests {
             };
             assert_eq!(completed, completes);
             if completed {
-                assert_eq!(capture.text(), "firstlast!");
+                assert_eq!(capture.text().unwrap(), "firstlast!");
             } else {
                 assert!(!capture.eof());
                 assert_eq!(capture.bytes, b"first");
@@ -3814,7 +3817,7 @@ mod tests {
         let mut capture = ShellCapture::new();
         capture.read(&mut source).await.unwrap();
         capture.finish().unwrap();
-        let text = capture.text();
+        let text = capture.text().unwrap();
         assert!(text.len() <= MAX_BYTES);
         assert!(text.starts_with("HEAD?"));
         assert!(text.ends_with("?:TAIL"));
@@ -4630,6 +4633,28 @@ mod tests {
                 .to_string()
                 .contains("cancelled")
         );
+        assert_eq!(host.parallel_read_handle_usage_for_test().0, 0);
+
+        for (tool, pattern) in [("grep", "needle"), ("glob", "*.txt")] {
+            let args = json!({"path":".","pattern":pattern});
+            let ParallelReadAdmission::Ready(search) =
+                host.prepare_parallel_read(tool, args, context(tool)).await
+            else {
+                panic!("ordinary {tool} should enter the prepared class");
+            };
+            let result = search
+                .execute(host.clone(), ParallelReadCancellation::default())
+                .await
+                .result
+                .unwrap();
+            assert!(result.contains("a.txt"), "{result}");
+        }
+        for (tool, args) in [("grep", json!({"pattern":"["})), ("glob", json!({}))] {
+            assert!(matches!(
+                host.prepare_parallel_read(tool, args, context(tool)).await,
+                ParallelReadAdmission::Serial
+            ));
+        }
         assert_eq!(host.parallel_read_handle_usage_for_test().0, 0);
 
         std::fs::create_dir(root.path().join("many")).unwrap();

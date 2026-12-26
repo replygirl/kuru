@@ -4,8 +4,8 @@
 mod dictation;
 
 use super::{
-    AuthManager, Authentication, CompletionRequest, ContextDestination, ContextEstimate, ModelInfo,
-    Provider, ProviderSink, ResponsesProvider,
+    AuthManager, CompletionRequest, ContextDestination, ContextEstimate, ModelInfo, Provider,
+    ProviderSink, ResponsesProvider,
 };
 use anyhow::{Context, Result};
 use async_trait::async_trait;
@@ -13,32 +13,39 @@ use tokio::sync::{RwLock, RwLockReadGuard};
 
 /// A login awaiting application policy. It deliberately has no completion,
 /// Debug or serialization surface.
-pub struct SubscriptionLogin(ResponsesProvider);
+pub struct SubscriptionLogin {
+    provider: ResponsesProvider,
+    account: String,
+}
 
 impl SubscriptionLogin {
     pub async fn capture(manager: &AuthManager) -> Result<Option<Self>> {
         manager
             .usable_login()
             .await?
-            .map(|initial| ResponsesProvider::subscription(manager.clone(), initial).map(Self))
+            .map(|initial| {
+                let account = initial
+                    .account_id()
+                    .context("ChatGPT account unavailable. Use /login.")?
+                    .to_owned();
+                Ok(Self {
+                    provider: ResponsesProvider::subscription(manager.clone(), initial)?,
+                    account,
+                })
+            })
             .transpose()
     }
 
     pub fn account_id(&self) -> &str {
-        let Authentication::Subscription { initial, .. } = &self.0.auth else {
-            unreachable!("subscription login is always a ChatGPT route")
-        };
-        initial
-            .account_id()
-            .expect("validated subscription account")
+        &self.account
     }
 
     pub async fn verify(&self) -> Result<()> {
-        self.0.check_local_identity().await
+        self.provider.check_local_identity().await
     }
 
     pub async fn models(&self) -> Result<Vec<ModelInfo>> {
-        self.0.models().await
+        self.provider.models().await
     }
 }
 
@@ -56,7 +63,7 @@ impl SubscriptionSession {
         if let Some(login) = &login {
             login.verify().await?;
         }
-        *active = login.map(|login| login.0);
+        *active = login.map(|login| login.provider);
         Ok(())
     }
 

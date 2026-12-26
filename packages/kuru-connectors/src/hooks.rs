@@ -345,6 +345,14 @@ impl HookBudget {
     }
 
     fn with_clock(hooks: &LifecycleHooks, clock: Clock) -> Arc<Self> {
+        Self::bound(hooks, clock, None)
+    }
+
+    fn bound(
+        hooks: &LifecycleHooks,
+        clock: Clock,
+        hold: Option<crate::InvocationHold>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(BudgetState {
                 remaining: hooks.max_total_ms.map(Duration::from_millis),
@@ -356,14 +364,16 @@ impl HookBudget {
             max_invocations: hooks.max_invocations,
             max_annotation_bytes: hooks.max_annotation_bytes,
             clock,
-            _hold: None,
+            _hold: hold,
         })
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, BudgetState> {
+    // Active time and invocation counts move together. Do not permit a
+    // partial update to grant an extra command, annotation or extension.
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, BudgetState>> {
         self.state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .map_err(|_| anyhow::anyhow!("Hook budget is uncertain. Start a new turn."))
     }
 
     fn tick(state: &mut BudgetState, now: Instant) {
@@ -374,7 +384,7 @@ impl HookBudget {
     }
 
     fn claim(self: &Arc<Self>) -> Result<(HookLease, Option<Instant>)> {
-        let mut state = self.lock();
+        let mut state = self.lock()?;
         let now = (self.clock)();
         Self::tick(&mut state, now);
         ensure!(
@@ -395,7 +405,7 @@ impl HookBudget {
     }
 
     fn reserve_annotation(&self, bytes: usize) -> Result<()> {
-        let mut state = self.lock();
+        let mut state = self.lock()?;
         ensure!(
             bytes
                 <= self
@@ -411,7 +421,9 @@ impl HookBudget {
 impl Drop for HookLease {
     fn drop(&mut self) {
         let now = (self.0.clock)();
-        let mut state = self.0.lock();
+        let Ok(mut state) = self.0.lock() else {
+            return;
+        };
         HookBudget::tick(&mut state, now);
         state.active -= 1;
         if state.active == 0 {
@@ -501,11 +513,7 @@ impl HookHost {
     /// One operation's immutable ownership is retained by each HookLease;
     /// neither this reusable host nor another session can replace it.
     pub fn budget_with_lifetime(&self, hold: crate::InvocationHold) -> Arc<HookBudget> {
-        let mut budget = HookBudget::with_clock(&self.hooks, Arc::new(Instant::now));
-        Arc::get_mut(&mut budget)
-            .expect("new private hook budget")
-            ._hold = Some(hold);
-        budget
+        HookBudget::bound(&self.hooks, Arc::new(Instant::now), Some(hold))
     }
 
     /// Commands have their own silence or explicit limits. Only a stalled
@@ -2321,9 +2329,27 @@ mod tests {
 
     impl HookBudget {
         fn snapshot(&self) -> (Option<Duration>, usize, usize) {
-            let state = self.lock();
+            let state = self.lock().unwrap();
             (state.remaining, state.active, state.invocations)
         }
+    }
+
+    #[test]
+    fn interrupted_budget_refuses_commands_and_annotations_even_after_lease_drop() {
+        let budget = HookBudget::new(&LifecycleHooks::default());
+        let (lease, _) = budget.claim().unwrap();
+        let interrupted = budget.clone();
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut state = interrupted.lock().unwrap();
+                state.active = 0;
+                panic!("interrupted hook accounting");
+            }))
+            .is_err()
+        );
+        drop(lease);
+        assert!(budget.claim().is_err());
+        assert!(budget.reserve_annotation(1).is_err());
     }
 
     #[test]
