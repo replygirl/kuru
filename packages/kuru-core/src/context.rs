@@ -164,6 +164,8 @@ pub enum ContextSourceKind {
     Notes,
     /// Connector-level aggregate; runtime classifies its constituent rows.
     SelectedInput,
+    /// Base64 image URLs excluded from text tokenization.
+    ImageInput,
     CurrentInput,
     RequiredReceipts,
     NativeContinuation,

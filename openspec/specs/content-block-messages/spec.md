@@ -36,38 +36,27 @@ cache boundaries.
 
 ### Requirement: Explicit projections without new product surfaces
 
-Text answer, CLI and TUI projections SHALL derive only from intended text blocks,
-preserve current text joining and final-answer authority, and retain the existing
-final TurnOutput JSON fields.
-
-#### Scenario: Project content for a consumer
-- **WHEN** an existing interface needs a representation of a message
-- **THEN** Typed representations MUST NOT cause raw or
-  encrypted reasoning to enter persistent history, public transcript, events or
-  export. Provider-supplied visible reasoning summaries MAY appear transiently for
-  the selected speaking request, but MUST NOT be newly captured in durable history
-  or replayed as a persisted-reasoning product.
-- **AND** Image and cache types remain
-  foundations without automatic media fetching or new media input. Unsupported
-  request content MUST fail before provider dispatch rather than be silently
-  omitted. Inspection/export SHALL identify structured blocks explicitly rather
-  than present their encoding as ordinary prose.
+Kuru SHALL derive answers and CLI and TUI text from intended text blocks while preserving joining, final-answer authority and TurnOutput fields. Raw or encrypted reasoning MUST NOT enter durable history, public transcripts, semantic events or export. Unsupported input MUST fail before HTTP. Image blocks MAY carry verified pixels to subscription requests. No block SHALL fetch remote media automatically.
 
 #### Scenario: Unsupported request media
 
-- **WHEN** an unsupported image or other non-dispatchable block reaches the current text/provider boundary
-- **THEN** the request fails explicitly before HTTP dispatch, without dropping the block or fetching media.
+- **WHEN** an image is offered to the API-key or demo route, a cache boundary is supplied, or an image cannot be represented safely
+- **THEN** the request fails before dispatch without dropping a block or automatically fetching media
 
 #### Scenario: Text answer and retry
 
 - **WHEN** a text turn completes and its completed turn ID is retried
-- **THEN** the same final answer and existing JSON fields are returned without another dispatch or transcript insert.
+- **THEN** the same final answer and existing JSON fields are returned without another dispatch or transcript insert
 
 #### Scenario: Transient visible summary
 
 - **WHEN** the selected speaking request supplies a visible summary
-- **THEN** it may appear in the live preview but new durable assistant history,
-  semantic events and final turn output do not acquire that summary.
+- **THEN** it may appear in the live preview but new durable assistant history, semantic events, final turn output and replay do not acquire it
+
+#### Scenario: Block projections
+
+- **WHEN** Kuru inspects or exports an ordered message with image or structured blocks
+- **THEN** it identifies those blocks explicitly and never presents their encoded data as ordinary prose
 
 ### Requirement: Preserve MCP identity on the admitted tool use
 

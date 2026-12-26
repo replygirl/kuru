@@ -487,8 +487,8 @@ JSON and Markdown memory exports use export format version 3 and include each
 message's optional session identity and content-format discriminator, plus
 strict context-summary and cursor records. Unattributed legacy rows retain a
 null session identity. Export consumers should check those versions before
-interpreting the stored content. This representation does not enable image
-input or store native encrypted reasoning.
+interpreting the stored content. An export does not include native encrypted
+reasoning.
 
 Use `kuru memory status` to inspect the store and current revision, `kuru memory
 history` to list committed changes, or `kuru memory notes ID --limit N` to read
