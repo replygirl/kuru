@@ -154,7 +154,7 @@ async fn logout_never_follows_redirects_or_acknowledges_incomplete_replies() {
                 .write_all(format!("HTTP/1.1 {response}").as_bytes())
                 .await
                 .unwrap();
-            stream.shutdown().await.unwrap();
+            drop(stream);
         };
         let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
             tokio::join!(auth.logout_with_cancel(pending()), serve)

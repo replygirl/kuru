@@ -4339,21 +4339,16 @@ mod tests {
         assert!(hosts.execute(&route, json!({})).await.is_err());
         assert_eq!(tool_calls.load(Ordering::Relaxed), 2);
         revocation_release.notify_one();
-        // The released revocation answers inside its POST's `IO_TIMEOUT`
-        // (http.rs:9) before the settlement deletes the credential under its
-        // lease; each `acquire` below waits for that lease within
-        // `LOCK_DEADLINE` (mcp_credentials.rs:86-91).
-        tokio::time::timeout(IO_TIMEOUT + crate::mcp_credentials::LOCK_DEADLINE, async {
-            loop {
-                if credentials.acquire("auth").await?.get().await?.is_none() {
-                    break Ok::<_, anyhow::Error>(());
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap()
-        .unwrap();
+        // Settlement retains the account lease from the observed POST through
+        // local deletion. Its first successor must already see an empty store.
+        let record =
+            tokio::time::timeout(IO_TIMEOUT + crate::mcp_credentials::LOCK_DEADLINE, async {
+                credentials.acquire("auth").await?.get().await
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(record.is_none());
         assert!(hosts.selector(&route).await.is_err());
         assert!(hosts.execute(&route, json!({})).await.is_err());
         assert_eq!(tool_calls.load(Ordering::Relaxed), 2);
