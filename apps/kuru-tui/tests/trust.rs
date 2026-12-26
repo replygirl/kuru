@@ -1060,10 +1060,9 @@ async fn real_cli_commands_enforce_the_documented_claim_matrix_before_side_effec
             (vec!["memory", "status"], memory),
             (vec!["undo-dream"], memory),
             (vec!["auth"], &["Responses route"][..]),
-            (
-                vec!["--allow-shell", "tools"],
-                &["workspace write", "stdio MCP", "HTTP MCP"][..],
-            ),
+            // The full config serializes a project [shell] table. The flag
+            // overrides allow_shell alone, leaving that policy for review.
+            (vec!["--allow-shell", "tools"], tools),
             (
                 vec!["--provider", "demo", "models"],
                 &["memory executable", "memory cache"][..],
@@ -1102,6 +1101,11 @@ async fn real_cli_commands_enforce_the_documented_claim_matrix_before_side_effec
         assert_eq!(stdio.started(), 0);
         assert_eq!(http.requests(), 0);
         assert!(!sandbox.data.exists());
+
+        let flags = Sandbox::new("allow_write = true\nallow_shell = true\n");
+        let overridden = tokio::task::block_in_place(|| flags.run(&["--allow-shell", "tools"]));
+        assert_claim_labels(&overridden, &["workspace write"]);
+        assert!(!flags.data.exists());
 
         let ordinary = Sandbox::new("max_rounds = 4\n");
         let output =
