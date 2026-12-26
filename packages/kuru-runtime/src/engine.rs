@@ -6826,6 +6826,7 @@ impl Harness {
             if calls.is_empty() {
                 break;
             }
+            let withheld = response.is_none() && calls.iter().any(crate::actor::is_private_note);
             inputs = self
                 .dispatch_calls(
                     &mut actions,
@@ -6839,6 +6840,11 @@ impl Harness {
                 let mut mailbox = dispatch::Mail::from([(speaker.clone(), inputs)]);
                 self.run_work(&mut actions, &mut mailbox).await?;
                 inputs = mailbox.remove(&speaker).unwrap_or_default();
+            }
+            if withheld {
+                // The receipts alone would let a speaker believe that the
+                // person has already read its answer.
+                inputs.push(user("Text beside a private memory call is not shown to the person. Give your answer now without repeating the private wording."));
             }
         }
         let (mut text, writer, response_outcome) = match response {

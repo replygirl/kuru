@@ -1039,10 +1039,13 @@ impl WorkerSource {
                         .map_err(|error| work.model_failure(&observer.invocation, error))?;
                     let privacy =
                         HistoryPrivacy::for_grant(grant).on_routes(work.held_routes.as_deref());
-                    // Drafts and the final-answer fallback use this same
-                    // completion. Keep the calls intact for authorization,
-                    // but never promote accompanying private text to an answer.
-                    if strip_companions(&mut completion.blocks, privacy) {
+                    // Drafts and the final answer use this same completion.
+                    // Text beside a private memory call can repeat what that
+                    // call keeps out of the conversation, so never promote it
+                    // to an answer. Any other call may accompany its author's
+                    // reply.
+                    if completion.calls().iter().any(is_private_note) {
+                        drop_text(&mut completion.blocks);
                         observer.settled_reasoning_summaries.clear();
                     }
                     if let Some(turn_id) = &work.turn_id {
@@ -2407,6 +2410,29 @@ fn private_arguments(name: &str, arguments: &Value, privacy: HistoryPrivacy) -> 
                 || arguments.get("carry").is_some()))
 }
 
+/// A memory call whose wording is kept out of the conversation, or that
+/// leaves open where the wording belongs.
+pub(crate) fn is_private_note(call: &kuru_core::ToolCall) -> bool {
+    let arguments = &call.arguments;
+    call.name == "remember_profile"
+        || (matches!(call.name.as_str(), "remember" | "revise_note")
+            && (!arguments.is_object()
+                || arguments
+                    .get("scope")
+                    .is_some_and(|scope| scope != "project")
+                || arguments.get("item").is_some()
+                || arguments.get("carry").is_some()))
+}
+
+fn drop_text(blocks: &mut Vec<ContentBlock>) {
+    blocks.retain(|block| {
+        !matches!(
+            block,
+            ContentBlock::Text { .. } | ContentBlock::ReasoningSummary { .. }
+        )
+    });
+}
+
 // Keep a call's ID and name for matching its receipt. Companion text can
 // repeat the note, even when the arguments have already been scrubbed.
 fn strip_companions(blocks: &mut Vec<ContentBlock>, privacy: HistoryPrivacy) -> bool {
@@ -2417,12 +2443,7 @@ fn strip_companions(blocks: &mut Vec<ContentBlock>, privacy: HistoryPrivacy) -> 
         )
     });
     if private {
-        blocks.retain(|block| {
-            !matches!(
-                block,
-                ContentBlock::Text { .. } | ContentBlock::ReasoningSummary { .. }
-            )
-        });
+        drop_text(blocks);
     }
     private
 }
@@ -2665,10 +2686,13 @@ mod tool_receipt_tests {
                 role: "assistant".into(),
                 blocks: reply.blocks.clone(),
             }));
-            let mut dispatch = reply.clone();
-            assert!(strip_companions(&mut dispatch.blocks, privacy));
-            assert!(dispatch.text_projection().is_empty());
-            assert_eq!(dispatch.calls(), reply.calls());
+            // Only a private note takes the live answer with it. The others
+            // leave their author's words to this turn.
+            assert_eq!(
+                reply.calls().iter().any(is_private_note),
+                scope.is_some() || name == "remember_profile",
+                "{name}"
+            );
             if name == "peer_send" {
                 // A held message is withheld when its row is written. An
                 // ordinary one stays readable to its author.

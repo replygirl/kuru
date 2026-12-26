@@ -966,6 +966,12 @@ before sending more personal context, including a retry. It cannot
 recall an already sent request. The conversation can retain the part's
 reply, even after you turn off personal memory.
 
+A part can answer you and save something in one step. Text beside a call to
+`remember_profile`, or beside a personal or classified note, could repeat what
+the call keeps private. Kuru does not show that text. It tells the part so and
+asks for the answer again. An unclear destination counts as private. Text
+beside an ordinary project note or any other call is shown.
+
 When replaying private history or compressing it for context, Kuru keeps
 the link between a `remember`, `remember_profile` or `revise_note` call and its receipt. It
 leaves out the call's arguments and accompanying text, including for

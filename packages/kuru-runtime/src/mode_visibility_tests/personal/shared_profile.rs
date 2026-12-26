@@ -112,6 +112,9 @@ async fn writer(
             !continuation.contains("PERSONAL-"),
             "writer has no read grant"
         );
+        // Its first words stayed private, so the speaker is asked again.
+        assert!(continuation.contains("not shown to the person"));
+        assert_eq!(turn.text, "ordinary response");
         assert!(turn.events.iter().any(|event| matches!(
             event, crate::Event::Hook { observation, .. } if observation.event == "post_tool"
         )));

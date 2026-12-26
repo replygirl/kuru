@@ -507,3 +507,9 @@ The runtime SHALL include only eligible, labelled profile entries within a part'
 - **WHEN** configured tool hooks rewrite a profile contribution, deny it or return an annotation
 - **THEN** the checked hook chain receives the arguments and preserves the tool name and ordinary admission checks
 - **AND** project records omit original and rewritten wording, companion text and free-form hook responses while reporting outcomes and annotation omission
+
+#### Scenario: An answer beside a memory call
+
+- **WHEN** a speaker answers and calls a tool in the same completion
+- **THEN** the answer stands unless the call is a private or ambiguous memory action
+- **AND** text beside such an action is withheld and the speaker is asked once more for its answer
