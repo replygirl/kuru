@@ -3,6 +3,47 @@ use crate as kuru_memory;
 use kuru_core::ModeProfile;
 use serde_json::json;
 
+#[test]
+fn storage_work_has_only_known_subjects() -> Result<()> {
+    let codec = Values::default();
+    let source = |text: &str| header(&codec, text, text.len()).map(|item| item.source);
+    let import = format!("{IMPORT_PREFIX}{}", sha("legacy fixture"));
+    for (subject, merge) in [
+        (import.as_str(), false),
+        (PROTECT_REFERENCES, false),
+        (LIVE_MERGE, true),
+        (RECHECK_MERGE, true),
+    ] {
+        assert_eq!(source(subject)?, RevisionSource::NoMode);
+        assert_eq!(protect_message(&codec, subject, merge)?, subject);
+        if merge {
+            assert!(protect_message(&codec, subject, false).is_err());
+        }
+    }
+    for invalid in [
+        format!("{IMPORT_PREFIX}{}", "A".repeat(64)),
+        format!("{import} [{}]", Uuid::new_v4()),
+    ] {
+        assert_eq!(source(&invalid)?, RevisionSource::Unrecorded);
+        assert!(protect_message(&codec, &invalid, false).is_err());
+    }
+    for invalid in [
+        format!(
+            "Merge branch 'main' into candidate_{}",
+            Uuid::nil().simple()
+        ),
+        format!("Merge branch '{}' into main", "a".repeat(32)),
+        format!("Merge branch '{}' into candidate_unchecked", "a".repeat(32)),
+    ] {
+        assert_eq!(source(&invalid)?, RevisionSource::Unrecorded);
+    }
+    let unknown = "Merge unrelated branch";
+    assert_eq!(source(unknown)?, RevisionSource::Unrecorded);
+    assert_eq!(protect_message(&codec, unknown, true)?, unknown);
+    assert!(protect_message(&codec, "Merge unrelated\nbranch", true).is_err());
+    Ok(())
+}
+
 fn metadata() -> WriteProvenance {
     let mut version = ModeProfile::builtin(Mode::Ifs).version([0xab; 32]);
     version.label = Some("Second edition α".into());

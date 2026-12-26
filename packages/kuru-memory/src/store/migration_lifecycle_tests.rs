@@ -439,7 +439,17 @@ async fn fresh_and_byte_sensitive_wal_import_publish_current_receipts_once() -> 
             .count(),
         1
     );
+    let subject = format!("Import preserved SQLite {}", prepared.receipt.source_sha256);
+    let revision = reopened
+        .revisions(32)
+        .await?
+        .into_iter()
+        .find(|entry| entry.message == subject)
+        .context("missing preserved import revision")?;
+    let detail = reopened.revision_record(&revision.hash, false).await?;
     reopened.close().await?;
     drop(source);
+    assert_eq!(revision.provenance, RevisionSource::NoMode);
+    assert_eq!(detail.revision, revision);
     Ok(())
 }

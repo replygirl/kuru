@@ -8947,7 +8947,8 @@ async fn import(pool: &MemoryPool, legacy: &LegacyImport) -> Result<()> {
     }
     sqlx::query("CALL DOLT_COMMIT('-Am', ?, '--author', ?)")
         .bind(format!(
-            "Import preserved SQLite {}",
+            "{}{}",
+            provenance::IMPORT_PREFIX,
             legacy.receipt.source_sha256
         ))
         .bind(AUTHOR)
@@ -14813,32 +14814,30 @@ mod tests {
         .await
         .unwrap();
         let before = store.revision().await.unwrap();
-        // The overlong receipt label fails AFTER the row update, proving SQL rollback.
-        let rejected_operation = Uuid::new_v4().to_string();
-        assert!(
-            apply(
-                &mut connection,
-                &rejected_operation,
-                &"x".repeat(129),
-                Mutation::Checkpoint {
-                    native: None,
-                    namespace: "turn".into(),
-                    session_id: None,
-                    messages: vec![(
-                        "assistant".into(),
-                        encode_typed_message(&Message::text("assistant", "duplicate")).unwrap(),
-                    )],
-                    values: vec![("one".into(), "10".into())],
-                    public_turn: None,
-                    mode: None,
-                },
-                None,
-                &store,
-                None,
-            )
-            .await
-            .is_err()
-        );
+        // The current schema retains committed receipts. Reusing its ID
+        // fails the receipt insert after the checkpoint's message and state writes.
+        let collision = apply(
+            &mut connection,
+            &operation,
+            "retry",
+            Mutation::Checkpoint {
+                native: None,
+                namespace: "turn".into(),
+                session_id: None,
+                messages: vec![(
+                    "assistant".into(),
+                    encode_typed_message(&Message::text("assistant", "duplicate")).unwrap(),
+                )],
+                values: vec![("one".into(), "10".into())],
+                public_turn: None,
+                mode: None,
+            },
+            None,
+            &store,
+            None,
+        )
+        .await
+        .expect_err("duplicate operation receipt was committed");
         drop(connection);
         await_session_end(&store.pool, id, QUERY_TIMEOUT)
             .await
@@ -14879,6 +14878,10 @@ mod tests {
         });
         assert_eq!(store.reconcile().await.unwrap(), Some(false));
         store.close().await.unwrap();
+        assert!(
+            matches!(collision.downcast_ref::<sqlx::Error>(), Some(sqlx::Error::Database(error)) if error.is_unique_violation()),
+            "expected a database duplicate key error at receipt insertion: {collision:#?}"
+        );
     }
 
     /// T8: the lock-free outcome probe's proof standard, measured on pinned

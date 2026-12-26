@@ -19,6 +19,80 @@ async fn refused(memory: &MemoryStore, target: RevisionTarget, expected: History
 }
 
 #[tokio::test]
+async fn historical_schema_absence_and_engine_failures_are_distinct() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        async fn change(store: &MemoryStore, sql: &'static str) -> Result<RevisionTarget> {
+            sqlx::query(sql).execute(store.pool.as_ref()).await?;
+            let hash: String = sqlx::query_scalar(
+                "CALL DOLT_COMMIT('-Am', 'historical schema fixture', '--author', ?)",
+            )
+            .bind(AUTHOR)
+            .fetch_one(store.pool.as_ref())
+            .await?;
+            Ok(RevisionTarget::main(hash))
+        }
+
+        let store = MemoryStore::temporary_cold().await?;
+        crate::test_support::closing::register(store.server_for_teardown());
+        // The repository's first commit predates the schema table.
+        let initial: String = sqlx::query_scalar(
+            "SELECT commit_hash FROM dolt_log ORDER BY commit_order ASC LIMIT 1",
+        )
+        .fetch_one(store.pool.as_ref())
+        .await?;
+        refused(
+            &store,
+            RevisionTarget::main(initial),
+            HistoryRefusal::Unsupported,
+        )
+        .await;
+        for sql in [
+            "UPDATE kuru_schema SET version = 0 WHERE id = 1",
+            "UPDATE kuru_schema SET version = 2147483647 WHERE id = 1",
+            "DELETE FROM kuru_schema",
+        ] {
+            refused(
+                &store,
+                change(&store, sql).await?,
+                HistoryRefusal::Unsupported,
+            )
+            .await;
+        }
+
+        // Dolt can short-circuit an empty table before resolving missing
+        // columns. A populated table forces a genuine statement error.
+        sqlx::query("INSERT INTO kuru_schema (id, version) VALUES (1, 1)")
+            .execute(store.pool.as_ref())
+            .await?;
+        let broken = change(
+            &store,
+            "ALTER TABLE kuru_schema RENAME COLUMN id TO broken_id",
+        )
+        .await?;
+        let error = HistoricalCut::select(&store, &broken).await.unwrap_err();
+        assert!(
+            matches!(
+                error.downcast_ref::<sqlx::Error>(),
+                Some(sqlx::Error::Database(_))
+            ),
+            "schema query failure lost its SQL diagnosis: {error:#?}"
+        );
+        let timeout = crate::pool::within(Duration::ZERO, std::future::pending::<()>())
+            .await
+            .context("Dolt migration query deadline exceeded")
+            .unwrap_err();
+        let timeout = schema_read_error(timeout);
+        assert!(
+            timeout
+                .downcast_ref::<crate::pool::BudgetElapsed>()
+                .is_some()
+        );
+        store.close().await
+    })
+    .await
+}
+
+#[tokio::test]
 async fn bundled_read_only_role_compares_only_checked_main_and_still_open_candidates() -> Result<()>
 {
     let root = crate::test_support::tempdir()?;
