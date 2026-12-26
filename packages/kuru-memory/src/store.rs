@@ -9646,6 +9646,7 @@ mod tests {
         let mut source = ChannelSource {
             channel: "checked-42".into(),
             conversation: "C03:reply_21.7".into(),
+            scheduled: false,
         };
         let encoded = turn_inputs::encode_user(message, None, Some(&source))?;
         let old = turn_inputs::encode_user(message, None, None)?;
@@ -9667,6 +9668,24 @@ mod tests {
         assert!(turn_inputs::decode(format, Some("[]")).is_err());
         let (seen, time, marker) = turn_inputs::decode_user(format, Some(&encoded))?;
         assert!(time.is_none());
+        assert_eq!(
+            serde_json::to_string(&source)?,
+            r#"{"channel":"checked-42","conversation":"C03:reply_21.7"}"#
+        );
+        let mut scheduled = source.clone();
+        scheduled.scheduled = true;
+        let marked = turn_inputs::encode_user(message, Some(42), Some(&scheduled))?;
+        assert_eq!(
+            turn_inputs::decode_user(PublicTurnFormat::Dated, Some(&marked))?,
+            (seen.clone(), Some(42), Some(Box::new(scheduled)))
+        );
+        assert!(
+            turn_inputs::decode_user(
+                PublicTurnFormat::Dated,
+                Some(&marked.replace("scheduled", "unknown"))
+            )
+            .is_err()
+        );
         let dated = turn_inputs::encode_user(message, Some(42), Some(&source))?;
         assert!(turn_inputs::decode_user(format, Some(&dated)).is_err());
         assert_eq!(
@@ -11390,12 +11409,19 @@ mod tests {
             let source = ChannelSource {
                 channel: "service".into(),
                 conversation: "workspace:-101:thread.42".into(),
+                scheduled: false,
             };
-            Box::pin(check_turn_source(
-                MemoryStore::temporary().await?,
-                Some(Box::new(source)),
-            ))
-            .await
+            for scheduled in [false, true] {
+                Box::pin(check_turn_source(
+                    MemoryStore::temporary().await?,
+                    Some(Box::new(ChannelSource {
+                        scheduled,
+                        ..source.clone()
+                    })),
+                ))
+                .await?;
+            }
+            Ok(())
         })
         .await
     }
@@ -11465,6 +11491,7 @@ mod tests {
                 Some(Box::new(ChannelSource {
                     channel: "service".into(),
                     conversation: "workspace:-101:thread.42".into(),
+                    scheduled: false,
                 })),
             ] {
                 let store = MemoryStore::temporary().await?;

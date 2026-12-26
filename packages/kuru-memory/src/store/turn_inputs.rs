@@ -14,6 +14,9 @@ pub const MAX_TURN_ADDITIONS: usize = MAX_SESSION_SOURCE_ROWS;
 pub struct ChannelSource {
     pub channel: String,
     pub conversation: String,
+    /// The user supplied this purpose earlier when enabling check-ins.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scheduled: bool,
 }
 
 impl ChannelSource {
