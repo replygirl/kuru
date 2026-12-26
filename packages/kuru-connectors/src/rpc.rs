@@ -2078,32 +2078,78 @@ mod tests {
         assert_eq!(script.conversations()[0].len(), 1);
     }
 
-    #[test]
-    fn worker_exit_releases_every_accepted_command() {
-        // Senders queue closes until the exit refuses them, so sends are in
-        // flight as it closes. The sender kept here stands for the `Rpc` that
-        // awaits its reply: a command stranded behind it keeps its hold.
+    #[tokio::test]
+    async fn worker_exit_releases_every_accepted_command() {
+        // On startup failure the real worker drops its invocation hold before
+        // replying. Delay that drop until both senders have queued one close.
+        struct Gate {
+            ready: StdMutex<std::sync::mpsc::Receiver<()>>,
+            exiting: Arc<AtomicBool>,
+        }
+        impl Drop for Gate {
+            fn drop(&mut self) {
+                let ready = self.ready.get_mut().unwrap();
+                for _ in 0..2 {
+                    ready.recv_timeout(Duration::from_secs(10)).unwrap();
+                }
+                self.exiting.store(true, Ordering::Release);
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let guard = root_guard();
         for round in 0..100 {
-            let (commands, receiver) = mpsc::unbounded_channel();
-            let hold: crate::InvocationHold = Arc::new(());
+            let (ready, waiting) = std::sync::mpsc::channel();
+            let exiting = Arc::new(AtomicBool::new(false));
+            let mut rpc = Rpc::spawn_held(
+                "unreachable",
+                &[],
+                &BTreeMap::new(),
+                &root.path().join("absent"),
+                guard.clone(),
+                Arc::new(Admission::new()),
+                Some(Arc::new(Gate {
+                    ready: StdMutex::new(waiting),
+                    exiting: exiting.clone(),
+                })),
+            )
+            .unwrap();
+            let (held, mut released) = mpsc::unbounded_channel::<()>();
+            let hold: crate::InvocationHold = Arc::new(held);
             std::thread::scope(|scope| {
                 for _ in 0..2 {
-                    let (commands, hold) = (commands.clone(), hold.clone());
+                    let commands = rpc.commands.clone();
+                    let ready = ready.clone();
+                    let hold = hold.clone();
+                    let exiting = &exiting;
                     scope.spawn(move || {
                         let close = || Command::Close(Some(hold.clone()), oneshot::channel().0);
-                        while commands.send(close()).is_ok() {}
+                        assert!(commands.send(close()).is_ok());
+                        ready.send(()).unwrap();
+                        // Race the close itself. A large backlog beforehand
+                        // would let the receiver drain long after both sends.
+                        let start = std::time::Instant::now();
+                        while !exiting.load(Ordering::Acquire) {
+                            assert!(start.elapsed() < Duration::from_secs(10));
+                            std::hint::spin_loop();
+                        }
+                        for _ in 0..4096 {
+                            if commands.send(close()).is_err() {
+                                break;
+                            }
+                        }
                     });
                 }
-                while receiver.is_empty() {
-                    std::thread::yield_now();
-                }
-                futures::executor::block_on(retire(receiver));
             });
-            assert_eq!(
-                Arc::strong_count(&hold),
-                1,
-                "round {round}: the exit stranded an accepted command"
-            );
+            drop(hold);
+            // Keep the caller alive. Dropping it would release a stranded
+            // command and conceal the race with the receiver's last poll.
+            tokio::time::timeout(Duration::from_secs(10), async {
+                assert!(rpc.ready().await.is_err());
+                rpc.close().await.unwrap();
+                assert!(released.recv().await.is_none());
+            })
+            .await
+            .unwrap_or_else(|_| panic!("round {round}: the exit stranded an accepted command"));
         }
     }
 
