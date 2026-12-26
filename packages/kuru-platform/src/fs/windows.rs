@@ -846,9 +846,12 @@ fn replace_open_destination(
         .transpose()
         .map_err(|error| (PublicationPhase::Rejected, error))?
         .flatten();
-    let renamed = prepared_replacement
-        .or(reopened.as_ref())
-        .expect("Windows replacement handle exists");
+    let renamed = prepared_replacement.or(reopened.as_ref()).ok_or_else(|| {
+        (
+            PublicationPhase::Rejected,
+            invalid("missing Windows replacement handle"),
+        )
+    })?;
     let mut io_status = IO_STATUS_BLOCK::default();
     io_status.Anonymous.Status = STATUS_PENDING;
     // SAFETY: the source, aligned record, status block and retained exact

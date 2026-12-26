@@ -74,7 +74,11 @@ pub fn read_generated(root: &Path) -> Result<Files> {
         let (directory, name) = if let Some(name) = path.strip_prefix("completions/") {
             (&completions, name)
         } else {
-            (&man, path.strip_prefix("man/").expect("fixed name"))
+            (
+                &man,
+                path.strip_prefix("man/")
+                    .context("unknown shell support directory")?,
+            )
         };
         let name = OsStr::new(name);
         let mut input = directory.read(name)?;
@@ -260,7 +264,9 @@ pub fn decode(bytes: &[u8], target: &Target) -> Result<Files> {
                 .context("shell support envelope is incomplete")
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(Files(complete.try_into().expect("fixed inventory length")))
+    Ok(Files(complete.try_into().map_err(|_| {
+        anyhow::anyhow!("shell support inventory has the wrong length")
+    })?))
 }
 
 pub async fn verified(base: &str, version: &str, target: &str, manifest: &[u8]) -> Result<Files> {
@@ -349,7 +355,11 @@ pub fn install_versioned(
                     let (parent, leaf) = if let Some(leaf) = name.strip_prefix("completions/") {
                         (&completions, leaf)
                     } else {
-                        (&man, name.strip_prefix("man/").expect("fixed name"))
+                        (
+                            &man,
+                            name.strip_prefix("man/")
+                                .context("unknown shell support directory")?,
+                        )
                     };
                     let leaf = OsStr::new(leaf);
                     let mut output = parent.create_new(leaf)?;
@@ -386,6 +396,9 @@ pub fn install_versioned(
 /// This stable ordinary man path is advanced only after confirmed executable
 /// publication. A failed publication is reported as a partial support result.
 pub fn publish_stable_man(files: &Files, root: &Path) -> Result<PathBuf> {
+    let manual = files
+        .get("man/kuru.1")
+        .context("shell support inventory lacks its manual")?;
     let root = archive::destination_directory(root)?;
     let share = private_child(&root, "share")?;
     let man = private_child(&share, "man")?;
@@ -393,7 +406,7 @@ pub fn publish_stable_man(files: &Files, root: &Path) -> Result<PathBuf> {
     let stage = crate::staging::Stage::create(&man1, ".kuru-man-")?;
     let name = OsStr::new("kuru.1");
     let mut output = stage.directory().create_new(name)?;
-    output.write_all(files.get("man/kuru.1").expect("fixed inventory"))?;
+    output.write_all(manual)?;
     output.sync_all()?;
     if let Err(error) = man1.publish_file(
         stage.directory(),

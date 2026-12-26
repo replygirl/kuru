@@ -305,7 +305,10 @@ impl<'a> Archive<'a> {
             .iter()
             .find(|entry| entry.name == name)
             .context("ZIP member is absent")?;
-        let compressed = &self.bytes[record.data.clone()];
+        let compressed = self
+            .bytes
+            .get(record.data.clone())
+            .context("ZIP member exceeds the archive")?;
         let mut crc = crc32fast::Hasher::new();
         let mut total = 0u64;
         let mut emit = |bytes: &[u8]| -> Result<()> {
@@ -434,7 +437,7 @@ pub fn write(members: &[WriteMember<'_>], limits: Limits) -> Result<Vec<u8>> {
         let options = ::zip::write::SimpleFileOptions::default()
             .system(::zip::System::Unix)
             .last_modified_time(::zip::DateTime::default())
-            .unix_permissions(spec.unix_mode.unwrap())
+            .unix_permissions(spec.unix_mode.context("ZIP member has no verified mode")?)
             .compression_method(if member.kind == MemberKind::Directory {
                 ::zip::CompressionMethod::Stored
             } else {

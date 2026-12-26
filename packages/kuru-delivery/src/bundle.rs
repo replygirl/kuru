@@ -842,7 +842,7 @@ async fn download(
             verify_digest(size, &digest.finalize(), asset)?;
             return Ok(());
         }
-        unreachable!("the configured GET loop returns after its terminal attempt")
+        anyhow::bail!("bundle download attempts exhausted")
     })
     .await
     .context("bundle archive download timed out")?

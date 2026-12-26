@@ -140,14 +140,12 @@ async fn run(
     let mut stderr = None;
     // Every failure after spawn goes through the same retained cleanup owner.
     let body: Result<()> = async {
-        stdout = Some(Capture::new(tokio::process::ChildStdout::from_std(
+        let out = stdout.insert(Capture::new(tokio::process::ChildStdout::from_std(
             owner.take_stdout()?,
         )?));
-        stderr = Some(Capture::new(tokio::process::ChildStderr::from_std(
+        let err = stderr.insert(Capture::new(tokio::process::ChildStderr::from_std(
             owner.take_stderr()?,
         )?));
-        let out = stdout.as_mut().expect("captured stdout");
-        let err = stderr.as_mut().expect("captured stderr");
         let idle = crate::command::SourceIdle::new();
         let stalled = idle.stalled();
         tokio::pin!(stalled);
@@ -198,6 +196,17 @@ async fn run(
         stdout: stdout.bytes,
         stderr: stderr.bytes,
     })
+}
+
+// Called inside select. An absent or completed pipe is disabled, while
+// the owner, deadline and other pipe continue to be observed.
+async fn drain<R: AsyncRead + Unpin>(pipe: &mut Option<Capture<R>>) -> std::io::Result<()> {
+    let Some(pipe) = pipe.as_mut().filter(|p| !p.eof && !p.failed) else {
+        return std::future::pending().await;
+    };
+    let result = pipe.read().await;
+    pipe.failed = result.is_err();
+    result
 }
 
 async fn settle(
@@ -298,17 +307,15 @@ async fn settle(
             });
         }
         tokio::select! {
-            read = async { stdout.as_mut().expect("stdout exists").read().await }, if stdout.as_ref().is_some_and(|out| !out.eof && !out.failed) => {
+            read = drain(stdout) => {
                 if let Err(error) = read {
-                    stdout.as_mut().expect("stdout exists").failed = true;
                     failure.get_or_insert_with(|| anyhow::Error::new(error).context("source stdout EOF could not be confirmed"));
                 } else {
                     deadline = Instant::now() + CLEANUP_IDLE;
                 }
             },
-            read = async { stderr.as_mut().expect("stderr exists").read().await }, if stderr.as_ref().is_some_and(|err| !err.eof && !err.failed) => {
+            read = drain(stderr) => {
                 if let Err(error) = read {
-                    stderr.as_mut().expect("stderr exists").failed = true;
                     failure.get_or_insert_with(|| anyhow::Error::new(error).context("source stderr EOF could not be confirmed"));
                 } else {
                     deadline = Instant::now() + CLEANUP_IDLE;

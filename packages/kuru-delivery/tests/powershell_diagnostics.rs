@@ -418,6 +418,7 @@ fn launch_bounds_take_their_recorded_derivations() {
     // Split so this test's own needles are not counted as call sites.
     let call = ["bounded_", "output("].concat();
     let budgeted = format!("{call}&mutchild,{},", "launch_budget::until_job_deadline()");
+    let scanner = format!("command::{call}&mutcommand,bound,64*1024)");
     let orchestrator = ["orchestrator_", "without_inputs(task,"].concat();
     let source = compact(include_str!("powershell_diagnostics.rs"));
     assert_eq!(
@@ -472,7 +473,7 @@ fn launch_bounds_take_their_recorded_derivations() {
             "tests/advisory.rs",
             &[
                 (include, 1),
-                ("launch_budget::until_job_deadline()", 7),
+                ("launch_budget::until_job_deadline()", 8),
                 ("launch_budget::CHILD_START_ALLOWANCE", 2),
                 ("Duration::from_secs(30)", 0),
                 ("Duration::from_millis(250)", 0),
@@ -497,6 +498,11 @@ fn launch_bounds_take_their_recorded_derivations() {
                     1,
                 ),
                 ("hold_until_released()?;", 4),
+                (
+                    "letbound=launch_budget::checked_job_deadline().map_err(io::Error::other)?;",
+                    1,
+                ),
+                (scanner.as_str(), 1),
                 ("from_secs(60)", 0),
             ][..],
         ),
