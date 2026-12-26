@@ -335,7 +335,7 @@ async fn merge_corrected(
     }
     digests::recheck(codec, &mut transaction, sources).await?;
     sqlx::query("CALL DOLT_COMMIT('-Am', ?, '--author', ?)")
-        .bind("Merge live memory and recheck digest sources")
+        .bind(provenance::RECHECK_MERGE)
         .bind(AUTHOR)
         .fetch_all(Observed(&mut transaction))
         .await?;
@@ -516,7 +516,8 @@ impl Candidate {
                     )
                     .await?
                 {
-                    sqlx::query("CALL DOLT_MERGE(?)")
+                    sqlx::query("CALL DOLT_MERGE('-m', ?, ?)")
+                        .bind(provenance::LIVE_MERGE)
                         .bind(pool.values.physical(&live))
                         .fetch_all(Observed(&mut connection))
                         .await?;

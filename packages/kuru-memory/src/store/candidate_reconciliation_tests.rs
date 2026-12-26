@@ -131,6 +131,9 @@ async fn pinned_candidate_merge_preserves_both_sides_and_ordered_exact_parents()
         let live = store.revision().await?;
         assert_eq!(native_merge(&candidate, &live).await?, (false, 0));
         let merged = view.revision().await?;
+        let revision = view.revision_record(&merged, false).await?.revision;
+        assert_eq!(revision.provenance, RevisionSource::NoMode, "{revision:?}");
+        assert_eq!(view.revisions(1).await?, [revision]);
         assert_ne!(merged, from);
         assert_ne!(merged, live);
         assert_eq!(
@@ -309,6 +312,10 @@ async fn local_reconciliation_adopts_exact_live_base_before_fast_forward() -> Re
             CandidateReconciliationObservation::Committed { head: head.clone() }
         );
         assert_eq!(fresh.promote_exact(&head).await?, head);
+        let revision = store.revision_record(&head, false).await?.revision;
+        assert_eq!(revision.message, provenance::LIVE_MERGE);
+        assert_eq!(revision.provenance, RevisionSource::NoMode, "{revision:?}");
+        assert_eq!(store.revisions(1).await?, [revision]);
         assert_eq!(
             store.get(&membership).await?,
             Some(json!({"parts": ["seed", "dream"]}))
