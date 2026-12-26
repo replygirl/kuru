@@ -9,8 +9,8 @@ use crate::cli::{
 use crate::headless::RunSignal;
 use kuru_connectors::images::{Attachments, MAX_SOURCE_BYTES, PreparedImage};
 use kuru_gateway::{
-    Approver, Body, ConnectionIssue as Issue, Decision, Incoming, MediaKind, SendOutcome, Telegram,
-    TelegramInbox, TelegramPoll,
+    Approver, Body, ConnectionIssue as Issue, Decision, Gateway, Incoming, MediaKind, Poll,
+    SendOutcome,
 };
 use kuru_runtime::control::channel::Reply;
 use std::time::Duration;
@@ -24,111 +24,207 @@ pub(in crate::cli) async fn run(
     pipe: Option<Platform>,
     mut interrupt: RunSignal,
 ) -> Result<()> {
-    let channel = Channel::Telegram;
-    ensure!(
-        pipe.is_none_or(|p| p.channel() == channel),
-        "only Telegram can run in this build"
-    );
+    if let Some(platform) = pipe {
+        ensure!(
+            Gateway::ENABLED.contains(&platform.channel()),
+            "adapter not available in this build"
+        );
+    }
     let state = exclusion.clone();
-    let receiver =
-        tokio::task::spawn_blocking(move || Receiver::open(Store::open(&root, &state)?)).await??;
-    let bytes = if pipe.is_some() {
+    let receiver = Arc::new(
+        tokio::task::spawn_blocking(move || Receiver::open(Store::open(&root, &state)?)).await??,
+    );
+    let piped = if let Some(platform) = pipe {
+        let channel = platform.channel();
         tokio::select! {
             signal = &mut interrupt => return signal,
-            bytes = credentials::piped(channel) => bytes?,
+            bytes = credentials::piped(channel) => Some((channel, bytes?)),
         }
     } else {
-        #[cfg(feature = "test-support")]
-        ensure!(
-            std::env::var_os("KURU_GATEWAY_FIXTURE").is_none(),
-            "fixture requires synthetic input"
-        );
-        let (r, value) = tokio::task::spawn_blocking(move || {
-            let result = credentials::installed(&receiver, channel);
-            (receiver, result)
-        })
-        .await?;
-        let value = value?;
-        return serve(cli, user, exclusion, r, value, interrupt).await;
+        None
     };
-    serve(cli, user, exclusion, receiver, bytes, interrupt).await
-}
-
-async fn serve(
-    cli: Cli,
-    user: User,
-    exclusion: Arc<DirectoryExclusion>,
-    receiver: Receiver,
-    bytes: Zeroizing<Vec<u8>>,
-    mut interrupt: RunSignal,
-) -> Result<()> {
-    let token = Zeroizing::new(std::str::from_utf8(&bytes)?.trim_end().to_owned());
-    drop(bytes);
-    #[cfg(feature = "test-support")]
-    let fixture = std::env::var_os("KURU_GATEWAY_FIXTURE")
-        .map(|raw| -> Result<_> {
-            let address = raw
-                .to_str()
-                .context("invalid gateway fixture")?
-                .parse::<std::net::SocketAddr>()?;
-            ensure!(
-                address.ip().is_loopback()
-                    && address.port() > 0
-                    && token.as_str() == "17:SYNTHETIC-gateway",
-                "invalid gateway fixture"
-            );
-            Ok(address)
-        })
-        .transpose()?;
-    let service = Service {
-        cli,
-        sources: Sources::new(user),
-        exclusion,
-        receiver: Arc::new(receiver),
-        stop: CancellationToken::new(),
-    };
-    let task = async {
-        let mut delay = Backoff::default();
-        let bot = loop {
-            service.receiver.access(|_| Ok(())).await?;
-            let connect = async {
-                #[cfg(feature = "test-support")]
-                if let Some(address) = fixture {
-                    return Telegram::fixture(token.clone(), address).await;
-                }
-                Telegram::connect(token.clone()).await
-            };
-            tokio::select! {
-                biased;
-                () = service.stop.cancelled() => return Ok(()),
-                result = connect => match result {
-                    Ok(bot) => break Arc::new(bot),
-                    Err(issue) => service.recover(issue, &mut delay).await?,
-                }
-            }
-        };
-        drop(token);
-        service.report(State::Connected).await?;
-        let mut inbox = Inbox {
-            source: TelegramInbox::new(bot.clone()),
-            interrupted: None,
-        };
-        Runner {
-            service: &service,
-            bot: &bot,
+    let accounts = accounts(piped)?;
+    let stop = CancellationToken::new();
+    let sources = Sources::new(user);
+    let cli = Arc::new(cli);
+    let mut tasks = Vec::new();
+    for &channel in Gateway::ENABLED {
+        if !accounts.iter().any(|a| a.channel == channel) {
+            let r = receiver.clone();
+            tokio::task::spawn_blocking(move || r.report(channel, State::Excluded)).await??;
         }
-        .listen(&mut inbox)
-        .await
-    };
+    }
+    for account in accounts {
+        let service = Service {
+            channel: account.channel,
+            cli: cli.clone(),
+            sources: sources.clone(),
+            exclusion: exclusion.clone(),
+            receiver: receiver.clone(),
+            stop: stop.clone(),
+        };
+        tasks.push(async move {
+            let result = service.serve(account).await;
+            // A failure in the shared local lock or store must unwind all
+            // active turns. Network and credential errors stay local.
+            if result.is_err() {
+                service.stop.cancel();
+            }
+            result
+        });
+    }
+    let task = futures::future::join_all(tasks);
     tokio::pin!(task);
-    tokio::select! {
+    let results = tokio::select! {
         signal = &mut interrupt => {
-            service.stop.cancel();
+            stop.cancel();
             let stopped = task.await;
             signal?;
             stopped
         }
         result = &mut task => result,
+    };
+    let mut any = false;
+    for result in results {
+        any |= result?;
+    }
+    ensure!(
+        any || stop.is_cancelled(),
+        "no usable gateway credentials, check storage or use --token-stdin"
+    );
+    Ok(())
+}
+
+struct Account {
+    channel: Channel,
+    pipe: Option<Zeroizing<Vec<u8>>>,
+    #[cfg(feature = "test-support")]
+    endpoint: Option<std::net::SocketAddr>,
+}
+
+impl Account {
+    fn new(channel: Channel, pipe: Option<Zeroizing<Vec<u8>>>) -> Self {
+        Self {
+            channel,
+            pipe,
+            #[cfg(feature = "test-support")]
+            endpoint: None,
+        }
+    }
+}
+
+fn accounts(piped: Option<(Channel, Zeroizing<Vec<u8>>)>) -> Result<Vec<Account>> {
+    #[cfg(feature = "test-support")]
+    if let Some(value) = std::env::var_os("KURU_GATEWAY_FIXTURE") {
+        return fixtures(value.to_str().context("invalid gateway fixture")?, piped);
+    }
+    Ok(match piped {
+        Some((channel, bytes)) => vec![Account::new(channel, Some(bytes))],
+        None => Gateway::ENABLED
+            .iter()
+            .map(|&channel| Account::new(channel, None))
+            .collect(),
+    })
+}
+
+// One explicit synthetic token on a pipe, or two synthetic installations.
+// Never mix a fixture endpoint with credentials from native storage.
+#[cfg(feature = "test-support")]
+fn fixtures(value: &str, piped: Option<(Channel, Zeroizing<Vec<u8>>)>) -> Result<Vec<Account>> {
+    const TELEGRAM: &str = "17:SYNTHETIC-gateway";
+    const DISCORD: &str = "fixture.bot.secret";
+    let account = |channel, token: &str, address: &str| -> Result<Account> {
+        let address = address.parse::<std::net::SocketAddr>()?;
+        ensure!(
+            address.ip().is_loopback() && address.port() > 0,
+            "invalid gateway fixture"
+        );
+        Ok(Account {
+            channel,
+            pipe: Some(Zeroizing::new(token.as_bytes().to_vec())),
+            endpoint: Some(address),
+        })
+    };
+    if let Some((channel, bytes)) = piped {
+        let token = std::str::from_utf8(&bytes)?.trim_end();
+        ensure!(
+            matches!(
+                (channel, token),
+                (Channel::Telegram, TELEGRAM) | (Channel::Discord, DISCORD)
+            ),
+            "invalid gateway fixture"
+        );
+        return Ok(vec![account(channel, token, value)?]);
+    }
+    let (telegram, discord) = value
+        .split_once(',')
+        .context("fixture requires synthetic input")?;
+    Ok(vec![
+        account(Channel::Telegram, TELEGRAM, telegram)?,
+        account(Channel::Discord, DISCORD, discord)?,
+    ])
+}
+
+impl Service {
+    async fn serve(&self, account: Account) -> Result<bool> {
+        let bytes = if let Some(bytes) = account.pipe {
+            bytes
+        } else {
+            let receiver = self.receiver.clone();
+            let channel = self.channel;
+            match tokio::task::spawn_blocking(move || credentials::installed(&receiver, channel))
+                .await?
+            {
+                Ok(Some(bytes)) => bytes,
+                missing => {
+                    self.report(if missing.is_err() {
+                        State::Unreadable
+                    } else {
+                        State::Missing
+                    })
+                    .await?;
+                    return Ok(false);
+                }
+            }
+        };
+        let token = Zeroizing::new(std::str::from_utf8(&bytes)?.trim_end().to_owned());
+        drop(bytes);
+        let mut delay = Backoff::default();
+        while !self.stop.is_cancelled() {
+            self.receiver.access(|_| Ok(())).await?;
+            let connect = async {
+                #[cfg(feature = "test-support")]
+                if let Some(address) = account.endpoint {
+                    return Gateway::fixture(self.channel, token.clone(), address).await;
+                }
+                Gateway::connect(self.channel, token.clone()).await
+            };
+            let (bot, source) = tokio::select! {
+                biased;
+                () = self.stop.cancelled() => break,
+                result = connect => match result {
+                    Ok(connection) => connection,
+                    Err(issue) => {
+                        self.recover(issue, &mut delay).await?;
+                        continue;
+                    }
+                }
+            };
+            self.report(State::Connected).await?;
+            let mut inbox = Inbox {
+                source,
+                interrupted: None,
+            };
+            Box::pin(
+                Runner {
+                    service: self,
+                    bot: &bot,
+                }
+                .listen(&mut inbox, &mut delay),
+            )
+            .await?;
+        }
+        Ok(true)
     }
 }
 
@@ -148,7 +244,8 @@ impl Backoff {
 impl Service {
     pub(super) async fn report(&self, state: State) -> Result<()> {
         let receiver = self.receiver.clone();
-        tokio::task::spawn_blocking(move || receiver.report(state)).await?
+        let channel = self.channel;
+        tokio::task::spawn_blocking(move || receiver.report(channel, state)).await?
     }
 
     pub(super) async fn check(&self, target: &Target) -> Result<()> {
@@ -189,13 +286,13 @@ impl Service {
 /// A failed review poll closes that question immediately. Leave reconnect and
 /// any server-mandated delay to the owning loop after the turn winds down.
 pub(super) struct Inbox {
-    pub source: TelegramInbox,
+    pub source: kuru_gateway::Inbox,
     pub interrupted: Option<Issue>,
 }
 
 pub(super) struct Runner<'a> {
     pub service: &'a Service,
-    pub bot: &'a Telegram,
+    pub bot: &'a Gateway,
 }
 
 #[derive(Clone, Copy)]
@@ -207,8 +304,7 @@ pub(super) enum Recipient<'a> {
 }
 
 impl Runner<'_> {
-    async fn listen(&self, inbox: &mut Inbox) -> Result<()> {
-        let mut delay = Backoff::default();
+    async fn listen(&self, inbox: &mut Inbox, delay: &mut Backoff) -> Result<()> {
         loop {
             let step = if let Some(issue) = inbox.interrupted.take() {
                 Err(issue)
@@ -222,24 +318,27 @@ impl Runner<'_> {
             let progress = match step {
                 Ok(progress) => progress,
                 Err(issue) => {
-                    self.service.recover(issue, &mut delay).await?;
+                    self.service.recover(issue, delay).await?;
+                    if inbox.source.disconnected() {
+                        return Ok(());
+                    }
                     continue;
                 }
             };
             if delay.0 != 0 {
-                delay = Backoff::default();
+                *delay = Backoff::default();
                 self.service.report(State::Connected).await?;
             }
             match progress {
-                TelegramPoll::Idle => {
+                Poll::Idle => {
                     // Every earlier row has settled, so this was an empty
                     // page. The service already held it for the long poll.
                     self.service.receiver.access(|_| Ok(())).await?;
                 }
-                TelegramPoll::Blocked => {
+                Poll::Blocked => {
                     bail!("gateway cannot advance while a delivery is unsettled")
                 }
-                TelegramPoll::Update(row) => {
+                Poll::Update(row) => {
                     match row.message {
                         Ok(Some(event)) => {
                             if Box::pin(self.handle(event, inbox)).await.is_err() {
@@ -249,7 +348,7 @@ impl Runner<'_> {
                         Ok(None) => {}
                         Err(_) => self.service.report(State::Invalid).await?,
                     }
-                    inbox.source.settle(row.next_offset)?;
+                    inbox.source.settle(row.receipt)?;
                 }
             }
         }

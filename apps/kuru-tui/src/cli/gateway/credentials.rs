@@ -70,21 +70,27 @@ fn read(channel: Channel, input: impl Read) -> Result<Zeroizing<Vec<u8>>> {
 }
 
 /// Check both identity locks before and after the native lookup.
-pub(super) fn installed(receiver: &Receiver, channel: Channel) -> Result<Zeroizing<Vec<u8>>> {
+pub(super) fn installed(
+    receiver: &Receiver,
+    channel: Channel,
+) -> Result<Option<Zeroizing<Vec<u8>>>> {
     receiver.check()?;
     let key = account(&receiver.store, channel, false)?;
     let native = native_store()?;
-    let record = existing(&native, &key)?.context("no installed credentials for this channel")?;
+    let record = existing(&native, &key)?;
     receiver.check()?;
     ensure!(
         account(&receiver.store, channel, false)? == key,
         "gateway credential namespace changed"
     );
+    let Some(record) = record else {
+        return Ok(None);
+    };
     ensure!(
         credentials_valid(channel, record.secret()),
         "invalid saved gateway credentials"
     );
-    Ok(Zeroizing::new(record.secret().to_vec()))
+    Ok(Some(Zeroizing::new(record.secret().to_vec())))
 }
 
 /// An interrupted pipe must not keep the Tokio runtime alive.
@@ -200,7 +206,13 @@ mod tests {
             ensure!(before.secret() == initial && current.secret() == second);
             ensure!(before.generation() != current.generation());
             let active = Receiver::open(super::super::tests::area(directory.path())?)?;
-            ensure!(installed(&active, channel)?.as_slice() == second);
+            ensure!(
+                installed(&active, channel)?
+                    .context("missing test account")?
+                    .as_slice()
+                    == second
+            );
+            ensure!(installed(&active, Channel::Discord)?.is_none());
             ensure!(install(&store, channel, initial).is_err());
             drop(active);
             ensure!(existing(&native, &account(&store, Channel::Slack, false)?)?.is_none());

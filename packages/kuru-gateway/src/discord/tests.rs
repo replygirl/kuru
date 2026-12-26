@@ -1,11 +1,11 @@
 //! One loopback port speaks both HTTP and the WebSocket protocol. The test
 //! drives each exchange explicitly, including interruption and lost replies.
 use super::*;
-use crate::{Audience, Body};
+use crate::{Audience, Body, test_support::Request};
 use futures::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
     time::timeout,
 };
@@ -20,54 +20,21 @@ const GATEWAY: &str = "wss://gateway.discord.gg/";
 const RESUME: &str = "wss://gateway-us-east1-b.discord.gg/";
 type Stream = WebSocketStream<TcpStream>;
 
-struct Request {
-    stream: TcpStream,
-    headers: String,
-    body: Vec<u8>,
-}
-
 async fn request(listener: &TcpListener, route: &str) -> Request {
-    let mut stream = BufReader::new(listener.accept().await.unwrap().0);
-    let mut headers = String::new();
-    let mut size = 0;
-    loop {
-        let start = headers.len();
-        assert!(stream.read_line(&mut headers).await.unwrap() > 0);
-        let line = headers[start..].trim().to_ascii_lowercase();
-        if line.is_empty() {
-            break;
-        }
-        if let Some(len) = line.strip_prefix("content-length: ") {
-            size = len.parse::<usize>().unwrap();
-        }
-    }
-    assert!(
-        headers.starts_with(&format!("{route} HTTP/1.1\r\n")),
-        "{headers}"
-    );
-    let headers = headers.to_ascii_lowercase();
+    let call = Request::read(listener, route).await.unwrap();
+    let headers = &call.headers;
     if route.starts_with("GET /attachments/") {
         assert!(!headers.contains("authorization:") && !headers.contains(TOKEN));
     } else {
         assert!(headers.contains(&format!("authorization: bot {TOKEN}\r\n")));
     }
     assert!(headers.contains("user-agent: discordbot ("));
-    let mut body = vec![0; size];
-    stream.read_exact(&mut body).await.unwrap();
-    Request {
-        stream: stream.into_inner(),
-        headers,
-        body,
-    }
+    call
 }
 
 impl Request {
-    async fn respond(mut self, status: u16, data: &str, extra: &str) {
-        let text = format!(
-            "HTTP/1.1 {status} Status\r\nConnection: close\r\nContent-Length: {}\r\n{extra}\r\n{data}",
-            data.len()
-        );
-        self.stream.write_all(text.as_bytes()).await.unwrap();
+    async fn respond(self, status: u16, data: &str, extra: &str) {
+        self.reply(status, data, extra).await.unwrap();
     }
     async fn ok(self, body: Value) {
         self.respond(200, &body.to_string(), "").await

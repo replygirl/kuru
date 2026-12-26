@@ -21,12 +21,20 @@ fn receiver_ownership_and_stale_status_are_distinct_from_credential_writes() -> 
     let receiver = Receiver::open(area(root.path())?)?;
     assert!(observer.status()?.contains("starting"));
     assert!(Receiver::open(area(root.path())?).is_err());
-    receiver.report(store::State::Working)?;
-    assert!(observer.status()?.contains("turn in progress"));
+    receiver.report(Channel::Telegram, store::State::Working)?;
+    receiver.report(Channel::Discord, store::State::Rejected)?;
+    let states = observer.status()?;
+    assert!(states.contains("Telegram · connected · turn in progress"));
+    assert!(states.contains("Discord · degraded · credentials rejected"));
     assert!(observer.service().is_err());
     drop(receiver);
     let _write = observer.service()?;
-    assert!(observer.status()?.contains("stopped"));
+    assert!(
+        observer
+            .status()?
+            .lines()
+            .all(|s| s.ends_with("receiver not running"))
+    );
     Ok(())
 }
 
@@ -39,7 +47,11 @@ fn receiver_fails_closed_if_either_held_name_is_replaced() -> Result<()> {
         let path = root.path().join("private/gateway").join(name);
         fs::rename(&path, path.with_extension("displaced"))?;
         assert!(receiver.check().is_err());
-        assert!(receiver.report(store::State::Connected).is_err());
+        assert!(
+            receiver
+                .report(Channel::Telegram, store::State::Connected)
+                .is_err()
+        );
     }
     Ok(())
 }

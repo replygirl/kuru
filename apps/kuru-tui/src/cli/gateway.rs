@@ -26,7 +26,8 @@ use kuru_runtime::CancellationToken;
 use store::{Receiver, Store};
 
 struct Service {
-    cli: Cli,
+    channel: Channel,
+    cli: Arc<Cli>,
     sources: super::session::Sources,
     exclusion: Arc<DirectoryExclusion>,
     receiver: Arc<Receiver>,
@@ -124,22 +125,11 @@ pub enum GatewayCommand {
 
 pub(super) fn check(cli: &Cli, command: &GatewayCommand) -> Result<()> {
     ensure!(
-        cli.config.is_none()
-            && cli.config_values.is_empty()
-            && cli.provider.is_none()
-            && cli.model.is_none()
-            && cli.mode.is_none()
-            && cli.effort.is_none()
-            && cli.resume.is_none()
-            && !cli.continue_session
-            && cli.shell_profile.is_none()
-            && !cli.allow_shell
-            && !cli.allow_write
-            && !cli.trust_workspace_once
-            && !cli.no_dream
-            && cli.metrics.is_none()
-            && !cli.debug
-            && !cli.recover_memory,
+        matches!(cli, Cli { directory: _, data_dir: _, profile: _, command: _,
+            config: None, config_values, plain: false, provider: None, model: None, mode: None, effort: None,
+            resume: None, continue_session: false, shell_profile: None, allow_shell: false, allow_write: false,
+            trust_workspace_once: false, no_dream: false, metrics: None, debug: false, recover_memory: false,
+        } if config_values.is_empty()),
         "the only global options for gateway commands are --profile, -C and --data-dir"
     );
     if matches!(command, GatewayCommand::Bind { .. }) {

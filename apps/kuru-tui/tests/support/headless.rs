@@ -1098,7 +1098,7 @@ pub(super) async fn gateway_command(
     sandbox: &Sandbox,
     args: &[&str],
     input: &[u8],
-    endpoint: std::net::SocketAddr,
+    endpoint: &str,
     stop: &tokio::sync::Notify,
 ) -> Result<Output> {
     Fixture::windows_output(
@@ -1128,7 +1128,7 @@ impl Fixture {
         args: &[&str],
         input: &[u8],
         delivery: Delivery,
-        gateway: Option<(std::net::SocketAddr, &tokio::sync::Notify)>,
+        gateway: Option<(&str, &tokio::sync::Notify)>,
     ) -> Result<Output> {
         use kuru_platform::windows::{
             pipe::Pipe,
@@ -1212,7 +1212,7 @@ impl Fixture {
                 ("KURU_GATEWAY_FIXTURE".into(), address.to_string().into()),
                 (
                     "KURU_TEST_CHATGPT_ADDRESS".into(),
-                    address.to_string().into(),
+                    address.split(',').next().context("fixture address")?.into(),
                 ),
                 ("NO_PROXY".into(), "*".into()),
             ]);
