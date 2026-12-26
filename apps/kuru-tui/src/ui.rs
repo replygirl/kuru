@@ -3943,7 +3943,7 @@ where
                 cancellation=None;
                 let harness=harness.clone();
                 let tx=tx.clone();
-                let respondent=own.then(||questions.start());
+                let respondent=own.then(||questions.start(None));
                 job=Some(tokio::spawn(async move {
                     let result=turn.run_with_questions(&mut *harness.lock().await,expanded.as_deref(),respondent).await.map(DispatchOutcome::Turn);
                     let _=tx.send((generation,result)).await;
@@ -4612,6 +4612,7 @@ where
                     cancellation = Some(operation_cancellation.clone());
                     let (approval_tx, receiver) = mpsc::channel(1);
                     approval_rx = Some(receiver);
+                    let respondent = mcp_input.as_ref().map(|_| questions.start(Some(operation_cancellation.clone())));
                     job = Some(tokio::spawn(async move {
                         let approval = ApprovalSender::new(approval_tx);
                         let result = if direct_shell {
@@ -4619,7 +4620,12 @@ where
                                 &command[1..], &operation_cancellation, Some(&approval)
                             ).await.map(DispatchOutcome::Shell)
                         } else if let Some(input) = mcp_input {
-                            Box::pin(input.prepare(command, &*harness.lock().await, &operation_cancellation, &approval))
+                            let reviews = kuru_connectors::ToolReviews {
+                                permission: Some(&approval),
+                                questions: respondent.as_ref(),
+                                ..Default::default()
+                            };
+                            Box::pin(input.prepare(command, &*harness.lock().await, &operation_cancellation, reviews))
                                 .await.map(DispatchOutcome::McpInput)
                         } else {
                             dispatch_controlled(

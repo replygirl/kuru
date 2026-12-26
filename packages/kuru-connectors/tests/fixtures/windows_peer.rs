@@ -44,6 +44,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 };
                 let result = match message["method"].as_str() {
+                    Some("server/discover") => {
+                        println!(
+                            "{}",
+                            json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"initialize first"}})
+                        );
+                        std::io::stdout().flush()?;
+                        continue;
+                    }
                     Some("initialize") => {
                         json!({"protocolVersion":"2025-11-25", "capabilities":{"tools":{}}})
                     }

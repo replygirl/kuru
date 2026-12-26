@@ -78,12 +78,16 @@ pub(crate) fn endpoint(value: &str) -> Result<reqwest::Url> {
     Ok(url)
 }
 
-pub(crate) async fn body(mut response: Response) -> Result<Vec<u8>> {
+pub(crate) async fn body(response: Response) -> Result<Vec<u8>> {
     ensure!(
         response.status().is_success(),
         "HTTP request failed: {}",
         response.status()
     );
+    bounded_body(response).await
+}
+
+pub(crate) async fn bounded_body(mut response: Response) -> Result<Vec<u8>> {
     ensure!(
         response.content_length().unwrap_or(0) <= MAX_BYTES as u64,
         "HTTP response exceeds size limit"

@@ -21,7 +21,7 @@ async fn both_transports_report_only_the_opened_nonprivate_root() {
             let init = json!({"protocolVersion":version,"capabilities":{"tools":{}}});
             let ask = json!({"jsonrpc":"2.0","id":"scope","method":"roots/list"});
             let listing = json!({"jsonrpc":"2.0","id":2,"result":{"tools":[]}});
-            let stdio = StdioFixture::new([
+            let stdio = StdioFixture::legacy_mcp([
                 Step::Read,
                 Step::Write(json!({"jsonrpc":"2.0","id":1,"result":init})),
                 Step::Read,
@@ -36,7 +36,7 @@ async fn both_transports_report_only_the_opened_nonprivate_root() {
             ]);
             let mut established = Reply::rpc(init);
             established.session = true;
-            let http = HttpFixture::new(vec![
+            let http = HttpFixture::legacy_mcp(vec![
                 established,
                 Reply::json(json!({})),
                 Reply {
@@ -77,6 +77,14 @@ async fn both_transports_report_only_the_opened_nonprivate_root() {
             stdio.wait_for_requests(5).await;
             host.shutdown().await.unwrap();
             stdio.assert_completed(1);
+            let probes = stdio.probes();
+            let http_probes = http.probes.lock().await;
+            assert_eq!(
+                (probes.len(), probes[0].len(), http_probes.len()),
+                (1, 1, 1)
+            );
+            assert_eq!(probes[0][0], http_probes[0].body);
+            assert_eq!(probes[0][0]["method"], "server/discover");
             let pipe = stdio.conversations().remove(0);
             let wire = http.requests.lock().await;
             for sent in [&pipe[0], &wire[0].body] {

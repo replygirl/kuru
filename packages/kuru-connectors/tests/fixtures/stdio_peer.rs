@@ -92,6 +92,26 @@ fn run(executable: &Path) -> io::Result<()> {
     for step in plan.lines() {
         let (operation, argument) = step.split_once(' ').unwrap_or((step, ""));
         match operation {
+            "legacy-probe" => {
+                let mut line = String::new();
+                if input.read_line(&mut line)? == 0 {
+                    return Err(io::Error::other("missing MCP discovery probe"));
+                }
+                fs::write(directory.join(format!("{}.probes", process::id())), line)?;
+                output.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"error\":{\"code\":-32602,\"message\":\"Initialize first\"}}\n")?;
+                output.flush()?;
+            }
+            "exit-on-probe" => {
+                let mut line = String::new();
+                input.read_line(&mut line)?;
+                if line.contains("server/discover") {
+                    fs::write(directory.join(format!("{}.probes", process::id())), line)?;
+                    writeln!(errors, "expected initialize")?;
+                    return Ok(());
+                }
+                transcript.write_all(line.as_bytes())?;
+                transcript.flush()?;
+            }
             "read" | "eof" => {
                 let mut line = String::new();
                 let count = input.read_line(&mut line)?;

@@ -139,11 +139,13 @@ impl Reply {
 
 #[derive(Clone)]
 struct Queue {
+    probes: Option<Arc<Mutex<Vec<Recorded>>>>,
     replies: Arc<Mutex<VecDeque<Reply>>>,
     requests: Arc<Mutex<Vec<Recorded>>>,
 }
 pub struct HttpFixture {
     pub url: String,
+    pub probes: Arc<Mutex<Vec<Recorded>>>,
     pub requests: Arc<Mutex<Vec<Recorded>>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -152,11 +154,23 @@ impl HttpFixture {
         Self::with_url(|_| replies).await
     }
     pub async fn with_url(script: impl FnOnce(&str) -> Vec<Reply>) -> Self {
+        Self::scripted(false, script).await
+    }
+
+    /// Capture discovery separately so a handshake script still checks
+    /// every request ID, authorization header and effect after fallback.
+    pub async fn legacy_mcp(replies: Vec<Reply>) -> Self {
+        Self::scripted(true, |_| replies).await
+    }
+
+    async fn scripted(legacy: bool, script: impl FnOnce(&str) -> Vec<Reply>) -> Self {
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", socket.local_addr().unwrap());
         let replies = script(&url);
         let requests = Arc::new(Mutex::new(Vec::new()));
+        let probes = Arc::new(Mutex::new(Vec::new()));
         let state = Queue {
+            probes: legacy.then(|| probes.clone()),
             replies: Arc::new(Mutex::new(replies.into())),
             requests: requests.clone(),
         };
@@ -166,6 +180,7 @@ impl HttpFixture {
         });
         Self {
             url,
+            probes,
             requests,
             task,
         }
@@ -184,6 +199,17 @@ async fn handle(
     body: Bytes,
 ) -> Response {
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    if let Some(probes) = &state.probes
+        && body["method"] == "server/discover"
+    {
+        probes.lock().await.push(Recorded {
+            body,
+            headers,
+            method,
+            uri,
+        });
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     let mut requests = state.requests.lock().await;
     requests.push(Recorded {
         body: body.clone(),
@@ -233,6 +259,10 @@ async fn handle(
 }
 
 pub enum Step {
+    LegacyProbe,
+    /// Exit without a reply if the first message is the discovery probe.
+    /// Otherwise read it as [`Step::Read`] does.
+    ExitOnProbe,
     Read,
     Write(Value),
     Raw(&'static str),
@@ -262,6 +292,10 @@ pub struct StdioFixture {
     _binary: Arc<CompiledPeer>,
 }
 impl StdioFixture {
+    pub fn legacy_mcp(steps: impl IntoIterator<Item = Step>) -> Self {
+        Self::new(std::iter::once(Step::LegacyProbe).chain(steps))
+    }
+
     pub fn new(steps: impl IntoIterator<Item = Step>) -> Self {
         static BINARY: OnceLock<FixtureCache> = OnceLock::new();
         Self::with_cache(steps, BINARY.get_or_init(FixtureCache::default))
@@ -285,6 +319,8 @@ impl StdioFixture {
         let plan: String = steps
             .into_iter()
             .map(|step| match step {
+                Step::LegacyProbe => "legacy-probe\n".into(),
+                Step::ExitOnProbe => "exit-on-probe\n".into(),
                 Step::Read => "read\n".into(),
                 Step::Write(value) => format!("write {value}\n"),
                 Step::Raw(line) => format!("write {line}\n"),
@@ -323,10 +359,18 @@ impl StdioFixture {
     }
 
     pub fn conversations(&self) -> Vec<Vec<Value>> {
+        self.recordings("requests")
+    }
+
+    pub fn probes(&self) -> Vec<Vec<Value>> {
+        self.recordings("probes")
+    }
+
+    fn recordings(&self, extension: &str) -> Vec<Vec<Value>> {
         let mut files: Vec<_> = std::fs::read_dir(self.directory.path())
             .unwrap()
             .map(|entry| entry.unwrap().path())
-            .filter(|path| path.extension().is_some_and(|value| value == "requests"))
+            .filter(|path| path.extension().is_some_and(|value| value == extension))
             .collect();
         files.sort();
         files

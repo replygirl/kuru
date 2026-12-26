@@ -216,6 +216,11 @@ async fn http_mcp(
 ) -> axum::Json<Value> {
     state.requests.fetch_add(1, Ordering::SeqCst);
     let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    if request["method"] == "server/discover" {
+        return axum::Json(
+            json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32601,"message":"Initialize first"}}),
+        );
+    }
     if uri.path() == "/reference" {
         let result = match request["method"].as_str() {
             Some("initialize") => {
@@ -323,6 +328,7 @@ impl NativeMcpFixture {
             std::fs::write(
                 command.with_extension("plan"),
                 concat!(
+                    "legacy-probe\n",
                     "read\n",
                     "write {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}}}}\n",
                     "read\n",
@@ -340,7 +346,7 @@ impl NativeMcpFixture {
             let started = powershell_literal(&directory.path().join("stdio.started"));
             let done = powershell_literal(&directory.path().join("stdio.done"));
             let script = format!(
-                "$ErrorActionPreference='Stop'; [IO.File]::WriteAllText({started},'started'); $null=[Console]::In.ReadLine(); [Console]::Out.WriteLine('{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{{\"tools\":{{}}}}}}}}'); $null=[Console]::In.ReadLine(); $null=[Console]::In.ReadLine(); [Console]::Out.WriteLine('{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"tools\":[]}}}}'); $null=[Console]::In.ReadLine(); [IO.File]::WriteAllText({done},'done')"
+                "$ErrorActionPreference='Stop'; [IO.File]::WriteAllText({started},'started'); $null=[Console]::In.ReadLine(); [Console]::Out.WriteLine('{{\"jsonrpc\":\"2.0\",\"id\":0,\"error\":{{\"code\":-32601,\"message\":\"Initialize first\"}}}}'); $null=[Console]::In.ReadLine(); [Console]::Out.WriteLine('{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{{\"tools\":{{}}}}}}}}'); $null=[Console]::In.ReadLine(); $null=[Console]::In.ReadLine(); [Console]::Out.WriteLine('{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"tools\":[]}}}}'); $null=[Console]::In.ReadLine(); [IO.File]::WriteAllText({done},'done')"
             );
             (
                 "powershell.exe".to_owned(),
@@ -698,8 +704,8 @@ async fn stdio_and_http_mcp_require_cli_approval_before_activation() {
         );
         assert_eq!(
             http.requests(),
-            3,
-            "approved HTTP MCP did not complete initialize, notification, and discovery"
+            4,
+            "approved HTTP MCP did not complete probe, initialize, notification, and discovery"
         );
         assert!(!sandbox.data.join("trust").exists());
     })
@@ -713,7 +719,7 @@ fn direct_tools_keeps_stdout_json_and_reports_filtered_failed_stdio() {
     let failed = NativeMcpFixture::new();
     std::fs::write(
         PathBuf::from(&failed.command).with_extension("plan"),
-        format!("stderr api_key={SECRET} \u{1b}[31m\nread\nwrite not JSON\nread\n"),
+        format!("stderr api_key={SECRET} \u{1b}[31m\nlegacy-probe\nread\nwrite not JSON\nread\n"),
     )
     .unwrap();
     let config = toml::to_string(&BTreeMap::from([(

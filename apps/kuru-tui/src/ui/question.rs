@@ -12,6 +12,7 @@ use super::{KeyCode, KeyEventKind, KeyModifiers, TerminalEvent, View};
 pub(super) struct Channel {
     requests: Option<mpsc::Receiver<Request>>,
     pending: Option<oneshot::Sender<Answer>>,
+    selection: Option<kuru_runtime::CancellationToken>,
     /// An accepted link. The server gets its answer once the launcher settles.
     opening: Option<(
         BoxFuture<'static, anyhow::Result<()>>,
@@ -47,9 +48,10 @@ impl std::fmt::Debug for Prompt {
 }
 
 impl Channel {
-    pub fn start(&mut self) -> Sender {
+    pub fn start(&mut self, selection: Option<kuru_runtime::CancellationToken>) -> Sender {
         let (sender, requests) = mpsc::channel(1);
         self.requests = Some(requests);
+        self.selection = selection;
         sender
     }
 
@@ -189,6 +191,14 @@ impl Channel {
                 && matches!(answer, Answer::Accept(_))
             {
                 self.opening = Some((Box::pin(open(url.clone())), reply));
+            } else if !matches!(answer, Answer::Accept(_))
+                && let Some(selection) = self.selection.take()
+            {
+                // The fetch owns cleanup. Keep the unanswered reply until
+                // it drops the receiver so a declined input cannot race
+                // cancellation and surface as an unrelated transport error.
+                selection.cancel();
+                self.pending = Some(reply);
             } else {
                 let _ = reply.send(answer);
             }

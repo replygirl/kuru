@@ -252,7 +252,11 @@ impl HttpsMcpFixture {
                                     _ => serde_json::json!({}),
                                 };
                                 (
-                                    200,
+                                    if parsed["method"] == "server/discover" {
+                                        400
+                                    } else {
+                                        200
+                                    },
                                     serde_json::json!({"jsonrpc":"2.0","id":parsed["id"],"result":result}),
                                 )
                             }
@@ -268,7 +272,11 @@ impl HttpsMcpFixture {
                                     _ => serde_json::json!({}),
                                 };
                                 (
-                                    200,
+                                    if parsed["method"] == "server/discover" {
+                                        400
+                                    } else {
+                                        200
+                                    },
                                     serde_json::json!({"jsonrpc":"2.0","id":parsed["id"],"result":result}),
                                 )
                             }

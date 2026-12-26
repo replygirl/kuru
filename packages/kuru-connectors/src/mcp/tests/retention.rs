@@ -56,7 +56,7 @@ fn remembered_listing_bounds_and_authority_changes_remove_schemas() {
 
 #[tokio::test]
 async fn stdio_list_rejection_retains_only_the_current_worker() {
-    let script = StdioFixture::new([
+    let script = StdioFixture::legacy_mcp([
         Step::Read,
         Step::Write(
             json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":VERSION,"capabilities":{"tools":{}}}}),
@@ -98,7 +98,7 @@ async fn matched_tool_errors_keep_sibling_tools_callable_without_replay() {
     let init = json!({"protocolVersion":VERSION,"capabilities":{"tools":{}}});
     let tools = json!({"tools":[tool("update"), tool("status")]});
     let answer = json!({"content":[]});
-    let script = StdioFixture::new([
+    let script = StdioFixture::legacy_mcp([
         Step::Read,
         Step::Write(json!({"jsonrpc":"2.0","id":1,"result":init})),
         Step::Read,
@@ -110,7 +110,7 @@ async fn matched_tool_errors_keep_sibling_tools_callable_without_replay() {
         Step::Write(json!({"jsonrpc":"2.0","id":4,"result":answer})),
         Step::Eof,
     ]);
-    let http = HttpFixture::new(vec![
+    let http = HttpFixture::legacy_mcp(vec![
         initialized(),
         ack(),
         Reply::rpc(tools),
@@ -166,7 +166,7 @@ async fn matched_tool_errors_keep_sibling_tools_callable_without_replay() {
 async fn forbidden_session_delete_is_reported_once_and_allows_fresh_discovery() {
     let mut forbidden = Reply::json(json!({"message":"PRIVATE"}));
     forbidden.status = reqwest::StatusCode::FORBIDDEN;
-    let peer = HttpFixture::new(vec![
+    let peer = HttpFixture::legacy_mcp(vec![
         initialized(),
         ack(),
         listing("old"),
@@ -195,7 +195,7 @@ async fn forbidden_session_delete_is_reported_once_and_allows_fresh_discovery() 
 
 #[tokio::test]
 async fn cancelling_a_sent_refresh_prevents_permission_and_tool_dispatch() {
-    let script = StdioFixture::new([
+    let script = StdioFixture::legacy_mcp([
         Step::Read,
         Step::Write(
             json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":VERSION,"capabilities":{"tools":{}}}}),
@@ -242,7 +242,7 @@ async fn assert_stale(hosts: &McpHosts, name: &str) {
 
 #[tokio::test]
 async fn http_rejected_partial_and_invalid_refresh_keep_only_confirmed_routes_until_replaced() {
-    let peer = HttpFixture::new(vec![
+    let peer = HttpFixture::legacy_mcp(vec![
         initialized(),
         ack(),
         listing("known"),
@@ -313,7 +313,7 @@ async fn http_refresh_cannot_retain_a_mismatched_session_missing_route_or_ambigu
             replies.push(ack());
         }
         let expected = replies.len();
-        let peer = HttpFixture::new(replies).await;
+        let peer = HttpFixture::legacy_mcp(replies).await;
         let hosts = McpHosts::new(Path::new("."), &http_config(&peer.url)).unwrap();
         let name = &hosts.specs().await.unwrap()[0].name;
         if case == "missing route" {

@@ -203,6 +203,7 @@ impl McpHosts {
         user: bool,
         hold: Option<crate::InvocationHold>,
         effect: Option<&AtomicBool>,
+        questions: Option<&crate::questions::Sender>,
     ) -> Result<Value, McpCallFailure> {
         let alias = input.alias();
         let client = self
@@ -229,8 +230,16 @@ impl McpHosts {
         if let Some(effect) = effect {
             effect.store(true, Ordering::Release);
         }
-        let result = match client.request_held(&mut state, request, hold.clone()).await {
-            Ok(result) => result,
+        let result = client
+            .request_held(
+                &mut state,
+                request,
+                hold.clone(),
+                questions.map(|sender| (alias, sender)),
+            )
+            .await;
+        let result = match result {
+            Ok(result) => Ok(result),
             Err(error) if error.is::<http::RpcRejection>() => {
                 // The server answered that it did not do this. Its session,
                 // tools and other content stay available.
@@ -247,13 +256,16 @@ impl McpHosts {
                 drop(disable);
                 return Err(self.renew_expired(alias, client, &mut state, hold).await);
             }
+            Err(error) if error.is::<super::stateless::Unconfirmed>() => {
+                Err(McpCallFailure::unconfirmed(alias))
+            }
             Err(_) => return Err(McpCallFailure::call(alias)),
         };
         if let Some(effect) = effect {
             effect.store(false, Ordering::Release);
         }
         disable.disarm();
-        input.result(result).map_err(|error| McpCallFailure {
+        input.result(result?).map_err(|error| McpCallFailure {
             kind: ToolFailureKind::McpCall,
             error,
         })

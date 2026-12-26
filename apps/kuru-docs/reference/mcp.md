@@ -211,7 +211,10 @@ client ID for token exchange, refresh and logout.
 
 ## Supported operations
 
-Kuru initializes the server, sends `notifications/initialized` and discovers each advertised list. A server can offer any combination of tools, resources and prompts. Kuru invokes tools with `tools/call` and requires a valid input schema for each tool.
+Kuru detects the revision automatically on both transports, beginning with
+[`server/discover`](https://modelcontextprotocol.io/specification/2026-07-28/server/discover).
+It discovers the advertised tools, resources and prompts. Each tool needs
+a valid input schema. Kuru uses `tools/call` to run it.
 
 Run `kuru tools` or `/tools` to inspect the catalog. Under each alias in
 `mcp`, look for `resources` with a name and URI, and `prompts` with
@@ -219,7 +222,18 @@ names and any argument descriptions and required flags. Empty lists are
 omitted. Inspection never reads resource bodies or runs prompts. Listing
 text comes from the server and carries no instruction authority.
 
-The preferred protocol version is `2025-11-25`. The adapter also accepts `2025-06-18`, `2025-03-26`, and `2024-11-05`.
+On `2026-07-28`, each request carries the version, Kuru's identity and
+capabilities. There is no handshake or session. Kuru sends the
+[required HTTP headers](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
+including `Mcp-Param-*` for supported tool parameters marked with
+`x-mcp-header`. Header names must be unique, including across nested
+properties. An invalid declaration leaves that tool out of the catalog
+and names it in the alias diagnostic. Other tools remain available.
+
+Servers using `2025-11-25`, `2025-06-18`, `2025-03-26` or `2024-11-05`
+receive `initialize` and `notifications/initialized`. A silent older stdio
+server can take one inactivity interval to identify. When no version is
+compatible, check the alias diagnostic for the versions it offers.
 
 HTTP sessions preserve the negotiated session ID and version headers and close when possible. Each stdio subprocess has an independent native owner which drains stderr and retains the child tree and pipes through bounded cleanup.
 
@@ -231,8 +245,7 @@ has settled. Check the effect of an interrupted call before retrying it.
 
 HTTP authorization follows the [MCP 2026-07-28 authorization
 contract](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
-over Kuru's existing negotiated MCP transport. This does not claim full support
-for the 2026 stateless wire protocol. Kuru validates protected-resource and
+on both the stateless and handshake revisions. Kuru validates protected-resource and
 authorization-server discovery, exact resource binding, PKCE S256, state, and
 the [RFC 9207](https://www.rfc-editor.org/rfc/rfc9207) issuer parameter before
 redeeming a code. Advertised [RFC 8628](https://www.rfc-editor.org/rfc/rfc8628)
@@ -257,7 +270,12 @@ When those checks fail, the old routes stop working. Kuru retains up to 2 MiB of
 
 ## HTTP recovery
 
-An empty server-sent event can prime a response. If the stream closes early
+On `2026-07-28`, cancelling a request closes the HTTP response. On stdio,
+Kuru sends `notifications/cancelled` with the matching request ID.
+An interrupted stateless tool call has an unknown outcome. Check whether
+it took effect before trying again. Kuru can request a fresh listing.
+
+On handshake revisions, an empty server-sent event can prime a response. If the stream closes early
 with a cursor, Kuru waits the server's `retry` interval and resumes by GET at
 the same endpoint. Kuru supplies `Last-Event-ID` alongside the authorization,
 static, session and protocol headers. Leave that cursor header out of
@@ -273,7 +291,7 @@ once discovery succeeds.
 
 ## Workspace root
 
-On the four negotiated protocol versions, a trusted server handling a request
+On the four handshake revisions, a trusted server handling a request
 can ask for the opened workspace with `roots/list`. Kuru checks the reviewed
 directory again and shares just its file URI. Inside Kuru's private data
 directory, or if that check fails, the list is empty. An idle server cannot
@@ -312,14 +330,20 @@ A server can also refuse a tool until you open a link, for example to connect
 an account. The call has not run. Open the link, finish in the browser, then
 ask for the same work again. Kuru never repeats the call for you.
 
-Only the original terminal can answer questions in a turn you submitted
-there. Headless runs and turns submitted through an attachment cancel the
-request automatically. Tool permission and the answer are separate.
-Kuru leaves your reply out of chat and model input. The server can still
-include it in a later tool result.
+Only the original terminal can answer. Headless runs and turns submitted
+through an attachment supply no answers. Permission to use a tool stays
+separate from each response. Kuru leaves your reply out of chat and model
+input. The server can still include it in a later result.
+
+Servers using 2026-07-28 can also ask questions when you select a prompt
+or read a resource. Kuru sends the same operation with your answers and
+the server's state only after you confirm every question in a set.
+Declining or dismissing sends no answers. An incomplete selection starts
+no turn. If the response breaks after you confirm, check the outcome
+before trying again.
 
 Forms require protocol 2025-06-18 or later. Links require 2025-11-25
-and an HTTPS address. Kuru accepts up to eight requests per tool call,
+or later and an HTTPS address. Kuru accepts up to eight questions per operation,
 16 KiB per request, 16 fields per form, 4 KiB per answer field and 2 KiB per
 link. A message can have several lines. Kuru refuses a request that contains
 hidden characters or a recognized secret.
@@ -386,6 +410,8 @@ arguments. Keep secrets out of those fields.
 
 When a server reports a tool, resource or prompt list change, Kuru refreshes that alias before the next model request. It finishes calls in the current batch under their original names and hook rules. Multiple notices can share a refresh. Existing filters and permissions still apply.
 
+On 2026-07-28 Kuru [subscribes](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/subscriptions) to advertised list changes over stdio or a separate HTTP POST. Only changes acknowledged for that subscription count. A broken HTTP stream can reopen with a fresh subscription ID. Kuru also refreshes when the earliest explicit [`ttlMs`](https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching) on any list page expires. The refresh waits for the next offer, so idle sessions do no periodic listing work.
+
 Streamable HTTP servers advertising list changes can receive a separate listening GET on the 2025 versions. The stream can stay quiet. Kuru uses its own event cursor and backs off repeated disconnects. A 405 response disables listening on that session. So does a 401, 403 or 404 before the server has accepted a listening stream. The tools keep working without change notices. A lost session stops the old tools from working until live discovery succeeds.
 
 ## Bounds and permissions
@@ -409,8 +435,8 @@ Enabling a server grants access to its tools. Its own permissions are independen
 
 ## Current scope
 
-The outbound client supports text resources. It does not request individual
-subscriptions, support sampling or periodically reload
+The outbound client supports text resources. It does not subscribe to individual
+resources, support sampling or periodically reload
 configuration. MCP OAuth credentials are
 separate from ChatGPT browser credentials and `OPENAI_API_KEY`. Logout always
 deletes the selected local MCP credential. It reports advertised remote

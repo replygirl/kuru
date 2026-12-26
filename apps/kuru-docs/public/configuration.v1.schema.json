@@ -479,7 +479,7 @@
               { "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$" },
               {
                 "not": {
-                  "pattern": "(?i)^(accept|connection|content-length|content-type|host|last-event-id|mcp-protocol-version|mcp-session-id|te|trailer|transfer-encoding|upgrade)$"
+                  "pattern": "(?i)^(accept|connection|content-length|content-type|host|last-event-id|mcp-protocol-version|mcp-session-id|mcp-method|mcp-name|mcp-param-.*|te|trailer|transfer-encoding|upgrade)$"
                 }
               }
             ]

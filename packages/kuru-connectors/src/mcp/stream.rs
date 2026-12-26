@@ -36,12 +36,18 @@ pub(super) async fn read(
                     return notifications.settle(event, id);
                 }
                 notifications.receive(&event)?;
-                if let Some(reply) = client_reply(&event, Some(&mut notifications)).await {
+                if notifications.era == super::stateless::Era::Handshake
+                    && let Some(reply) = client_reply(&event, Some(&mut notifications)).await
+                {
                     http::body(rpc.post(&reply).await?).await?;
                 }
             }
         }
         drop(response);
+        ensure!(
+            notifications.era == super::stateless::Era::Handshake,
+            "stateless MCP response ended before confirmation"
+        );
         response = loop {
             let cursor = stream.next_resume().await?;
             let request = rpc
