@@ -5,6 +5,8 @@
 mod attached;
 #[path = "gateway_session/discord.rs"]
 mod discord;
+#[path = "gateway_session/scheduled.rs"]
+mod scheduled;
 #[path = "gateway_session/slack.rs"]
 mod slack;
 
@@ -38,6 +40,8 @@ const LONG_POLL: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct Script {
+    identities: usize,
+    immediate_idle: bool,
     queue: Vec<Value>,
     polls: Vec<u64>,
     sent: Vec<Value>,
@@ -71,6 +75,7 @@ fn ok(data: Value) -> Response {
 
 async fn identify(State(state): State<Arc<Mutex<Script>>>) -> Response {
     let mut script = state.lock().unwrap();
+    script.identities += 1;
     if script.token_rejected {
         return (StatusCode::UNAUTHORIZED, "SECRET_UPSTREAM").into_response();
     }
@@ -87,6 +92,9 @@ async fn updates(State(state): State<Arc<Mutex<Script>>>, Json(request): Json<Va
     let arrived = {
         let mut script = state.lock().unwrap();
         script.polls.push(offset);
+        if std::mem::take(&mut script.immediate_idle) && script.queue.is_empty() {
+            return ok(json!([]));
+        }
         script.arrived.clone()
     };
     // Any unconfirmed update answers at once, including one already returned.
@@ -406,6 +414,36 @@ async fn during_service<T>(
             .all(|line| line.ends_with("receiver not running"))
     );
     verdict
+}
+
+async fn seed(env: &Sandbox) -> Result<String> {
+    use kuru_memory::{MemoryStore, project::Project};
+    let project = Project::from_cwd(&env.project).await?;
+    let options =
+        kuru_memory::test_support::warmed_open_options(env.data.clone(), project.scope()).await?;
+    let store = MemoryStore::open(options).await?;
+    let mut harness = kuru_runtime::Harness::new(
+        kuru_core::Config {
+            provider: "demo".into(),
+            model: "demo".into(),
+            mode: kuru_core::Mode::Freudian,
+            dream_on_exit: false,
+            dream_every: 0,
+            max_rounds: 1,
+            ..Default::default()
+        },
+        &env.project,
+        store.clone(),
+        Arc::new(kuru_connectors::DemoProvider),
+        None,
+    )
+    .await?;
+    let selected = harness.session.id.clone();
+    harness.run("locally seeded").await?;
+    harness.shutdown(false).await?;
+    drop(harness);
+    store.close().await?;
+    Ok(selected)
 }
 
 async fn fixture(permission: &str) -> Result<Fixture> {
