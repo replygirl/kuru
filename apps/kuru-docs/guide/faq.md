@@ -50,10 +50,10 @@ before working with sensitive data.
 
 ## Does shell execution run in a sandbox?
 
-No. An approved shell command runs with your operating system account's
-authority. Check the command and working directory before approving it.
-The file tools' project boundary does not confine shell commands. See the
-[threat model](../concepts/threat-model).
+The [default shell profile](../reference/tools#shell-profiles) is unrestricted.
+An approved command can access your private state. Check the command
+and working directory before approving it. Kuru refuses a requested
+profile it cannot enforce. See the [threat model](../concepts/threat-model).
 
 ## How do I remove data?
 

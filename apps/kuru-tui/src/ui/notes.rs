@@ -125,7 +125,8 @@ impl Panel {
 impl View {
     pub(super) fn note_key(&mut self, key: KeyEvent) -> Option<String> {
         let panel = self.notes.as_mut()?;
-        if key.code == KeyCode::Esc {
+        let action = self.keys.lookup(KeyContext::Note, key);
+        if action == KeyAction::NoteClose {
             if matches!(panel.action, Action::Read) {
                 self.notes = None;
                 self.status = "Ready".into();
@@ -136,12 +137,12 @@ impl View {
             return None;
         }
         if matches!(panel.action, Action::Read)
-            && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
+            && matches!(action, KeyAction::NotePageUp | KeyAction::NotePageDown)
         {
             // Continue from the rendered viewport, including a long forget
             // receipt that mentions digests outside the current page.
             let offset = self.targets.scroll.min(panel.offset);
-            panel.offset = if key.code == KeyCode::PageUp {
+            panel.offset = if action == KeyAction::NotePageUp {
                 offset.saturating_sub(5)
             } else {
                 offset.saturating_add(5)
@@ -149,8 +150,7 @@ impl View {
             return None;
         }
         let note = panel.data.notes.get(panel.index)?;
-        if key.code == KeyCode::F(2) && key.modifiers.is_empty() && key.kind == KeyEventKind::Press
-        {
+        if action == KeyAction::NoteConfirm && key.kind == KeyEventKind::Press {
             match &panel.action {
                 Action::Read => return None,
                 Action::Edit { text, .. } if text.trim().is_empty() || text == &note.content => {
@@ -161,9 +161,9 @@ impl View {
             }
         }
         match &mut panel.action {
-            Action::Read => match key.code {
-                KeyCode::Up | KeyCode::Down => {
-                    panel.index = if key.code == KeyCode::Up {
+            Action::Read => match action {
+                KeyAction::NotePrevious | KeyAction::NoteNext => {
+                    panel.index = if action == KeyAction::NotePrevious {
                         panel.index.saturating_sub(1)
                     } else {
                         (panel.index + 1).min(panel.data.notes.len() - 1)
@@ -172,11 +172,10 @@ impl View {
                     panel.status.clear();
                     panel.warning = None;
                 }
-                KeyCode::Char('e') if key.modifiers.is_empty() => {
+                KeyAction::NoteEdit => {
                     panel.warning = None;
                     if note.role == "transfer" {
-                        panel.status =
-                            "Shared wording cannot be edited. Use f to forget this copy.".into();
+                        panel.status = legend!(self.keys, "Shared wording cannot be edited. Use ", NoteForget => "f", " to forget this copy.").into();
                         return None;
                     }
                     panel.status.clear();
@@ -192,7 +191,7 @@ impl View {
                         text,
                     };
                 }
-                KeyCode::Char('f') if key.modifiers.is_empty() => {
+                KeyAction::NoteForget => {
                     panel.warning = None;
                     panel.status = if note.role == "transfer" {
                         "Forget this copy and cancel any pending delivery? History and messages already received stay intact.".into()
@@ -206,38 +205,43 @@ impl View {
             Action::Edit { text, cursor } => {
                 let previous = || composer::previous_grapheme(text, *cursor);
                 let next = || composer::next_grapheme(text, *cursor);
-                match key.code {
-                    KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
+                let edit = self.keys.lookup(KeyContext::NoteEditField, key);
+                match edit {
+                    KeyAction::NoteClear => {
                         text.clear();
                         *cursor = 0;
                         panel.status.clear();
                     }
-                    KeyCode::Backspace => {
+                    KeyAction::NoteErase => {
                         let start = previous();
                         text.replace_range(start..*cursor, "");
                         *cursor = start;
                         panel.status.clear();
                     }
-                    KeyCode::Delete => {
+                    KeyAction::NoteDelete => {
                         text.replace_range(*cursor..next(), "");
                         panel.status.clear();
                     }
-                    KeyCode::Left => *cursor = previous(),
-                    KeyCode::Right => *cursor = next(),
-                    KeyCode::Up | KeyCode::Down => {
-                        *cursor = composer::vertical_target(text, *cursor, key.code == KeyCode::Up)
-                            .unwrap_or(*cursor);
+                    KeyAction::NoteLeft => *cursor = previous(),
+                    KeyAction::NoteRight => *cursor = next(),
+                    KeyAction::NoteUp | KeyAction::NoteDown => {
+                        *cursor =
+                            composer::vertical_target(text, *cursor, edit == KeyAction::NoteUp)
+                                .unwrap_or(*cursor);
                     }
-                    KeyCode::Home => *cursor = composer::line_start(text, *cursor),
-                    KeyCode::End => *cursor = composer::line_end(text, *cursor),
-                    KeyCode::Enter => panel.paste("\n"),
-                    KeyCode::Char(c)
+                    KeyAction::NoteHome => *cursor = composer::line_start(text, *cursor),
+                    KeyAction::NoteEnd => *cursor = composer::line_end(text, *cursor),
+                    KeyAction::NoteNewline => panel.paste("\n"),
+                    KeyAction::Unbound
                         if !key
                             .modifiers
-                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                            && !c.is_control() =>
+                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
                     {
-                        panel.paste(c.encode_utf8(&mut [0; 4]));
+                        if let KeyCode::Char(c) = key.code
+                            && !c.is_control()
+                        {
+                            panel.paste(c.encode_utf8(&mut [0; 4]));
+                        }
                     }
                     _ => {}
                 }

@@ -28,7 +28,11 @@ async fn main() -> anyhow::Result<()> {
         let draft = args.next_back().context("editor draft missing")?;
         ensure!(std::io::stdin().is_terminal() && std::io::stdout().is_terminal());
         let text = std::fs::read_to_string(&draft)?;
-        if args.next().is_some_and(|arg| arg == "two words") {
+        if sequence == "keybindings" {
+            ensure!(draft == "keybindings.toml");
+            ensure!(text.contains("[composer]") && text.contains("[approval]"));
+            std::fs::write(draft, "composer.send=['Ctrl+T']")?;
+        } else if args.next().is_some_and(|arg| arg == "two words") {
             ensure!(text == "original");
             let marker = std::fs::read_to_string(&sequence)? + "x";
             let sequence = PathBuf::from(sequence);

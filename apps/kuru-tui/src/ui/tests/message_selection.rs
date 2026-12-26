@@ -173,7 +173,7 @@ fn copy_invalidates_inflight_lookups_and_never_sends_changed_or_missing_text() {
 #[test]
 fn copy_command_is_local_and_available_in_help_and_completion() {
     assert_eq!(commands::parse("/copy").unwrap().id, CommandId::Copy);
-    assert!(commands::help_text().contains("/copy"));
+    assert!(commands::help_text(&Default::default()).contains("/copy"));
     let mut view = fixture();
     view.paste("/cop");
     view.key(key(KeyCode::Tab));

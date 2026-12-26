@@ -372,27 +372,53 @@ impl Panel {
         Ok(self)
     }
 
+    #[cfg(test)]
     pub(super) fn help(&self) -> String {
-        let actions = match self.screen {
-            Screen::Live | Screen::Unavailable => "",
-            Screen::Versions(ref page) => return page.help(self.selected),
-            Screen::Dreams(ref page) => return page.help(self),
-            Screen::Profile(ref page) => return page.help(self.selected),
-            Screen::Search(ref page) => return page.help(),
-            Screen::Parts => "Tab relationships · t states · d dreams · ",
-            Screen::Timeline { .. } => "← list · ",
-            Screen::Relationships if self.rows.is_empty() => "Tab parts · d dreams · ",
-            Screen::Relationships => {
-                "Tab parts  t states  a activity  h history  n notes  d dreams · "
+        self.help_for(&crate::ui::Keys::default())
+    }
+
+    pub(super) fn confirmation(&self) -> Option<KeyAction> {
+        match &self.screen {
+            Screen::Dreams(page) if page.confirming() => Some(KeyAction::ReviewConfirm),
+            Screen::Dreams(dreams::Page::Candidate { review, .. }) if review.proposed.is_some() => {
+                Some(KeyAction::AcceptDream)
             }
-            Screen::Relationship(_) => "← list · a activity · h history · n notes · ",
+            Screen::Versions(page) if page.confirming() => Some(KeyAction::ReviewConfirm),
+            Screen::Profile(page) if page.confirming => Some(KeyAction::ReviewConfirm),
+            _ => None,
+        }
+    }
+
+    pub(super) fn help_for(&self, keys: &crate::ui::Keys) -> String {
+        let actions = match self.screen {
+            Screen::Live | Screen::Unavailable => "".into(),
+            Screen::Versions(ref page) => return page.help(keys, self.selected),
+            Screen::Dreams(ref page) => return page.help(keys, self),
+            Screen::Profile(ref page) => return page.help(keys, self.selected),
+            Screen::Search(ref page) => return page.help(keys),
+            Screen::Parts => {
+                legend!(keys, "", ReviewSwitch => "Tab", " relationships · ", ReviewTimeline => "t", " states · ", ReviewDreams => "d", " dreams · ")
+            }
+            Screen::Timeline { .. } => legend!(keys, "", ReviewBack => "←", " list · "),
+            Screen::Relationships if self.rows.is_empty() => {
+                legend!(keys, "", ReviewSwitch => "Tab", " parts · ", ReviewDreams => "d", " dreams · ")
+            }
+            Screen::Relationships => {
+                legend!(keys, "", ReviewSwitch => "Tab", " parts  ", ReviewTimeline => "t", " states  ", ReviewActivity => "a", " activity  ", ReviewHistory => "h", " history  ", ReviewNotes => "n", " notes  ", ReviewDreams => "d", " dreams · ")
+            }
+            Screen::Relationship(_) => {
+                legend!(keys, "", ReviewBack => "←", " list · ", ReviewActivity => "a", " activity · ", ReviewHistory => "h", " history · ", ReviewNotes => "n", " notes · ")
+            }
         };
         let older = if self.older.is_some() {
-            "→ older · "
+            legend!(keys, "", ReviewNextPage => "→", " older · ")
         } else {
-            ""
+            "".into()
         };
-        format!("{actions}{older}Esc close")
+        format!(
+            "{actions}{older}{} close",
+            keys.hint(crate::ui::KeyAction::ReviewClose, "Esc")
+        )
     }
 
     fn select(&mut self, index: usize) {
@@ -538,10 +564,16 @@ impl Panel {
 
 impl View {
     pub(super) fn review_key(&mut self, key: KeyEvent) -> Option<String> {
+        use super::KeyContext;
+        let context = match self.review.as_ref()?.screen {
+            Screen::Dreams(_) => KeyContext::Dreams,
+            Screen::Profile(_) => KeyContext::Profile,
+            Screen::Versions(_) => KeyContext::Versions,
+            _ => KeyContext::Roster,
+        };
+        let key = self.keys.widget(&[KeyContext::Review, context], key)?;
         if key.code == KeyCode::Esc
-            && !matches!(&self.review.as_ref()?.screen, Screen::Dreams(page) if page.confirming())
-            && !matches!(&self.review.as_ref()?.screen, Screen::Versions(page) if page.confirming())
-            && !matches!(&self.review.as_ref()?.screen, Screen::Profile(page) if page.confirming)
+            && self.review.as_ref()?.confirmation() != Some(KeyAction::ReviewConfirm)
         {
             self.review = None;
             if !self.busy {

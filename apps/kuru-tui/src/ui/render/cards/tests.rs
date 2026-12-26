@@ -154,8 +154,9 @@ fn tool_cards_show_data_by_shape_with_no_unsafe_controls_or_recovery_handles() {
         ),
         (
             "shell",
-            json!({"success":false,"exit_code":4,"stdout":"","stderr":"\u{1b}[2Jerror\u{7}"}),
+            json!({"success":false,"exit_code":4,"stdout":"","stderr":"\u{1b}[2Jerror\u{7}","kuru_shell":"unrestricted once"}),
             &[
+                "Kuru shell · unrestricted once",
                 "exit 4",
                 "success false",
                 "stdout (empty)",

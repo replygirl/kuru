@@ -6,7 +6,7 @@ use futures::future::BoxFuture;
 use kuru_connectors::questions::{Answer, Input, MAX_ANSWER_BYTES, Question, Request, Sender};
 use tokio::sync::{mpsc, oneshot};
 
-use super::{KeyCode, KeyEventKind, KeyModifiers, TerminalEvent, View};
+use super::{KeyAction, KeyCode, KeyContext, KeyEventKind, KeyModifiers, TerminalEvent, View};
 
 #[derive(Default)]
 pub(super) struct Channel {
@@ -147,6 +147,7 @@ impl Channel {
         if shown.is_some() && page == prompt.read {
             prompt.read += 1;
         }
+        let action = view.keys.event(KeyContext::Question, event);
         match event {
             TerminalEvent::FocusGained | TerminalEvent::FocusLost => return false,
             TerminalEvent::Resize(..) => {
@@ -156,27 +157,18 @@ impl Channel {
                 return false;
             }
             TerminalEvent::Key(key)
-                if key.code == KeyCode::F(12)
-                    || (matches!(key.code, KeyCode::Char('c' | 'q'))
-                        && key.modifiers == KeyModifiers::CONTROL) =>
+                if view.keys.lookup(KeyContext::Global, *key) != KeyAction::Unbound =>
             {
                 return false;
             }
             TerminalEvent::Key(key) if key.kind == KeyEventKind::Release => return true,
             _ => {}
         }
-        let answer = match event {
-            TerminalEvent::Key(key) if key.code == KeyCode::Esc => Answer::Cancel,
-            TerminalEvent::Key(key)
-                if key.code == KeyCode::Char('d') && key.modifiers == KeyModifiers::CONTROL =>
-            {
-                Answer::Decline
-            }
-            TerminalEvent::Key(key)
-                if key.code == KeyCode::F(9)
-                    && key.kind == KeyEventKind::Press
-                    && key.modifiers.is_empty()
-                    && shown == Some(true) =>
+        let answer = match action {
+            KeyAction::Dismiss => Answer::Cancel,
+            KeyAction::Decline => Answer::Decline,
+            KeyAction::Answer
+                if view.keys.pressed(KeyAction::Answer, event) && shown == Some(true) =>
             {
                 if let Err(error) = prompt.question.input.validate(&prompt.edits) {
                     prompt.notice = Some(error.to_string());
@@ -185,7 +177,7 @@ impl Channel {
                 Answer::Accept(std::mem::take(&mut prompt.edits))
             }
             _ => {
-                if prompt.edit(event, shown.map(|_| page)) {
+                if prompt.edit(event, shown.map(|_| page), action) {
                     view.targets.question = None;
                 }
                 return true;
@@ -219,17 +211,21 @@ impl Channel {
 
 impl Prompt {
     /// Only a completed frame says which page is on screen.
-    fn edit(&mut self, event: &TerminalEvent, shown: Option<usize>) -> bool {
+    pub(super) fn edit(
+        &mut self,
+        event: &TerminalEvent,
+        shown: Option<usize>,
+        action: KeyAction,
+    ) -> bool {
         let n = self.edits.len();
-        match event {
-            TerminalEvent::Key(key)
-                if let Some(page) = shown
-                    && matches!(key.code, KeyCode::PageDown | KeyCode::PageUp) =>
-            {
-                self.page = Some(if key.code == KeyCode::PageDown {
-                    page + 1
-                } else {
-                    page.saturating_sub(1)
+        match action {
+            KeyAction::QuestionPageDown | KeyAction::QuestionPageUp if shown.is_some() => {
+                self.page = shown.map(|page| {
+                    if action == KeyAction::QuestionPageDown {
+                        page + 1
+                    } else {
+                        page.saturating_sub(1)
+                    }
                 });
                 return true;
             }
@@ -239,21 +235,24 @@ impl Prompt {
         let text = &mut self.edits[self.active];
         self.notice = None;
         match event {
-            TerminalEvent::Key(key) => match key.code {
-                KeyCode::Tab | KeyCode::Enter => self.active = (self.active + 1) % n,
-                KeyCode::BackTab => self.active = (self.active + n - 1) % n,
-                KeyCode::Backspace => {
+            TerminalEvent::Key(key) => match action {
+                KeyAction::NextField => self.active = (self.active + 1) % n,
+                KeyAction::PreviousField => self.active = (self.active + n - 1) % n,
+                KeyAction::QuestionErase => {
                     text.pop();
                 }
-                KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => text.clear(),
-                KeyCode::Char(c)
-                    if !c.is_control()
+                KeyAction::QuestionClear => text.clear(),
+                KeyAction::Unbound
+                    if matches!(key.code, KeyCode::Char(c) if !c.is_control())
                         && !key
                             .modifiers
-                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                        && text.len() + c.len_utf8() <= MAX_ANSWER_BYTES =>
+                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
                 {
-                    text.push(c)
+                    if let KeyCode::Char(c) = key.code
+                        && text.len() + c.len_utf8() <= MAX_ANSWER_BYTES
+                    {
+                        text.push(c)
+                    }
                 }
                 _ => return false,
             },

@@ -419,8 +419,10 @@ closed input and captured output. Use your own terminal for interactive
 programs. The built-in shell passes a limited set of command search,
 home, temporary, locale and standard platform paths. It omits other
 exports, provider keys, proxy settings and inherited `PSModulePath`.
-**Commands are not sandboxed.** They can access files and networks with
-your permissions. Direct commands skip actor lifecycle hooks.
+**The default is unrestricted.** Commands can access Kuru's private state,
+other files and networks with your permissions. Check `/shell-profile` or
+select a [profile](configuration.md#shell-profiles) before running a command.
+Direct commands skip actor lifecycle hooks.
 
 A command starts no model turn. Kuru saves a labelled user entry with the
 command, exit status and bounded output. Later prompts can include it
@@ -899,14 +901,14 @@ or `degraded` state. Stale metadata is descriptive only and cannot be called.
 Use a returned stable namespaced identifier from a live alias when calling an
 MCP tool. Discovery and calls fail clearly when a configured server is unavailable. Ask-capable tools remain
 discoverable. Direct CLI calls use the same rules and saved grants as the TUI,
-but an unresolved ask refuses immediately instead of opening a prompt. Shell
-uses your process permissions; it is not a sandbox. See
+but an unresolved ask refuses immediately instead of opening a prompt.
+The shell defaults to your process permissions. See
 [tool permissions](configuration.md#tool-permissions) for legacy flags, explicit
 rules, grant lifetimes and deny precedence.
 
 A part can run a [background command](protocols.md#background-commands)
-with `shell_start` and `{"command":"cargo test"}`. The command runs with
-your process authority. The initiating part can read new output with
+with `shell_start` and `{"command":"cargo test"}`. The current shell profile
+applies at launch. The initiating part can read new output with
 `shell_poll` or end the tree with `shell_kill`. Both take `{"handle":"…"}`.
 Use [`/jobs`](interface.md#background-commands) to manage these from your
 terminal. Direct `kuru tool` calls lack a session owner and cannot start,

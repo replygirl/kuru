@@ -22,7 +22,9 @@ use crate::shell_diagnostic::{
 pub(crate) use crate::unix_shell::ShellRegistry;
 #[cfg(windows)]
 pub(crate) use crate::windows_shell::ShellRegistry;
-use crate::{command_time::Limit, shell_diagnostic::ProjectedShellDiagnostic};
+use crate::{
+    command_time::Limit, permissions::ShellSelection, shell_diagnostic::ProjectedShellDiagnostic,
+};
 use anyhow::{Context, Result, bail, ensure};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::{
@@ -1149,20 +1151,26 @@ impl ToolHost {
             .permissions
             .advertises(&PermissionSelector::native(NativeTool::Shell))
         {
+            let authority = self.permissions.shell_authority()?;
             let mut shell = spec(
                 "shell",
-                "Execute a shell command with process authority in the project cwd. This is not a filesystem sandbox. Only the documented compatibility environment is inherited. Output is capped. The default stops after 30 seconds without bounded progress. Set timeout_ms for a total of up to 120 seconds.",
+                &format!(
+                    "Execute in the project cwd. Shell profile: {authority}. Restricted profiles require OS enforcement or the command is refused. Only the documented compatibility environment is inherited. Output is capped. The default stops after 30 seconds without bounded progress. Set timeout_ms for a total of up to 120 seconds."
+                ),
                 &["command"],
                 &["command"],
             );
             shell.parameters["properties"]["timeout_ms"] =
                 json!({"type":"integer","minimum":1,"maximum":120000});
             specs.push(shell);
+            let background = format!(
+                "Start one command in the project cwd. Shell profile: {authority}. Restricted profiles require OS enforcement or the command is refused. It runs until exit, stop or session end, without a time limit. Save the returned handle."
+            );
             for (selector, name, description, field) in [
                 (
                     NativeTool::ShellStart,
                     "shell_start",
-                    "Start one command with shell process authority in the project cwd. It runs until exit, stop or session end, without a time limit. Save the returned handle.",
+                    background.as_str(),
                     "command",
                 ),
                 (
@@ -1644,6 +1652,7 @@ impl ToolHost {
                     actor,
                     origin,
                     None,
+                    None,
                     &mut instructions,
                     progress,
                     hold,
@@ -1666,12 +1675,12 @@ impl ToolHost {
             let (selector, target) = self.permission_facts(name, &args).await?;
             let invocation = PermissionInvocation::new(selector, target, &args)
                 .map_err(ToolFailure::built_in)?;
-            match self
+            let (decision, shell) = self
                 .permissions
-                .authorize(&invocation, approval)
+                .authorize_dispatch(&invocation, approval)
                 .await
-                .map_err(ToolFailure::built_in)?
-            {
+                .map_err(ToolFailure::built_in)?;
+            match decision {
                 outcome if outcome.is_authorized() => {
                     // Permission storage or a foreground answer may have waited.
                     // Re-derive the checked facts before dispatch so a changed
@@ -1759,7 +1768,7 @@ impl ToolHost {
                 _ => unreachable!("permission service returned an invalid outcome"),
             }
             let authorized_target = invocation.target().cloned();
-            self.execute_inner(name, args, reviews, actor, origin, authorized_target.as_ref(), &mut instructions, progress, hold, effect).await
+            self.execute_inner(name, args, reviews, actor, origin, authorized_target.as_ref(), shell, &mut instructions, progress, hold, effect).await
         }
         .await;
         let image = match &result {
@@ -1919,6 +1928,33 @@ impl FileTools {
 }
 
 impl ToolHost {
+    /// Bind the profile decision to the immutable, validated post-hook
+    /// arguments. Never infer a broader profile from a failed launch.
+    async fn shell_gate(
+        &self,
+        tool: NativeTool,
+        args: &Value,
+        selected: Option<ShellSelection>,
+        approval: Option<&ApprovalSender>,
+    ) -> Result<Option<&'static str>> {
+        let selected = selected.context("shell selection missing at dispatch")?;
+        self.permissions.check_shell(selected)?;
+        if !selected.profile.restricted() {
+            return Ok(None);
+        }
+        let invocation = PermissionInvocation::new(PermissionSelector::native(tool), None, args)?;
+        ensure!(
+            self.permissions
+                .unrestricted_once(&invocation, selected, approval)
+                .await?,
+            "Kuru shell · {}\nOS enforcement unavailable · command never started",
+            selected.profile
+        );
+        self.files.check_root().await?;
+        self.permissions.check_shell(selected)?;
+        Ok(Some("unrestricted once"))
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "native and MCP dispatch keeps approval, authority and result projection explicit"
@@ -1931,6 +1967,7 @@ impl ToolHost {
         actor: bool,
         origin: ToolInvocationOrigin,
         authorized_target: Option<&ProjectRelativeTarget>,
+        shell: Option<ShellSelection>,
         instructions: &mut Option<String>,
         progress: Option<&crate::ShellProgress>,
         hold: Option<crate::InvocationHold>,
@@ -2106,12 +2143,17 @@ impl ToolHost {
                     if name == "shell_start" {
                         let command = string(&args, "command")?.to_owned();
                         let hold = hold.context("missing shell job session ownership")?;
+                        ensure!(!command.trim().is_empty(), "shell start refused");
+                        let note = self
+                            .shell_gate(NativeTool::ShellStart, &args, shell, approval)
+                            .await?;
                         let info = self
                             .jobs
                             .start(
                                 &context,
                                 *scope,
                                 command,
+                                note,
                                 self.files.root_guard.clone(),
                                 self.files.root.clone(),
                                 hold,
@@ -2138,6 +2180,12 @@ impl ToolHost {
             }
             "shell" => {
                 let execution: Result<ToolExecution> = async {
+                    ensure!(
+                        args.as_object().is_some_and(|fields| fields
+                            .keys()
+                            .all(|k| matches!(k.as_str(), "command" | "timeout_ms"))),
+                        "unexpected shell argument"
+                    );
                     let limit = args
                         .get("timeout_ms")
                         .map(|value| {
@@ -2150,6 +2198,8 @@ impl ToolHost {
                         .transpose()?
                         .unwrap_or(Limit::Idle(SHELL_IDLE));
                     let command = string(&args, "command")?;
+                    let note = Box::pin(self.shell_gate(NativeTool::Shell, &args, shell, approval))
+                        .await?;
                     if let Some(effect) = effect {
                         effect.store(true, Ordering::Release);
                     }
@@ -2165,10 +2215,27 @@ impl ToolHost {
                         progress,
                         hold.clone(),
                     )
-                    .await?;
-                    Ok(ToolExecution::ProjectedJson(
-                        serde_json::from_str(&result).context("shell emitted invalid result")?,
-                    ))
+                    .await
+                    .map_err(|error| {
+                        if let Some(note) = note {
+                            if let Some(diagnostic) =
+                                error.downcast_ref::<ProjectedShellDiagnostic>()
+                            {
+                                return ProjectedShellDiagnostic(format!(
+                                    "Kuru shell · {note}\n{diagnostic}"
+                                ))
+                                .into();
+                            }
+                            return error.context(format!("Kuru shell · {note}"));
+                        }
+                        error
+                    })?;
+                    let mut output: Value =
+                        serde_json::from_str(&result).context("shell emitted invalid result")?;
+                    if let Some(note) = note {
+                        output["kuru_shell"] = json!(note);
+                    }
+                    Ok(ToolExecution::ProjectedJson(output))
                 }
                 .await;
                 // A normal result (including a nonzero exit) or a rejected
@@ -5202,7 +5269,10 @@ mod tests {
         let (sender, mut receiver) = tokio::sync::mpsc::channel::<crate::ApprovalRequest>(1);
         let reply = tokio::spawn(async move {
             let request = receiver.recv().await.unwrap();
-            assert_eq!(request.display.label, "native shell");
+            assert_eq!(
+                request.display.label,
+                "native shell · unrestricted · can access private state and network"
+            );
             request.reply.send(crate::ApprovalAnswer::Once).unwrap();
         });
         host.execute_with_approval(

@@ -1,7 +1,7 @@
 //! Ephemeral presentation only. Keep authorization URLs, codes and account
 //! identifiers out of the transcript, selection targets and diagnostics.
 
-use super::{CommandId, KeyCode, KeyEvent, KeyEventKind, View, commands, watch};
+use super::{CommandId, KeyAction, KeyCode, KeyEvent, View, commands, watch};
 use crate::authentication::session::{Account, Action, Feedback, Gate};
 
 #[derive(Clone, Default)]
@@ -38,7 +38,7 @@ impl Panel {
         false
     }
 
-    pub(super) fn text(&self) -> Option<String> {
+    pub(super) fn text(&self, keys: &super::Keys) -> Option<String> {
         let mut lines = Vec::new();
         if self.reviewing
             && let Some(target) = &self.target
@@ -46,7 +46,15 @@ impl Panel {
             lines.push(format!(
                 "Share this project's conversations and memory with ChatGPT account {target}?"
             ));
-            lines.push(if self.share {
+            lines.push(if keys.changed(super::KeyContext::Account) {
+                format!(
+                    "{} · {} · {} · {}",
+                    keys.option(KeyAction::Withhold, if self.share { "No" } else { "[No]" }),
+                    keys.option(KeyAction::Share, if self.share { "[Yes]" } else { "Yes" }),
+                    keys.option(KeyAction::AcceptAccount, "to confirm"),
+                    keys.option(KeyAction::DeclineAccount, "declines")
+                )
+            } else if self.share {
                 "← No    [Yes] · Enter to confirm · Esc declines".into()
             } else {
                 "[No]    Yes → · Enter to confirm · Esc declines".into()
@@ -61,16 +69,13 @@ impl Panel {
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
-    pub(super) fn review_key(&mut self, key: KeyEvent, visible: bool) -> Option<String> {
-        if key.kind != KeyEventKind::Press || !key.modifiers.is_empty() {
-            return None;
-        }
-        match key.code {
-            KeyCode::Right if visible => self.share = true,
-            KeyCode::Left => self.share = false,
-            KeyCode::Esc | KeyCode::Enter => {
+    pub(super) fn review_key(&mut self, action: KeyAction, visible: bool) -> Option<String> {
+        match action {
+            KeyAction::Share if visible => self.share = true,
+            KeyAction::Withhold => self.share = false,
+            KeyAction::DeclineAccount | KeyAction::AcceptAccount => {
                 self.reviewing = false;
-                self.confirm = visible && self.share && key.code == KeyCode::Enter;
+                self.confirm = visible && self.share && action == KeyAction::AcceptAccount;
                 self.share = false;
                 if self.confirm {
                     return Some("/auth".into());
@@ -150,7 +155,7 @@ impl View {
             self.command_completion = None;
         }
         self.account.draft_held = false;
-        if self.account.editing_command && key.code == KeyCode::Esc {
+        if self.account.editing_command && self.keys.matches(KeyAction::Cancel, key) {
             self.restore_account_draft();
             return true;
         }

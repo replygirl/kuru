@@ -137,13 +137,14 @@ pub(super) fn draw(view: &View, card: &CardView, width: usize, flow: &mut Flow<'
         detail(flow, theme, "Arguments and result withheld", MUTED);
         return;
     }
-    diff::draw(flow, theme, card);
+    let more = view.keys.hint(KeyAction::RevealTool, "Shift+F7");
+    diff::draw(flow, theme, card, more);
     if flow.done() {
         return;
     }
     let mut settled_streams = false;
     if let Some(output) = &call.output {
-        settled_streams = result::draw(flow, theme, &call.name, output, card.show_all);
+        settled_streams = result::draw(flow, theme, &call.name, output, card.show_all, more);
     } else {
         detail(
             flow,

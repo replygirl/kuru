@@ -128,7 +128,9 @@ kuru --provider responses --model MODEL_ID
 
 Use `kuru --help` for current CLI flags and commands. Configuration can live at
 user, ancestor project-directory, and explicit local scope. Writes and shell
-execution are disabled by default. [Configuration](docs/configuration.md)
+execution require approval by default. Approved commands use the
+[unrestricted shell profile](docs/configuration.md#shell-profiles) unless
+you select another. [Configuration](docs/configuration.md)
 describes permissions, budgets, models, MCP servers and external agents.
 
 ## How the pool works

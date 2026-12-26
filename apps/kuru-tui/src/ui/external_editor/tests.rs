@@ -1,17 +1,20 @@
 use super::*;
-use crate::ui::{Picker, tests::fixture};
+use crate::ui::{
+    KeyAction, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, Picker, TerminalEvent, tests::fixture,
+};
 use kuru_platform::fs::{NameRetention, Privacy};
 use std::fs;
 
 #[test]
 fn only_a_direct_idle_press_may_open_an_editor() {
+    let mut view = fixture();
+    let requested = |event: &TerminalEvent| view.keys.pressed(KeyAction::Editor, event);
     let key = KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL);
     assert!(requested(&TerminalEvent::Key(key)));
     for kind in [KeyEventKind::Repeat, KeyEventKind::Release] {
         assert!(!requested(&TerminalEvent::Key(KeyEvent { kind, ..key })));
     }
     assert!(!requested(&TerminalEvent::Paste("\u{f}".into())));
-    let mut view = fixture();
     assert!(view.idle_composer());
     view.busy = true;
     assert!(!view.idle_composer());

@@ -189,7 +189,7 @@ If an actor reaches new nested instructions, the terminal offers a separate work
 
 Review text and configuration diagnostics are bounded and escaped. They do not print MCP arguments or environment values, URL queries, credential values, or raw parser excerpts. Private approval records under `<data-dir>/trust/workspaces` contain root/manifest identities and digests, not configuration values, and remain outside Dolt and workspace tools.
 
-Workspace trust is authorization, not confinement. Approved shell and stdio MCP children keep your process authority. Kuru revalidates the retained workspace before a pathname-based child launch, but Unix cannot atomically bind that check to the later child cwd selection. Workspace trust is not an OS sandbox.
+Workspace trust authorizes settings. The default shell and stdio MCP children keep your process authority. Kuru revalidates the retained workspace before a pathname-based child launch. On Unix a directory can still change before the child selects its working directory.
 
 ## Lifecycle hooks
 
@@ -531,7 +531,31 @@ This selector takes no path and grants no `web_fetch` access.
 
 The TUI offers once, session, always, and deny for a prompted call, answered with 1–4 or Alt+1–4 (plain digits work in terminals that swallow the Alt modifier). Once covers only that exact invocation. Session lives in memory and ends with the process, including before `--resume`. Always is stored privately outside project memory, bound to the workspace's native identity and complete reviewed authority manifest, and is revoked with `/permissions`. A changed authority context invalidates stored always-grants. Explicit `deny` always wins over a saved grant, and closing or cancelling a prompt authorizes nothing.
 
-The shell has your process authority; the project working directory does not constrain what it can access. MCP tools retain their own permissions. See [tools and permissions](./tools).
+### Shell settings
+
+The default is **unrestricted**. An approved shell command can read private
+state and use the network. The [shell profiles](./tools#shell-profiles)
+apply after ordinary tool permission checks. Repository settings require
+workspace trust.
+
+```toml
+[shell]
+profile = "read-only"
+network = false
+writable_directories = []
+```
+
+Use `--shell-profile` at launch or `/shell-profile` in an idle session.
+On a host without enforcement, Kuru refuses restrictive requests.
+Workspace review and `/shell-profile` list the network setting and the
+extra write paths, including settings that would apply after a profile
+change. The model’s shell description omits those paths.
+
+`network` affects both restrictive profiles. `writable_directories` only
+affects `workspace-write`. It accepts up to 16 distinct absolute local
+directory paths up to 4096 bytes each. Avoid filesystem roots and
+parent traversal. Managed settings can use the same `profile` under
+`[defaults.shell]` and `[constraints.shell]` to lock it.
 
 ## Language servers
 

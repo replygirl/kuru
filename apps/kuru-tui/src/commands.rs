@@ -1,7 +1,8 @@
 //! The working built-in TUI command catalog. Modal review tokens are private
 //! UI controls and never appear here.
 
-use std::collections::BTreeMap;
+use crate::ui::{KeyAction, Keys};
+use std::{borrow::Cow, collections::BTreeMap};
 
 use anyhow::Context as _;
 use kuru_core::PromptCatalog;
@@ -33,6 +34,7 @@ pub(crate) enum CommandId {
     Focus,
     Help,
     Jobs,
+    Keybindings,
     Login,
     Logout,
     Memory,
@@ -67,6 +69,7 @@ pub(crate) enum CommandId {
     SessionRename,
     SessionRestore,
     Sessions,
+    ShellProfile,
     Status,
     Theme,
     Tools,
@@ -207,7 +210,7 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::Help,
         name: "/help",
-        usage: "/help",
+        usage: "/help [keys]",
         summary: "Show working commands and keys",
     },
     CommandSpec {
@@ -215,6 +218,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         name: "/jobs",
         usage: "/jobs [ID|stop ID]",
         summary: "List background commands, read output or stop a process tree",
+    },
+    CommandSpec {
+        id: CommandId::Keybindings,
+        name: "/keybindings",
+        usage: "/keybindings",
+        summary: "Edit personal keyboard shortcuts and restart to apply",
     },
     CommandSpec {
         id: CommandId::Login,
@@ -421,6 +430,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         summary: "List active durable sessions",
     },
     CommandSpec {
+        id: CommandId::ShellProfile,
+        name: "/shell-profile",
+        usage: "/shell-profile [read-only|workspace-write|unrestricted]",
+        summary: "Show or change shell authority for this session",
+    },
+    CommandSpec {
         id: CommandId::Status,
         name: "/status",
         usage: "/status",
@@ -482,7 +497,12 @@ impl CommandRequest<'_> {
             Exercise | Profile => {
                 BusyAction::Refuse("Wait for this turn to finish or use /exercise exit")
             }
-            Auth | Help | Config | Copy | Status | Parts | Cost | Quit if self.args.is_empty() => {
+            Help if matches!(self.args, "" | "keys") => BusyAction::Now,
+            Help => BusyAction::Refuse("Usage: /help [keys]"),
+            Keybindings => {
+                BusyAction::Refuse("Wait for this operation to finish before opening the editor")
+            }
+            Auth | Config | Copy | Status | Parts | Cost | Quit if self.args.is_empty() => {
                 BusyAction::Now
             }
             Auth => BusyAction::Refuse("Usage: /auth"),
@@ -501,7 +521,10 @@ impl CommandRequest<'_> {
             Config => {
                 BusyAction::Refuse("Wait for this operation to finish before saving configuration")
             }
-            Help | Copy | Status | Parts | Cost | Quit => {
+            ShellProfile => BusyAction::Refuse(
+                "Wait for current work to finish before changing shell authority",
+            ),
+            Copy | Status | Parts | Cost | Quit => {
                 BusyAction::Refuse("This command takes no arguments")
             }
             Drivers | Face | Observe => BusyAction::Refuse(
@@ -595,6 +618,7 @@ impl Suggestion {
             self.id,
             Some(
                 Copy | Quit
+                    | Keybindings
                     | Login
                     | Logout
                     | Parents
@@ -662,17 +686,64 @@ fn rank(name: &str, description: &str, prefix: &str, query: &str) -> Option<Rank
     }
 }
 
-pub(crate) fn help_text() -> String {
-    let mut help = String::from(
-        "Enter send · Alt+Enter newline · F2 models · F3 effort · F4 mode · F5 permissions · Esc cancel\nF11 select messages · Alt+Y copy · F12 release or retake mouse\nCtrl+O while idle · edit in VISUAL or EDITOR (default Notepad on Windows, nano or vi on Unix)\n!command while idle · Enter on Unix, F9 on Windows · Esc cancel · ordinary shell permissions\nFinite shell environment · no sandbox · only recognizable secrets filtered from history\nType / to search names, then summary words. Case and hyphens are ignored.\n↑/↓ select · Tab/Shift+Tab fill or cycle · Esc dismiss · Enter run or fill a selected value.\nDuring a prompt, Enter adds text at the next request. F9 queues a separate turn.\nDuring other work both keys queue. Alt+J/K selects, Alt+D discards, Alt+E edits.\n",
+impl CommandSpec {
+    fn active_summary(&self, keys: &Keys) -> Cow<'static, str> {
+        let (action, name) = match self.id {
+            CommandId::Parts => (KeyAction::Parts, "Ctrl+P"),
+            CommandId::Notes => (KeyAction::Notes, "Ctrl+N"),
+            CommandId::Theme => (KeyAction::Theme, "F1"),
+            _ => return self.summary.into(),
+        };
+        let actual = keys.hint(action, name);
+        if actual == name {
+            self.summary.into()
+        } else {
+            self.summary.replace(name, actual).into()
+        }
+    }
+}
+
+pub(crate) fn help_text(keys: &Keys) -> String {
+    use KeyAction::*;
+    let send = keys.hint(Send, "Enter");
+    let queue = keys.hint(Queue, "F9");
+    let cancel = keys.hint(Cancel, "Esc");
+    let mut help = format!(
+        "{send} send · {} newline · {} models · {} effort · {} mode · {} permissions · {cancel} cancel\n\
+        {} select messages · {} copy · {} release or retake mouse\n\
+        {} while idle · edit in VISUAL or EDITOR (default Notepad on Windows, nano or vi on Unix)\n\
+        !command while idle · {send} on Unix, {queue} on Windows · {cancel} cancel · ordinary shell permissions\n\
+        /shell-profile · unrestricted by default · only recognizable secrets filtered from history\n\
+        Type / to search names, then summary words. Case and hyphens are ignored.\n\
+        {} select · {} fill or cycle · {} dismiss · {} run or fill a selected value.\n\
+        During a prompt, {send} adds text at the next request. {queue} queues a separate turn.\n\
+        During other work both keys queue. {} selects, {} discards, {} edits.\n",
+        keys.hint(Newline, "Alt+Enter"),
+        keys.hint(Model, "F2"),
+        keys.hint(Effort, "F3"),
+        keys.hint(Mode, "F4"),
+        keys.hint(Permissions, "F5"),
+        keys.hint(CopyMode, "F11"),
+        keys.hint(Copy, "Alt+Y"),
+        keys.hint(Mouse, "F12"),
+        keys.hint(Editor, "Ctrl+O"),
+        keys.pair(PalettePrevious, PaletteNext, "↑/↓"),
+        keys.pair(Fill, FillReverse, "Tab/Shift+Tab"),
+        keys.hint(PaletteClose, "Esc"),
+        keys.hint(PaletteAccept, "Enter"),
+        keys.pair(QueueNext, QueuePrevious, "Alt+J/K"),
+        keys.hint(QueueDiscard, "Alt+D"),
+        keys.hint(QueueEdit, "Alt+E"),
     );
     for spec in BUILT_INS {
         help.push_str(spec.usage);
         help.push_str(" · ");
-        help.push_str(spec.summary);
+        help.push_str(&spec.active_summary(keys));
         help.push('\n');
     }
-    help.push_str("Approval: Alt+1 Once · Alt+2 Session · Alt+3 Always · Alt+4 Deny.\nModel, effort and mode selections are remembered for this project.");
+    help.push_str(&format!("Approval: {} Once · {} Session · {} Always · {} Deny.\nKeyboard shortcuts · {} · /help keys\nModel, effort and mode selections are remembered for this project.",
+        keys.alternatives(ApproveOnce,"1/Alt+1"),keys.alternatives(ApproveSession,"2/Alt+2"),
+        keys.alternatives(ApproveAlways,"3/Alt+3"),keys.alternatives(Deny,"4/Alt+4"),keys.origin()));
     help
 }
 
@@ -785,7 +856,7 @@ impl Registry {
             .map(|entry| (entry, args.trim()))
     }
 
-    pub(crate) fn suggestions(&self, prefix: &str) -> Vec<Suggestion> {
+    pub(crate) fn suggestions(&self, prefix: &str, keys: &Keys) -> Vec<Suggestion> {
         let Some(raw) = prefix.strip_prefix('/') else {
             return Vec::new();
         };
@@ -798,11 +869,12 @@ impl Registry {
         }
         let mut hits = Vec::new();
         for spec in BUILT_INS {
-            if let Some(rank) = rank(spec.name, spec.summary, prefix, &query) {
+            let summary = spec.active_summary(keys);
+            if let Some(rank) = rank(spec.name, &summary, prefix, &query) {
                 hits.push(Suggestion {
                     name: spec.name.into(),
                     usage: spec.usage.into(),
-                    summary: spec.summary.into(),
+                    summary: summary.into_owned(),
                     id: Some(spec.id),
                     rank,
                 });
@@ -824,8 +896,8 @@ impl Registry {
         hits
     }
 
-    pub(crate) fn help_text(&self) -> String {
-        let mut help = help_text();
+    pub(crate) fn help_text(&self, keys: &Keys) -> String {
+        let mut help = help_text(keys);
         for entry in self.custom.values() {
             help.push('\n');
             help.push('/');
@@ -864,7 +936,7 @@ mod tests {
 
     fn names_matching(prefix: &str) -> Vec<String> {
         Registry::default()
-            .suggestions(prefix)
+            .suggestions(prefix, &Keys::default())
             .into_iter()
             .map(|hit| hit.name)
             .collect()
@@ -874,7 +946,7 @@ mod tests {
     fn catalog_names_are_unique_sorted_and_parse_to_their_dispatch_ids() {
         let names = BUILT_INS.iter().map(|spec| spec.name).collect::<Vec<_>>();
         assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
-        let help = help_text();
+        let help = help_text(&Keys::default());
         assert!(help.contains("Ctrl+O while idle"));
         assert!(help.contains("!command while idle"));
         for spec in BUILT_INS {
@@ -912,7 +984,7 @@ mod tests {
         assert_eq!(names_matching("/fileprune")[0], "/file-prune");
         assert!(
             Registry::default()
-                .suggestions("/reversibly")
+                .suggestions("/reversibly", &Keys::default())
                 .iter()
                 .all(|hit| !hit.named())
         );
@@ -990,25 +1062,25 @@ mod tests {
         )
         .unwrap();
         let registry = Registry::from_catalog(snapshot.prompt_catalog());
-        let approved = registry.suggestions("/rev");
+        let approved = registry.suggestions("/rev", &Keys::default());
         assert_eq!(approved[0].usage, "/review [arguments]");
         assert_eq!(approved[0].summary, "Review this change");
         assert!(
             Registry::default()
-                .suggestions("/rev")
+                .suggestions("/rev", &Keys::default())
                 .iter()
                 .all(|hit| hit.name != "/review")
         );
         assert_eq!(
-            registry.suggestions("/help")[0].summary,
+            registry.suggestions("/help", &Keys::default())[0].summary,
             "Show working commands and keys"
         );
         assert!(
             registry
-                .help_text()
+                .help_text(&Keys::default())
                 .contains("/review [arguments] · Review this change")
         );
-        assert!(!registry.help_text().contains("Fake help"));
+        assert!(!registry.help_text(&Keys::default()).contains("Fake help"));
         assert!(registry.custom("/help").is_none());
         let (entry, args) = registry.custom("/review `literal` $HOME").unwrap();
         assert_eq!(args, "`literal` $HOME");

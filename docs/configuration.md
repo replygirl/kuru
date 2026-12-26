@@ -816,6 +816,50 @@ path. To disable it, use `action = "deny"` with
 `selector = { kind = "native", name = "delegate" }` in a permission rule.
 Direct tool commands cannot supply the required active turn.
 
+### Shell profiles
+
+The built-in shell is **unrestricted** by default. An approved command can
+read Kuru's private state, change files outside the project and use the
+network. A command still needs [tool permission](#tool-permissions) in every
+profile. The profile applies to `shell`, `shell_start` and the terminal's
+`!command`. Hooks, editors and configured MCP servers have separate authority.
+
+```toml
+[shell]
+profile = "read-only"
+network = false
+writable_directories = []
+```
+
+| Requested profile | File access | Network |
+| --- | --- | --- |
+| `unrestricted` | Your account's permissions | Your account's permissions |
+| `read-only` | No writes or access to Kuru's private state | Off unless enabled |
+| `workspace-write` | Writes in the workspace, a private temporary directory and selected extra roots, subject to protected paths | Off unless enabled |
+
+This build refuses both restrictive profiles before starting the command
+because no enforcing backend is available. A permission grant cannot lift
+that refusal. With no managed profile lock the original terminal can
+approve one unrestricted attempt of the exact operation. A headless
+caller has no such option.
+
+Choose `--shell-profile read-only` at launch or use `/shell-profile` to
+inspect and `/shell-profile workspace-write` to change an idle session.
+New and resumed sessions return to the launch settings. Existing jobs
+keep their original authority. Managed configuration can set the same
+`profile` under `[defaults.shell]` and `[constraints.shell]` to lock it.
+Changes from repository configuration require workspace review. A profile
+different from the launch profile cannot reuse or save shell grants.
+
+Workspace review and `/shell-profile` list the network setting and the
+extra write paths, including settings that would apply after a profile
+change. The model’s shell description omits those paths.
+
+`network` only affects restrictive profiles. `writable_directories` only
+affects `workspace-write`. Choose up to 16 distinct absolute local directories,
+each up to 4096 bytes, without parent traversal. Avoid filesystem roots.
+These settings persist across profile switches in the same invocation.
+
 ## Workspace trust
 
 Kuru reviews effective process, mutation, endpoint and prompt authority supplied
@@ -914,8 +958,8 @@ Dolt and the tool root, and contain digests rather than configuration values.
 
 Workspace trust authorizes configuration; it does not restrict an approved
 process or approve a tool's pending ask. Automatically discovered permission
-rules are part of the reviewed manifest. Shell and stdio MCP processes retain
-your account's process authority.
+rules are part of the reviewed manifest. Unrestricted shell and stdio MCP
+processes retain your account's process authority.
 Kuru retains the reviewed workspace directory and detects an observed pathname
 replacement before configured cwd-based launches. On Unix, a replacement can
 still race between that check and child startup; this is not an atomic cwd binding
@@ -1171,8 +1215,8 @@ Kuru uses the current directory, or the directory selected with `-C`, as the
 workspace. Built-in file tools and automatic configuration and prompt discovery
 exclude the private data directory wherever it is located. If you open Kuru
 from within that directory, conversations and memory still work and the native
-file tools are unavailable. Shell commands run with your normal operating-system
-permissions.
+file tools are unavailable. The default [shell profile](#shell-profiles)
+uses your normal operating-system permissions.
 
 Kuru includes its pinned full-Dolt engine and licenses in the executable. First
 memory use verifies and extracts them locally; later runs reuse the verified
