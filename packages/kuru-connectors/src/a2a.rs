@@ -18,6 +18,17 @@ const OMITTED: &str = "[A2A non-text part omitted]";
 #[cfg(test)]
 mod tests;
 
+/// An advertised base is public and must also support appending part paths.
+/// Never publish URL credentials, query parameters or a fragment on a card.
+pub fn validate_a2a_base(value: &str) -> Result<()> {
+    let url = http::endpoint(value)?;
+    ensure!(
+        url.query().is_none() && url.fragment().is_none(),
+        "A2A public base URL cannot include a query or fragment"
+    );
+    Ok(())
+}
+
 /// A checked destination and one already reviewed message. Never log the
 /// client, credentials or payload. Sending consumes the prepared exchange.
 pub struct PreparedA2a {

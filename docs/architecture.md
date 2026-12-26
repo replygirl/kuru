@@ -297,8 +297,9 @@ recipients without generating drafts. Every built-in
 part can propose permitted workspace and MCP operations during deliberation,
 while working for a peer or while speaking. A profile may turn workspace
 participation off for everyone. The declaration cannot name an exclusive
-tool holder or a supervisor. Configured outbound `a2a_send` remains a separate
-speaking-phase operation.
+tool holder or a supervisor. Configured outbound `a2a_send` follows the same
+workspace participation rule in all three phases. Each send requires the
+alias permission and spends one call from the shared turn allowance.
 
 The flow resolves participation before any draft request. All preserves
 the initial flow, including an explicit target. A shortlist admits at most

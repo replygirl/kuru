@@ -64,12 +64,12 @@ struct Scopes {
 fn location(endpoint: &Url) -> Url {
     let mut card = endpoint.clone();
     card.set_query(None);
-    // Kuru gives each part a card at its own endpoint. Other interfaces
-    // use the standard well-known path at the configured origin.
+    // A gateway may mount Kuru under a path prefix. Each part has a card
+    // at its endpoint. Other interfaces use discovery at the origin.
     let path = endpoint.path().trim_end_matches('/');
     if path
-        .strip_prefix("/agents/")
-        .is_some_and(|id| !id.contains('/'))
+        .rsplit_once("/agents/")
+        .is_some_and(|(_, id)| !id.is_empty() && !id.contains('/'))
     {
         card.set_path(&format!("{path}/.well-known/agent-card.json"));
     } else {

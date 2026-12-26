@@ -189,16 +189,49 @@ impl Harness {
         self.session.agent_context.is_some()
     }
 
+    // A lost reply can leave a first binding unpublished when its owner
+    // also disappears. Require the exact staged write on the checked
+    // successor, independently of any incoming request.
+    pub(super) fn staged_agent_binding(
+        &self,
+        key: &str,
+        stored: &Value,
+        generation: u64,
+    ) -> Option<&str> {
+        let pending = self.pending_publication.as_ref()?;
+        let context = pending.session.agent_context.as_deref()?;
+        let [(saved_key, saved)] = pending.updates.as_slice() else {
+            return None;
+        };
+        (matches!(pending.scope, PublicationScope::Session)
+            && matches!(pending.proof, PublicationProof::LiveValues)
+            && pending.session.lifecycle_generation == generation
+            && pending.session.id == self.session.id
+            && session_id(context) == self.session.id
+            && saved_key == key
+            && saved == stored)
+            .then_some(context)
+    }
+
     pub(crate) async fn run_agent(
         &mut self,
         message: &AgentMessage,
         cancellation: &CancellationToken,
+        tasks: &tasks::TaskStore,
     ) -> Result<TurnOutput> {
         cancellation.check()?;
         if let Some(target) = &message.target {
             self.resolve(target)?;
         }
         let id = session_id(&message.context);
+        // A retry can address the already selected session, bypassing the
+        // normal selection path that reclaims ownership and reconciles saves.
+        if self.driver.is_lost() || self.reopening_driver.is_some() {
+            self.reopen_session_after_owner_loss().await?;
+        }
+        if self.pending_publication.is_some() || self.pending_selection.is_some() {
+            self.reconcile_with_refresh(false).await?;
+        }
         if self.session.id != id
             && !self
                 .resume_if_present(&id, Selection::Client(&message.context))
@@ -209,6 +242,7 @@ impl Harness {
         }
         ensure!(self.session.id == id, "agent conversation was not selected");
         self.session.check_binding(Some(&message.context))?;
+        tasks.refresh(self)?;
         Ok(self
             .run_controlled_inner(
                 &message.prompt,
@@ -220,5 +254,62 @@ impl Harness {
             )
             .await?
             .output)
+    }
+
+    // A listener restart loses the in-process abort marker. Only the
+    // selected driver's matching public node and private ingress journal
+    // together authorize an interruption. Never resume the old work.
+    pub(super) async fn recover_pending_agent_turn(&mut self, context: &str) -> Result<()> {
+        self.session.check_binding(Some(context))?;
+        let catalog = self
+            .memory
+            .session_catalog_record(&self.session.id)
+            .await?
+            .context("agent conversation catalog disappeared")?;
+        let Some(node) = catalog.pending_node_id else {
+            return Ok(());
+        };
+        let pending = self
+            .memory
+            .public_transcript_page(&self.session.id, None, 1)
+            .await?
+            .pending
+            .context("agent conversation has no pending public node")?;
+        ensure!(
+            catalog.lifecycle_state == SessionLifecycleState::Active
+                && catalog.lifecycle_generation == self.session.lifecycle_generation
+                && pending.node_id == node
+                && pending.origin_session_id == self.session.id
+                && pending.kind == kuru_memory::PublicTurnKind::Primary
+                && pending.settlement == PublicTurnSettlement::Pending
+                && pending.channel_source.is_none()
+                && pending.terminal_entries.is_empty(),
+            "pending agent turn changed"
+        );
+        let key = self.turn_journal_key(&pending.turn_id);
+        let journal = decode_turn_journal(
+            self.memory
+                .get(&key)
+                .await?
+                .context("pending agent turn lacks its journal")?,
+        )?;
+        journal.validate(&pending.turn_id)?;
+        ensure!(
+            journal.format == 2
+                && journal.output.is_none()
+                && !journal.interruption_marker
+                && journal
+                    .ingress
+                    .as_ref()
+                    .is_some_and(|origin| origin.context == context)
+                && pending.user_entry.as_ref() == Some(&user(&journal.prompt)),
+            "pending agent journal differs from its conversation"
+        );
+        self.writing_turn(&pending.turn_id)?
+            .0
+            .record_interruption(&key, journal, None)
+            .await?;
+        self.session.label = catalog.label;
+        Ok(())
     }
 }
