@@ -91,8 +91,12 @@ impl ModelOrigin {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Locks {
     model: Option<String>,
-    effort: Option<String>,
+    // A managed false requires provider default. An absent lock allows any effort.
+    effort: Option<LockedEffort>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LockedEffort(Option<String>);
 
 impl Locks {
     fn check(&self, model: &str, effort: Option<&str>) -> Result<()> {
@@ -102,8 +106,8 @@ impl Locks {
         );
         ensure!(
             self.effort
-                .as_deref()
-                .is_none_or(|locked| Some(locked) == effort),
+                .as_ref()
+                .is_none_or(|locked| locked.0.as_deref() == effort),
             "managed constraint conflicts with effort"
         );
         Ok(())
@@ -151,7 +155,7 @@ impl ModelSettings {
             };
             match field.as_str() {
                 "model" => target.model = value.as_str().map(str::to_owned),
-                "effort" => target.effort = value.as_str().map(str::to_owned),
+                "effort" => target.effort = Some(LockedEffort(value.as_str().map(str::to_owned))),
                 _ => {}
             }
         }
@@ -176,6 +180,15 @@ impl ModelSettings {
 
     pub fn constrained(&self) -> bool {
         self.global.model.is_some() || self.global.effort.is_some() || !self.parts.is_empty()
+    }
+
+    /// A managed default must survive both catalog selection and a live
+    /// switch. An explicit false delegates the choice to the provider.
+    pub fn catalog_effort(&self, model: &crate::ModelInfo) -> Option<String> {
+        self.global
+            .effort
+            .as_ref()
+            .map_or_else(|| model.default_effort.clone(), |locked| locked.0.clone())
     }
 
     pub fn check(&self, model: &str, effort: Option<&str>) -> Result<()> {
@@ -260,7 +273,7 @@ impl Config {
             self.model_settings.global.model = Some(model.id.clone());
         }
         if self.effort.is_none() {
-            self.effort.clone_from(&model.default_effort);
+            self.effort = self.model_settings.catalog_effort(model);
         }
     }
 }

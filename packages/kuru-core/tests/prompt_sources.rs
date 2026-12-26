@@ -411,3 +411,250 @@ fn profiles_refuse_bad_metadata_control_bytes_and_overflow_without_echoing_bodie
         33
     );
 }
+
+#[test]
+fn user_guidance_is_fixed_before_all_project_sources_without_spending_project_trust()
+-> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let user = root.path().join("personal");
+    let project = root.path().join("checkout");
+    let nested = project.join("src");
+    let standing = user.join("AGENTS.md");
+    write(project.join("AGENTS.md"), "ROOT-PROMPT");
+    write(nested.join("AGENTS.md"), "LOCAL-PROMPT");
+    write(
+        project.join(".agents/skills/review/SKILL.md"),
+        "---\nname: review\ndescription: Read the changes\n---\nCHECK-BODY\n",
+    );
+    let before = capture(&project, Some(&user));
+    write(&standing, "USER-AT-LAUNCH\n@unrelated.md\n");
+    write(user.join("unrelated.md"), "NEVER-IMPORTED");
+    let initial = capture(&project, Some(&user));
+    assert_eq!(
+        initial.manifest().full_digest(),
+        before.manifest().full_digest()
+    );
+    fs::write(&standing, "AFTER-LAUNCH")?;
+    let (nested, changed) = initial.with_nested_directories(&["src".into()])?;
+    assert!(changed);
+    let (selected, changed) = nested.with_selected_skill("review", None)?;
+    assert!(changed);
+    let text = selected.instructions();
+    let positions = [
+        "User instructions",
+        "USER-AT-LAUNCH",
+        "Project instructions",
+        "ROOT-PROMPT",
+        "LOCAL-PROMPT",
+        "CHECK-BODY",
+    ]
+    .map(|marker| text.find(marker).unwrap());
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(text.matches("USER-AT-LAUNCH").count(), 1);
+    assert!(!text.contains("AFTER-LAUNCH") && !text.contains("NEVER-IMPORTED"));
+    assert!(text.contains("@unrelated.md"));
+    let next = capture(&project, Some(&user));
+    assert!(next.instructions().contains("AFTER-LAUNCH"));
+    assert_eq!(
+        next.manifest().full_digest(),
+        before.manifest().full_digest()
+    );
+    fs::remove_file(standing)?;
+    assert_eq!(
+        capture(&project, Some(&user)).instructions(),
+        before.instructions()
+    );
+    fs::write(project.join("AGENTS.md"), "NEW-ROOT")?;
+    assert_ne!(
+        capture(&project, Some(&user)).manifest().full_digest(),
+        before.manifest().full_digest()
+    );
+    Ok(())
+}
+
+#[test]
+fn user_file_limits_omit_whole_input_and_leave_the_project_budget_intact() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let user = root.path().join("personal");
+    let project = root.path().join("checkout");
+    write(project.join("AGENTS.md"), "REVIEWED");
+    let standing = user.join("AGENTS.md");
+    let before = capture(&project, None);
+    write(&standing, vec![b'x'; 256 * 1024]);
+    let limit = capture(&project, Some(&user));
+    assert!(limit.instruction_notices().is_empty());
+    assert!(limit.instructions().contains(&"x".repeat(256 * 1024)));
+    for bytes in [vec![b'y'; 256 * 1024 + 1], vec![0xff]] {
+        fs::write(&standing, bytes)?;
+        let omitted = capture(&project, Some(&user));
+        assert_eq!(omitted.instructions(), before.instructions());
+        assert_eq!(
+            omitted.manifest().full_digest(),
+            before.manifest().full_digest()
+        );
+        assert_eq!(omitted.instruction_notices().len(), 1);
+        assert!(omitted.instruction_notices()[0].contains("user AGENTS.md"));
+    }
+    Ok(())
+}
+
+#[test]
+fn user_prompt_locations_do_not_gain_authority_inside_a_workspace() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    for checkout in ["ordinary", "home/.config", "other/PROJECT"] {
+        let project = root.path().join(checkout);
+        let user = project.join("personal");
+        write(user.join("AGENTS.md"), "REPOSITORY-BYTES");
+        write(user.join("commands/explain.md"), "REPOSITORY-COMMAND");
+        write(
+            user.join("skills/review/SKILL.md"),
+            "---\nname: review\ndescription: Read changes\n---\ncontent\n",
+        );
+        let snapshot = capture(&project, Some(&user));
+        assert!(
+            snapshot
+                .instruction_notices()
+                .iter()
+                .any(|n| n.contains("skills and commands"))
+        );
+        assert!(!snapshot.instructions().contains("REPOSITORY-BYTES"));
+        assert_eq!(snapshot.prompt_catalog().skills().count(), 0);
+        assert_eq!(snapshot.prompt_catalog().commands().count(), 0);
+        let (nested, changed) = snapshot.with_nested_directories(&["personal".into()])?;
+        assert!(changed);
+        assert!(nested.instructions().contains("REPOSITORY-BYTES"));
+        assert!(!nested.instructions().contains("User instructions"));
+        assert_eq!(nested.instruction_notices(), snapshot.instruction_notices());
+    }
+    Ok(())
+}
+
+#[test]
+fn standing_file_is_captured_once_across_workspaces_and_rechecked_for_overlap() -> anyhow::Result<()>
+{
+    use kuru_core::UserPrompts;
+    use kuru_platform::fs::DirectoryExclusion;
+    use std::sync::Arc;
+    let root = tempfile::tempdir()?;
+    let first = root.path().join("first");
+    let second = root.path().join("second");
+    let user = root.path().join("mine");
+    fs::create_dir(&first)?;
+    fs::create_dir(&second)?;
+    write(user.join("AGENTS.md"), "STABLE-FILE");
+    let launch = UserPrompts::new(&user);
+    let capture = |workspace: &Path, source: &UserPrompts| {
+        ConfigSnapshot::parse_for_launch(
+            None,
+            Some(source),
+            workspace,
+            None,
+            None,
+            None,
+            &[],
+            Default::default(),
+            Arc::new(DirectoryExclusion::new(&root.path().join("state"))?),
+        )
+    };
+    let original = capture(&first, &launch)?;
+    assert!(original.manifest().claims().is_empty());
+    assert!(original.instructions().contains("STABLE-FILE"));
+    fs::write(user.join("AGENTS.md"), "NEW-FILE")?;
+    assert_eq!(
+        capture(&second, &launch)?.instructions(),
+        original.instructions()
+    );
+    let overlapping = capture(root.path(), &launch)?;
+    assert!(overlapping.instructions().is_empty());
+    assert!(!overlapping.instruction_notices().is_empty());
+    write(root.path().join("state/AGENTS.md"), "PRIVATE-FILE");
+    let private = capture(&first, &UserPrompts::new(&root.path().join("state")))?;
+    assert!(private.instructions().is_empty());
+    assert!(!private.instruction_notices().is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_linked_user_directory_keeps_only_independent_guidance() -> anyhow::Result<()> {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_dir as symlink;
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("repo");
+    let external = root.path().join("mine");
+    let inside = project.join("nested");
+    let linked = root.path().join("link");
+    write(external.join("AGENTS.md"), "MY-GUIDANCE");
+    write(inside.join("AGENTS.md"), "UNREVIEWED");
+    symlink(&external, &linked)?;
+    assert!(
+        capture(&project, Some(&linked))
+            .instructions()
+            .contains("MY-GUIDANCE")
+    );
+    let untrusted = root.path().join("untrusted");
+    symlink(inside, &untrusted)?;
+    let rejected = capture(&project, Some(&untrusted));
+    assert!(!rejected.instructions().contains("UNREVIEWED"));
+    assert!(!rejected.instruction_notices().is_empty());
+    let local = project.join("local");
+    symlink(external, &local)?;
+    assert!(
+        !capture(&project, Some(&local))
+            .instructions()
+            .contains("MY-GUIDANCE")
+    );
+    Ok(())
+}
+
+#[test]
+fn only_the_independent_user_file_can_follow_a_checked_link() -> anyhow::Result<()> {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_file as symlink;
+    let root = tempfile::tempdir()?;
+    let project = root.path().join("repo");
+    let user = root.path().join("mine");
+    fs::create_dir(&project)?;
+    fs::create_dir(&user)?;
+    let source = user.join("AGENTS.md");
+    let external = root.path().join("shared.md");
+    write(&external, "SHARED-GUIDANCE");
+    symlink(&external, &source)?;
+    let linked = capture(&project, Some(&user));
+    assert!(linked.instructions().contains("SHARED-GUIDANCE"));
+    assert!(linked.manifest().claims().is_empty());
+    for target in [
+        project.join("injected.md"),
+        root.path().join("state/secret.md"),
+    ] {
+        fs::remove_file(&source)?;
+        write(&target, "UNREVIEWED");
+        symlink(target, &source)?;
+        let current = ConfigSnapshot::parse_with_sources_excluding(
+            None,
+            Some(&user),
+            &project,
+            None,
+            None,
+            None,
+            &[],
+            Default::default(),
+            std::sync::Arc::new(kuru_platform::fs::DirectoryExclusion::new(
+                &root.path().join("state"),
+            )?),
+        )?;
+        assert!(!current.instructions().contains("UNREVIEWED"));
+        assert_eq!(current.instruction_notices().len(), 1);
+    }
+    fs::remove_file(&source)?;
+    fs::hard_link(project.join("injected.md"), &source)?;
+    let aliased = capture(&project, Some(&user));
+    assert!(!aliased.instructions().contains("UNREVIEWED"));
+    assert_eq!(aliased.instruction_notices().len(), 1);
+    symlink(external, project.join("AGENTS.md"))?;
+    assert!(ConfigSnapshot::parse(None, &project, None, Default::default()).is_err());
+    Ok(())
+}

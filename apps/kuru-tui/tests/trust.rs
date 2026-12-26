@@ -28,6 +28,8 @@ use serde_json::{Value, json};
 mod mcp_oauth_https;
 #[path = "support/memory.rs"]
 mod memory;
+#[path = "support/references.rs"]
+mod references;
 use mcp_oauth_https::HttpsMcpFixture;
 
 #[cfg(unix)]
@@ -479,6 +481,7 @@ fn language_server_launch_needs_exact_workspace_trust_and_source_read_permission
     ];
     let language = kuru_core::LanguageServerConfig {
         command: peer.command.clone(),
+        command_source: None,
         args,
         extensions: vec!["rs".into()],
     };
@@ -1848,7 +1851,8 @@ async fn explicit_models_http_catalog_preserves_capabilities_without_memory() {
                 .command()
                 .env("EXPLICIT_CATALOG_FIXTURE_KEY", "synthetic-catalog-key")
                 .args(["--provider", "responses", "--model", "fixture", "models"])
-                .args(["-c", &format!("api_base={:?}", endpoint)])
+                .env("KURU_REF_CATALOG", &endpoint)
+                .args(["-c", "api_base='${KURU_REF_CATALOG}'"])
                 .args(["-c", "api_key_env='EXPLICIT_CATALOG_FIXTURE_KEY'"])
                 .output()
                 .unwrap()
@@ -2007,4 +2011,95 @@ fn real_pty_refusal_eof_and_persistent_choice_precede_the_alternate_screen() {
     );
     let status = sandbox.success(&["trust", "status"]);
     assert!(text(&status.stdout).contains("Status: approved"));
+}
+
+#[test]
+fn user_guidance_uses_the_native_location_without_a_settings_file() {
+    let sandbox = Sandbox::new("");
+    let home = sandbox.root.path().join("personal");
+    #[cfg(windows)]
+    let config = home.join("AppData/Roaming/kuru");
+    #[cfg(unix)]
+    let config = home.join(".config/kuru");
+    std::fs::create_dir_all(&config).unwrap();
+    let file = config.join("AGENTS.md");
+    std::fs::write(&file, vec![b'u'; 256 * 1024 + 1]).unwrap();
+    let mut command = sandbox.command();
+    command.env_remove("XDG_CONFIG_HOME").arg("config");
+    #[cfg(unix)]
+    command.env("HOME", &home);
+    #[cfg(windows)]
+    command.env("USERPROFILE", &home).env_remove("APPDATA");
+    let output = command.output().unwrap();
+    let diagnostic = text(&output.stderr);
+    assert!(output.status.success(), "{diagnostic}");
+    assert!(
+        diagnostic.contains("omitted user AGENTS.md because it exceeds the 256 KiB file limit"),
+        "{diagnostic}"
+    );
+    assert!(!diagnostic.contains("uuuuuuuu"));
+    assert!(!sandbox.data.join("trust").exists());
+    assert!(!config.join("config.toml").exists());
+}
+
+#[test]
+fn user_guidance_changes_leave_only_the_repository_subject_to_trust() {
+    let sandbox = Sandbox::new("");
+    let project = sandbox.project.join("AGENTS.md");
+    let config = sandbox.root.path().join("config/kuru");
+    std::fs::create_dir(&config).unwrap();
+    let user = config.join("AGENTS.md");
+    std::fs::write(&project, "PROJECT_ORIGINAL").unwrap();
+    std::fs::write(&user, "USER_ORIGINAL").unwrap();
+    sandbox.success(&["trust", "approve", "--yes"]);
+    std::fs::write(&user, "USER_REVISED").unwrap();
+    let approved = sandbox.success(&["trust", "status"]);
+    assert!(text(&approved.stdout).contains("Status: approved"));
+    assert!(!text(&approved.stdout).contains("USER_"));
+    std::fs::remove_file(user).unwrap();
+    assert!(text(&sandbox.success(&["trust", "status"]).stdout).contains("Status: approved"));
+    std::fs::write(project, "PROJECT_REVISED").unwrap();
+    assert!(text(&sandbox.success(&["trust", "status"]).stdout).contains("does not match"));
+}
+
+#[test]
+fn user_guidance_and_other_configuration_in_the_project_are_protected_from_file_tools() {
+    let sandbox = Sandbox::new("");
+    let config = sandbox.project.join("selected");
+    std::fs::create_dir(&config).unwrap();
+    let write = |path: &str| {
+        let args = json!({"path":path, "content":"INJECTED"}).to_string();
+        sandbox
+            .command()
+            .env("XDG_CONFIG_HOME", &config)
+            .args(["--allow-write", "tool", "file_write", "--args", &args])
+            .output()
+            .unwrap()
+    };
+    let allowed = write("selected/ordinary.txt");
+    assert!(allowed.status.success(), "{}", text(&allowed.stderr));
+    assert_eq!(
+        std::fs::read_to_string(config.join("ordinary.txt")).unwrap(),
+        "INJECTED"
+    );
+    std::fs::create_dir_all(config.join("kuru/commands")).unwrap();
+    for path in ["AGENTS.md", "config.toml", "commands/steer.md"] {
+        let output = write(&format!("selected/kuru/{path}"));
+        assert!(
+            !output.status.success(),
+            "write unexpectedly authorized for {path}"
+        );
+        assert!(!config.join("kuru").join(path).exists());
+        let expected = if path == "AGENTS.md" {
+            "protected instruction, config, credential, or memory path"
+        } else {
+            "user configuration is protected"
+        };
+        let diagnostic = text(&output.stderr);
+        assert!(diagnostic.contains(expected), "{diagnostic}");
+        assert!(
+            diagnostic.contains("omitted user AGENTS.md"),
+            "{diagnostic}"
+        );
+    }
 }

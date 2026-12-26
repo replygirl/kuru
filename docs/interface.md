@@ -133,6 +133,13 @@ previews of other modes show their built-in members and are labeled as previews.
 No-match results remain editable. Model, effort and framework pickers need
 an idle terminal.
 
+Use `/config` even during a turn to compare launch settings with current
+selections. To save a setting, wait until idle and use, for example,
+`/config set model "custom name"` or `/config set mode ifs --project`.
+Kuru reports the file edit and the live switch separately. If a picker
+choice will be overridden at launch, the message names the source.
+See [saving choices](configuration.md#saving-choices-in-a-file).
+
 F1 or `/theme` previews the highlighted palette across the whole screen.
 Enter keeps it for this run and Escape restores the previous colors. Use
 `/theme NAME` to apply a choice directly. This works during a turn and

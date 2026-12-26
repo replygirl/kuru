@@ -1131,6 +1131,13 @@ async fn attach_or_spawn_elected(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    // An attachment never launches the configured executable. For a new
+    // owner, report an invalid file here because the owner's stderr is
+    // private. The owner must still check the file at the point of use.
+    if let Some(binary) = options.config.dolt_binary.clone() {
+        tokio::task::spawn_blocking(move || crate::provision::check_configured_executable(&binary))
+            .await??;
+    }
     let probed = tokio::time::Instant::now();
     // Ends any wait shown above: a stage is never reported twice.
     progress.report(MemoryOpenStage::StartingMemoryService);

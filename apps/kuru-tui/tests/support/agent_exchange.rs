@@ -72,9 +72,10 @@ async fn exchange(base: &str, api: &str, credential: Option<&str>) -> Result<()>
     config.api_base = api.into();
     config.api_key_env = "KURU_FIXTURE_A2A_KEY".into();
     config.max_rounds = 1;
-    config
-        .external_agents
-        .insert("remote".into(), format!("{base}/agents/ego"));
+    config.external_agents.insert(
+        "remote".into(),
+        "${KURU_FIXTURE_AGENT_URL}/agents/ego".into(),
+    );
     config.external_agent_headers.insert(
         "remote".into(),
         [("Authorization".into(), REFERENCE.into())].into(),
@@ -101,6 +102,7 @@ async fn exchange(base: &str, api: &str, credential: Option<&str>) -> Result<()>
             ])
             .env("XDG_CONFIG_HOME", &home)
             .env("KURU_FIXTURE_A2A_KEY", "fake-issuer-only")
+            .env("KURU_FIXTURE_AGENT_URL", base)
             .env_remove(REFERENCE);
         if let Some(value) = credential {
             command.env(REFERENCE, format!("Bearer {value}"));

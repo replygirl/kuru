@@ -40,7 +40,86 @@ native semantic validation remain authoritative, especially for URL and
 cross-field restrictions. Unknown keys are rejected: a configuration that needs
 a new key requires a newer Kuru version and never silently changes authority.
 
+For standing instructions across projects, put `AGENTS.md` beside your user defaults, for example at `$XDG_CONFIG_HOME/kuru/AGENTS.md`. Kuru reads it once at launch, including for headless runs. It appears before project instructions without requiring workspace approval or affecting existing grants. More local project instructions take precedence, and your conversation takes precedence over both. The text grants no tools or permissions. It can contain up to 256 KiB of UTF-8 and treats import lines literally.
+
+A link to a checked regular file outside the project and private state is allowed. Kuru reports and omits the whole file if it is unsafe, invalid or too large. If the user directory overlaps the project or its origin is uncertain, Kuru omits the affected user instructions, skills and commands with a notice. Built-in file tools cannot write into a user configuration directory inside the project.
+
 Ancestor and project-root `AGENTS.md` and `CLAUDE.md` files provide project instructions, with nearer files taking precedence. A standalone `@relative/file.md` line imports a checked Markdown file at that position, within the original instruction file's directory tree. Imports inside fenced code stay literal. During actor file work, nested files become applicable only when the actor reaches an individually authorized path; Kuru reviews their complete authority manifest before using them. Direct `kuru tool` commands do not activate actor instructions.
+
+## Environment references
+
+In a personal configuration file, you can keep machine-specific values
+out of a shared template. For example, this entry uses a local search
+program and passes it the literal argument `${PAYLOAD}`.
+
+```toml
+model = "${KURU_EXAMPLE_MODEL:-auto}"
+
+[mcp.search]
+command = "${KURU_EXAMPLE_PROGRAM:-indexer}"
+args = ["--root", "${KURU_EXAMPLE_ROOT:-.}", "--literal", "$${PAYLOAD}"]
+env.REGION = "${KURU_EXAMPLE_REGION:-local}"
+```
+
+Use `${NAME}` for a required variable or `${NAME:-text}` to supply text
+only when the variable is unset. An empty value counts as set. Names start
+with an ASCII letter or underscore and contain only letters, digits and
+underscores. Kuru substitutes once, after parsing TOML. Spaces stay inside
+one argument. Values cannot introduce more references, arguments, keys or
+options in the configuration. Defaults cannot contain nested references.
+There is no shell evaluation by Kuru. A shell you explicitly launch still
+interprets its own input.
+
+Repository commands can use the same literal escape after workspace
+review. They cannot substitute environment variables into their targets.
+An enabled stdio server that uses a reference remains outside the scope of
+`kuru mcp status`, which inspects HTTP authorization. Missing external agent
+settings are reported locally on stderr, including during `kuru mcp serve`.
+
+When upgrading, check any command that already passes
+`${` to a shell or child. Write `$${` in its place to preserve the literal
+opening characters. Quote inline settings to protect them from your
+shell, for example `-c 'model="${KURU_EXAMPLE_MODEL:-auto}"'`.
+
+| Setting                                                                          | Receiver and visibility                                                                                                                                                                     |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`, `effort`, and those fields under `codex_parts` and `codex_deliberation` | The provider, status, history and usage records can see the effective choices. Use nonsecret values.                                                                                        |
+| `api_base` for Responses, MCP `url`, `external_agents.NAME`                      | The corresponding HTTP client sends requests to that address. The Responses approval identifies the effective origin and a digest. Use a public origin and keep credentials out of URLs.    |
+| `memory.dolt_binary`, `memory.cache_dir`                                         | Use nonsecret absolute paths. The private service and operating system see them. Recovery instructions and private cleanup diagnostics can identify retained files inside the engine cache. |
+| `command` and `args` in hooks, MCP and language servers                          | The selected child receives the executable and argument vector. Process listings and the child's own output may reveal them.                                                                |
+| `mcp.NAME.env.KEY`                                                               | That child receives the value in its environment. Existing inspection redaction still applies.                                                                                              |
+| MCP OAuth `client_id` or `client_metadata_url`                                   | The authorization service receives this public client identity. Use `client_secret_env` for a secret.                                                                                       |
+
+Managed defaults, personal and explicitly selected configuration,
+untracked project-local settings, typed `-c` values and dedicated model
+flags use the same syntax. Automatic repository files may reference only
+model and effort. Reviewing those names and their written expressions is
+required even if you trusted the project before. Review authorizes reading
+the named variables, whose nonsecret values may vary between runs. Move
+executable, argument, path and endpoint references into a personal layer.
+
+Kuru still reviews a language server for the current checkout, even when
+the command comes from your own file. A personal setting can also combine
+with project settings in one reviewed target. For these targets Kuru binds
+the selected values to the approval using a digest. Review shows variable
+names. Changing a value requires a new review. This never reads a project
+model or effort reference before approval.
+
+Kuru rejects references in keys, policy choices, permission rules, tool
+filters, managed constraints and fields that already name a variable.
+A name reserved for an API key, static header or OAuth secret anywhere in
+the input layers is off limits even when an override replaces that field.
+Keep using the dedicated credential fields. Prompt files and saved model
+choices are literal.
+
+`kuru config` and workspace review use the written settings and preserve
+redactions. They do not require the variables to exist. Each invocation
+captures a variable on first authorized use. Only effective settings need
+values. Kuru checks the resulting text against the same limits and managed
+locks as literal text. Missing values report their source and variable
+name. A missing server or agent setting makes that alias unavailable.
+Disabled servers perform no lookup. A missing required value elsewhere
+stops the dependent operation before Kuru runs it.
 
 ## Skills and custom prompts
 
@@ -143,6 +222,50 @@ A higher configuration layer replaces each event array. An automatic ancestor ho
 All five events apply to conversations through `run`, `serve`, or the terminal UI. A standalone dream has real candidate-local `dream_suggest` calls, so only pre/post tool hooks apply there; no user-turn or selected-speaker event is invented. Dream annotations disappear if the candidate is abandoned. `kuru tool` and inspection commands do not run lifecycle hooks. Completed exact turn retries reuse the stored result without running hooks again.
 
 Hook commands receive only their event payload and a finite compatibility environment, but they run with your ordinary filesystem, process, and network authority. They are not sandboxed plugins. A rewrite may change pre-turn input or pre-tool arguments, never the tool itself. The model sees only a rewritten pre-turn input, in that turn and in every later projection of it: later turns' transcript context for every part, resumed sessions, forks and compaction. If an interrupted turn is retried without a rewrite, later projections use the original that the retry sent. The public transcript, session history and session export keep the original. The private records that mark the rewrite are never sent to a provider. A full `kuru memory export` includes those records and the rewritten text, never the original. On Windows, a hook that runs stock PowerShell should set `timeout_ms` to allow for a cold PowerShell start, which can remain silent for more than five seconds. A Kuru process started by a hook reports its configured hooks as `suppressed` instead of running them. See the [published schema](/configuration.v1.schema.json) and the [tool reference](/reference/tools) for the surrounding permission contract.
+
+## Saving choices in a file
+
+To pin one setting for this checkout, run `kuru config set` under its
+project root, or select the directory with `-C`.
+
+```sh
+kuru config set mode jungian --project
+kuru config set model custom-model
+kuru config set effort --default
+```
+
+The default target, also selected by `--local`, is the untracked
+`.kuru/config.local.toml`. Use `--project` for the shareable
+`.kuru/config.toml` at the same root. When a local file is created in Git,
+Kuru checks whether Git already ignores it and otherwise adds its path to
+the repository's private `info/exclude`. A warning means the file was saved
+but its exclusion could not be confirmed. Check `git status` before sharing.
+
+Leaving out `effort` inherits the lower layer. `effort = false` requests
+the provider default, including when another file sets an effort.
+`kuru config set effort default` writes the literal name `"default"`.
+Model and effort names can be newer than the local catalog.
+
+The report names the target and any higher layer that wins. Remembered
+choices can override the project file. The local file wins over remembered
+choices. Explicit files, `-c` overrides and dedicated flags can still take
+precedence. The shell command leaves remembered choices alone and never
+opens memory or contacts a provider.
+
+Kuru checks the merged settings, mode and managed constraints before saving
+and preserves comments and unrelated settings. It refuses tracked local files,
+links and conflicting edits. If a report says publication is uncertain, inspect
+the target before you retry. Saving these choices grants no new authority.
+
+From an idle terminal, `/config set mode jungian --project` makes the
+same edit and then switches the live session. Use `/config set effort --default`
+to reset effort locally. A successful switch also updates the remembered
+choice. If the switch fails, the saved file stays in place. Plain `/config`
+still shows the launch snapshot and the separate live values.
+
+A picker, `/mode`, `/model` or `/effort` changes the running session and
+remembers the choice without writing a file. If a higher layer wins on
+relaunch with the same options, Kuru names it alongside the selection.
 
 ## Remembered choices
 
