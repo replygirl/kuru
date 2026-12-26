@@ -53,6 +53,21 @@ pub(super) fn normalize(path: &Path) -> io::Result<PathBuf> {
     Ok(path.to_path_buf())
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn volume_uuid(file: &File) -> Option<[u8; 16]> {
+    mac_stat::selection! {
+        struct Volume {
+            volume { uuid }
+        }
+    }
+    let mut buffer = mac_stat::MetadataBuffer::<Volume>::new();
+    mac_stat::metadata_fd(file, &mut buffer)
+        .ok()?
+        .volume()
+        .uuid()
+        .filter(|uuid| *uuid != [0; 16])
+}
+
 pub(super) fn info(file: &File) -> io::Result<ObjectInfo> {
     let metadata = file.metadata()?;
     if !metadata.is_file() && !metadata.is_dir() {

@@ -341,6 +341,8 @@ struct Anchor {
 #[derive(Debug)]
 pub struct Directory {
     anchors: Vec<Anchor>,
+    #[cfg(target_os = "macos")]
+    authority_volume: std::sync::OnceLock<Option<[u8; 16]>>,
     privacy: Privacy,
     retention: NameRetention,
 }
@@ -574,6 +576,8 @@ impl Directory {
         }
         let directory = Self {
             anchors,
+            #[cfg(target_os = "macos")]
+            authority_volume: std::sync::OnceLock::new(),
             privacy,
             retention,
         };
@@ -617,6 +621,32 @@ impl Directory {
 
     pub fn identity(&self) -> FileIdentity {
         self.anchor().identity
+    }
+
+    /// Durable binding for a checked workspace decision. Keep using
+    /// `identity` for live object comparisons and lock ownership.
+    pub fn authority_key(&self) -> [u8; 24] {
+        self.authority_key_for(self.identity())
+    }
+
+    /// Bind a checked source to this retained directory's volume only
+    /// when its own device matches. Other mounts retain their native key.
+    pub fn authority_key_for(&self, identity: FileIdentity) -> [u8; 24] {
+        #[cfg(target_os = "macos")]
+        if identity.volume == self.identity().volume
+            && identity.object[..8] != [0; 8]
+            && let Some(uuid) = self
+                .authority_volume
+                .get_or_init(|| native::volume_uuid(&self.anchor().file))
+        {
+            // APFS file numbers occupy the first eight object bytes. The
+            // final eight bytes of a legacy Unix key are always zero.
+            let mut key = [0; 24];
+            key[..16].copy_from_slice(uuid);
+            key[16..].copy_from_slice(&identity.object[..8]);
+            return key;
+        }
+        identity.to_bytes()
     }
 
     /// Persist changes observed through this exact retained directory.
@@ -1167,6 +1197,52 @@ impl Directory {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn workspace_key_survives_mount_changes_only_on_the_original_volume() -> io::Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let directory =
+            Directory::open(temporary.path(), Privacy::Inherited, NameRetention::Movable)?;
+        let mut remounted =
+            Directory::open(directory.path(), Privacy::Inherited, NameRetention::Movable)?;
+        // Only the reported device number changes. Both descriptors still
+        // refer to the same real filesystem object.
+        remounted
+            .anchors
+            .last_mut()
+            .ok_or_else(|| invalid("missing test directory"))?
+            .identity
+            .volume ^= 1;
+        assert_ne!(directory.identity(), remounted.identity());
+        assert_eq!(directory.authority_key(), remounted.authority_key());
+        assert_ne!(directory.authority_key(), directory.identity().to_bytes());
+        let ordinary = directory.create_new(OsStr::new("ordinary"))?;
+        let file = regular_file_info(&ordinary)?.identity;
+        let key = directory.authority_key_for(file);
+        assert_ne!(key, directory.authority_key());
+        let moved = FileIdentity {
+            volume: remounted.identity().volume,
+            ..file
+        };
+        assert_eq!(key, remounted.authority_key_for(moved));
+        assert_eq!(directory.authority_key_for(moved), moved.to_bytes());
+
+        let other = Directory::open(directory.path(), Privacy::Inherited, NameRetention::Movable)?;
+        let mut foreign = [0; 16];
+        foreign.copy_from_slice(&directory.authority_key()[..16]);
+        foreign[0] ^= 1;
+        assert!(other.authority_volume.set(Some(foreign)).is_ok());
+        assert_ne!(other.authority_key(), directory.authority_key());
+        let unsupported =
+            Directory::open(directory.path(), Privacy::Inherited, NameRetention::Movable)?;
+        assert!(unsupported.authority_volume.set(None).is_ok());
+        assert_eq!(
+            unsupported.authority_key(),
+            unsupported.identity().to_bytes()
+        );
+        Ok(())
+    }
 
     #[test]
     fn verify_handle_requires_the_current_directory_identity() -> io::Result<()> {

@@ -712,11 +712,20 @@ impl McpHosts {
             routes.write().await.retain(|_, (owner, _)| owner != &alias);
             let result = async {
                 let lease = store.acquire(&alias).await?;
-                let (lease, Some(record)) = lease.read_for_logout().await? else {
+                let (lease, record) = lease.read_for_logout().await?;
+                let Some(record) = record else {
+                    drop(lease);
+                    let local_deleted = store
+                        .delete_mount_record(&alias, oauth_binding(b"alias", &alias))
+                        .await?;
                     return Ok(McpOAuthLogout {
                         alias,
-                        local_deleted: false,
-                        remote: "no_local_credential",
+                        local_deleted,
+                        remote: if local_deleted {
+                            "legacy_local_only"
+                        } else {
+                            "no_local_credential"
+                        },
                     });
                 };
                 let generation = record.generation;
@@ -738,6 +747,9 @@ impl McpHosts {
                 // Local deletion is unconditional after the bounded remote
                 // attempt, including malformed records and uncertain network.
                 lease.delete(generation).await?;
+                store
+                    .delete_mount_record(&alias, oauth_binding(b"alias", &alias))
+                    .await?;
                 Ok(McpOAuthLogout {
                     alias,
                     local_deleted: true,
@@ -3890,6 +3902,26 @@ mod tests {
                     .unwrap()
                     .is_none()
             );
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let old = fixture_credential(&store, "auth", &resource, unix_time().unwrap() + 300);
+            store.create_mount_fixture("auth", old).await.unwrap();
+            assert!(
+                store
+                    .acquire("auth")
+                    .await
+                    .unwrap()
+                    .get()
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(store.delete_mount_record("auth", [0; 32]).await.is_err());
+            let outcome = hosts.oauth_logout("auth").await.unwrap();
+            assert!(outcome.local_deleted);
+            assert_eq!(outcome.remote, "legacy_local_only");
+            assert!(!hosts.oauth_logout("auth").await.unwrap().local_deleted);
         }
         assert_eq!(revocations.load(Ordering::Relaxed), 5);
 
