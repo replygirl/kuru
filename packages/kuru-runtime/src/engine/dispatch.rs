@@ -83,7 +83,7 @@ impl Harness {
     ) -> Result<String> {
         let mut offer = self
             .tool_batches
-            .search(actor)
+            .search(actor)?
             .context("web search was not offered in this request")?;
         let target = &offer.destination;
         let model = &offer.invocation.model;
@@ -107,7 +107,7 @@ impl Harness {
         offer.invocation.invocation_id =
             format!("web-{}-{}", offer.invocation.invocation_id, turn.used);
         offer.invocation.effort = None;
-        let effect = self.tool_batches.serial_effect(actor);
+        let effect = self.tool_batches.serial_effect(actor)?;
         let result = crate::actor::search(
             self.provider.as_ref(),
             search,
@@ -197,7 +197,8 @@ impl Harness {
         // marker. An individual workspace tool needs its own effect boundary.
         let serial = worker
             .is_none()
-            .then(|| self.tool_batches.serial_effect(actor));
+            .then(|| self.tool_batches.serial_effect(actor))
+            .transpose()?;
         let nested = AtomicBool::new(false);
         let effect = serial.as_deref().unwrap_or(&nested);
         let asker = (call.name == "ask_user").then(|| self.question_requester(actor));
@@ -399,18 +400,18 @@ impl Harness {
         let offer = turn.catalog.clone();
         let mut catalog = self.turn_tools(actor, offer.tools(), pending.is_some());
         if catalog.iter().any(|tool| tool.name == "image_read")
-            && !self.tool_batches.image_read_offered(actor)
+            && !self.tool_batches.image_read_offered(actor)?
         {
             catalog.to_mut().retain(|tool| tool.name != "image_read");
         }
         if calls.iter().any(|call| call.name == "web_search")
-            && self.tool_batches.search(actor).is_none()
+            && self.tool_batches.search(actor)?.is_none()
         {
             catalog.to_mut().retain(|tool| tool.name != "web_search");
         }
         // The shared turn catalog predates each actor's personal grant.
         // Reconstruct the same offer from this exact outstanding batch.
-        if let Some(grant) = self.tool_batches.grant(actor)
+        if let Some(grant) = self.tool_batches.grant(actor)?
             && grant.uses_personal()
         {
             if self.personal_for(&grant, &self.topology).is_some() {
@@ -616,7 +617,7 @@ impl Harness {
                 &call,
                 project_receipt,
                 admitted,
-            );
+            )?;
             let mut image = None;
             let mut origin = if project_receipt {
                 ResultOrigin::Runtime
@@ -653,14 +654,14 @@ impl Harness {
                     mcp,
                 });
                 if instructions_refreshed {
-                    Ok("New path-specific instructions were activated. Replan this call before executing it; the original call made no change.".to_owned())
+                    Ok(tool_results::REPLAN_NOTICE.to_owned())
                 } else if call.name == "web_search" {
-                    let response = Box::pin(self.web_search(turn, actor, &call)).await;
-                    if let Err(error) = &response
-                        && error.is::<crate::actor::AccountingFailure>()
-                    {
-                        return Err(response.unwrap_err());
-                    }
+                    let response = match Box::pin(self.web_search(turn, actor, &call)).await {
+                        Err(error) if error.is::<crate::actor::AccountingFailure>() => {
+                            return Err(error);
+                        }
+                        result => result,
+                    };
                     trace_settled_admission(&call, &response, admitted);
                     response
                 } else if matches!(call.name.as_str(), "ask_consent" | "withdraw_consent") {
@@ -794,7 +795,7 @@ impl Harness {
                 admitted,
                 origin,
                 card.as_ref(),
-            );
+            )?;
             self.emit_event(settled);
             self.tool_batches.flush(&self.memory, actor).await?;
             self.settle_post_tool_hooks(
@@ -807,11 +808,12 @@ impl Harness {
                 &post,
             )
             .await?;
-            if result.as_ref().is_err_and(turn_was_cancelled) {
-                return Err(result.unwrap_err());
-            }
-            if replying && call.name == "state_report" && result.is_ok() {
-                reports.push(call.id);
+            match result {
+                Err(error) if turn_was_cancelled(&error) => return Err(error),
+                Ok(_) if replying && call.name == "state_report" && !instructions_refreshed => {
+                    reports.push(call.id);
+                }
+                _ => {}
             }
             if call.name == "shell" {
                 cancellation.check()?;

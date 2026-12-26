@@ -85,11 +85,30 @@ impl Provider for TwoStaleFileCalls {
                             name: "file_write".into(),
                             arguments: json!({"path":format!("src/{id}.txt"),"content":"stale"}),
                         })
+                        .chain([ToolCall {
+                            id: "skipped-read".into(),
+                            name: "tool_result_read".into(),
+                            arguments: json!({"result_id":uuid::Uuid::nil()}),
+                        }])
                         .collect(),
                     0,
                     0,
                 )
             } else {
+                let skipped = request
+                    .messages
+                    .iter()
+                    .filter(|message| message.role == "tool")
+                    .map(|message| crate::test_receipt(message).unwrap())
+                    .find(|receipt| receipt["call_id"] == "skipped-read")
+                    .expect("the skipped page read must settle in this turn");
+                assert_eq!(skipped["is_error"], false);
+                assert!(
+                    skipped["output"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Replan this call")
+                );
                 Completion::from_legacy("replanned", vec![], 0, 0)
             }
         };

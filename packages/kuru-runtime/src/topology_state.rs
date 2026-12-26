@@ -47,6 +47,13 @@ pub(crate) struct PausedLink {
     pub(crate) first: Option<String>,
 }
 
+#[cfg(test)]
+impl FileRoster {
+    pub(crate) fn clear_member_proofs(&mut self) {
+        self.shared = Some(Default::default());
+    }
+}
+
 pub(crate) const MEMBERSHIP_FORMAT: &str = "membership.v1";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

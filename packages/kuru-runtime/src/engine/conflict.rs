@@ -339,7 +339,7 @@ impl Harness {
         // for this relationship leaves the running turn's own roster in place.
         let relation = relation.clone();
         self.tool_batches
-            .serial_effect(sender)
+            .serial_effect(sender)?
             .store(true, Ordering::Release);
         if let Err(error) = self
             .persist_checked_membership(

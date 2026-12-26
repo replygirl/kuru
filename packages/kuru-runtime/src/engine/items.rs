@@ -5,7 +5,7 @@ use kuru_memory::{ActorMemory, HistoryWindow};
 
 impl Harness {
     pub(super) async fn tool_memory(&self, sender: &str, speaking: bool) -> Result<ActorMemory> {
-        let access = if let Some(grant) = self.tool_batches.grant(sender) {
+        let access = if let Some(grant) = self.tool_batches.grant(sender)? {
             self.memory.for_actor(grant)?
         } else {
             self.actor_memory(
