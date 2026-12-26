@@ -194,3 +194,49 @@ async fn gateway_administration_ignores_project_configuration_and_keeps_secrets_
     })
     .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn checkin_history_and_off_are_local_and_isolated_between_profiles() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(unix)]
+        let env = Sandbox::warmed().await?;
+        #[cfg(windows)]
+        let env = Sandbox::warmed().await;
+        let other = env.data.join("kuru.ids/u-robin");
+        let id = super::checkin_fixture::seed(&env.data, &env.project).await?;
+        let robin = super::checkin_fixture::seed(&other, &env.project).await?;
+        let repo = env.project.join(".kuru");
+        fs::create_dir_all(&repo)?;
+        fs::write(repo.join("config.toml"), "[invalid")?;
+        let report = invoke(&env, &["checkins", "list"], b"", true).await?;
+        ensure!(report.contains(&id.to_string()) && !report.contains(&robin.to_string()));
+        ensure!(report.contains("1 per conversation, 3 total") && report.contains("dm:90"));
+        let args = ["checkins", "limits", "--per-channel", "7", "--total", "9"];
+        let rejected = invoke(&env, &args, b"y\n", false).await?;
+        ensure!(rejected.contains("local terminal"));
+        let page = invoke(&env, &["checkins", "history"], b"", true).await?;
+        ensure!(page.contains("#1") && page.contains("blocked · permission denied"));
+        let page = invoke(&env, &["checkins", "history", "--before", "1"], b"", true).await?;
+        ensure!(page.contains("No check-in attempts"));
+        let stop = invoke(
+            &env,
+            &["checkins", "off", "all", "--profile", "robin"],
+            b"",
+            true,
+        )
+        .await?;
+        ensure!(stop.contains("Turned off one check-in"));
+        ensure!(super::checkin_fixture::policy(&other)?.plans().is_empty());
+        let unchanged = super::checkin_fixture::policy(&env.data)?;
+        ensure!(unchanged.plans().len() == 1 && unchanged.limits().total == 3);
+        let stop = invoke(&env, &["checkins", "off", &id.to_string()], b"", true).await?;
+        ensure!(stop.contains("Turned off one check-in"));
+        ensure!(
+            super::checkin_fixture::policy(&env.data)?
+                .plans()
+                .is_empty()
+        );
+        Ok(())
+    })
+    .await
+}
