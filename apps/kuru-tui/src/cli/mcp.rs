@@ -41,7 +41,14 @@ impl mcp_server::Pool for ServedPool<'_> {
         options.config = self.snapshot.memory_config()?;
         options.read_only = true;
         self.project.revalidate_async().await?;
-        let memory = open_memory(options, self.project.workspace(), false).await?;
+        let memory = open_memory(
+            options,
+            self.project.workspace(),
+            false,
+            MemoryPrompt::Existing,
+            &mut None,
+        )
+        .await?;
         let result = async {
             ensure!(!*cancelled.borrow(), "cancelled");
             self.project.revalidate_async().await?;
@@ -148,7 +155,14 @@ impl ServedPool<'_> {
             let mut options = MemoryOptions::new(data.path().to_owned(), self.project.scope());
             options.config = self.snapshot.memory_config()?;
             self.project.revalidate_async().await?;
-            let memory = open_memory(options, self.project.workspace(), false).await?;
+            let memory = open_memory(
+                options,
+                self.project.workspace(),
+                false,
+                MemoryPrompt::Existing,
+                &mut None,
+            )
+            .await?;
             let result = async {
                 if migrate {
                     // Only initial activation holds exclusive maintenance.

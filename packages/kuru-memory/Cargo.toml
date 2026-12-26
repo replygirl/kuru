@@ -14,7 +14,7 @@ path = "tests/fixtures/parent.rs"
 required-features = ["test-support"]
 
 [features]
-test-support = []
+test-support = ["kuru-platform/test-support"]
 
 [dependencies]
 anyhow.workspace = true

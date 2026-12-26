@@ -2227,7 +2227,7 @@ fn fixture_open_that_builds_a_template_fails_the_guard() -> Result<()> {
     private.release(Ok(()))
 }
 
-pub(super) const CHILD_OUTCOME: &str = "KURU_TEST_TEMPLATE_CACHE_CHILD_OUTCOME";
+pub(in crate::store) const CHILD_OUTCOME: &str = "KURU_TEST_TEMPLATE_CACHE_CHILD_OUTCOME";
 const CHILD_TEST: &str = "store::creation_template::tests::child_process_warms_its_template_cache";
 const UNWARMED_CHILD_TEST: &str =
     "store::creation_template::tests::child_process_refuses_an_unwarmed_fixture_in_a_cold_cache";
@@ -2326,7 +2326,7 @@ async fn child_process_warms_its_template_cache() -> Result<()> {
 }
 
 #[cfg(unix)]
-pub(super) async fn spawn_child(
+pub(in crate::store) async fn spawn_child(
     test: &str,
     cache: &Path,
     outcome: &Path,
@@ -2357,7 +2357,7 @@ pub(super) async fn spawn_child(
 }
 
 #[cfg(unix)]
-pub(super) async fn wait_child(
+pub(in crate::store) async fn wait_child(
     mut child: tokio::process::Child,
 ) -> Result<std::process::ExitStatus> {
     tokio::time::timeout(CHILD_DEADLINE, child.wait())
@@ -2367,7 +2367,7 @@ pub(super) async fn wait_child(
 }
 
 #[cfg(windows)]
-pub(super) async fn spawn_child(
+pub(in crate::store) async fn spawn_child(
     test: &str,
     cache: &Path,
     outcome: &Path,
@@ -2417,7 +2417,7 @@ pub(super) async fn spawn_child(
 }
 
 #[cfg(windows)]
-pub(super) async fn wait_child(
+pub(in crate::store) async fn wait_child(
     mut child: kuru_platform::windows::process::NativeChild,
 ) -> Result<std::process::ExitStatus> {
     Ok(child.wait(CHILD_DEADLINE).await?)

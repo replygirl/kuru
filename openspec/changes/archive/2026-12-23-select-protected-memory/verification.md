@@ -1,0 +1,16 @@
+# Verification
+
+## 1. User authority [critical]
+
+- [x] 1.1 @integration (agent) Exercise the published schema and parser on user, repository, managed, local and invocation layers and check that a later override cannot hide an earlier violation -> All 23 macOS config_schema cases passed. Boolean user choices reached memory bootstrap. Managed defaults and constraints, automatic and explicit files, captured local input, typed assignments and superseded settings failed closed.
+- [x] 1.2 @e2e (agent) Check that unattended new-project activation refuses without creating a store, an existing unsealed project stays usable and protected legacy admission follows the user setting -> Passed on macOS. Unattended chat, explicit import, all-project import and automatic legacy activation stopped without creating a project or enrollment. The original WAL stayed byte-identical. An existing plain store kept its history and accepted a later turn after the setting changed.
+
+## 2. Terminal operations [critical]
+
+- [x] 2.1 @e2e (agent) Verify the explicit command explains removal and retained copies, requires separate confirmation and refuses unsupported scopes without activating them -> Passed on macOS. An unconfirmed invocation printed the warning before any data directory existed. Personal and separate stores were refused. A linked worktree named the shared root, required a separate recovery handoff even with --yes and retained its original project history.
+- [x] 2.2 @e2e (agent) Use a real terminal to exercise hidden recovery, cancellation and mode restoration. Confirm redirected input cannot be treated as a recovery key or acknowledgement -> Passed on a real macOS PTY. Invalid synthetic entry, Ctrl+C and external SIGINT left the input absent from captured output and restored terminal attributes. The synthetic first handoff accepted saved, returned cleanly after SIGINT while waiting and withheld disclosure from a released caller. Redirected recovery and unattended first use refused. ConPTY execution remains a Windows CI check.
+- [x] 2.3 @integration (agent) Check human and structured doctor status on isolated stores and verify metadata inspection does not unlock or write a stopped store -> All ten macOS doctor cases passed. The linked worktree fixture exposed plain in JSON and unsealed in human output, with unchanged history and no key directory. Cold inspection left the activation bytes unchanged and created no service. Owner-level conversion cases cover both interrupted markers. The follow-up native package fixture will inspect a stopped sealed project.
+
+## 3. Engineering checks
+
+- [x] 3.1 @regression (agent) Run targeted tests, static checks, docs build and links and strict Cospec checks. Record unrun platform checks explicitly -> Passed on macOS. The focused runs covered 23 configuration, 9 CLI, 6 library, 1 standalone PTY and 10 doctor checks, with the affected handoff cases repeated after cancellation changes. Host and Windows-target Clippy, type checks, repository invariants, formatting, docs build and links, managed drift and strict Cospec validation passed. Native Linux and Windows execution and workspace coverage remain CI work. No provider credentials or live provider were used.

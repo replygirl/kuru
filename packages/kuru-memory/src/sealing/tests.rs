@@ -60,6 +60,29 @@ fn unexpected() -> Option<Present> {
 }
 
 #[tokio::test]
+async fn new_project_policy_prepares_only_the_confirmed_directory_key() -> anyhow::Result<()> {
+    kuru_memory::test_support::closing(async {
+        let root = test_support::tempdir()?;
+        let keys = Fake::default();
+        let mut options = store::OpenOptions::new(
+            root.path().to_owned(),
+            format!("project/{}", "1".repeat(64)),
+        );
+        options.sealing.provider = Some(Arc::new(keys.clone()));
+        options.request_sealed_creation(accepted()).await?;
+        let first = options.sealing.for_creation(root.path()).await?.unwrap();
+        options.project_scope = format!("project/{}", "2".repeat(64));
+        options.request_sealed_creation(unexpected()).await?;
+        let second = options.sealing.for_creation(root.path()).await?.unwrap();
+        assert!(first.id() == second.id());
+        assert_eq!(keys.0.lock().unwrap().installs, 1);
+        assert!(!root.path().join("memory").try_exists()?);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn first_use_serializes_confirmation_and_reuses_the_same_directory_key() -> anyhow::Result<()>
 {
     kuru_memory::test_support::closing(async {
@@ -518,6 +541,31 @@ pub(crate) async fn provision(
         provider: Some(Arc::new(provider)),
     };
     Ok(Arc::new(key.recovery()))
+}
+
+// Parent and deliberately interrupted child processes share only this
+// synthetic account. Neither a file nor an environment variable carries it.
+pub(crate) fn for_interruption(
+    options: &mut crate::store::OpenOptions,
+    initialize: bool,
+) -> anyhow::Result<()> {
+    let key = DirectoryKey(Zeroizing::new([0x38; 32]));
+    let provider = Fake::default();
+    let generation = NativeSecretGeneration::new(*Uuid::new_v4().as_bytes())?;
+    let item = NativeSecretRecord::new(generation, key.0.to_vec())?;
+    provider.install(&NativeSecretAccount::from_digest(key.id().0), &item)?;
+    if initialize {
+        let data = retained(&options.data_dir)?;
+        let lock = data.lock_file(OsStr::new(LOCK))?;
+        lock.try_lock()?;
+        let mut current = Retained::publish_pending(&data, &lock, key.id())?;
+        current.marker.confirmed = true;
+        current.marker.write(&current.root)?;
+        current.check(&data, &lock)?;
+        files::release_lock(lock);
+    }
+    options.sealing.provider = Some(Arc::new(provider));
+    Ok(())
 }
 
 #[tokio::test]

@@ -1024,13 +1024,29 @@ starter attaches. An owner started without one (a client from before the token,
 after an update replaced the executable) treats any authenticated attachment as
 reaching it.
 
-An elected starter passes `--watch-starter` and holds the sole writer of a
-private stdin pipe through its readiness wait. It drops the writer before
+An elected starter normally passes `--watch-starter` and holds the sole writer of a
+private stdin pipe through its readiness wait. It sends no bytes on this path.
+The new-store sealing variant carries only a mode flag. The recovery variant
+sends one fixed-length recovery key on this pipe before the owner opens a
+project. Truncated or stalled input cannot admit a project. When another
+owner is already running, the memory package checks an explicit recovery
+input against the selected live instance before returning an attachment.
+The attachment does not retain the recovery key.
+
+The starter drops its writer before
 handing the service process to its reaper. The owner observes EOF on a native
 thread and consults that signal only while there are no attachment tasks. An
 early disconnect can end the empty wait but never admits a starter, stops a
 peer or interrupts accepted work. A silent starter or a legacy launch without
 the pipe still has the post-publication startup silence window.
+
+If opening fails for a key reason, the owner can leave a single bounded
+`key-refusal.json` beside its endpoint. It holds only the starter tag and
+a typed refusal. While still elected, a starter looks for this diagnostic
+only after its launch has already failed. It consumes a matching record
+when possible. A stale or malformed record has no effect on admission,
+progress or the failure of a different launch. This preserves the reason
+even if the client first observes activity retirement, before process exit.
 
 While it opens, the owner publishes the open stages it has begun as a small
 private record beside its endpoint (`activity.json`, in `service/activity.rs`).
@@ -2000,6 +2016,20 @@ On Windows, the already running program can be a local developer build.
 Its image, its trusted helper and rollback copies have a 256 MiB streaming
 verification limit. Every replacement, including a local source build, must
 still fit 128 MiB. The same release limits apply on every platform.
+
+The ordinary Cargo fixture in GitHub Actions also requires a working native
+credential store. It enrolls a fresh key in the test-only
+`io.kuru.fixture.memory` service, opens two distinct installed sessions
+concurrently, then verifies the same sealed conversation after executable
+replacement. The fixture deletes only its own checked key generation.
+An unavailable keychain fails this CI run. On Linux the job supplies an
+isolated desktop bus through `packages/kuru-delivery/support/with-secret-service.sh`.
+Locally, run
+`KURU_TEST_NATIVE_MEMORY=1 mise run //apps/kuru-tui:test:embedded-runtime`
+to include this check on a desktop with a usable keychain. The ordinary
+local test leaves the keychain alone. Tests of a prebuilt
+`KURU_EMBEDDED_TEST_BINARY` keep both original cold launches without any
+test-support command or credential requirement.
 
 In `ci.yml`, only each installation job's `Verify
 installed offline runtime` step and the Linux arm64 `native-build` job run it

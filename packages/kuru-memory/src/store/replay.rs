@@ -21,7 +21,11 @@ struct Replay<'a> {
     temporary: BTreeSet<usize>,
 }
 
-async fn build(source: &Server, target: &Server, scope: &str) -> Result<History> {
+pub(super) async fn build(
+    source: &Server,
+    target: &Server,
+    scope: &str,
+) -> Result<(History, Vec<crate::backup::BackupRef>)> {
     ensure!(
         !source.sealed() && target.sealed(),
         "history conversion requires a fresh protected stage"
@@ -95,12 +99,16 @@ async fn build(source: &Server, target: &Server, scope: &str) -> Result<History>
     let mut session = output.acquire().await?.detach();
     let link = replay.publish_index(&mut session, &graph.root).await;
     session.close().await?;
-    Ok(History {
-        instance: source.instance().to_owned(),
-        scope: scope.to_owned(),
-        head: link?,
-        count: u64::try_from(replay.physical.len())?,
-    })
+    Ok((
+        History {
+            instance: source.instance().to_owned(),
+            scope: scope.to_owned(),
+            head: link?,
+            main: mapped.refs["main"].clone(),
+            count: u64::try_from(replay.physical.len())?,
+        },
+        verified.refs,
+    ))
 }
 
 impl Replay<'_> {

@@ -120,7 +120,7 @@ async fn replay(path: &Path) -> Result<()> {
     server.close().await?;
     let instance = store.shared.server.instance().to_owned();
     store.close().await?;
-    let link = replay?;
+    let (link, _) = replay?;
     let mut ready = read_activation(&project_directory(&options.data_dir, &scope)?, &scope)?;
     let (origin, sql_scope) = server.sql_origin();
     crate::server::finish_protected_identity(&directory, sql_scope, origin, &key, link)?;

@@ -21,6 +21,7 @@ pub(crate) mod config_set;
 pub use config_set::{ConfigCommand, SetChoice};
 mod mcp;
 mod personal;
+mod sealing;
 pub(crate) mod search;
 mod separate;
 pub(crate) mod session;
@@ -92,6 +93,9 @@ pub struct Cli {
     /// Store private state under this directory.
     #[arg(long, global = true, env = "KURU_DATA_DIR", hide_env_values = true)]
     pub data_dir: Option<PathBuf>,
+    /// Prompt privately for this project's or backup's memory recovery key.
+    #[arg(long, global = true)]
+    pub recover_memory: bool,
     /// Choose ChatGPT (codex), an API key (responses) or the offline demo.
     #[arg(long, global = true, value_parser = Config::PROVIDERS)]
     pub provider: Option<String>,
@@ -698,6 +702,7 @@ Personal notes use an exact owner ID or store/NAME. Use --mode before memory (de
   kuru memory edits ID --note SEQUENCE             Inspect prior wording and authors
   kuru memory forget ID --note SEQUENCE            Remove one active note and retain history
   kuru memory forget ID --report SEQUENCE          Remove one active report and retain history
+  kuru memory seal --help                          Review protection and recovery
   kuru memory purge --help                         Review whole-project removal";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -708,6 +713,12 @@ pub enum ParentChoice {
 
 #[derive(Debug, Subcommand)]
 pub enum MemoryCommand {
+    /// Seal this stopped project's full history. Confirm recovery at a terminal on first use.
+    Seal {
+        /// Remove the plaintext store after validating and publishing the sealed copy.
+        #[arg(long)]
+        yes: bool,
+    },
     /// List bounded project scopes in the legacy SQLite source without opening Dolt.
     Inventory,
     /// Import this legacy project, a moved scope, or all projects under their original identities.
@@ -1116,11 +1127,37 @@ async fn legacy_present(data: &Path) -> Result<bool> {
     }
 }
 
+enum MemoryPrompt {
+    Existing,
+    New,
+    Recovery,
+}
+
 async fn open_memory(
-    options: MemoryOptions,
+    mut options: MemoryOptions,
     project: &Path,
     interactive: bool,
+    prompt: MemoryPrompt,
+    signal: &mut Option<crate::headless::RunSignal>,
 ) -> Result<MemoryStore> {
+    let enroll = matches!(prompt, MemoryPrompt::New) && interactive;
+    let recover = matches!(prompt, MemoryPrompt::Recovery);
+    // A prompt's short-lived reader can install a process-wide signal
+    // handler. Keep a listener across the handoff to opening and dreaming.
+    if recover || (enroll && options.config.seal_new && !options.read_only) {
+        let interrupt = signal.get_or_insert_with(|| Box::pin(ctrl_c_cancellation()));
+        if let std::task::Poll::Ready(result) = futures::poll!(&mut *interrupt) {
+            result?;
+            return Err(crate::headless::RunExit(130).into());
+        }
+    }
+    if recover {
+        sealing::recover(&mut options, true).await?;
+    } else {
+        // An existing project still receives the configured creation policy
+        // in case it disappears, but never enrolls a reader on this path.
+        sealing::creation(&mut options, enroll).await?;
+    }
     crate::memory_activity::start_clock();
     let markers = crate::memory_activity::markers_enabled(
         std::env::var_os(crate::memory_activity::MARKERS_ENV).as_deref(),
@@ -1131,7 +1168,28 @@ async fn open_memory(
     let (progress, opening) =
         MemoryStore::open_managed_observed(options, project.to_owned(), executable);
     let mut output = crate::memory_activity::ActivityOutput::for_process(interactive, markers);
-    crate::memory_activity::drive(opening, progress, &mut output, configured_cache).await
+    let open = crate::memory_activity::drive(opening, progress, &mut output, configured_cache);
+    let Some(interrupt) = signal.as_mut() else {
+        return open.await;
+    };
+    tokio::pin!(open);
+    tokio::select! {
+        biased;
+        outcome = &mut *interrupt => {
+            // A starter may already have elected an owner. Let it settle
+            // and close a late attachment before releasing the caller's lease.
+            let interrupted = outcome.err().unwrap_or_else(|| crate::headless::RunExit(130).into());
+            let cleanup = match open.await {
+                Ok(store) => store.close().await,
+                Err(error) => {
+                    return Err(interrupted
+                        .context(format!("memory opening interrupted ({error:#})")));
+                }
+            };
+            finish(Err(interrupted), cleanup, "memory")
+        }
+        result = &mut open => result,
+    }
 }
 
 // The owner already observes the original request's settlement before
@@ -1274,6 +1332,7 @@ pub async fn execute(cli: Cli) -> Result<()> {
 }
 
 async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
+    sealing::check(&cli)?;
     ensure!(
         cli.metrics.is_none()
             || matches!(
@@ -1667,6 +1726,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             root,
             exclusion,
             &snapshot,
+            cli.recover_memory,
             &mut invocation_signal,
         )
         .await;
@@ -1707,7 +1767,11 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             .context("workspace changed before explicit legacy import")?;
         let mut options = MemoryOptions::new(data.clone(), scope.clone());
         options.config = memory_config;
-        let operation = MemoryStore::import_legacy(options, source_scope.clone());
+        let operation = async {
+            sealing::creation(&mut options, true).await?;
+            project.revalidate_async().await?;
+            MemoryStore::import_legacy(options, source_scope.clone()).await
+        };
         let outcome = match finish_memory_operation(operation, || {}, &mut invocation_signal).await
         {
             Ok(outcome) => outcome,
@@ -1733,6 +1797,30 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     if let Some(Command::Memory { command, .. }) = &cli.command {
         let cancellation = kuru_memory::BackupCancellation::default();
         match command {
+            MemoryCommand::Seal { .. } => {
+                report_project(&project).await?;
+                let mut options = MemoryOptions::new(data.clone(), scope.clone());
+                options.config = memory_config;
+                let result = finish_memory_operation(
+                    async {
+                        let _retained_data = retain_data()?;
+                        sealing::recover(&mut options, cli.recover_memory).await?;
+                        project.revalidate_async().await?;
+                        let owner = Arc::new(());
+                        MemoryStore::seal_project(
+                            options,
+                            &cwd,
+                            sealing::presentation(!cli.recover_memory, &owner)?,
+                        )
+                        .await
+                    },
+                    || {},
+                    &mut invocation_signal,
+                )
+                .await?;
+                println!("{}", serde_json::to_string_pretty(&result)?);
+                return Ok(());
+            }
             MemoryCommand::Verify { backup } => {
                 writeln!(
                     io::stderr().lock(),
@@ -1743,6 +1831,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 let result = finish_memory_operation(
                     async {
                         let _retained_data = retain_data()?;
+                        sealing::recover(&mut options, cli.recover_memory).await?;
                         MemoryStore::verify_backup(options, backup, &cancellation).await
                     },
                     || cancellation.cancel(),
@@ -1762,6 +1851,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 let result = finish_memory_operation(
                     async {
                         let _retained_data = retain_data()?;
+                        sealing::recover(&mut options, cli.recover_memory).await?;
                         MemoryStore::restore_backup(
                             options,
                             &cwd,
@@ -1952,7 +2042,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     // existing store supplies only this project's interactive choices, never a
     // resumed transcript. Refuse tool-root storage before opening its database.
     let existing_memory = match async {
-        if !exists && !legacy {
+        if !exists && !legacy && !cli.recover_memory {
             return Ok::<Option<MemoryStore>, anyhow::Error>(None);
         }
         check_state_path(&data, &root, Some(&exclusion))?;
@@ -1960,7 +2050,16 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         let mut options = MemoryOptions::new(data.clone(), scope.clone());
         options.config = memory_config.clone();
         options.read_only = !writer && !migrate && !shared_writer;
-        Ok(Some(open_memory(options, &cwd, interactive).await?))
+        let prompt = if cli.recover_memory {
+            MemoryPrompt::Recovery
+        } else if exists {
+            MemoryPrompt::Existing
+        } else {
+            MemoryPrompt::New
+        };
+        Ok(Some(
+            open_memory(options, &cwd, interactive, prompt, &mut invocation_signal).await?,
+        ))
     }
     .await
     {
@@ -2104,8 +2203,8 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                         .await?;
                         println!("{}", serde_json::to_string_pretty(&result)?);
                     }
-                    MemoryCommand::Verify { .. } | MemoryCommand::Restore { .. } => {
-                        unreachable!("verify and restore returned before opening project memory")
+                    MemoryCommand::Seal { .. } | MemoryCommand::Verify { .. } | MemoryCommand::Restore { .. } => {
+                        unreachable!("offline maintenance returned before opening project memory")
                     }
                     MemoryCommand::Status => {
                         println!("{}", serde_json::to_string_pretty(&memory.status().await?)?)
@@ -2313,7 +2412,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             None => {
                 let mut options = MemoryOptions::new(data.clone(), scope.clone());
                 options.config = memory_config;
-                open_memory(options, &cwd, interactive).await?
+                open_memory(options, &cwd, interactive, MemoryPrompt::New, &mut invocation_signal).await?
             }
         };
         memory_to_close = Some(memory.clone());
@@ -2453,7 +2552,25 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             }
 
             Some(Command::Dream) => {
-                let result = harness.dream().await;
+                let cancel = kuru_runtime::CancellationToken::new();
+                let result = {
+                    let dream = harness.dream_controlled(&cancel);
+                    tokio::pin!(dream);
+                    let interrupt = invocation_signal.get_or_insert_with(|| Box::pin(ctrl_c_cancellation()));
+                    tokio::select! {
+                        biased;
+                        outcome = &mut *interrupt => {
+                            cancel.cancel();
+                            match dream.await {
+                                Err(error) if kuru_runtime::turn_was_cancelled(&error) => {
+                                    outcome.and_then(|()| Err(crate::headless::RunExit(130).into()))
+                                }
+                                settled => settled,
+                            }
+                        }
+                        outcome = &mut dream => outcome,
+                    }
+                };
                 let cleanup = harness.shutdown(false).await;
                 report_actor_notices(&harness);
                 let printed = result.and_then(|outcome| {
