@@ -42,12 +42,23 @@ struct State {
     catalog: Option<catalog::Request>,
     schedule: queue::Schedule,
     closed: bool,
+    interrupted: bool,
     questions: std::collections::BTreeMap<Uuid, review::Pending>,
     sequence: u64,
     pending: Option<Work>,
     progress: Option<Value>,
     settled: Option<Value>,
     answer: Option<Value>,
+}
+
+impl State {
+    fn check(&self) -> Result<()> {
+        ensure!(
+            !self.interrupted,
+            "Session input status uncertain. Reopen the session and check the transcript before resending"
+        );
+        Ok(())
+    }
 }
 
 struct Shared {
@@ -122,7 +133,40 @@ impl Host {
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0.state.lock().expect("session control state poisoned")
+        let mut state = match self.0.state.lock() {
+            Ok(state) => state,
+            Err(error) => {
+                let mut state = error.into_inner();
+                self.retire_interrupted_state(&mut state);
+                self.0.state.clear_poison();
+                return state;
+            }
+        };
+        if state
+            .schedule
+            .active
+            .as_ref()
+            .is_some_and(|active| active.inbox.interrupted())
+        {
+            self.retire_interrupted_state(&mut state);
+        }
+        state
+    }
+
+    // A partial edit could leave a ticket in both queues or detach a reviewer.
+    // Cancel the old invocation and disconnect. No queued work, draft or
+    // authority can be reconstructed from this state. A fresh owner must
+    // reconcile the durable outcome before dispatch resumes.
+    fn retire_interrupted_state(&self, state: &mut State) {
+        if let Some(active) = &state.schedule.active {
+            active.stop.cancel();
+        }
+        *state = State {
+            closed: true,
+            interrupted: true,
+            ..State::default()
+        };
+        self.0.wake.notify_waiters();
     }
 
     pub fn session(&self) -> &str {
@@ -135,6 +179,7 @@ impl Host {
 
     fn client(&self, initial: bool) -> Result<Client> {
         let mut state = self.state();
+        state.check()?;
         ensure!(
             !state.closed && !state.managing && state.schedule.clients.len() < MAX_CLIENTS,
             "session unavailable"
@@ -165,6 +210,9 @@ impl Host {
     }
 
     fn emit(&self, state: &mut State, kind: &str, detail: Value) {
+        if state.interrupted {
+            return;
+        }
         state.sequence = state.sequence.saturating_add(1);
         let _ = self.0.events.send(Arc::new(
             json!({"seq":state.sequence, "turn":state.schedule.turn(),"kind":kind, "detail":detail}),
@@ -191,12 +239,18 @@ impl Host {
         let detail = json!({"request_round":progress.request_round,"snapshot_seq":progress.seq,
             "text":text,"truncated":truncated||progress.text_truncated,"delivery":"replaceable-snapshot"});
         let mut state = self.state();
+        if state.interrupted {
+            return;
+        }
         state.progress = Some(detail.clone());
         self.emit(&mut state, "snapshot", detail);
     }
 
     fn settle(&self, result: &Result<ControlledTurnOutput>) {
         let mut state = self.state();
+        if state.interrupted {
+            return;
+        }
         state.close_reviews();
         state.progress = None;
         let success = result.is_ok();
@@ -238,11 +292,15 @@ impl Host {
 
     /// Wait without claiming a remote turn. A concurrent terminal wake
     /// leaves the work available for the next pass through the loop.
-    pub async fn ready(&self) {
+    pub async fn ready(&self) -> Result<()> {
         loop {
             let wake = self.0.wake.notified();
-            if self.state().pending.is_some() {
-                return;
+            {
+                let state = self.state();
+                state.check()?;
+                if state.pending.is_some() {
+                    return Ok(());
+                }
             }
             wake.await;
         }
@@ -297,6 +355,7 @@ impl Host {
             // or interrupted turn does not terminate the attachment service.
             let _ = Box::pin(turn.run(harness, None)).await;
         }
+        self.state().check()?;
         Ok(None)
     }
 }
@@ -315,8 +374,11 @@ impl Client {
     }
 
     pub async fn observe(&mut self) -> Option<Observation> {
+        if self.reviews.is_closed() {
+            return None;
+        }
         let observation = tokio::select! {
-            Some(review)=self.reviews.recv()=>return Some(Observation::Review(review)),
+            review=self.reviews.recv()=>return review.map(Observation::Review),
             Some(status)=self.replies.recv()=>return Some(Observation::Disposition(status.wire())),
             next=self.events.recv()=>next,
         };
@@ -353,6 +415,36 @@ impl Drop for Client {
 mod tests {
     use super::*;
     use crate::{Event, ToolObservation, ToolOutcome};
+
+    #[test]
+    fn poisoned_driver_refuses_admission() -> Result<()> {
+        let (host, driver) = Host::start("test".into(), State::default())?;
+        drop(driver);
+        crate::poison(&host.0.state);
+        ensure!(host.attach().is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn poisoned_active_input_never_becomes_a_new_turn() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            let (host, mut driver) = Host::start("test".into(), State::default())?;
+            let composer = driver.open_composer()?;
+            let id = composer.queue("first".into(), None)?;
+            let active = composer.take_turn().expect("first admission");
+            composer.queue("pending addition".into(), Some(id))?;
+            active.active.inbox.interrupt_for_test();
+            ensure!(driver.submit("later".into(), None).is_err());
+            ensure!(active.cancellation().is_cancelled());
+            ensure!(host.attach().is_err());
+            ensure!(composer.waiting().is_empty() && composer.take_turn().is_none());
+            ensure!(driver.snapshot()["queue"] == json!([]));
+            ensure!(host.ready().await.is_err());
+            ensure!(driver.observe().await.is_none());
+            Ok(())
+        })
+        .await
+    }
 
     #[tokio::test]
     async fn stalled_observer_recovers_at_the_exact_snapshot_boundary() -> Result<()> {

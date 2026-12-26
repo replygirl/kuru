@@ -146,7 +146,10 @@ impl Parents {
             .context("Choose a pending number from /parents.")?;
         let list = self.tree.discover().await?;
         review.check(&list, provider.destination().as_ref(), index)?;
-        let parent = &list.entries[index];
+        let parent = list
+            .entries
+            .get(index)
+            .context("Parent selection changed. Inspect /parents before approving.")?;
         parent.inspect().await?;
         let current = self.tree.discover().await?;
         let target = verified(provider).await;

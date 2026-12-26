@@ -43,6 +43,23 @@ struct InboxState {
 }
 
 impl TurnInbox {
+    #[cfg(test)]
+    pub(crate) fn interrupt_for_test(&self) {
+        crate::poison(&self.state);
+    }
+
+    // Admission, byte reservations and the outcome list are one operation.
+    // A partially updated inbox must never be consumed or replayed.
+    fn checked(&self) -> Result<std::sync::MutexGuard<'_, InboxState>> {
+        self.state.lock().map_err(|_| {
+            anyhow::anyhow!("Input status uncertain. Check the transcript before resending")
+        })
+    }
+
+    pub(crate) fn interrupted(&self) -> bool {
+        self.state.is_poisoned()
+    }
+
     pub fn new(session: &str, turn: &str) -> Self {
         Self::with_source(session, turn, None)
     }
@@ -70,7 +87,7 @@ impl TurnInbox {
             "running input belongs to another session"
         );
         ensure!(self.turn == turn, "running input belongs to another turn");
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.checked()?;
         ensure!(!state.started, "input inbox already used");
         state.started = true;
         Ok(())
@@ -80,7 +97,7 @@ impl TurnInbox {
         if self.is_channel() || text.starts_with(['/', '!']) || text.trim().is_empty() {
             return None;
         }
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.checked().ok()?;
         if state.count >= MAX_TURN_ADDITIONS
             || state.bytes.saturating_add(text.len()) > MAX_COMPOSER_INPUT_BYTES
         {
@@ -94,32 +111,32 @@ impl TurnInbox {
         Some(id)
     }
 
-    /// A false return means the checkpoint or a refusal won the race.
+    /// Only a confirmed withdrawal releases the input for reuse.
     pub fn withdraw(&self, id: InputTicket) -> bool {
-        let mut state = self.state.lock().unwrap();
-        state.remove(id)
+        self.checked().is_ok_and(|mut state| state.remove(id))
     }
 
-    pub fn take_outcomes(&self) -> Vec<InputOutcome> {
-        std::mem::take(&mut self.state.lock().unwrap().outcomes)
+    pub fn take_outcomes(&self) -> Result<Vec<InputOutcome>> {
+        Ok(std::mem::take(&mut self.checked()?.outcomes))
     }
 
-    fn snapshot(&self) -> BTreeMap<InputTicket, String> {
-        self.state.lock().unwrap().waiting.clone()
+    fn snapshot(&self) -> Result<BTreeMap<InputTicket, String>> {
+        Ok(self.checked()?.waiting.clone())
     }
 
-    fn deny(&self, id: InputTicket, reason: String) {
-        let mut state = self.state.lock().unwrap();
+    fn deny(&self, id: InputTicket, reason: String) -> Result<()> {
+        let mut state = self.checked()?;
         if state.remove(id) {
             state.outcomes.push(InputOutcome::Denied(id, reason));
         }
+        Ok(())
     }
 
     /// Withdrawals remain possible during the hook. Claim only after the
     /// checks finish. A failed write leaves the draft with the caller, whose
     /// ordinary failure path stops the queue and restores unsent messages.
-    fn claim(&self, checked: &mut Vec<CheckedInput>) {
-        let mut state = self.state.lock().unwrap();
+    fn claim(&self, checked: &mut Vec<CheckedInput>) -> Result<()> {
+        let mut state = self.checked()?;
         checked.retain(|input| {
             if state.effective_bytes.saturating_add(input.effective.len())
                 > MAX_COMPOSER_INPUT_BYTES
@@ -138,14 +155,14 @@ impl TurnInbox {
             state.effective_bytes += input.effective.len();
             true
         });
+        Ok(())
     }
 
-    fn accept(&self, inputs: &[CheckedInput]) {
-        self.state
-            .lock()
-            .unwrap()
+    fn accept(&self, inputs: &[CheckedInput]) -> Result<()> {
+        self.checked()?
             .outcomes
             .extend(inputs.iter().map(|input| InputOutcome::Added(input.id)));
+        Ok(())
     }
 }
 
@@ -158,7 +175,7 @@ pub(super) struct QuestionSlot<'a> {
 
 impl TurnInbox {
     pub(super) fn reserve_question(&self) -> Option<QuestionSlot<'_>> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.checked().ok()?;
         if state.count >= MAX_TURN_ADDITIONS
             || state.bytes.max(state.effective_bytes) + PublicQuestion::MAX_BYTES
                 > MAX_COMPOSER_INPUT_BYTES
@@ -177,7 +194,9 @@ impl TurnInbox {
 
 impl Drop for QuestionSlot<'_> {
     fn drop(&mut self) {
-        let mut state = self.inbox.state.lock().unwrap();
+        let Ok(mut state) = self.inbox.checked() else {
+            return;
+        };
         if self.accepted.is_none() {
             state.count -= 1;
         }
@@ -340,7 +359,7 @@ impl Harness {
         hooks: (&HookHost, &Arc<HookBudget>),
         cancellation: &CancellationToken,
     ) -> Result<(Vec<String>, Vec<Message>)> {
-        let waiting = inbox.snapshot();
+        let waiting = inbox.snapshot()?;
         if waiting.is_empty() {
             return Ok(Default::default());
         }
@@ -362,7 +381,7 @@ impl Harness {
         let mut checked = Vec::new();
         for (id, original) in waiting {
             cancellation.check()?;
-            if !inbox.state.lock().unwrap().waiting.contains_key(&id) {
+            if !inbox.checked()?.waiting.contains_key(&id) {
                 continue;
             }
             match self
@@ -379,7 +398,7 @@ impl Harness {
                 Err(error) => {
                     let reason = kuru_connectors::project_text(&error.to_string())
                         .unwrap_or_else(|_| "Pre-turn check failed".into());
-                    inbox.deny(id, reason);
+                    inbox.deny(id, reason)?;
                 }
             }
         }
@@ -388,7 +407,7 @@ impl Harness {
         }
         let pending = self.pending_input_turn(inbox).await?;
         cancellation.check()?;
-        inbox.claim(&mut checked);
+        inbox.claim(&mut checked)?;
         if checked.is_empty() {
             return Ok(Default::default());
         }
@@ -398,7 +417,7 @@ impl Harness {
             .context(
                 "Added input not confirmed. Check the transcript before resending the draft",
             )?;
-        inbox.accept(&checked);
+        inbox.accept(&checked)?;
         // Agreed words predate this input, whichever request it joins. A
         // later choice of speaker must not rest on them.
         self.withdraw_joint_bids();
@@ -491,6 +510,7 @@ impl Harness {
         let answer = exchange.answer.as_deref().unwrap_or_default();
         let bytes = question.checked_bytes(answer)?;
         let pending = self.pending_input_turn(slot.inbox).await?;
+        drop(slot.inbox.checked()?);
         self.checkpoint_inputs(
             slot.inbox,
             before,
@@ -695,6 +715,23 @@ mod tests {
     }
 
     #[test]
+    fn poisoned_inbox_cannot_grant_an_input_slot() {
+        let inbox = TurnInbox::new("session", "turn");
+        let id = inbox.offer("claimed?").unwrap();
+        let slot = inbox.reserve_question().unwrap();
+        crate::poison(&inbox.state);
+        drop(slot);
+        assert!(!inbox.withdraw(id));
+        assert!(inbox.take_outcomes().is_err());
+        assert!(inbox.snapshot().is_err());
+        assert!(inbox.deny(id, "late".into()).is_err());
+        assert!(inbox.claim(&mut Vec::new()).is_err());
+        assert!(inbox.accept(&[]).is_err());
+        assert!(inbox.offer("pending").is_none());
+        assert!(inbox.reserve_question().is_none());
+    }
+
+    #[test]
     fn public_question_slot_reserves_one_exchange_and_releases_unused_bytes() {
         let inbox = TurnInbox::new("session", "turn");
         let room = MAX_COMPOSER_INPUT_BYTES - PublicQuestion::MAX_BYTES;
@@ -727,6 +764,7 @@ mod tests {
         let oversized = inbox.offer("too much").unwrap();
         let mut checked: Vec<_> = inbox
             .snapshot()
+            .unwrap()
             .into_iter()
             .map(|(id, original)| CheckedInput {
                 id,
@@ -740,12 +778,12 @@ mod tests {
             })
             .collect();
         assert!(inbox.withdraw(withdrawn));
-        inbox.deny(withdrawn, "late refusal".into());
-        inbox.claim(&mut checked);
+        inbox.deny(withdrawn, "late refusal".into()).unwrap();
+        inbox.claim(&mut checked).unwrap();
         assert!(matches!(checked.as_slice(), [input] if input.id == accepted));
         assert!(!inbox.withdraw(accepted));
-        inbox.accept(&checked);
-        assert!(matches!(inbox.take_outcomes().as_slice(),
+        inbox.accept(&checked).unwrap();
+        assert!(matches!(inbox.take_outcomes().unwrap().as_slice(),
             [InputOutcome::Denied(id, reason), InputOutcome::Added(ticket)]
                 if *id == oversized && *ticket == accepted && reason.contains("limit")
         ));

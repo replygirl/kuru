@@ -393,12 +393,20 @@ impl CardWindow {
 pub struct ToolCardFeed(Arc<Mutex<CardWindow>>);
 
 impl ToolCardFeed {
+    fn window(&self) -> std::sync::MutexGuard<'_, CardWindow> {
+        self.0.lock().unwrap_or_else(|poisoned| {
+            // Card ownership, length and previews may disagree after a
+            // partial update. Clear the projection without losing watchers.
+            let mut window = poisoned.into_inner();
+            window.clear();
+            self.0.clear_poison();
+            window
+        })
+    }
+
     /// Filter using the exact retained owner, never projected display IDs.
     pub fn snapshot_for_session(&self, session: &str) -> (Vec<Arc<ToolCard>>, u64) {
-        let window = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let window = self.window();
         if window
             .owner
             .as_ref()
@@ -411,17 +419,11 @@ impl ToolCardFeed {
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<ToolCardUpdate> {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .subscribe()
+        self.window().subscribe()
     }
 
     pub fn snapshot(&self) -> (Vec<Arc<ToolCard>>, u64) {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .snapshot()
+        self.window().snapshot()
     }
 }
 
@@ -435,18 +437,10 @@ impl ToolCards {
         self.0.clone()
     }
     pub(crate) fn clear(&mut self) {
-        self.0
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clear();
+        self.0.window().clear();
     }
     pub(crate) fn begin(&mut self, session: &str, view: &str) {
-        self.0
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .begin(session, view);
+        self.0.window().begin(session, view);
     }
     pub(crate) fn admit(
         &mut self,
@@ -455,27 +449,13 @@ impl ToolCards {
         private: bool,
         mcp: Option<&kuru_core::McpToolIdentity>,
     ) -> Option<ToolCardBinding> {
-        let owner = self
-            .0
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .owner
-            .clone()?;
+        let owner = self.0.window().owner.clone()?;
         let prepared = CardWindow::prepare(&owner, context, call, private, mcp)?;
-        self.0
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .admit(&owner, prepared)
+        self.0.window().admit(&owner, prepared)
     }
 
     pub(crate) fn end_turn(&mut self, session: &str, turn: &str) {
-        self.0
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .end_turn(session, turn);
+        self.0.window().end_turn(session, turn);
     }
 
     pub(crate) fn settle(
@@ -484,11 +464,7 @@ impl ToolCards {
         outcome: ToolOutcome,
         output: Option<String>,
     ) {
-        self.0
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .settle(binding, outcome, output);
+        self.0.window().settle(binding, outcome, output);
     }
 }
 
@@ -513,6 +489,25 @@ mod tests {
             name: name.into(),
             arguments: json!({"path":"checked.txt", "content":"sk-abcdefghijklmnop"}),
         }
+    }
+
+    #[test]
+    fn poisoned_card_window_discards_partial_previews_and_keeps_subscribers() {
+        let mut cards = ToolCards::new();
+        cards.begin("session", "main");
+        let active = context("first", "invocation");
+        cards.admit(&active, &call("shell"), false, None).unwrap();
+        let feed = cards.feed();
+        let mut updates = feed.subscribe();
+        crate::poison(&feed.0);
+        assert!(feed.snapshot_for_session("session").0.is_empty());
+        assert!(matches!(updates.try_recv(), Ok(ToolCardUpdate::Cleared)));
+        cards.begin("session", "main");
+        cards
+            .admit(&context("next", "fresh"), &call("shell"), false, None)
+            .unwrap();
+        assert_eq!(feed.snapshot().0.len(), 1);
+        assert!(matches!(updates.try_recv(), Ok(ToolCardUpdate::Changed)));
     }
 
     #[test]

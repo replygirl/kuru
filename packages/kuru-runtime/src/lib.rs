@@ -151,6 +151,15 @@ mod progress_wait;
 mod public_test_support;
 
 #[cfg(test)]
+fn poison<T>(state: &std::sync::Mutex<T>) {
+    let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = state.lock().unwrap();
+        panic!("fixture interrupted the guarded operation");
+    }));
+    assert!(interrupted.is_err() && state.is_poisoned());
+}
+
+#[cfg(test)]
 mod reasoning_summary_tests;
 
 #[cfg(test)]

@@ -67,7 +67,7 @@ async fn added_input_follows_the_flow_without_expanding_its_budget() {
                     .map(|request| &request.actor).collect();
                 assert_eq!(recipients, expected.into_iter().collect::<Vec<_>>());
                 if expected.is_some() {
-                    assert!(matches!(inbox.take_outcomes().as_slice(), [InputOutcome::Added(id)] if Some(*id) == ticket));
+                    assert!(matches!(inbox.take_outcomes().unwrap().as_slice(), [InputOutcome::Added(id)] if Some(*id) == ticket));
                     assert!(!inbox.withdraw(ticket.unwrap()));
                 } else if let Some(ticket) = ticket {
                     assert!(inbox.withdraw(ticket));
@@ -136,7 +136,7 @@ async fn public_question_and_waiting_draft_keep_separate_origins_on_retry_and_fo
             }
         );
         let result = result.unwrap();
-        assert!(matches!(inbox.take_outcomes().as_slice(), [InputOutcome::Added(id)] if *id == ticket));
+        assert!(matches!(inbox.take_outcomes().unwrap().as_slice(), [InputOutcome::Added(id)] if *id == ticket));
         assert_eq!(result.output.events.iter().filter(|e| matches!(e, Event::ToolStarted{name,..} if name == "ask_user")).count(),1);
         assert_eq!(result.output.events.iter().filter(|e| matches!(e, Event::ToolSettled{..})).count(),1);
         let requests = provider.requests();
@@ -319,7 +319,7 @@ async fn added_input_joins_after_a_real_tool_and_keeps_hooks_retry_and_fork_orde
         });
         let output = output.unwrap();
         assert!(matches!(
-            inbox.take_outcomes().as_slice(),
+            inbox.take_outcomes().unwrap().as_slice(),
             [InputOutcome::Denied(id, reason), InputOutcome::Added(joined), InputOutcome::Added(literal)]
                 if (*id, *joined, *literal) == tickets && reason.contains("refused by local policy")
         ));

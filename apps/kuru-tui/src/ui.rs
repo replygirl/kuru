@@ -4189,7 +4189,7 @@ where
                     dirty|=surface.observe(&mut view,event);
                     continue;
                 },
-                ()=surface.host.ready(), if !quit_pending && view.ready_for_input()=>continue,
+                ready=surface.host.ready(), if !quit_pending && view.ready_for_input()=>{ready?;continue;},
                 request = async { approval_rx.as_mut().expect("guarded approval receiver").recv().await }, if approval_rx.is_some() => LoopWake::Approval(request),
                 next = questions.next(), if questions.enabled() => LoopWake::Question(next),
                 update = context.changed(), if context_open => LoopWake::Context(update),

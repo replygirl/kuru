@@ -72,7 +72,7 @@ impl Harness {
         active.access.check().await?;
         cancellation.check()?;
         self.tool_batches
-            .serial_effect(sender)
+            .serial_effect(sender)?
             .store(true, Ordering::Release);
         if let Err(error) =
             Box::pin(actor.remember_profile(&active.access, value, args.corrects)).await
