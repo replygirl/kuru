@@ -111,6 +111,39 @@ async fn streaming_returns_only_settled_text_and_omits_nontext() {
 }
 
 #[tokio::test]
+async fn long_replacement_previews_do_not_consume_the_final_answer_budget() -> Result<()> {
+    use axum::body::Bytes;
+    use std::iter::{once, repeat_n};
+
+    let (peer, prepared) = prepared(vec![]).await;
+    let request = &prepared.request;
+    let effect = AtomicBool::new(true);
+    let mut exchange = tasks::Exchange::new(&prepared, &effect, &|| Ok(()));
+    let frame =
+        |reply: Reply| Bytes::from(reply.body.replace("\"$ID\"", &request["id"].to_string()));
+    let progress = frame(event(status(json!({
+        "state":"TASK_STATE_WORKING",
+        "message":{"parts":[{"text":"x".repeat(8192)}]}
+    }))));
+    // Replay one shared buffer. The real stream decoder sees over 64 MiB
+    // of valid provisional replies without allocating a matching fixture.
+    let frames = once(frame(pending()))
+        .chain(repeat_n(progress, 8192))
+        .chain(once(frame(event(status(complete("settled"))))));
+    let body =
+        reqwest::Body::wrap_stream(futures::stream::iter(frames.map(Ok::<_, std::io::Error>)));
+    let response = axum::http::Response::builder()
+        .header("content-type", "text/event-stream")
+        .body(body)?;
+    let answer = super::super::stream::read(response.into(), request, &mut exchange)
+        .await?
+        .context("missing final answer")?;
+    assert_eq!(extract(&answer)?, "settled");
+    methods(&peer, &[]).await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn dropped_stream_subscribes_once_then_reads_the_exact_task() {
     let mut interrupted = pending();
     interrupted.body.push_str("data: {\"id\":");
