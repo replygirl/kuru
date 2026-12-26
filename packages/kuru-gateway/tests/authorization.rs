@@ -385,7 +385,7 @@ fn a_rebound_or_revoked_delivery_cannot_run_in_the_new_session() -> Result<()> {
     let grant = book.pair(code, 100, workspace('c'), Access::default())?;
     let first = notice(&mut book, &dm)?;
     let target = book.acknowledge(&first)?;
-    window.check(&book, &target, event, 101, 101)?;
+    ensure!(window.check(&book, &target, event, 101, 101)?);
     ensure!(window.reserve(&book, &target, event, 101, 101).is_err());
     let initial = book.record_fresh(&target, Uuid::new_v4())?;
     ensure!(window.reserve(&book, &initial, event, 101, 102)?);
@@ -393,7 +393,7 @@ fn a_rebound_or_revoked_delivery_cannot_run_in_the_new_session() -> Result<()> {
     let body = std::str::from_utf8(&data)?;
     ensure!(!body.contains(&dm.sender) && !body.contains(&initial.workspace.scope));
     let mut restored = DeliveryWindow::decode(&data)?;
-    window.check(&book, &initial, event, 101, 150)?;
+    ensure!(!window.check(&book, &initial, event, 101, 150)?);
     ensure!(!restored.reserve(&book, &initial, event, 101, 150)?);
     ensure!(
         restored.encode()? == data && restored.check(&book, &initial, event, 102, 150).is_err()

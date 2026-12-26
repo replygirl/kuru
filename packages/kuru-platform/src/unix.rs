@@ -392,6 +392,22 @@ impl OwnedProcessGroup {
         }
     }
 
+    /// Interrupt only a running, still-owned fixture root. Retain the
+    /// ordinary termination and reap sequence for cleanup on every path.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn interrupt(&mut self) -> io::Result<()> {
+        if !matches!(self.phase, Phase::Anchored) || !matches!(self.observe(), Observation::Running)
+        {
+            return Err(io::Error::other(
+                "fixture interrupt requires a running owned child",
+            ));
+        }
+        #[cfg(test)]
+        self.record_syscalls(1);
+        kill_process(self.group, Signal::INT).map_err(Into::into)
+    }
+
     /// Consume the one ordered group-then-root destructive transition.
     ///
     /// The root is observed again immediately before either signal. Interrupted
@@ -2507,7 +2523,9 @@ mod tests {
                 return Err("first transition was not accepted".to_owned());
             }
             let after_transition = owner.syscall_count();
-            if !matches!(owner.terminate_before_reap(), Termination::InvalidPhase) {
+            if owner.interrupt().is_ok()
+                || !matches!(owner.terminate_before_reap(), Termination::InvalidPhase)
+            {
                 return Err("repeated transition was not rejected".to_owned());
             }
             if owner.syscall_count() != after_transition {
@@ -2527,6 +2545,7 @@ mod tests {
             }
             let after_reap = owner.syscall_count();
             if !matches!(owner.root_state(), RootState::Reaped(_))
+                || owner.interrupt().is_ok()
                 || !matches!(owner.reap_if_exited(), Reap::Reaped(_))
                 || !matches!(owner.terminate_before_reap(), Termination::InvalidPhase)
                 || owner.pre_reap_step(deadline) != PreReap::Reaped
