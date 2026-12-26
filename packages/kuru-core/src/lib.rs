@@ -74,9 +74,9 @@ pub use policy::{
 pub use prompt_sources::{CustomCommand, PromptCatalog, SkillMetadata};
 pub use types::{
     CacheWriteTerms, Completion, CompletionRequest, ContentBlock, FactProvenance, LongContextTier,
-    MailRecipient, Message, ModelInfo, ModelMetadata, OutsideMessage, PriceBasis, PriceSchedule,
-    PublicTurn, ResponseOutcome, SourceCitation, Sourced, ToolCall, ToolSpec, TurnLimitReason,
-    Usage,
+    MailRecipient, McpToolIdentity, Message, ModelInfo, ModelMetadata, OutsideMessage, PriceBasis,
+    PriceSchedule, PublicTurn, ResponseOutcome, SourceCitation, Sourced, ToolCall, ToolSpec,
+    TurnLimitReason, Usage,
 };
 pub use work::{
     BackgroundAccess, Handoffs, SpeakerInputs, TurnOrder, WorkPolicy, WorkResults, WorkspaceTools,

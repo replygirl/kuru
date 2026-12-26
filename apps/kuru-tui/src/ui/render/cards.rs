@@ -96,8 +96,9 @@ fn header(view: &View, item: &CardView, width: usize) -> Line<'static> {
         .filter(|_| !card.private_content)
         .map(|text| format!(" {}", single_line(text)))
         .unwrap_or_default();
+    let label = card.mcp.as_ref().map(ToString::to_string);
     let name = clipped(
-        &single_line(&card.name),
+        &single_line(label.as_deref().unwrap_or(&card.name)),
         budget.saturating_sub(target.width().min(budget / 3)),
     );
     let target = clipped(&target, budget.saturating_sub(name.width()));

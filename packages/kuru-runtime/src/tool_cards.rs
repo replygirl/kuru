@@ -43,6 +43,8 @@ pub struct ToolCard {
     pub actor_id: String,
     pub call_id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<kuru_core::McpToolIdentity>,
     pub ordinal: u64,
     pub state: ToolCardState,
     /// Projected before the argument preview is clipped. A long body can
@@ -225,6 +227,7 @@ impl CardWindow {
         context: &ToolInvocationContext,
         call: &ToolCall,
         private: bool,
+        mcp: Option<&kuru_core::McpToolIdentity>,
     ) -> Option<(ToolCard, Sha256)> {
         let (session, view) = owner;
         if session != &context.session_id {
@@ -257,6 +260,7 @@ impl CardWindow {
             actor_id: display(&context.actor_id, 256),
             call_id: display(&context.call_id, 256),
             name: display(&call.name, 256),
+            mcp: mcp.cloned(),
             ordinal: 0,
             state: ToolCardState::Pending,
             target: projected
@@ -446,6 +450,7 @@ impl ToolCards {
         context: &ToolInvocationContext,
         call: &ToolCall,
         private: bool,
+        mcp: Option<&kuru_core::McpToolIdentity>,
     ) -> Option<ToolCardBinding> {
         let owner = self
             .0
@@ -454,7 +459,7 @@ impl ToolCards {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .owner
             .clone()?;
-        let prepared = CardWindow::prepare(&owner, context, call, private)?;
+        let prepared = CardWindow::prepare(&owner, context, call, private, mcp)?;
         self.0
             .0
             .lock()
@@ -512,10 +517,20 @@ mod tests {
         let mut cards = ToolCards::new();
         cards.begin("session", "main");
         let old = cards
-            .admit(&context("turn-one", "invocation"), &call("shell"), false)
+            .admit(
+                &context("turn-one", "invocation"),
+                &call("shell"),
+                false,
+                None,
+            )
             .unwrap();
         let new = cards
-            .admit(&context("turn-two", "invocation"), &call("shell"), false)
+            .admit(
+                &context("turn-two", "invocation"),
+                &call("shell"),
+                false,
+                None,
+            )
             .unwrap();
         cards.end_turn("session", "turn-one");
         let snapshot = cards.feed().snapshot().0;
@@ -542,6 +557,7 @@ mod tests {
                 &context("turn", "invocation-one"),
                 &call("file_read"),
                 false,
+                None,
             )
             .unwrap();
         let second = cards
@@ -549,6 +565,7 @@ mod tests {
                 &context("turn", "invocation-two"),
                 &call("file_read"),
                 false,
+                None,
             )
             .unwrap();
         assert_ne!(first.id, second.id);
@@ -583,6 +600,7 @@ mod tests {
                 &context("other-turn", "invocation-one"),
                 &call("file_read"),
                 false,
+                None,
             )
             .unwrap();
         assert_ne!(first.id, other_turn.id);
@@ -618,7 +636,9 @@ mod tests {
         ] {
             let mut call = call(name);
             call.arguments = args;
-            cards.admit(&context("turn", name), &call, false).unwrap();
+            cards
+                .admit(&context("turn", name), &call, false, None)
+                .unwrap();
         }
         let (snapshot, _) = cards.feed().snapshot();
         let preview = snapshot[0].arguments.as_deref().unwrap();
@@ -652,7 +672,7 @@ mod tests {
             "a2a_send",
         ] {
             let binding = cards
-                .admit(&context("turn", name), &call(name), true)
+                .admit(&context("turn", name), &call(name), true, None)
                 .unwrap();
             assert!(binding.progress.is_none());
             cards.settle(
@@ -694,7 +714,7 @@ mod tests {
         let mut cards = ToolCards::new();
         cards.begin("session", "main");
         let earliest = cards
-            .admit(&context("turn", "first"), &call("shell"), false)
+            .admit(&context("turn", "first"), &call("shell"), false, None)
             .unwrap();
         for ordinal in 0..200 {
             let binding = cards
@@ -702,6 +722,7 @@ mod tests {
                     &context("turn", &format!("invocation-{ordinal}")),
                     &call("shell"),
                     false,
+                    None,
                 )
                 .unwrap();
             cards.settle(Some(&binding), ToolOutcome::Ok, Some("\u{1}".repeat(8192)));
@@ -736,7 +757,7 @@ mod tests {
         let mut cards = ToolCards::new();
         cards.begin("session", "candidate-one");
         let old = cards
-            .admit(&context("turn", "invocation"), &call("shell"), false)
+            .admit(&context("turn", "invocation"), &call("shell"), false, None)
             .unwrap();
         cards.begin("session", "main");
         cards.settle(
@@ -746,7 +767,12 @@ mod tests {
         );
         assert!(cards.feed().snapshot().0.is_empty());
         let current = cards
-            .admit(&context("turn", "invocation"), &call("file_write"), false)
+            .admit(
+                &context("turn", "invocation"),
+                &call("file_write"),
+                false,
+                None,
+            )
             .unwrap();
         assert_ne!(old.id, current.id);
         assert_eq!(
@@ -759,7 +785,12 @@ mod tests {
         cards.begin("another-session", "main");
         assert!(
             cards
-                .admit(&context("turn", "invocation"), &call("file_read"), false)
+                .admit(
+                    &context("turn", "invocation"),
+                    &call("file_read"),
+                    false,
+                    None
+                )
                 .is_none()
         );
         cards.settle(
@@ -777,7 +808,9 @@ mod tests {
         cards.begin(&session, "main");
         let mut invocation = context("turn", "invocation");
         invocation.session_id = session.clone();
-        cards.admit(&invocation, &call("shell"), false).unwrap();
+        cards
+            .admit(&invocation, &call("shell"), false, None)
+            .unwrap();
         let feed = cards.feed();
         let selected = feed.snapshot_for_session(&session).0;
         assert_eq!(selected.len(), 1);

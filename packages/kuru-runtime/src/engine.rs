@@ -2843,7 +2843,7 @@ impl Harness {
                 let (card, error) = if index >= admitted {
                     // Metadata only. This proposal never passed admission, so
                     // neither arguments nor an invented start event are shown.
-                    let card = self.admit_tool_card(
+                    let (card, _) = self.admit_tool_card(
                         &actor,
                         &invocation,
                         turn_id,
@@ -3286,7 +3286,7 @@ impl Harness {
             .collect::<Vec<_>>();
         let mut running = FuturesUnordered::new();
         for prepared in wave {
-            let card = self.admit_tool_card(
+            let (card, mcp) = self.admit_tool_card(
                 actor,
                 invocation_id,
                 turn_id,
@@ -3303,6 +3303,7 @@ impl Harness {
                 actor: actor.into(),
                 call_id: prepared.call.id.clone(),
                 name: prepared.call.name.clone(),
+                mcp,
             });
             let tools = self.tools.clone();
             running.push(async move {
@@ -3387,7 +3388,8 @@ impl Harness {
         call: &ToolCall,
         metadata_only: bool,
         admitted: tokio::time::Instant,
-    ) -> Option<ToolCardBinding> {
+    ) -> (Option<ToolCardBinding>, Option<kuru_core::McpToolIdentity>) {
+        let mcp = self.tool_batches.mcp_identity(actor, call);
         let card = self.tool_cards.admit(
             &kuru_connectors::ToolInvocationContext {
                 session_id: self.session.id.clone(),
@@ -3398,9 +3400,10 @@ impl Harness {
             },
             call,
             metadata_only || is_cognitive(&call.name),
+            mcp.as_ref(),
         );
         self.tool_batches.admit(actor, call, card.clone(), admitted);
-        card
+        (card, mcp)
     }
 
     /// Model a missing transient observation in the existing caller-drop
@@ -3422,6 +3425,7 @@ impl Harness {
             false,
             tokio::time::Instant::now(),
         )
+        .0
         .map(|binding| binding.id)
     }
 
@@ -3471,7 +3475,7 @@ impl Harness {
             &stored.output,
             &message,
         );
-        self.tool_batches.record(actor, card, stored.message(call));
+        let mcp = self.tool_batches.record(actor, card, stored.message(call));
         let receipt = matches!(outcome, ToolOutcome::Ok | ToolOutcome::Error)
             .then(|| Value::String(stored.output.clone()));
         self.tool_cards.settle(
@@ -3486,20 +3490,22 @@ impl Harness {
         };
         self.metrics
             .record(Operation::ToolCall, outcome.into(), elapsed);
+        let mut observation = ToolObservation::from_projected_receipt(
+            &call.id,
+            &call.name,
+            if call.name == "peer_work" {
+                Value::Null
+            } else {
+                call.arguments.clone()
+            },
+            outcome,
+            receipt,
+            elapsed,
+        );
+        observation.mcp = mcp;
         let settled = Event::ToolSettled {
             actor: actor.into(),
-            observation: ToolObservation::from_projected_receipt(
-                &call.id,
-                &call.name,
-                if call.name == "peer_work" {
-                    Value::Null
-                } else {
-                    call.arguments.clone()
-                },
-                outcome,
-                receipt,
-                elapsed,
-            ),
+            observation,
         };
         (message, settled, stored)
     }
@@ -6546,28 +6552,19 @@ impl Harness {
                 &["to","task"],
             ));
         }
-        let hook_host = if self.profile.work.workspace == kuru_core::WorkspaceTools::EveryPart
+        let catalog = if self.profile.work.workspace == kuru_core::WorkspaceTools::EveryPart
             && !self.withheld(kuru_core::condition::Ability::Workspace)
         {
             let catalog = cancellation
                 .wait(self.tools.catalog_with_lifetime(Some(native_hold.clone())))
                 .await?;
-            for status in catalog.mcp() {
-                if !status.available() {
-                    self.emit_event(Event::Mcp {
-                        actor: status.alias().into(),
-                        detail: "configured server unavailable".into(),
-                    });
-                }
-            }
-            let (catalog_tools, hook_host) = catalog.into_tools_with_hooks(hook_host);
-            tools.extend(catalog_tools);
-            if !self.config.external_agents.is_empty() {
-                tools.push(external_tool());
-            }
-            hook_host
+            self.report_mcp(catalog.mcp());
+            catalog.for_turn(
+                tools,
+                (!self.config.external_agents.is_empty()).then(external_tool),
+            )
         } else {
-            hook_host
+            kuru_connectors::ToolCatalog::default().for_turn(tools, None)
         };
         let mut actions = dispatch::Dispatch {
             participation,
@@ -6575,10 +6572,10 @@ impl Harness {
             cancellation,
             reviews,
             native_hold: &native_hold,
-            hook_host: &hook_host,
+            hook_host: catalog.hooks(hook_host.clone()),
             hook_budget: &hook_budget,
             public_input_override: public_input_override.as_ref(),
-            tools: &tools,
+            catalog: Arc::new(catalog),
             used: 0,
             jobs: Vec::new(),
             speaker_results: Vec::new(),
@@ -6648,6 +6645,7 @@ impl Harness {
                     detail: format!("peer round {}", round + 1),
                 });
             }
+            actions.refresh(self).await?;
             let generation = actions.instruction_generation;
             let results = join_all(batch.iter().map(|(id, inputs)| {
                 self.ask_controlled_with_invocation(
@@ -6810,7 +6808,6 @@ impl Harness {
                 inputs.push(self.deliver_work(&speaker, reply)?);
             }
             let generation = actions.instruction_generation;
-            let available = actions.available(self, &speaker, false);
             let request_round = u32::try_from(request_index + 1)
                 .context("speaking request round exceeds progress identity range")?;
             if let Some(inbox) = reviews.inbox {
@@ -6830,6 +6827,8 @@ impl Harness {
                 inputs.extend(messages);
             }
             self.see_check(&speaker, &inputs);
+            actions.refresh(self).await?;
+            let available = actions.available(self, &speaker, false);
             let (completion, invocation_id, writer) = self
                 .ask_controlled_with_progress(
                     &speaker,
@@ -7857,6 +7856,7 @@ pub(crate) fn spec(
     required: &[&str],
 ) -> ToolSpec {
     ToolSpec {
+        mcp: None,
         name: name.into(),
         description: description.into(),
         parameters: json!({"type":"object","properties":properties,"required":required,"additionalProperties":false}),

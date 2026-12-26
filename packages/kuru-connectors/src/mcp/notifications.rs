@@ -1,6 +1,9 @@
 //! Per-request client messages shared by the pipe and HTTP transports.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering},
+};
 
 use anyhow::{Result, ensure};
 use kuru_platform::fs::{Directory, DirectoryExclusion};
@@ -9,6 +12,60 @@ use tokio::time::Instant;
 use url::Url;
 
 use crate::{McpProgress, ToolProgress};
+
+/// Readers only signal changes. Discovery remains under the alias lock.
+#[derive(Clone, Default)]
+pub(crate) struct Changes(Arc<AtomicU8>);
+
+impl Changes {
+    const DIRTY: u8 = 1;
+    const RETIRED: u8 = 2;
+    const EXPIRED: u8 = 4;
+
+    pub(crate) fn observe(&self, message: &Value) {
+        if message["method"] == "notifications/tools/list_changed"
+            && message.get("id").is_none()
+            && message.get("error").is_none()
+            && message.get("result").is_none()
+            && message
+                .get("jsonrpc")
+                .is_none_or(|version| version == "2.0")
+            && message.get("params").is_none_or(Value::is_object)
+        {
+            self.0.fetch_or(Self::DIRTY, Ordering::Release);
+        }
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.0.load(Ordering::Acquire) & Self::DIRTY != 0
+    }
+
+    /// Ask for a listing at the next offer boundary, as a server notice would.
+    pub(super) fn mark(&self) {
+        self.0.fetch_or(Self::DIRTY, Ordering::Release);
+    }
+
+    pub(super) fn begin_listing(&self) {
+        self.0.fetch_and(!Self::DIRTY, Ordering::AcqRel);
+    }
+
+    pub(super) fn retire(&self, expired: bool) {
+        let flags = Self::DIRTY | Self::RETIRED | if expired { Self::EXPIRED } else { 0 };
+        self.0.fetch_or(flags, Ordering::Release);
+    }
+
+    pub(super) fn retired(&self) -> bool {
+        self.0.load(Ordering::Acquire) & Self::RETIRED != 0
+    }
+
+    pub(super) fn expired(&self) -> bool {
+        self.0.load(Ordering::Acquire) & Self::EXPIRED != 0
+    }
+
+    pub(super) fn reset(&self) {
+        self.0.store(0, Ordering::Release);
+    }
+}
 
 #[derive(Clone)]
 struct Workspace {
@@ -32,6 +89,7 @@ pub(crate) struct Request {
     params: Value,
     preview: Option<ToolProgress>,
     workspace: Option<Workspace>,
+    pub(crate) changes: Option<Changes>,
 }
 
 impl Request {
@@ -41,6 +99,7 @@ impl Request {
             params,
             preview: None,
             workspace: None,
+            changes: None,
         }
     }
 
@@ -63,6 +122,15 @@ impl Request {
         self
     }
 
+    pub(crate) fn is_listing(&self) -> bool {
+        self.method == "tools/list"
+    }
+
+    pub(super) fn track(mut self, changes: &Changes) -> Self {
+        self.changes = Some(changes.clone());
+        self
+    }
+
     pub(crate) fn frame(mut self, id: &Value) -> (Value, Notifications) {
         // Request IDs are unique within the transport that consumes this token.
         let token = (self.method == "tools/call").then(|| {
@@ -76,6 +144,7 @@ impl Request {
                 token,
                 preview: self.preview,
                 workspace: self.workspace,
+                changes: self.changes,
                 ..Default::default()
             },
         )
@@ -89,12 +158,16 @@ pub(crate) struct Notifications {
     latest: Option<f64>,
     last_advance: Option<Instant>,
     preview: Option<ToolProgress>,
+    changes: Option<Changes>,
 }
 
 impl Notifications {
     /// True only for evidence that this operation has advanced. Never forward
     /// free-form status text or notification metadata to a card or a result.
     pub(crate) fn receive(&mut self, message: &Value) -> Result<bool> {
+        if let Some(changes) = &self.changes {
+            changes.observe(message);
+        }
         let Some(token) = &self.token else {
             return Ok(false);
         };

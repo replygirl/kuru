@@ -360,6 +360,10 @@ deny also removes the tool from discovery. The client’s name has no authority.
 
 See [serving a pool](./mcp#serve-a-pool-over-stdio) for an example.
 
+To select a tool from another MCP server, use `kind = "mcp"`. Copy
+`mcp.alias` and `mcp.original_name` from `kuru tools` into the rule's
+`alias` and `tool` fields.
+
 Selectors name a native tool exactly (`file_read`, `file_list`, `grep`, `glob`, `file_write`, `file_delete`, `shell`, `web_fetch`), an MCP tool by its configuration alias and original server tool name, or an outbound A2A endpoint by its configuration alias — the same evaluator governs runtime `a2a_send`. `file_edit` has no separate selector; it is evaluated and pattern-matched under the `file_write` selector. Anchored, project-relative path patterns apply only to the native file tools; shell commands and MCP arguments have no pattern matching. Up to 128 rules are accepted; a pattern holds at most 512 Unicode characters, `*`/`?` match within one path segment, and a whole-segment `**` spans zero or more segments. Absolute paths, drive prefixes, backslashes, traversal, control characters, and `[`/`{` pattern syntax are rejected.
 
 **Any matching `deny` wins, then `ask`, then `allow` — independent of rule order.** Only when no rule matches a call at all do the legacy `allow_write`/`allow_shell` booleans apply, and only to the tools they name: `file_write`/`file_delete` fall back to `allow_write`, `shell` falls back to `allow_shell`, and `web_fetch` falls back to ask. Unmatched reads, listing, and configured MCP/A2A calls stay allowed regardless of those booleans.
@@ -429,7 +433,7 @@ store and never in TOML, the workspace, catalog cache, status output, or a
 plaintext fallback. Use `kuru mcp login|status|logout ALIAS`; see [MCP](./mcp)
 for browser, device, refresh, and revocation behavior.
 
-Live discovery stores only bounded, versioned metadata in Kuru's owner-private data directory. A context-matching entry can be shown as stale after an offline restart, but stale metadata creates no route or permission. The binding includes the exact workspace authority, alias, endpoint, filters, header references, and resolved header context; malformed or mismatched records fail closed and do not prevent a healthy server from replacing them.
+When a server reports [catalog changes](./mcp#catalog-changes), Kuru refreshes that alias before the next model request. If a live server rejects a refresh, its previous tools remain callable only on the same session with matching credentials, workspace and routes. Live discovery stores only bounded, versioned metadata in Kuru's owner-private data directory. A context-matching entry can be shown as stale after an offline restart, but stale metadata creates no route or permission. The binding includes the exact workspace authority, alias, endpoint, filters, header references, and resolved header context. A healthy server can replace malformed or mismatched records.
 
 The example endpoints are placeholders. Choose trusted services and keep secrets out of shared configuration. [MCP](./mcp) and [A2A](./a2a) describe supported behavior and limitations.
 

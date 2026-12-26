@@ -2,6 +2,13 @@
 
 Kuru connects to MCP tools over stdio or Streamable HTTP. Configure a named server, then use `kuru tools` to discover its tools alongside the built-ins.
 
+Each entry keeps the unique `name` used for calls. Look for `mcp.alias` and
+`mcp.original_name` to identify the server and its original tool. For example,
+the terminal card for `repo/read` shows which server supplied `read` even if
+another server offers it too. The private tool use keeps the pair from the
+original offer. Kuru omits this extra metadata from model requests. Older
+records and labels withheld by redaction can lack the pair.
+
 ## Serve a pool over stdio
 
 Point the MCP client's executable at `kuru` with arguments
@@ -238,7 +245,9 @@ an ambiguous rotating refresh is not replayed. An invalid-token discovery
 request can refresh once and repeat only discovery. Kuru never replays a tool
 call after an authorization or transport failure.
 
-Discovery validates each configured alias as a complete unit. If one server cannot start, initialize, or return a valid complete catalog, Kuru reports that alias as degraded while built-in tools and healthy-server tools remain usable. A valid, context-bound private cache may preserve its filtered metadata as explicitly stale, but stale metadata creates no executable route and grants no permission. Previously discovered routes for the unavailable alias dispatch nothing. Running discovery again is the explicit recovery attempt, and a healthy discovery replaces corrupt cache state.
+Discovery validates each configured alias as a complete unit. If the server rejects a refresh or returns invalid pages, a live alias can show a warning and keep its previous tools. This requires the same stdio worker or HTTP session ID, the same workspace and credentials, and the exact published routes. Partial listings never replace previous tools.
+
+When those checks fail, the old routes stop working. Kuru retains up to 2 MiB of listing metadata per alias for recovery. Larger catalogs work on fresh discovery and can fall back to names only for stale inspection. The running session or a valid private cache can preserve a stale listing. A stale entry grants no permission and cannot be called. A server without a usable listing appears degraded. The status names a known cause, such as refused authorization, an HTTP error or a command that did not start. Run `/tools` for a new discovery. Built-in tools and healthy aliases remain available.
 
 ## HTTP recovery
 
@@ -276,6 +285,12 @@ result, model input and saved conversation.
 The stdio reader handles notifications between calls too. Both transports
 answer pings and reject requests to sample a model.
 
+## Catalog changes
+
+When a server reports a tool-list change, Kuru refreshes that alias before the next model request. It finishes calls in the current batch under their original names and hook rules. Multiple notices can share a refresh. Existing filters and permissions still apply.
+
+Streamable HTTP servers advertising tool-list changes can receive a separate listening GET on the 2025 versions. The stream can stay quiet. Kuru uses its own event cursor and backs off repeated disconnects. A 405 response disables listening on that session. So does a 401, 403 or 404 before the server has accepted a listening stream. The tools keep working without change notices. A lost session stops the old tools from working until live discovery succeeds.
+
 ## Bounds and permissions
 
 A call can run longer than 60 seconds while its response progresses or the
@@ -298,7 +313,7 @@ Enabling a server grants access to its tools. Its own permissions are independen
 ## Current scope
 
 The outbound tools client does not provide prompts/resources UI, elicitation,
-sampling, hot reload, or periodic background refresh. MCP OAuth credentials are
+sampling, configuration hot reload, or periodic background refresh. MCP OAuth credentials are
 separate from ChatGPT browser credentials and `OPENAI_API_KEY`. Logout always
 deletes the selected local MCP credential. It reports advertised remote
 revocation separately as revoked, refused, unavailable, or uncertain; local

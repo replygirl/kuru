@@ -492,7 +492,7 @@ async fn denied_pre_tool_hook_preserves_original_call_and_receipt_without_file_e
         let original_arguments = json!({"path":"owned.txt","content":"rejected mutation"});
         ensure!(requests.iter().any(|request| {
             let call = request.messages.iter().flat_map(|message| &message.blocks).any(|block|
-                matches!(block, ContentBlock::ToolUse { id, name, arguments }
+                matches!(block, ContentBlock::ToolUse { id, name, arguments, .. }
                     if id == "platform-denied-file-call" && name == "file_write" && arguments == &original_arguments));
             let receipt = request.messages.iter().flat_map(|message| &message.blocks).any(|block|
                 matches!(block, ContentBlock::ToolResult { call_id, output, is_error }

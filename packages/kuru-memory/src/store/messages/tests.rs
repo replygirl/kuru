@@ -93,8 +93,12 @@ async fn exact_and_bidirectional_pages_preserve_type_and_attribution() -> Result
         let typed = Message {
             role: "assistant".into(),
             blocks: vec![ContentBlock::ToolUse {
+                mcp: Some(Box::new(kuru_core::McpToolIdentity {
+                    alias: "remote".into(),
+                    original_name: "read".into(),
+                })),
                 id: "call".into(),
-                name: "read".into(),
+                name: "mcp_opaque_name".into(),
                 arguments: serde_json::json!({"path":"path"}),
             }],
         };

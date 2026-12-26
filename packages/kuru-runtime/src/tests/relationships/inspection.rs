@@ -342,6 +342,7 @@ async fn only_a_matching_public_answer_and_authorized_notes_leave_a_relationship
                         text: "PRIVATE reasoning".into(),
                     },
                     ContentBlock::ToolUse {
+                        mcp: None,
                         id: "PRIVATE call".into(),
                         name: "shell".into(),
                         arguments: json!({"secret":"PRIVATE args"}),

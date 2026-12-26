@@ -147,7 +147,13 @@ impl Provider for CapturingProvider {
                     1,
                     1,
                 ),
-                (ReplyPlan::McpPair, false, false) => {
+                (ReplyPlan::McpPair, false, false)
+                    if !request
+                        .messages
+                        .iter()
+                        .flat_map(|m| &m.blocks)
+                        .any(|block| matches!(block, kuru_core::ContentBlock::ToolUse { .. })) =>
+                {
                     let calls = ["protected", "public"]
                         .into_iter()
                         .map(|alias| {
@@ -904,6 +910,37 @@ async fn hook_matchers_select_one_mcp_alias_by_original_name_and_keep_receipts()
         let output = harness.run_for("try both", Some(&target)).await.unwrap();
         assert_eq!(denied_calls.load(Ordering::SeqCst), 0);
         assert_eq!(allowed_calls.load(Ordering::SeqCst), 1);
+        let uses = harness.memory_for(&target).await.unwrap();
+        let cards = harness.tool_card_feed().snapshot().0;
+        for alias in ["protected", "public"] {
+            let card = cards.iter().find(|card| card.call_id == alias).unwrap();
+            let label = card.mcp.as_ref().unwrap();
+            assert_eq!(label.alias, alias);
+            assert_eq!(label.original_name, "mutate");
+            assert!(kuru_connectors::valid_mcp_identity(&card.name, label));
+            assert!(uses.iter().flat_map(|message| &message.blocks).any(|block| matches!(
+                block,
+                kuru_core::ContentBlock::ToolUse { id, name, mcp: Some(identity), .. }
+                    if id == alias && name == &card.name && identity.as_ref() == label
+            )));
+            let mut seen = Vec::new();
+            for event in &output.events {
+                let wire = serde_json::to_value(event).unwrap();
+                let replay: crate::Event = serde_json::from_value(wire).unwrap();
+                match replay {
+                    crate::Event::ToolStarted { name, mcp, .. } if name == card.name => {
+                        assert_eq!(mcp.as_ref(), Some(label));
+                        seen.push("started");
+                    }
+                    crate::Event::ToolSettled { observation, .. } if observation.name == card.name => {
+                        assert_eq!(observation.mcp.as_deref(), Some(label));
+                        seen.push("settled");
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(seen, ["started", "settled"]);
+        }
         let observations = output.events.iter().filter_map(|event| match event {
             crate::Event::Hook { observation, .. } => Some((
                 observation.event.as_str(),
@@ -917,10 +954,24 @@ async fn hook_matchers_select_one_mcp_alias_by_original_name_and_keep_receipts()
             ("pre_tool", Some("protected"), 2, "denied"),
             ("post_tool", Some("public"), 1, "observed"),
         ]);
+        let follow_up = provider.requests.lock().unwrap().len();
+        harness.run_for("explain the result", Some(&target)).await.unwrap();
+        let compaction = provider.requests.lock().unwrap().len();
+        harness.compact_controlled(Some(&target), &CancellationToken::new()).await.unwrap();
         let requests = provider.requests.lock().unwrap().clone();
         let continuation = requests.iter()
             .find(|request| request.messages.iter().any(|message| message.role == "tool"))
             .unwrap();
+        for stage in [std::slice::from_ref(continuation), &requests[follow_up..compaction], &requests[compaction..]] {
+            assert!(stage.iter().any(|request| request.messages.iter().flat_map(|message| &message.blocks)
+                .any(|block| matches!(block, kuru_core::ContentBlock::ToolUse { id, .. } if id == "public"))));
+        }
+        for request in &requests {
+            assert!(request.tools.iter().all(|spec| spec.mcp.is_none()));
+            assert!(request.messages.iter().flat_map(|message| &message.blocks).all(|block|
+                !matches!(block, kuru_core::ContentBlock::ToolUse { mcp: Some(_), .. })
+            ));
+        }
         let receipts = continuation.messages.iter()
             .filter(|message| message.role == "tool")
             .map(|message| crate::test_receipt(message).unwrap())

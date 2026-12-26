@@ -1187,6 +1187,77 @@ async fn disabled_file_write_emits_a_structured_denied_observation() {
 }
 
 #[tokio::test]
+async fn changed_mcp_listing_reaches_the_next_offer_after_both_prior_calls_settle() {
+    kuru_memory::test_support::closing(async {
+        use axum::{Router, response::IntoResponse, routing::post};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let log = Arc::new(Mutex::new(Vec::<String>::new()));
+        let wire = log.clone();
+        let app = Router::new().route("/", post(move |axum::Json(request): axum::Json<Value>| {
+            let wire = wire.clone();
+            async move {
+                let mut log = wire.lock().unwrap();
+                let id = &request["id"];
+                let result = match request["method"].as_str().unwrap() {
+                    "initialize" => json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{"listChanged":true}}}),
+                    "notifications/initialized" => return axum::http::StatusCode::ACCEPTED.into_response(),
+                    "tools/list" => {
+                        let name = if log.is_empty() { "old" } else { "new" };
+                        log.push(format!("list {name}"));
+                        json!({"tools":[{"name":name,"inputSchema":{"type":"object"}}]})
+                    }
+                    "tools/call" => {
+                        let name = request["params"]["name"].as_str().unwrap();
+                        log.push(format!("call {name}"));
+                        let result = json!({"content":[{"type":"text","text":"confirmed"}]});
+                        if name == "old" {
+                            let notice = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed",
+                                "params":{"_meta":{"private":"PRIVATE_CHANGE"}}});
+                            let reply = json!({"jsonrpc":"2.0","id":id,"result":result});
+                            return ([("content-type","text/event-stream")],
+                                format!("data: {notice}\n\ndata: {reply}\n\n")).into_response();
+                        }
+                        result
+                    }
+                    method => panic!("unexpected method {method}"),
+                };
+                axum::Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response()
+            }
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let offer = AtomicUsize::new(0);
+        let provider = RecordingProvider::new(move |request| {
+            if !request.instructions.contains("Phase: speak") { return reply("ready") }
+            let step = offer.fetch_add(1, Ordering::SeqCst);
+            let calls = if step == 0 { &["old:first","old:second"][..] }
+                else if step == 1 { &["new:only"][..] }
+                else { return reply("done") };
+            let tools = request.tools.iter().filter(|spec|spec.name.starts_with("mcp_")).collect::<Vec<_>>();
+            assert_eq!(tools.len(),1);
+            assert!(tools[0].description.contains(if step == 0 {"MCP changing/old"} else {"MCP changing/new"}));
+            Completion::from_legacy("", calls.iter().map(|id| call(id,&tools[0].name,json!({}))).collect(),0,0)
+        });
+        let mut settings = config(Mode::Freudian);
+        settings.mcp.insert("changing".into(), McpConfig { url: Some(endpoint), ..McpConfig::default() });
+        let (_project, mut harness) = fixture(settings, provider.clone()).await;
+        harness.run("Use the current tools").await.unwrap();
+        assert_eq!(log.lock().unwrap().as_slice(), ["list old","call old","call old","list new","call new"]);
+        let receipts = harness.settled_tools().filter_map(|(_,observed)|{
+            observed.mcp.as_ref().map(|id|(observed.call_id.clone(),id.original_name.clone()))
+        }).collect::<std::collections::BTreeMap<_,_>>();
+        assert_eq!(receipts["old:first"], "old");
+        assert_eq!(receipts["old:second"], "old");
+        assert_eq!(receipts["new:only"], "new");
+        let requests = serde_json::to_string(&*provider.requests.lock().unwrap()).unwrap();
+        assert!(!requests.contains("PRIVATE_CHANGE"));
+        assert!(requests.contains("confirmed"));
+        harness.shutdown(false).await.unwrap();
+        server.abort();
+    }).await;
+}
+
+#[tokio::test]
 async fn cancelled_http_mcp_mutation_is_received_once_and_session_is_closed() {
     kuru_memory::test_support::closing(async {
         use axum::{Router, routing::any};
@@ -1270,11 +1341,26 @@ async fn cancelled_http_mcp_mutation_is_received_once_and_session_is_closed() {
         assert_unknown_receipt(&harness, &target, "accepted-mcp-call").await;
         assert!(
             harness
+                .settled_tools()
+                .any(|(_, seen)| seen.call_id == "accepted-mcp-call"
+                    && seen
+                        .mcp
+                        .as_ref()
+                        .is_some_and(|identity| identity.alias == "accepted"
+                            && identity.original_name == "mutate"))
+        );
+        assert!(
+            harness
                 .tool_card_feed()
                 .snapshot()
                 .0
                 .iter()
                 .any(|card| card.call_id == "accepted-mcp-call"
+                    && card
+                        .mcp
+                        .as_ref()
+                        .is_some_and(|identity| identity.alias == "accepted"
+                            && identity.original_name == "mutate")
                     && card.state == crate::ToolCardState::Settled(crate::ToolOutcome::Unknown))
         );
         let retry = harness

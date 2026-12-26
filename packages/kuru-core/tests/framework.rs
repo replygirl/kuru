@@ -255,6 +255,7 @@ fn transport_contracts_preserve_tool_replay_unicode_and_future_efforts() {
         model: "future-model".into(),
         effort: Some("adaptive-future".into()),
         tools: vec![ToolSpec {
+            mcp: None,
             name: "file_read".into(),
             description: "Read".into(),
             parameters: json!({"type":"object","properties":{"path":{"type":"string"}}}),

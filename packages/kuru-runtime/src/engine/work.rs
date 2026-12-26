@@ -202,6 +202,7 @@ impl Harness {
                     inputs.push(user(&format!("Resume peer work {}.", step.index)));
                 }
 
+                turn.refresh(self).await?;
                 let generation = turn.instruction_generation;
                 let allowed = turn.used < self.config.max_tool_calls;
                 self.see_check(actor, &inputs);

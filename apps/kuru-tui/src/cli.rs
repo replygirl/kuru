@@ -2773,8 +2773,8 @@ fn report_mcp_statuses(statuses: &[McpStatus], ui: &UiConfig) {
         }
         let state = match status.availability() {
             McpAvailability::Disabled => "disabled",
-            McpAvailability::Live => "live; cache update unavailable",
-            McpAvailability::Stale => "stale cached metadata; server unavailable",
+            McpAvailability::Live => "live",
+            McpAvailability::Stale => "stale metadata; server unavailable",
             McpAvailability::Degraded => "configured server unavailable",
         };
         human_stderr(
