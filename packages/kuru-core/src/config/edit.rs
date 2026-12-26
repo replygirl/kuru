@@ -86,6 +86,7 @@ pub(super) fn constraint_values(config: &Config) -> Result<Value> {
             .insert("effort".into(), Value::Boolean(false));
     }
     provider::fill_protocol(&mut values)?;
+    provider::omit_legacy_default(&mut values, false)?;
     Ok(values)
 }
 

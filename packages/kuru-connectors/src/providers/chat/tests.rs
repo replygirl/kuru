@@ -12,6 +12,7 @@ fn provider(server: &HttpFixture) -> ChatProvider {
         &format!("{}/prefix/v1?tag=fake", server.url),
         None,
         ProviderModels::default(),
+        Arc::default(),
     )
     .unwrap()
 }
@@ -533,4 +534,46 @@ async fn billed_partial_stream_and_typed_receipt_failures_do_not_leave_a_live_ex
         assert!(provider.complete(reply.clone()).await.is_err());
     }
     assert_eq!(server.requests.lock().await.len(), 4);
+}
+
+#[tokio::test]
+async fn a_pool_shares_the_endpoint_catalog_and_never_an_actors_pending_messages() {
+    let server = HttpFixture::new(vec![
+        Reply::json(json!({"data":[{"id":"future-model","capabilities":{"strict_tools":true}}]})),
+        thinking("reasoning"),
+        answer(),
+    ])
+    .await;
+    let primary = provider(&server);
+    let reserve = ChatProvider::new(
+        &primary.base,
+        None,
+        ProviderModels::default(),
+        Arc::clone(&primary.strict),
+    )
+    .unwrap();
+    primary.models().await.unwrap();
+    let mut start = input();
+    start.tools[0].parameters["additionalProperties"] = json!(false);
+    let expected = primary
+        .estimate_context(&start)
+        .await
+        .unwrap()
+        .final_body_bytes;
+    primary.complete(start.clone()).await.unwrap();
+    assert!(reserve.complete(receipt()).await.is_err());
+    assert_eq!(
+        reserve
+            .estimate_context(&start)
+            .await
+            .unwrap()
+            .final_body_bytes,
+        expected
+    );
+    reserve.complete(start).await.unwrap();
+    let records = server.requests.lock().await;
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[1].body["tools"][0]["function"]["strict"], true);
+    assert_eq!(records[1].body, records[2].body);
+    assert!(!records[2].body.to_string().contains("PRIVATE"));
 }

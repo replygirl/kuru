@@ -23,6 +23,7 @@ use crate::tool_cards::ToolCardBinding;
 /// freshly selected model or login cannot inherit the outstanding offer.
 #[derive(Clone)]
 pub(crate) struct SearchOffer {
+    pub provider: Arc<dyn kuru_connectors::Provider>,
     pub invocation: InvocationStart,
     pub destination: kuru_connectors::ContextDestination,
     pub budget: kuru_core::ContextBudget,
@@ -31,6 +32,7 @@ pub(crate) struct SearchOffer {
 
 #[derive(Clone)]
 pub(crate) struct WorkerOffer {
+    pub provider: Arc<dyn kuru_connectors::Provider>,
     pub invocation: InvocationStart,
     pub destination: Option<kuru_connectors::ContextDestination>,
     pub budget: kuru_core::ContextBudget,

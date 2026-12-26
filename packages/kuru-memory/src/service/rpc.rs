@@ -781,7 +781,7 @@ pub enum LedgerOperation {
     Settle {
         invocation_id: String,
         outcome: InvocationOutcome,
-        provider_attempt_us: Option<Vec<u64>>,
+        provider_attempt_us: Option<Vec<kuru_core::ProviderAttempt>>,
     },
     Breakdown {
         session_id: String,

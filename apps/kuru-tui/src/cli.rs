@@ -1175,15 +1175,6 @@ pub async fn select_model(
     config: &mut Config,
     provider: &Arc<dyn Provider>,
 ) -> Result<Vec<ModelInfo>> {
-    ensure!(
-        config.model != "auto"
-            || !matches!(
-                config.provider_route()?,
-                kuru_core::ProviderRoute::Messages { .. }
-            ),
-        "Messages needs an explicit model. Select --model MODEL_ID from kuru --provider {} models",
-        config.provider
-    );
     let models = provider.models().await?;
     apply_model_catalog(config, &models)?;
     Ok(models)
@@ -3098,16 +3089,13 @@ pub fn headless_refusal_json(error: &anyhow::Error) -> Option<serde_json::Value>
     }
     error
         .downcast_ref::<crate::headless::DestinationRefusal>()
-        .map(|refusal| {
-            serde_json::json!({
-                "error": "chatgpt_destination_unconfirmed",
-                "message": refusal.to_string(),
-                "action": "Open kuru in this project and use /auth to review sharing."
-            })
-        })
+        .map(crate::headless::DestinationRefusal::report)
 }
 
 fn report_actor_notices(harness: &Harness) {
+    for detail in harness.provider_moves() {
+        let _ = writeln!(io::stderr().lock(), "{detail}");
+    }
     for event in harness.actor_lifecycle_events() {
         if let Event::ActorLifecycle { actor, notice } = event {
             let _ = writeln!(io::stderr().lock(), "{actor} {notice}");
@@ -3203,6 +3191,7 @@ pub(crate) fn all_claim_categories() -> std::collections::BTreeSet<AuthorityClai
         Category::MemoryCacheDir,
         Category::ResponsesRoute,
         Category::ProviderConnection,
+        Category::ProviderRouting,
         Category::ExternalAgent,
         Category::ProjectInstructions,
         Category::ProjectSkillMetadata,
@@ -3293,6 +3282,7 @@ fn command_claim_categories(
             Category::MemoryDoltBinary,
             Category::MemoryCacheDir,
             Category::ResponsesRoute,
+            Category::ProviderRouting,
             Category::ExternalAgent,
             Category::ProjectInstructions,
             Category::ProjectSkillMetadata,

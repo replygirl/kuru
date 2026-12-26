@@ -32,7 +32,7 @@ pub(super) struct ChatProvider {
     variable: Option<String>,
     client: reqwest::Client,
     models: ProviderModels,
-    strict: Mutex<BTreeSet<String>>,
+    strict: Arc<Mutex<BTreeSet<String>>>,
     actors: Mutex<BTreeMap<String, Arc<Mutex<Option<Pending>>>>>,
 }
 
@@ -47,14 +47,19 @@ struct Pending {
 }
 
 impl ChatProvider {
-    pub(super) fn new(base: &str, variable: Option<&str>, models: ProviderModels) -> Result<Self> {
+    pub(super) fn new(
+        base: &str,
+        variable: Option<&str>,
+        models: ProviderModels,
+        strict: Arc<Mutex<BTreeSet<String>>>,
+    ) -> Result<Self> {
         catalog::api_url(base, &["chat", "completions"])?;
         Ok(Self {
             base: base.into(),
             variable: variable.map(str::to_owned),
             client: provider_client()?,
             models,
-            strict: Mutex::default(),
+            strict,
             actors: Mutex::default(),
         })
     }
@@ -185,7 +190,7 @@ impl Provider for ChatProvider {
         )
         .await?;
         let result = stream::read(response, sink, crate::STREAM_IDLE_TIMEOUT).await;
-        sink.attempt_finished();
+        sink.attempt_result(diagnostics::stream_outcome(&result));
         let stream::Reply {
             mut completion,
             exchange,

@@ -89,7 +89,7 @@ impl Harness {
         let model = &offer.invocation.model;
         ensure!(
             offer.invocation.route == "codex"
-                && self.provider.web_search_destination(model).as_ref() == Some(target),
+                && offer.provider.web_search_destination(model).as_ref() == Some(target),
             "web search requires the active ChatGPT subscription"
         );
         let search = turn
@@ -108,8 +108,9 @@ impl Harness {
             format!("web-{}-{}", offer.invocation.invocation_id, turn.used);
         offer.invocation.effort = None;
         let effect = self.tool_batches.serial_effect(actor)?;
+        let provider = offer.provider.clone();
         let result = crate::actor::search(
-            self.provider.as_ref(),
+            provider.as_ref(),
             search,
             *offer,
             self.memory
@@ -657,7 +658,7 @@ impl Harness {
                     Ok(tool_results::REPLAN_NOTICE.to_owned())
                 } else if call.name == "web_search" {
                     let response = match Box::pin(self.web_search(turn, actor, &call)).await {
-                        Err(error) if error.is::<crate::actor::AccountingFailure>() => {
+                        Err(error) if crate::engine::routes::blocks_dispatch(&error) => {
                             return Err(error);
                         }
                         result => result,
@@ -668,7 +669,7 @@ impl Harness {
                     self.reconcile().await?;
                     cancellation.check()?;
                     let response = match Box::pin(self.consent_call(turn, actor, &call)).await {
-                        Err(error) if error.is::<crate::actor::AccountingFailure>() => {
+                        Err(error) if crate::engine::routes::blocks_dispatch(&error) => {
                             return Err(error);
                         }
                         result => result,
@@ -746,15 +747,18 @@ impl Harness {
                                     result = Err(error);
                                     break;
                                 }
-                                Err(error) if error.is::<crate::actor::AccountingFailure>() => {
+                                Err(error) if crate::engine::routes::blocks_dispatch(&error) => {
                                     return Err(error);
                                 }
                                 Err(error) => {
                                     if let (Ok(delivered), Some(named)) = (&mut result, reply_from)
                                     {
                                         if named {
-                                            delivered
-                                                .push_str(&format!("\nPeer {id} failed: {error}"));
+                                            delivered.push_str(&format!(
+                                                "\nPeer {id} failed: {}",
+                                                crate::actor::ModelCallFailure::detail(&error)
+                                                    .unwrap_or_else(|| error.to_string())
+                                            ));
                                         } else {
                                             delivered.push_str("\nA peer could not reply.");
                                         }

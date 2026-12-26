@@ -485,3 +485,44 @@ Kuru SHALL require the existing workspace review when an automatic project sourc
 - **WHEN** a user switches from Responses to Chat Completions at the same base URL
 - **THEN** approval to send private context to one protocol does not authorize the other
 - **AND** failures on the selected route leave other routes and subscription credentials untouched
+
+### Requirement: Approve the complete ordered API key pool
+
+Workspace approval for a configured pool SHALL bind every configured variable name and its order, the selected provider, protocol, endpoint and supplying origins. The application MUST defer credential lookup to the authorized connection, keep inactive variables dormant and preserve fixed account actions.
+
+#### Scenario: An automatic source changes a later credential
+
+- **WHEN** a project adds, removes, replaces or reorders a reserve variable
+- **THEN** previous approval no longer applies even when the first name and endpoint stay identical
+- **AND** no credential is read or request sent under that old approval
+
+#### Scenario: Replace key material
+
+- **WHEN** the person rotates a configured value outside Kuru
+- **THEN** the value cannot change or enter the manifest and the next operation resolves it through the reviewed name
+
+### Requirement: Review a repository contribution to provider assignments
+
+Kuru MUST bind the affected participant selections and the provider connections they use to exact-root review when a repository contributes to either. A grant SHALL cover the specific configuration and target references, with redacted presentation. Reviewing a repository MUST NOT count as confirmation of a project recipient.
+
+#### Scenario: Changing the selected service
+- **WHEN** an automatic source assigns an actor or contributes a field to its connection
+- **THEN** unapproved inference sends no request and the manifest identifies the routing authority
+- **AND** editing the assignment, destination or a pool member invalidates the approval
+
+#### Scenario: A command with no assigned actor
+- **WHEN** a command only inspects the main connection or performs a fixed account operation
+- **THEN** an unrelated assigned connection contributes no credential lookup or endpoint contact
+
+### Requirement: Review the complete chain before activation
+
+Kuru SHALL review repository contributions to the ordered chain and its effective connection settings under the existing provider routing authority. It MUST resolve referenced targets only after the applicable workspace decision. Validation of the resolved entries MUST finish before activating any provider in the chain.
+
+#### Scenario: An indirect OpenAI destination
+- **WHEN** an approved variable reference resolves an alternate service to the OpenAI API in a Codex chain
+- **THEN** Kuru names the invalid entry without exposing the expanded URL and sends no request, even to the first service
+
+#### Scenario: A changed choice
+- **WHEN** the checkout changes an ordered choice, model, credential declaration or connection
+- **THEN** the old workspace grant cannot activate the new chain
+- **AND** workspace approval cannot authorize sending existing project information to a new destination

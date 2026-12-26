@@ -77,7 +77,10 @@ pub(super) async fn drive<D: Decode>(
                 kind: ProviderFailureKind::Incomplete,
             })
             .await?;
-            anyhow::bail!("{operation} stream closed before completion");
+            anyhow::bail!(diagnostics::StreamCutOff(match operation {
+                Operation::ChatCompletion => "Chat stream closed before [DONE]",
+                _ => "Messages stream closed before completion",
+            }));
         };
         wire = wire.saturating_add(chunk.len());
         ensure!(

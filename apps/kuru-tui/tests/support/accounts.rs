@@ -24,6 +24,8 @@ use std::{
 };
 use tokio::sync::Notify;
 
+#[path = "accounts/chain.rs"]
+mod chain;
 #[path = "accounts/images.rs"]
 mod images;
 #[path = "accounts/jobs.rs"]
@@ -54,6 +56,7 @@ struct Provider {
     question_call: AtomicUsize,
     search_call: AtomicUsize,
     worker_call: AtomicBool,
+    chain_status: AtomicU16,
     release: Notify,
     entered: Notify,
     revoke: AtomicU16,
@@ -115,6 +118,12 @@ async fn complete(
         .lock()
         .unwrap()
         .push((account.into(), request.to_string()));
+    if account == FIRST
+        && request["model"] == "chain-limited"
+        && let Some(response) = chain::reject(&provider)
+    {
+        return response;
+    }
     if provider.hold_turn.swap(false, SeqCst) {
         provider.entered.notify_one();
         provider.release.notified().await;

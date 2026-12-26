@@ -14,6 +14,15 @@ mod chat_completions;
 #[path = "messages.rs"]
 mod messages;
 
+#[path = "key_pool.rs"]
+mod key_pool;
+
+#[path = "provider_destinations.rs"]
+mod destinations;
+
+#[path = "provider_chain.rs"]
+mod chain;
+
 #[derive(Debug)]
 struct Request {
     path: String,
@@ -22,6 +31,7 @@ struct Request {
     version: String,
     model: Value,
     effort: Value,
+    body: Value,
 }
 
 #[derive(Clone, Default)]
@@ -53,20 +63,56 @@ async fn serve(
             .into(),
         model: payload["model"].clone(),
         effort: payload["reasoning"]["effort"].clone(),
+        body: payload.clone(),
     });
     match uri.path() {
-        "/v1/messages" => messages::reply(),
+        "/v1/messages" => messages::reply(&payload["model"]),
         "/v1/models" if headers.contains_key("x-api-key") => Json(json!({"has_more":false, "data":[{"id":"east-model","type":"model"},{"id":"west-model","type":"model"}]})).into_response(),
-        "/v1/models" => Json(json!({"data":[{"id":"fixture"},{"id":"east-model"},{"id":"west-model"}]})).into_response(),
-        "/v1/responses" => ([(CONTENT_TYPE, "text/event-stream")], format!("data: {}\n\n", json!({
-            "type":"response.completed", "response":{
-                "id":"fixture", "status":"completed",
-                "output":[{"type":"message","content":[{"type":"output_text","text":"ROUTE_REPLY"}]}],
-                "usage":{"input_tokens":3,"output_tokens":2}
+        "/v1/models" => Json(json!({
+            "data":[{"id":"fixture"},{"id":"east-model"},{"id":"west-model"}]
+        }))
+        .into_response(),
+        "/v1/responses" => {
+            if let Some(response) = chain::reject(&payload) {
+                return response;
             }
-        }))).into_response(),
-        _ => (StatusCode::UNAUTHORIZED,"REFUSED_BODY").into_response(),
+            let event = json!({
+                "type":"response.completed", "response":{
+                    "id":"fixture", "status":"completed",
+                    "output": fixture_output(&payload),
+                    "usage":{"input_tokens":3,"output_tokens":2}
+                }
+            });
+            (
+                [(CONTENT_TYPE, "text/event-stream")],
+                format!("data: {event}\n\n"),
+            )
+                .into_response()
+        }
+        _ => (StatusCode::UNAUTHORIZED, "REFUSED_BODY").into_response(),
     }
+}
+
+fn fixture_output(payload: &Value) -> Value {
+    let file = match payload["model"].as_str() {
+        Some("west-reader") => Some("west.txt"),
+        Some("east-reader") => Some("east.txt"),
+        _ => None,
+    };
+    if let Some(file) = file
+        && payload["instructions"]
+            .as_str()
+            .is_some_and(|text| text.contains("Phase: deliberate"))
+        && !payload["input"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["type"] == "function_call_output"))
+    {
+        return json!([{
+            "type":"function_call","call_id":uuid::Uuid::new_v4().to_string(),"name":"file_read",
+            "arguments":json!({"path":file}).to_string()
+        }]);
+    }
+    json!([{"type":"message","content":[{"type":"output_text","text":"ROUTE_REPLY"}]}])
 }
 
 struct Peer {
@@ -204,6 +250,8 @@ async fn explicit_selection_isolates_connections_through_inference_and_failure()
         .1
         .await
         .unwrap();
+        memory::confirmed_responses(&sandbox.data, &scope, &memory, &[&east.base, &west.base])
+            .unwrap();
         let mut choices = ProjectPreferences::default();
         for (name, model, effort) in [
             ("privateEast", "east-model", "low"),
