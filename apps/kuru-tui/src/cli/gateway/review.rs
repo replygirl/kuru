@@ -7,7 +7,7 @@ use super::{
 };
 use anyhow::{Result, ensure};
 use kuru_connectors::images::Attachments;
-use kuru_gateway::{Address, Approver, Body, TelegramPoll};
+use kuru_gateway::{Address, Approver, Body, Poll};
 use kuru_runtime::control::{
     channel::{Reply, Reviewer, Turn},
     review::{Decision, Question, ReviewEvent, Scope},
@@ -167,24 +167,19 @@ impl Runner<'_> {
         .await
     }
 
-    async fn receive_answer(
-        &self,
-        inbox: &mut Inbox,
-        live: Live<'_>,
-        step: TelegramPoll,
-    ) -> Result<()> {
+    async fn receive_answer(&self, inbox: &mut Inbox, live: Live<'_>, step: Poll) -> Result<()> {
         match step {
-            TelegramPoll::Idle => {
+            Poll::Idle => {
                 self.may_answer(live.target, live.approver, &live.approver.address)
                     .await?;
             }
-            TelegramPoll::Blocked => {
+            Poll::Blocked => {
                 live.reviewer.decide(live.request, Decision::Deny);
             }
-            TelegramPoll::Update(row) => {
-                let offset = row.next_offset;
+            Poll::Update(row) => {
+                let kuru_gateway::Delivery { receipt, message } = *row;
                 let outcome = async {
-                    if let Ok(Some(event)) = row.message {
+                    if let Ok(Some(event)) = message {
                         let id = delivery(&event.address, &event.id)?.turn()?;
                         if let Some((sender, informed)) =
                             self.route(&event.address, id, event.sent).await?
@@ -203,7 +198,7 @@ impl Runner<'_> {
                     Ok::<_, anyhow::Error>(())
                 }
                 .await;
-                inbox.source.settle(offset)?;
+                inbox.source.settle(receipt)?;
                 outcome?;
             }
         }
@@ -223,6 +218,8 @@ impl Runner<'_> {
         let mut outcome = Box::pin(turn.run(Some(images)));
         let mut pending = None;
         let mut next_poll = None;
+        let mut recheck = tokio::time::interval(Duration::from_secs(2));
+        recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 biased;
@@ -256,9 +253,25 @@ impl Runner<'_> {
                     if let Some(at) = next_poll {
                         tokio::time::sleep_until(at).await;
                     }
-                    inbox.source.next().await
+                    // A silent push socket never returns an empty page.
+                    // Keep the in-flight room check pinned during revalidation.
+                    let next = inbox.source.next();
+                    tokio::pin!(next);
+                    loop {
+                        tokio::select! {
+                            biased;
+                            _ = recheck.tick() => {
+                                if let Some((_, approver)) = pending
+                                    && self.may_answer(target, approver, &approver.address).await.is_err()
+                                {
+                                    break Ok(Poll::Blocked);
+                                }
+                            }
+                            result = &mut next => break result,
+                        }
+                    }
                 }, if pending.is_some() => {
-                    next_poll = matches!(poll, Ok(TelegramPoll::Idle))
+                    next_poll = matches!(poll, Ok(Poll::Idle))
                         .then(|| tokio::time::Instant::now() + REPOLL);
                     if let Some((request, approver)) = pending {
                         let live = Live { target, approver, reviewer: &reviewer, request };

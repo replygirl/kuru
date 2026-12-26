@@ -913,12 +913,17 @@ on project files or shared notes even when the session is new.
 
 ### Foreground receiver
 
-Start `kuru gateway run` to receive Telegram messages. For one run without
-native credential storage, pipe the bot token to
-`kuru gateway run --token-stdin telegram`. Use `kuru gateway status` even
-when the bot is offline. A lock held by the receiver distinguishes a live
-connection attempt from a stale status file. Press Ctrl+C to cancel work
-and release ownership. Resolve a rejected token before restarting.
+Start `kuru gateway run` to connect the saved Telegram and Discord accounts.
+For a single installation without reading or updating native credentials,
+pipe its bot token to `kuru gateway run --token-stdin telegram` or
+`kuru gateway run --token-stdin discord`. Only the named service connects.
+
+Use `kuru gateway status` even while a platform is offline. A lock held by
+the receiver distinguishes live entries from stale files. A rejected bot
+does not stop the other account. A degraded entry gives a reason, such as
+a platform rate limit, an uncertain reply or a credential that needs
+replacement. A stopped entry has no active connection. Press Ctrl+C to
+cancel work and release ownership before replacing credentials.
 Each [local user](../apps/kuru-docs/concepts/data-privacy.md#local-user-profiles)
 has separate credentials, pairings, sessions and receiver status. Add
 `--profile NAME` to run or inspect the gateway for another one.
@@ -977,7 +982,13 @@ Kuru requests only direct messages and guild messages. A direct message
 or a message mentioning the bot is available without enabling the privileged
 [message content intent](https://docs.discord.com/developers/events/gateway#message-content-intent).
 In a server, put the mention first. Kuru verifies the recipient of a direct
-message with Discord before classifying it as private.
+message with Discord before classifying it as private. Pair the account
+in a direct message first. Enable a server channel or thread locally with
+`kuru gateway group enable discord BOT_USER_ID CHANNEL_ID`. Discord uses
+a distinct ID for each thread. Send the leading bot mention in the enabled
+channel. A question goes to its approver's authorized direct room even
+when the turn came from the server. Revocation during a quiet review
+closes the question without granting permission.
 
 The client runs one Gateway session. It sends heartbeats during long turns.
 It can queue eight messages and hold one more while disconnected. When
