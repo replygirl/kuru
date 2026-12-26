@@ -56,7 +56,8 @@ run_windows = 'cargo build -p kuru-memory --release --locked {% if usage.target 
 env.RUST_TEST_THREADS = "2"
 env.KURU_TEST_SUPERVISOR_PREPARED = "1"
 depends = ["prefetch", "bundle:test-fixtures"]
-run = "cargo test -p kuru-memory --all-targets --all-features --locked --no-fail-fast"
+# Keep optimization for the size-limited CLI and coverage builds.
+run = "cargo test -p kuru-memory --config profile.test.package.kuru-memory.opt-level=0 --all-targets --all-features --locked --no-fail-fast"
 
 # Opt-in measurements, never part of `test`, coverage or CI partitions: the
 # harnesses are #[ignore]d and the Dolt trace is inert unless

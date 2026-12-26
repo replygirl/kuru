@@ -84,6 +84,11 @@ workflows. The cache key includes them even when only one profile is built.
 A PR never saves to those caches. Each runner prepares its own private Dolt
 bundle directory.
 
+The ordinary `kuru-core` and `kuru-memory` test tasks turn off optimization
+for the package under test. This shortens the rebuild after a source edit.
+The override applies to that Cargo command only. The application, coverage
+partitions and update checks retain their size-conscious build settings.
+
 After cache lookup the Ubuntu app worker uses the Linux coverage test
 debug setting. Otherwise line tables can push the unstripped executable
 above the 256 MiB limit for making a private fixture copy. When the Cargo
