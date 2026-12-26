@@ -516,7 +516,7 @@ impl Candidate {
                     )
                     .await?
                 {
-                    sqlx::query("CALL DOLT_MERGE('-m', ?, ?)")
+                    sqlx::query("CALL DOLT_MERGE('--message', ?, ?)")
                         .bind(provenance::LIVE_MERGE)
                         .bind(pool.values.physical(&live))
                         .fetch_all(Observed(&mut connection))
