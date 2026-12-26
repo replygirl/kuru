@@ -521,6 +521,16 @@ async fn native_profile_and_exercise_show_the_exit_and_stop_busy_dispatch() -> R
             !settled.contains("EXERCISE_WAITING") && !settled.contains("Ctrl+Q or /exercise exit"),
             "{settled}"
         );
+        terminal.send(b"/condition reset\r")?;
+        frame(
+            &mut terminal,
+            &[
+                "Condition reset · Session",
+                "capacity 0.000",
+                "Frame plain",
+                "↵ send",
+            ],
+        )?;
         terminal.send(b"/quit\r")?;
         finish(&mut terminal)
     })

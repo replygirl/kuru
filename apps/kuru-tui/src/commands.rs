@@ -9,6 +9,8 @@ use kuru_core::PromptCatalog;
 use kuru_memory::{CandidateRefState, CandidateRefStatus};
 
 pub(crate) const CANDIDATE_PAGE_LIMIT: usize = 16;
+pub(crate) const CONDITION_USAGE: &str =
+    "/condition [signal NAME VALUE CONFIDENCE | frame NAME | reset]";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CommandId {
@@ -123,8 +125,8 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::Condition,
         name: "/condition",
-        usage: "/condition [signal NAME VALUE CONFIDENCE | frame NAME]",
-        summary: "View current state, supply a signal or change the frame",
+        usage: CONDITION_USAGE,
+        summary: "Inspect, change or reset condition signals and the frame",
     },
     CommandSpec {
         id: CommandId::Config,
@@ -1015,6 +1017,10 @@ mod tests {
         );
         assert!(names_matching("ordinary").is_empty());
         assert!(names_matching("/memory ").is_empty());
+        assert!(matches!(
+            parse("/condition reset").unwrap().while_busy(),
+            BusyAction::Refuse(_)
+        ));
         assert!(
             parse("/model demo")
                 .is_some_and(|request| request.id == CommandId::Model && request.args == "demo")

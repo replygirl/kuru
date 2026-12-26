@@ -6,7 +6,7 @@ use kuru_core::{
     declaration::{ModeDeclaration, Statement},
 };
 
-fn profile(shared: bool, disclosed: bool) -> Result<ModeProfile> {
+fn declaration(shared: bool, disclosed: bool) -> ModeDeclaration {
     let mut mode = ModeDeclaration::builtin(Mode::Freudian);
     let ids = ModeProfile::builtin(Mode::Freudian).roles.authored_order();
     for (key, value) in [
@@ -39,7 +39,11 @@ fn profile(shared: bool, disclosed: bool) -> Result<ModeProfile> {
     ] {
         mode.statements.insert(key.into(), Statement::Value(value));
     }
-    let mut profile = mode.resolve(16)?;
+    mode
+}
+
+fn profile(shared: bool, disclosed: bool) -> Result<ModeProfile> {
+    let mut profile = declaration(shared, disclosed).resolve(16)?;
     profile.activation.source = kuru_core::ActivationSource::ReportOrDraft(0.75);
     Ok(profile)
 }
@@ -79,6 +83,143 @@ async fn open(
 
 fn take(provider: &Fake) -> Vec<CompletionRequest> {
     std::mem::take(&mut provider.requests.lock().unwrap())
+}
+
+#[tokio::test]
+async fn reset_recovers_after_a_mode_replaces_a_saved_signal_and_frame() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let root = tempfile::tempdir()?;
+        let store = MemoryStore::temporary().await?;
+        let provider = Fake::new(|_| answer("OK"));
+        let mut h = open(&root, &store, &provider, profile(true, false)?, None).await?;
+        h.change_condition(signal(1.0, 1.0)).await?;
+        h.change_condition(ConditionInput::Frame("another".into()))
+            .await?;
+        let session = h.session.id.clone();
+        h.shutdown(false).await?;
+        drop(h);
+
+        let mut edited = declaration(true, false);
+        edited
+            .statements
+            .insert("condition.pace".into(), Statement::None);
+        edited
+            .statements
+            .insert("condition.frames".into(), Statement::None);
+        edited.statements.insert(
+            "condition.level".into(),
+            Statement::Value(json!({
+                "name":"light","minimum":0.0,"maximum":1.0,"initial":0.0,
+                "signals":{"sky":{"source":"surroundings","at_zero":0.0,"at_one":1.0,
+                    "ambient":{"value":0.25,"confidence":1.0}}},
+                "zones":[{"name":"default","from":0.0}]
+            })),
+        );
+        let current = edited.resolve(16)?;
+        let mut h = open(&root, &store, &provider, current.clone(), Some(&session)).await?;
+        let key = format!("{}/{}/condition/shared", h.scope, h.profile.mode);
+        let prior = store.get_versioned(&key).await?.unwrap();
+        let inspection = h.condition().await.unwrap_err();
+        let blocked = h.run("blocked").await.unwrap_err();
+        assert!(
+            h.change_condition(ConditionInput::Signal {
+                name: "sky".into(),
+                sample: Sample {
+                    value: 0.5,
+                    confidence: 1.0
+                },
+            })
+            .await
+            .is_err()
+        );
+        assert!(take(&provider).is_empty());
+        assert_eq!(store.get_versioned(&key).await?.unwrap(), prior);
+        for error in [inspection, blocked] {
+            let text = format!("{error:#}");
+            assert!(
+                text.contains("/condition reset") && text.contains("all sessions"),
+                "{text}"
+            );
+        }
+        let mut other = open(&root, &store, &provider, current, None).await?;
+        assert!(other.condition().await.is_err());
+        h.memory.reject_next_state_write_for_test();
+        assert!(h.change_condition(ConditionInput::Reset).await.is_err());
+        assert_eq!(store.get_versioned(&key).await?.unwrap(), prior);
+        let restored = h.change_condition(ConditionInput::Reset).await?;
+        assert_eq!(other.condition().await?, restored);
+        assert!(restored.iter().any(|notice| matches!(
+            notice, ConditionNotice::Signal { reading }
+                if reading.name == "sky" && reading.ambient && reading.raw == 0.25
+        )));
+        assert!(take(&provider).is_empty());
+        // A writer still acting on the old signal must not undo the reset.
+        let stale = store
+            .put_many_conditional(
+                &[(
+                    key.clone(),
+                    kuru_memory::StateExpectation::Version(prior.version),
+                )],
+                &[(key, prior.value)],
+            )
+            .await
+            .unwrap_err();
+        assert!(stale.is::<kuru_memory::StateStale>());
+        assert_eq!(h.condition().await?, restored);
+        let retry = h.retry_last(&CancellationToken::new()).await?;
+        assert!(!retry.reused && !take(&provider).is_empty());
+        h.run("after reset").await?;
+        other.shutdown(false).await?;
+        h.shutdown(false).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn session_reset_clears_a_stale_frame_but_preserves_unrecognized_records() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let root = tempfile::tempdir()?;
+        let store = MemoryStore::temporary().await?;
+        let provider = Fake::new(|_| answer("OK"));
+        let local = profile(false, false)?;
+        let mut h = open(&root, &store, &provider, local.clone(), None).await?;
+        let mut other = open(&root, &store, &provider, local, None).await?;
+        let retained = other.change_condition(signal(1.0, 1.0)).await?;
+        let defaults = h.condition().await?;
+        let key = format!(
+            "{}/{}/condition/session/{}",
+            h.scope, h.profile.mode, h.session.id
+        );
+        store
+            .put(
+                &key,
+                &json!({"signals":{}, "supplied":{}, "frame":"previous"}),
+            )
+            .await?;
+        let message = h.condition().await.unwrap_err().to_string();
+        assert!(message.contains("/condition reset") && message.contains("this session"));
+        assert_eq!(h.change_condition(ConditionInput::Reset).await?, defaults);
+        assert_eq!(other.condition().await?, retained);
+
+        for row in [
+            json!({"signals":{}, "supplied":{}, "frame":null,"newer":true}),
+            json!([{}, {}, null]),
+            json!({"signals":{"pulse":[0.5,1.0]}, "supplied":{"pulse":1}, "frame":null}),
+            json!({"signals":{}, "supplied":{"pulse":1}, "frame":null}),
+            json!({"signals":{"pulse":{"value":0.5,"confidence":1.0}},
+                "supplied":{"pulse":9999},"frame":null}),
+        ] {
+            store.put(&key, &row).await?;
+            let before = store.get_versioned(&key).await?;
+            assert!(h.condition().await.is_err());
+            assert!(h.change_condition(ConditionInput::Reset).await.is_err());
+            assert_eq!(store.get_versioned(&key).await?, before);
+        }
+        assert!(take(&provider).is_empty());
+        other.shutdown(false).await?;
+        h.shutdown(false).await
+    })
+    .await
 }
 
 #[tokio::test]
@@ -215,6 +356,11 @@ async fn replay_conditions() -> Result<()> {
     assert_eq!(h.session.paced, paced);
     let mut other = open(&root, &memory, &provider, mode, None).await?;
     assert_eq!(other.condition().await?, notices);
+    assert!(paced[&ids[1]].release > 0);
+    other.change_condition(ConditionInput::Reset).await?;
+    h.run("after reset").await?;
+    assert!(!take(&provider).is_empty());
+    assert_eq!(h.session.paced[&ids[1]], paced[&ids[1]]);
     other.change_condition(signal(0.0, 1.0)).await?;
     other
         .change_condition(ConditionInput::Frame("another".into()))

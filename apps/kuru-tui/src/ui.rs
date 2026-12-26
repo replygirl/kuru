@@ -5269,6 +5269,7 @@ async fn condition_command(harness: &mut Harness, args: &str) -> Result<String> 
 
     let input = match args.split_whitespace().collect::<Vec<_>>().as_slice() {
         [] => None,
+        ["reset"] => Some(ConditionInput::Reset),
         ["frame", name] => Some(ConditionInput::Frame((*name).into())),
         ["signal", name, value, confidence] => Some(ConditionInput::Signal {
             name: (*name).into(),
@@ -5279,16 +5280,18 @@ async fn condition_command(harness: &mut Harness, args: &str) -> Result<String> 
                     .context("supply a confidence between 0 and 1")?,
             },
         }),
-        _ => {
-            anyhow::bail!("usage: /condition signal NAME VALUE CONFIDENCE or /condition frame NAME")
-        }
+        _ => anyhow::bail!("usage: {}", crate::commands::CONDITION_USAGE),
     };
+    let reset = matches!(input, Some(ConditionInput::Reset));
     let notices = match input {
         Some(input) => harness.change_condition(input).await?,
         None => harness.condition().await?,
     };
     let rules = harness.condition_rules();
     let mut lines = Vec::new();
+    if reset {
+        lines.push(format!("Condition reset · {:?}", rules.scope));
+    }
     if let Some(level) = &rules.quantity {
         lines.push(format!(
             "Modeled {} · {} to {} · initial {} · confidence weighted",
