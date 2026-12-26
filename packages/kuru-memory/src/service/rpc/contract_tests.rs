@@ -447,6 +447,17 @@ pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
                 },
             },
         },
+        ViewOperation::CandidateDevelopment {
+            selected: CandidateRefStatus {
+                branch: "branch".into(),
+                head: Some("head".into()),
+                base: Some("base".into()),
+                state: crate::CandidateRefState::OpenConflict,
+            },
+            scope: "scope".into(),
+            mode: Mode::Ifs,
+            session: "session".into(),
+        },
         ViewOperation::History {
             namespace: "actor".into(),
             limit: 1,
@@ -1105,6 +1116,7 @@ const CLASSIFICATION: &[(&str, bool, Option<&str>)] = &[
     ("view.native_history", false, None),
     ("view.read_messages", false, None),
     ("view.candidate_record", false, None),
+    ("view.candidate_development", false, None),
     ("view.history", false, None),
     ("view.history_window", false, None),
     ("view.session_history_window", false, None),

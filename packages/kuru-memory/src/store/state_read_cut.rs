@@ -71,6 +71,41 @@ impl MemoryStore {
         self.state_read_cut_at(branch, captured).await
     }
 
+    /// Rejection must remain possible after another dream moves live state.
+    /// Follow only the original, checked staging lineage. Neither a later
+    /// reconciliation parent nor a caller-selected revision is the baseline.
+    pub(crate) async fn candidate_development(
+        &self,
+        selected: &CandidateRefStatus,
+        scope: &str,
+        mode: Mode,
+        session: &str,
+    ) -> Result<Vec<(String, Option<Value>)>> {
+        self.ensure_history_scope(scope)?;
+        ensure!(scope.starts_with("project/"), "expected a project dream");
+        session_identity("dream session", session, 128)?;
+        let status = self.candidate_ref_status(&selected.branch).await?;
+        ensure!(status == *selected, "dream selection changed");
+        let (Some(head), Some(base)) = (status.head, status.base) else {
+            bail!("dream candidate is not open")
+        };
+        let staged = candidate_reconciliation::staged_parent(&self.pool, head, base)
+            .await?
+            .context("missing original dream base")?;
+        let cut = self.state_read_cut_at(&status.branch, staged.base).await?;
+        let record = format!("{scope}/{mode}/development");
+        let cursor = format!(
+            "{record}/observed/{}",
+            Uuid::new_v5(&Uuid::NAMESPACE_URL, session.as_bytes())
+        );
+        let mut rows = Vec::with_capacity(2);
+        for key in [record, cursor] {
+            let value = cut.get_versioned(&key).await?.map(|row| row.value);
+            rows.push((key, value));
+        }
+        Ok(rows)
+    }
+
     async fn state_read_cut_at(&self, branch: &str, captured: String) -> Result<StateReadCut> {
         let pool = self.shared.server.pool(&captured).await?;
         ensure!(
@@ -411,6 +446,112 @@ mod tests {
             .fetch_all(pool)
             .await?;
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn candidate_development_traces_only_the_exact_original_base() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            let root = crate::test_support::tempdir()?;
+            let scope = crate::store::temporary_scope();
+            let options = crate::test_support::warmed_open_options(
+                root.path().join("private"),
+                scope.clone(),
+            )
+            .await?;
+            let store = crate::MemoryStore::open(options).await?;
+            let key = format!("{scope}/ifs/development");
+            let cursor = format!(
+                "{key}/observed/{}",
+                Uuid::new_v5(&Uuid::NAMESPACE_URL, b"session")
+            );
+            store
+                .put_many(&[
+                    (key.clone(), json!(1)),
+                    (cursor.clone(), json!({"a/seen": 2})),
+                ])
+                .await?;
+            let original = store.revision().await?;
+            let candidate = store.begin_candidate("dream").await?;
+            candidate
+                .view()
+                .put("private", &json!("independent"))
+                .await?;
+            let selected = store.candidate_ref_status(candidate.branch()).await?;
+            store
+                .put_many(&[
+                    (key.clone(), json!(3)),
+                    (cursor.clone(), json!({"a/seen": 4})),
+                ])
+                .await?;
+            let current = store.revision().await?;
+            assert!(
+                store
+                    .candidate_development(&selected, &scope, Mode::Ifs, "session")
+                    .await
+                    .is_err()
+            );
+            let merged = candidate
+                .reconcile_with_live(selected.head.as_ref().unwrap(), &current)
+                .await?
+                .candidate
+                .unwrap();
+            let status = store.candidate_ref_status(merged.branch()).await?;
+            assert_eq!(status.base.as_ref(), Some(&current));
+            assert_ne!(original, current);
+            assert_eq!(
+                store
+                    .candidate_development(&status, &scope, Mode::Ifs, "session")
+                    .await?,
+                [
+                    (key.clone(), Some(json!(1))),
+                    (cursor, Some(json!({"a/seen": 2})))
+                ]
+            );
+            let other = store
+                .candidate_development(&status, &scope, Mode::Ifs, "other")
+                .await?;
+            assert_eq!(other[1].1, None);
+            assert!(
+                store
+                    .candidate_development(&status, "project/foreign", Mode::Ifs, "session")
+                    .await
+                    .is_err()
+            );
+            assert!(
+                store
+                    .candidate_development(&status, &scope, Mode::Ifs, "")
+                    .await
+                    .is_err()
+            );
+            for forged in [
+                CandidateRefStatus {
+                    base: Some(original),
+                    ..status.clone()
+                },
+                CandidateRefStatus {
+                    head: selected.head,
+                    ..status.clone()
+                },
+            ] {
+                assert!(
+                    store
+                        .candidate_development(&forged, &scope, Mode::Ifs, "session")
+                        .await
+                        .is_err()
+                );
+            }
+            merged.view().put("manual", &json!("changed")).await?;
+            assert!(
+                store
+                    .candidate_development(&status, &scope, Mode::Ifs, "session")
+                    .await
+                    .is_err()
+            );
+            merged.abandon().await?;
+            assert_eq!(store.revision().await?, current);
+            store.close().await
+        })
+        .await
     }
 
     #[tokio::test]

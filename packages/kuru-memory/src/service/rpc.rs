@@ -479,6 +479,12 @@ pub enum ViewOperation {
         selected: CandidateRefStatus,
         namespace: crate::MessageNamespace,
     },
+    CandidateDevelopment {
+        selected: CandidateRefStatus,
+        scope: String,
+        mode: Mode,
+        session: String,
+    },
     History {
         namespace: String,
         limit: usize,
@@ -707,6 +713,7 @@ impl ViewOperation {
             Self::NativeHistory { .. } => C::READ,
             Self::ReadMessages { .. } => C::READ,
             Self::CandidateRecord { .. } => C::READ,
+            Self::CandidateDevelopment { .. } => C::READ,
             Self::History { .. } => C::READ,
             Self::HistoryWindow { .. } => C::READ,
             Self::SessionHistoryWindow { .. } => C::READ,
@@ -3722,6 +3729,16 @@ async fn dispatch_view(store: &MemoryStore, operation: ViewOperation) -> Result<
         } => ServiceValue::CandidateRecord(Box::new(
             store.candidate_record(&selected, namespace).await?,
         )),
+        ViewOperation::CandidateDevelopment {
+            selected,
+            scope,
+            mode,
+            session,
+        } => ServiceValue::StoredValues(
+            store
+                .candidate_development(&selected, &scope, mode, &session)
+                .await?,
+        ),
         ViewOperation::History { namespace, limit } => {
             ServiceValue::Messages(store.history(&namespace, limit).await?)
         }

@@ -1,6 +1,7 @@
 //! Synthetic declarations and isolated Dolt stores only.
 use super::{fixture_mode::*, *};
 use crate::{DreamDecision, DreamOutcome, Event, dream::review::decision_tests::stage};
+use anyhow::Context;
 use kuru_core::{ModeProfile, development::Progress, units::Standing};
 
 fn learning() -> (&'static str, Value) {
@@ -283,6 +284,210 @@ async fn staged_role_and_standing_changes_are_reviewed_promoted_and_undone_toget
 }
 
 #[tokio::test]
+async fn restored_stage_identity_preserves_summaries_and_learning() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let project = tempfile::tempdir()?;
+        let memory = MemoryStore::temporary().await?;
+        let mut h = open(&project, &memory, roster()?, scripted(), None).await?;
+        h.run_for("observe", Some("a")).await?;
+        h.apply_dream(vec![]).await?;
+        let formed = h.resolve("New")?;
+        h.undo_dream().await?;
+        h.restore_unit(&formed).await?;
+        let restored = h.topology.parts.clone();
+        let report = h.dream().await?;
+        assert!(report.summaries >= 3);
+        assert_eq!(report.rejected.len(), 1);
+        let review = h.dream_history(None, 1).await?.dreams.remove(0);
+        assert_eq!(review.refused, ["Development track 1 · roster conflict"]);
+        assert_eq!(review.summaries, report.summaries);
+        assert!(review.stages.is_empty());
+        assert_eq!(review.adjustments.len(), 1);
+        assert_eq!(value(&h, &memory).await?, 500);
+        assert_eq!(restored, h.topology.parts);
+        assert!(h.stages(&memory).await?.is_empty());
+        // A single finding triggered both decisions. It counts only once.
+        assert!(h.apply_dream(vec![]).await?.rejected.is_empty());
+        assert_eq!(value(&h, &memory).await?, 500);
+        h.archive_unit(&formed).await?;
+        h.run_for("observe", Some("a")).await?;
+        let selected = stage(&mut h, Some(vec![])).await?;
+        let held = selected.proposed.as_ref().unwrap();
+        assert_eq!(held.refused, review.refused);
+        assert!(held.stages.is_empty());
+        assert_eq!(
+            h.decide_dream(DreamDecision::Accept(selected), &CancellationToken::new())
+                .await?,
+            DreamOutcome::Accepted
+        );
+        assert_eq!(value(&h, &memory).await?, 700);
+        assert!(!h.topology.parts[3].active);
+        assert!(h.stages(&memory).await?.is_empty());
+        h.shutdown(false).await?;
+        memory.close().await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn full_roster_preserves_independent_stage_and_admitted_addition() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let project = tempfile::tempdir()?;
+        let memory = MemoryStore::temporary().await?;
+        let mode = profile(&[
+            ("units.roster", json!({"set":"open"})),
+            (
+                "memory.development",
+                json!([
+                    {"name":"form","subject":{"kind":"mode"},"steps":[
+                        {"when":{"kind":"completed-turns","minimum":1}},
+                        {"when":{"kind":"completed-turns","minimum":2},"effects":[
+                            {"action":"revise","id":"a","role":"trial"},
+                            {"action":"form","peer":{
+                                "name":"Extra","role":"peer","instruction":"Consider alternatives."
+                            }}
+                        ]}]},
+                    {"name":"revise","subject":{"kind":"part","id":"a"},"steps":[
+                        {"when":{"kind":"completed-turns","minimum":2},"effects":[
+                            {"action":"revise","id":"a","role":"steady"}
+                        ]}]}
+                ]),
+            ),
+        ])?;
+        let mut h = Harness::new_with_test_profile(
+            Config {
+                mode: Mode::Freudian,
+                provider: "demo".into(),
+                model: "demo".into(),
+                max_parts: 4,
+                dream_every: 0,
+                dream_on_exit: false,
+                ..Config::default()
+            },
+            project.path(),
+            memory.clone(),
+            scripted(),
+            None,
+            mode,
+        )
+        .await?;
+        h.run("once").await?;
+        h.apply_dream(vec![]).await?;
+        assert_eq!(h.stages(&memory).await?["form"].index, 1);
+        h.run("again").await?;
+        let addition = DreamProposal::Add {
+            name: "Admitted".into(),
+            role: "peer".into(),
+            instruction: "Review the available evidence.".into(),
+        };
+        let selected = stage(&mut h, Some(vec![addition])).await?;
+        let held = selected.proposed.as_ref().unwrap();
+        assert_eq!(held.refused, ["Development track 1 · roster conflict"]);
+        assert_eq!(held.stages.len(), 1);
+        assert_eq!(held.stages[0].track, "revise");
+        let detail = held.stages[0].details.as_ref().unwrap();
+        assert_eq!(detail.effects[0].previous_role.as_deref(), Some("peer"));
+        assert_eq!(
+            h.decide_dream(DreamDecision::Accept(selected), &CancellationToken::new())
+                .await?,
+            DreamOutcome::Accepted
+        );
+        assert_eq!(h.topology.parts[0].role, "steady");
+        assert_eq!(h.topology.parts.len(), 4);
+        assert_eq!(h.topology.parts[3].name, "Admitted");
+        let stages = h.stages(&memory).await?;
+        assert_eq!(stages.len(), 2);
+        assert_eq!(stages["form"].index, 1);
+        assert_eq!(stages["revise"].index, 1);
+        h.undo_dream().await?;
+        assert_eq!(h.topology.parts[0].role, "peer");
+        assert!(!h.topology.parts[3].active);
+        // The turn threshold still holds. With room to form a part,
+        // the first step can now take effect and reserve its changed peer.
+        h.apply_dream(vec![]).await?;
+        assert_eq!(h.stages(&memory).await?["form"].index, 2);
+        assert_eq!(h.topology.parts[0].role, "trial");
+        let latest = h.dream_history(None, 1).await?.dreams.remove(0);
+        assert_eq!(latest.refused, ["Development track 2 · roster conflict"]);
+        h.shutdown(false).await?;
+        memory.close().await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn reject_stale_development_after_another_dream_keeps_live_work() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let project = tempfile::tempdir()?;
+        let data = kuru_memory::test_support::tempdir()?;
+        let root = project.path().canonicalize()?;
+        let options = kuru_memory::test_support::warmed_open_options(
+            data.path().to_owned(),
+            crate::project_scope(&root)?,
+        )
+        .await?;
+        let attach = || {
+            MemoryStore::open_managed_observed(
+                options.clone(),
+                root.clone(),
+                options.supervisor.clone().unwrap(),
+            )
+            .1
+        };
+        let memory = attach().await?;
+        let mode = profile(&[learning()])?;
+        let provider = scripted();
+        let mut h = open(&project, &memory, mode.clone(), provider.clone(), None).await?;
+        h.run_for("observe", Some("a")).await?;
+        let session = h.session.id.clone();
+        let held = stage(&mut h, Some(vec![])).await?;
+        assert!(h.shutdown(false).await.is_err());
+        drop(h);
+        memory.close().await?;
+        kuru_memory::test_support::await_managed_quiescence(&options).await?;
+        let memory = attach().await?;
+        let mut h = open(&project, &memory, mode, provider.clone(), Some(&session)).await?;
+        let outcome: Result<()> = async {
+            h.apply_dream(vec![])
+                .await
+                .context("publish intervening dream")?;
+            assert_eq!(value(&h, &memory).await?, 500);
+            take(&provider);
+            let live = memory.revision().await?;
+            let selected = h.inspect_dream(&held.status.branch).await?;
+            assert_eq!(selected.proposed, held.proposed);
+            let cancel = CancellationToken::new();
+            let accept = h
+                .decide_dream(DreamDecision::Accept(selected.clone()), &cancel)
+                .await;
+            assert!(
+                matches!(accept, Err(_) | Ok(DreamOutcome::Refused)),
+                "{accept:?}"
+            );
+            assert_eq!(
+                h.decide_dream(DreamDecision::Reject(selected), &cancel)
+                    .await
+                    .context("reject stale candidate")?,
+                DreamOutcome::Rejected
+            );
+            assert_eq!(memory.revision().await?, live);
+            assert_eq!(value(&h, &memory).await?, 500);
+            assert!(h.apply_dream(vec![]).await?.rejected.is_empty());
+            assert_eq!(value(&h, &memory).await?, 500);
+            assert!(take(&provider).is_empty());
+            Ok(())
+        }
+        .await;
+        let shutdown = h.shutdown(false).await;
+        drop(h);
+        let closed = memory.close().await;
+        let reaped = kuru_memory::test_support::await_managed_quiescence(&options).await;
+        data.release(outcome.and(shutdown).and(closed).and(reaped))
+    })
+    .await
+}
+
+#[tokio::test]
 async fn modified_effects_values_and_observation_versions_cannot_authorize_a_review() -> Result<()>
 {
     kuru_memory::test_support::closing(Box::pin(async {
@@ -310,6 +515,7 @@ async fn modified_effects_values_and_observation_versions_cannot_authorize_a_rev
         let proof: Value =
             serde_json::from_str(private.history(&log, 1).await?[0].plain_text().unwrap())?;
         for field in [
+            "/rejected",
             "/completion/stages/0/details/effects/1/role",
             "/completion/adjustments/0/from",
             "/completion/adjustments/0/cause/code",
@@ -326,9 +532,11 @@ async fn modified_effects_values_and_observation_versions_cannot_authorize_a_rev
                     json!("incorrect")
                 };
             };
-            if field == "/coherent/earlier" {
+            if field == "/rejected" {
+                record["rejected"] = json!(["development track 1: roster conflict"]);
+            } else if field == "/coherent/earlier" {
                 // Arithmetic remains correct after changing all three
-                // private claims. Only the live earlier value disproves it.
+                // private claims. Only the independent earlier value disproves it.
                 let mut before = initial.clone();
                 let mut after = end.clone();
                 before["previous"]["values"] = json!({"threshold/a":400});

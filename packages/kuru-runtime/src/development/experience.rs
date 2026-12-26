@@ -3,7 +3,7 @@
 //! serializes compensation against other candidates for that same mode.
 use super::*;
 
-type Versions = BTreeMap<String, u64>;
+pub(super) type Versions = BTreeMap<String, u64>;
 
 pub(crate) struct DigestObservation {
     pub code: String,
@@ -25,7 +25,7 @@ pub(crate) struct Consumption {
     pub used: Vec<Receipt>,
 }
 
-fn cursor(scope: &str, mode: Mode, session: &str) -> String {
+pub(super) fn cursor(scope: &str, mode: Mode, session: &str) -> String {
     format!(
         "{}/observed/{}",
         key(scope, mode),
@@ -170,7 +170,7 @@ impl Harness {
         memory: &MemoryStore,
         topology: &Topology,
         session: &str,
-        live: Option<&MemoryStore>,
+        earlier: Option<Versions>,
     ) -> Result<Option<(Consumption, (String, Value))>> {
         let mut rows = BTreeMap::new();
         for finding in self.fresh_findings() {
@@ -194,20 +194,13 @@ impl Harness {
             "incomplete observation snapshot"
         );
         // During review the candidate already contains the proposed
-        // cursor. Recompute it from live state under the dream lease.
+        // cursor. Recompute it from the independently checked earlier one.
         let recorded: Versions = stored
             .map(|v| serde_json::from_value(v.value))
             .transpose()?
             .unwrap_or_default();
-        let mut seen = match live {
-            Some(live) => live
-                .get(&key)
-                .await?
-                .map(serde_json::from_value)
-                .transpose()?
-                .unwrap_or_default(),
-            None => recorded.clone(),
-        };
+        let reviewing = earlier.is_some();
+        let mut seen = earlier.unwrap_or_else(|| recorded.clone());
         let mut used = vec![];
         for (key, stored) in batch {
             let (expected, finding) = rows.remove(&key).context("unknown observation")?;
@@ -231,7 +224,7 @@ impl Harness {
         }
         ensure!(rows.is_empty(), "incomplete experience observations");
         ensure!(
-            live.is_none() || seen == recorded,
+            !reviewing || seen == recorded,
             "staged observation cursor changed"
         );
         if used.is_empty() {
