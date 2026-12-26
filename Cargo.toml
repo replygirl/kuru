@@ -57,6 +57,8 @@ tokio = { version = "=1.53.2", features = ["full"] }
 time = { version = "=0.3.55", features = ["formatting", "parsing"] }
 tracing = "=0.1.44"
 tiktoken-rs = "=0.12.1"
+# The 0.1.16 device wrappers import engine types even in low-level mode.
+maudio = "=0.1.16"
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = [
   "registry",
   "std",

@@ -23,6 +23,7 @@ clipboard = [
   "windows-sys/Win32_System_DataExchange",
   "windows-sys/Win32_System_Ole",
 ]
+audio = ["dep:maudio"]
 # Plain test-support is also selected by the installer and update tooling.
 linux-proof = ["test-support", "dep:landlock", "dep:seccompy", "nix/net", "rustix/net"]
 
@@ -38,6 +39,7 @@ required-features = ["test-support"]
 
 [dependencies]
 zeroize.workspace = true
+maudio = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
@@ -87,6 +89,9 @@ x11rb = { workspace = true, optional = true }
 keyring = { workspace = true, features = ["v1", "zbus-secret-service-keyring-store"] }
 secret-service.workspace = true
 zbus.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+portable-pty.workspace = true
 
 [target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
 landlock = { workspace = true, optional = true }
