@@ -24,6 +24,10 @@ use tokio::sync::{mpsc, oneshot};
 const MAX_GRANTS: usize = 128;
 const MAX_DISPLAY_BYTES: usize = 512;
 
+#[cfg(windows)]
+pub(crate) const WINDOWS_SHELL_REFUSAL: &str =
+    "Windows shell profiles cannot protect private files reached through hard links";
+
 /// The authorization preview must cover the same brief the worker receives.
 pub(crate) fn worker_brief(arguments: &Value) -> Option<&str> {
     let fields = arguments.as_object()?;
@@ -637,13 +641,18 @@ impl PermissionService {
         if self.config.shell.profile_locked() {
             description.push_str(" · locked");
         }
+        #[cfg(windows)]
+        if selected.profile.restricted() {
+            description.push_str(" · unavailable · ");
+            description.push_str(WINDOWS_SHELL_REFUSAL);
+        }
         description
     }
 
     pub(crate) fn shell_description(&self) -> Result<String> {
         let selected = self.shell_selection()?;
         let mut text = self.describe(selected, false);
-        if selected.profile.restricted() {
+        if selected.profile.restricted() && !cfg!(windows) {
             text.push_str(match selected.profile {
                 ShellProfile::ReadOnly => " · no filesystem writes",
                 ShellProfile::WorkspaceWrite => {
@@ -654,11 +663,13 @@ impl PermissionService {
             text.push_str(". No access to private state or protected file contents. Instruction and build controls are read-only. Existing public aliases can expose shared data");
             #[cfg(target_os = "macos")]
             text.push_str(". macOS blocks local services, posix_spawn and developer launchers such as git, make and python3. Exclude protected entries such as .git from recursive searches");
+            #[cfg(target_os = "linux")]
+            text.push_str(". Linux restricts commands to system executables and ordinary files. Local services, thread creation and link traversal are denied");
         }
         Ok(text)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn shell_config(&self) -> &ShellConfig {
         &self.config.shell
     }
@@ -700,7 +711,7 @@ impl PermissionService {
         invocation: &PermissionInvocation<'_>,
         expected: ShellSelection,
         approval: Option<&ApprovalSender>,
-        prior_effects: bool,
+        refusal: Option<&'static str>,
     ) -> Result<bool> {
         let Some(approval) = approval else {
             return Ok(false);
@@ -719,10 +730,9 @@ impl PermissionService {
         if display.preview != serde_json::to_string(invocation.arguments)? {
             return Ok(false);
         }
-        let warning = if prior_effects {
-            "possible denial · command may already have had effects"
-        } else {
-            "unavailable · command never started"
+        let warning = match refusal {
+            Some(reason) => format!("unavailable · command never started\n{reason}"),
+            None => "possible denial · command may already have had effects".to_owned(),
         };
         display.label = format!(
             "{} · {} {warning}\nUnrestricted once · can access private state and network",
@@ -785,9 +795,7 @@ impl PermissionService {
         let mut display = invocation.display();
         if let Some(selection) = shell {
             display.label.push_str(" · ");
-            display
-                .label
-                .push_str(&self.config.shell.description(selection.profile));
+            display.label.push_str(&self.describe(selection, false));
             if switched {
                 display.rememberable = false;
                 display.remember_disabled_reason =
@@ -1260,6 +1268,7 @@ mod tests {
         let path = format!("{:?}", directory.path().join("cache"));
         assert!(service.shell_report()?.contains(&path));
         assert!(!service.shell_authority()?.contains(&path));
+        assert!(!service.shell_description()?.contains(&path));
         assert!(service.authorize(&call, None).await?.is_authorized());
         for change in 0..3 {
             let mut next = config.clone();

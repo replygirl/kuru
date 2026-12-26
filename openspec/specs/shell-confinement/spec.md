@@ -104,3 +104,68 @@ A restrictive launch SHALL require native setup evidence before reporting a runn
 - **WHEN** cancellation and an affirmative reply reach a pending retry review together
 - **THEN** the original bounded, filtered result settles once and the operation reports cancellation
 - **AND** no further process starts.
+
+### Requirement: Enforce Linux shell authority
+
+On a supported Linux host, the owned launcher SHALL enforce the selected restrictive profile on the interpreter and descendants, including foreground, composer and background operations. Read-only denies file writes. Workspace-write permits ordinary file changes only under the checked root, its private command scratch and explicitly granted directories. Neither profile may expose protected content or Kuru's private services.
+
+#### Scenario: Ordinary writes and protected paths
+- **WHEN** a Linux user selects workspace-write on a supported host
+- **THEN** the interpreter and a grandchild can create, update, rename and remove ordinary files inside the declared set
+- **AND** neither may change protected instruction files, traverse a protected alias, move a private ancestor or read hidden file content.
+
+#### Scenario: Network choice
+- **WHEN** a foreground or background operation selects a restrictive profile
+- **THEN** local sockets and loopback services stay unavailable even with outbound network enabled
+- **AND** network off withholds external connections too.
+
+#### Scenario: Missing kernel guarantee
+- **WHEN** the host, policy or changed directory identity prevents required enforcement
+- **THEN** no user source runs, the call reports the unsupported request and a running job is never announced.
+
+#### Scenario: Process lifetime
+- **WHEN** an approved operation forks or is interrupted by a timeout, cancellation or job stop
+- **THEN** descendant authority never exceeds the parent's and cleanup retains ownership through native retirement
+- **AND** operations requiring unsafe thread sharing fail inside the profile without a silent unrestricted retry.
+
+#### Scenario: A writable directory contains protected names
+- **WHEN** a restricted command tries to move a directory containing a protected name
+- **THEN** the protected entry stays in place
+- **AND** the command may still move a directory that the launcher verifies has only ordinary contents.
+
+#### Scenario: File creation permissions
+- **WHEN** a restricted command changes its file creation mask
+- **THEN** a new file or directory is created under the requesting task's mask and the kernel's ordinary ACL rules.
+
+#### Scenario: Descendant progress
+- **WHEN** an intermediate process exits or another child waits to connect to a permitted destination
+- **THEN** an active shell's other descendants can still perform permitted operations
+- **AND** the same access limits remain in force.
+
+### Requirement: Retain the full private tree during Unix shell launch
+
+A restricted Unix shell SHALL exclude the enclosing Kuru data tree even when the selected local user's private directory is deeper. Launch SHALL preserve the verified path identities across the native handoff. The owner SHALL retain private, configuration and scratch directory reservations through command cleanup.
+
+#### Scenario: Named local profile
+- **WHEN** a restricted shell starts inside a workspace containing the shared data tree
+- **THEN** it can read an ordinary workspace file but cannot read the original user's files or either named user's files.
+
+#### Scenario: Stale handoff
+- **WHEN** a checked data tree, selected leaf or existing prefix changes before the Linux launcher attaches
+- **THEN** the launcher refuses the stale handoff before reporting the command ready.
+
+#### Scenario: Cancellation
+- **WHEN** an owned worker is cancelled after a restricted launch
+- **THEN** it keeps the directory reservations until the process group is retired and removes the command's scratch before announcing cleanup.
+
+### Requirement: Keep the Linux launcher image private to the host
+
+Production Linux shell dispatch SHALL grant execution to system images only. Enabling test support MUST NOT grant an extra executable to an application or SDK host. Only the explicit platform fixture entry may grant its own image for native controls.
+
+#### Scenario: Product built with test support
+- **WHEN** a restricted command invokes the host executable outside the allowed system path
+- **THEN** the kernel denies execution even if the product was built with test support.
+
+#### Scenario: Isolated native probe
+- **WHEN** the process fixture runs its thread or socket controls under the restrictive policy
+- **THEN** the fixture executable can start its own probes and observe the enforced restrictions.
