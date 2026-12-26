@@ -69,11 +69,18 @@ pub(super) fn page(before: &str, after: &str, cursor: Option<DiffCursor>) -> Che
     let mut hunks = Vec::new();
     let mut rows = Vec::new();
     for group in group_diff_ops(operations, 2) {
-        let first = &group[0];
-        let end = group.last().expect("nonempty change group");
+        let (Some(first), Some(end)) = (group.first(), group.last()) else {
+            continue;
+        };
         let (i, j) = (first.old_range().start, first.new_range().start);
-        let old_len = end.old_range().end - i;
-        let new_len = end.new_range().end - j;
+        let (Some(old_len), Some(new_len)) = (
+            end.old_range().end.checked_sub(i),
+            end.new_range().end.checked_sub(j),
+        ) else {
+            return CheckpointDiff::Unavailable {
+                reason: "invalid diff hunk range",
+            };
+        };
         let heading = format!(
             "@@ -{},{} +{},{} @@\n",
             i + usize::from(old_len != 0),
@@ -85,8 +92,11 @@ pub(super) fn page(before: &str, after: &str, cursor: Option<DiffCursor>) -> Che
         let hunk = hunks.len();
         for op in group {
             let (kind, before, after) = op.as_tag_tuple();
-            let removed = &old[before];
-            let added = &new[after];
+            let (Some(removed), Some(added)) = (old.get(before), new.get(after)) else {
+                return CheckpointDiff::Unavailable {
+                    reason: "invalid diff operation range",
+                };
+            };
             if kind == DiffTag::Equal {
                 rows.extend(removed.iter().map(|text| Row {
                     hunk,
