@@ -187,7 +187,10 @@ impl ParentDirectories {
         Ok(access)
     }
 
-    async fn review_store<'a>(&self, access: &'a PersonalAccess) -> Result<&'a PersonalStore> {
+    pub(crate) async fn review_store<'a>(
+        &self,
+        access: &'a PersonalAccess,
+    ) -> Result<&'a PersonalStore> {
         ensure!(
             Arc::ptr_eq(&self.data, &access.tree.data)
                 && self.project.scope() == access.tree.project.scope(),

@@ -662,6 +662,24 @@ async fn reviewed_dreams(
     );
     active.release_personal().await?;
     provider.approved.store(false, Ordering::Release);
+    let (reached, release) = active.pause_before_next_dream_abandon();
+    let mut rejecting = Box::pin(active.decide_dream(DreamDecision::Reject(first.clone()), &token));
+    tokio::select! {
+        result = reached => result.context("rejection did not reach project dispatch")?,
+        early = &mut rejecting => anyhow::bail!("personal rejection failed: {early:?}"),
+    }
+    drop((rejecting, release));
+    assert_eq!(active.settle_dream_decision().await?, DreamOutcome::Refused);
+    provider.approved.store(true, Ordering::Release);
+    let refused = Box::pin(active.decide_dream(DreamDecision::Accept(first.clone()), &token))
+        .await
+        .expect_err("approval cannot restore the rejected half of a dream");
+    assert!(
+        refused
+            .to_string()
+            .contains("personal dream already rejected")
+    );
+    provider.approved.store(false, Ordering::Release);
     assert_eq!(
         Box::pin(active.decide_dream(DreamDecision::Reject(first), &token)).await?,
         DreamOutcome::Rejected
@@ -786,4 +804,80 @@ async fn reviewed_dreams(
         window.messages
     );
     observer.close().await
+}
+
+#[tokio::test]
+async fn shutdown_releases_a_private_draft_even_when_authority_is_withdrawn() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let state = test_support::tempdir()?.with_depth_budget(12);
+        let root = tempfile::tempdir()?;
+        let data = Arc::new(Directory::ensure_private(state.path())?);
+        let identity = PersonalIdentity::initialize(data.clone()).await?;
+        let options = |scope| test_support::warmed_open_options(data.path().to_owned(), scope);
+        let personal = options(identity.scope().into()).await?;
+        let project = options(crate::project_scope(root.path())?).await?;
+        let body = tokio::time::timeout(
+            test_support::fixture_deadline(3, 4),
+            Box::pin(async {
+                let (mut active, memory, tree) = open(
+                    &data,
+                    root.path(),
+                    project.clone(),
+                    Arc::new(Recorder::new()?),
+                )
+                .await?;
+                let selected = tree.prepare_personal(None).await?;
+                let on = PersonalChoice::On(selected.clone());
+                tree.set_personal(None, on.clone()).await?;
+                active
+                    .prepare_personal(&crate::CancellationToken::new())
+                    .await?;
+                let private = active
+                    .active_personal()
+                    .context("personal writer not admitted")?;
+                let candidate = active.memory.begin_candidate("dream").await?;
+                let branch = candidate.branch().to_owned();
+                let draft = private.access.begin_dream(&candidate).await?;
+                active.pending_candidate = Some(candidate);
+                active.companion = Some(Box::new(crate::dream::Companion::Writing(draft)));
+                tree.set_personal(Some(on.clone()), PersonalChoice::Off)
+                    .await?;
+
+                // No authorization to discard private work. Even while the old
+                // harness is retained its writer must no longer keep an owner up.
+                assert!(active.shutdown(false).await.is_err());
+                test_support::await_managed_quiescence(&personal).await?;
+                let status = memory.candidate_ref_status(&branch).await?;
+                assert!(status.head.is_some());
+                drop((active, private));
+                memory.close().await?;
+                test_support::await_managed_quiescence(&project).await?;
+
+                tree.set_personal(Some(PersonalChoice::Off), on).await?;
+                let fresh = MemoryStore::open_managed_observed(
+                    project.clone(),
+                    root.path().canonicalize()?,
+                    project.supervisor.clone().context("fixture supervisor")?,
+                )
+                .1
+                .await?;
+                fresh
+                    .abandon_candidate_ref(
+                        &branch,
+                        &status.base.context("missing base")?,
+                        &status.head.context("missing head")?,
+                    )
+                    .await?;
+                fresh.close().await
+            }),
+        )
+        .await
+        .context("shutdown with a withheld private draft stalled")
+        .and_then(|r| r);
+        let body = body.and(test_support::await_managed_quiescence(&project).await);
+        let body = body.and(test_support::await_managed_quiescence(&personal).await);
+        drop((data, identity));
+        state.release(body)
+    })
+    .await
 }
