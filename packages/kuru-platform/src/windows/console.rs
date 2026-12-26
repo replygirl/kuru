@@ -24,7 +24,7 @@ pub struct ConsoleModeGuard {
     original: ConsoleModes,
 }
 
-pub(super) fn stream(channel: StandardStream) -> io::Result<OwnedHandle> {
+fn stream(channel: StandardStream) -> io::Result<OwnedHandle> {
     match inherited_stdio(channel)? {
         Stdio::Handle(handle) => Ok(handle),
         _ => Err(io::Error::new(

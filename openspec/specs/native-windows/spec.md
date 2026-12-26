@@ -359,7 +359,7 @@ On Windows, Kuru SHALL insert each character that the console reports as typed e
 
 ### Requirement: Held keys act as often as Windows reports
 
-On Windows, a held key MUST act exactly as many times as the console reports, whether each repeat is its own record or several share one record with a count.
+On Windows, a held key MUST act exactly as many times as the console reports, whether each repeat is its own record or several share one record with a count. Where the console refuses Kuru's input writes, every key MUST still work, and only a repeat that arrives while its press is being read MAY be lost.
 
 #### Scenario: Hold a key down
 - **WHEN** the console reports several presses of a held key as one record with a count
@@ -368,3 +368,7 @@ On Windows, a held key MUST act exactly as many times as the console reports, wh
 #### Scenario: A repeat arrives while a press is being read
 - **WHEN** the console receives another repeat between Kuru reading the count and removing the record
 - **THEN** that repeat is delivered as its own press and is neither lost nor counted twice
+
+#### Scenario: The console refuses input writes
+- **WHEN** Kuru runs with a restricted token or at a lower integrity level than its console, such as an ordinary program in an elevated console
+- **THEN** each press acts as often as the console had counted when Kuru looked, and the session continues

@@ -15,14 +15,14 @@
 //! Remove the first two rules once Kuru pins a crossterm release that contains
 //! both pull requests. The count must stay until crossterm reports it.
 
-use super::{console::stream, process::StandardStream};
 use std::{
+    fs::File,
     io,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr,
 };
 use windows_sys::Win32::{
-    Foundation::WAIT_OBJECT_0,
+    Foundation::{ERROR_ACCESS_DENIED, WAIT_OBJECT_0},
     System::{
         Console::{
             INPUT_RECORD, KEY_EVENT, MENU_EVENT, PeekConsoleInputW, ReadConsoleInputW,
@@ -52,7 +52,10 @@ pub struct ConsoleInput {
 
 impl ConsoleInput {
     pub fn open() -> io::Result<Self> {
-        let input = stream(StandardStream::Input)?;
+        // As crossterm does. Standard input can be this same console without
+        // write access, as in `kuru < CONIN$`.
+        let input = File::options().read(true).write(true).open("CONIN$")?;
+        let input = input.into();
         // SAFETY: an unnamed, non-inheritable event that stays set once set.
         let stop = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
         succeeded(!stop.is_null())?;
@@ -77,15 +80,17 @@ impl ConsoleInput {
             }
             // The console merges a repeat only into the last record. Put an
             // ignored one behind this press, and its count can no longer grow.
+            // Where the console refuses that, use the count seen so far. Only
+            // a repeat that arrives before the press is read can then be lost.
             let merges = last && key(&record).is_some_and(|key| key.down);
-            if merges {
-                self.append_ignored()?;
+            let marked = merges && self.append_ignored()?;
+            if marked {
                 record = self.first()?.map_or(record, |(record, _)| record);
             }
             let event = decode()?;
             // Usually the ignored record comes next. If other input arrived
             // before it, a later call removes it.
-            if merges && self.first()?.is_some_and(|(next, _)| ignored(&next)) {
+            if marked && self.first()?.is_some_and(|(next, _)| ignored(&next)) {
                 self.remove_first()?;
             }
             if let Some(event) = event {
@@ -128,16 +133,21 @@ impl ConsoleInput {
         )
     }
 
-    fn append_ignored(&self) -> io::Result<()> {
+    /// Returns false if this process may not write console input. The console
+    /// host refuses clients with a restricted token or a lower integrity level.
+    fn append_ignored(&self) -> io::Result<bool> {
         let mut count = 0;
         let record = INPUT_RECORD {
             EventType: MENU_EVENT as u16,
             ..Default::default()
         };
         // SAFETY: one initialized record and the count outlive the call.
-        succeeded(
-            unsafe { WriteConsoleInputW(self.input.as_raw_handle(), &record, 1, &mut count) } != 0,
-        )
+        let written =
+            unsafe { WriteConsoleInputW(self.input.as_raw_handle(), &record, 1, &mut count) };
+        match succeeded(written != 0) {
+            Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => Ok(false),
+            result => result.map(|()| true),
+        }
     }
 
     /// Block until input is waiting, or return false once `stop` was called.

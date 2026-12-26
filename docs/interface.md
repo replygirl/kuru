@@ -116,7 +116,9 @@ On Windows, the terminal backend does not deliver atomic paste events, so
 pasted text arrives as typed keys. Characters missing from your keyboard
 layout, such as curly quotes, dashes, combining accents and emoji, are kept
 whether you paste them or enter them another way. A key you hold down acts
-once for each repeat that Windows reports.
+once for each repeat that Windows reports. In a console that runs with higher
+privileges than Kuru, such as one opened as administrator, an occasional
+repeat can be lost.
 
 Pickers filter by typing or paste, mark the current value and scroll the selection
 into view. The framework picker previews geometry before committing a change;
