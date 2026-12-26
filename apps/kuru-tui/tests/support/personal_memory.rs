@@ -3,7 +3,10 @@ use anyhow::{Context, Result, ensure};
 use kuru_core::{DurableLocation, MemoryLayout, Mode};
 use kuru_memory::{PersonalIdentity, PersonalStore, test_support};
 use serde_json::Value;
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 fn personal(env: &Sandbox, args: &[&str]) -> Result<Value> {
     let output = env
@@ -68,6 +71,46 @@ async fn personal_controls_are_independent_of_project_config_and_purge() -> Resu
         env.root.release(result)
     })
     .await
+}
+
+/// Move the data root's contents, but not the engine extracted under `tools`.
+/// Another process on the host can have that executable open, and Windows
+/// refuses to rename a directory while anything below it is open. The new
+/// location extracts its own.
+fn move_state(from: &Path, to: &Path) -> Result<()> {
+    kuru_platform::fs::Directory::ensure_private(to)
+        .with_context(|| format!("create the new data root {}", to.display()))?;
+    let entries = std::fs::read_dir(from)
+        .and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>())
+        .with_context(|| format!("list the old data root {}", from.display()))?;
+    for entry in entries {
+        let name = entry.file_name();
+        if name == "tools" {
+            continue;
+        }
+        let (old, new) = (entry.path(), to.join(name));
+        std::fs::rename(&old, &new)
+            .with_context(|| format!("move state {} to {}", old.display(), new.display()))?;
+    }
+    Ok(())
+}
+
+fn extracted_engine(cache: &Path) -> Result<PathBuf> {
+    let name = format!("dolt{}", std::env::consts::EXE_SUFFIX);
+    let mut directories = vec![cache.to_owned()];
+    while let Some(directory) = directories.pop() {
+        let entries = std::fs::read_dir(&directory)
+            .with_context(|| format!("list the engine cache {}", directory.display()))?;
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                directories.push(entry.path());
+            } else if entry.file_name() == name.as_str() {
+                return Ok(entry.path());
+            }
+        }
+    }
+    anyhow::bail!("no engine was extracted under {}", cache.display())
 }
 
 async fn exercise(env: &mut Sandbox) -> Result<()> {
@@ -167,7 +210,10 @@ async fn exercise(env: &mut Sandbox) -> Result<()> {
         .await?;
     }
     let moved = env.root.path().join("moved-state");
-    std::fs::rename(&env.data, &moved)?;
+    let engine = std::fs::File::open(extracted_engine(&env.data.join("tools/dolt"))?)
+        .context("hold the extracted engine open")?;
+    move_state(&env.data, &moved)?;
+    drop(engine);
     env.root.add_data(&moved);
     env.data = moved;
     let restored = personal(env, &["restore", "backups/personal-image"])?;
