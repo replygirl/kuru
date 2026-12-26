@@ -14,7 +14,7 @@ use kuru_platform::fs::Directory;
 use std::{io::Write, sync::Arc};
 use uuid::Uuid;
 
-fn start(env: &Sandbox, label: &str, args: &[&str]) -> Result<Terminal> {
+pub(super) fn start(env: &Sandbox, label: &str, args: &[&str]) -> Result<Terminal> {
     let mut params = vec![
         "-C".to_owned(),
         env.project.to_string_lossy().into_owned(),
@@ -48,14 +48,14 @@ fn start(env: &Sandbox, label: &str, args: &[&str]) -> Result<Terminal> {
     }
 }
 
-fn wait(terminal: &mut Terminal, words: &[&str]) -> Result<()> {
+pub(super) fn wait(terminal: &mut Terminal, words: &[&str]) -> Result<()> {
     #[cfg(windows)]
     return terminal.text(words, READY);
     #[cfg(unix)]
     terminal.wait_text_with_timeout(words, &[], READY)
 }
 
-fn finish(terminal: &mut Terminal, success: bool) -> Result<()> {
+pub(super) fn finish(terminal: &mut Terminal, success: bool) -> Result<()> {
     #[cfg(windows)]
     ensure!(
         terminal.finish(EXIT)?["status"]

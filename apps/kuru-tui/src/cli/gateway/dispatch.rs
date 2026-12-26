@@ -2,6 +2,7 @@
 //! The delivery window cannot stand in for the session journal.
 use super::{
     Target,
+    exchange::Drive,
     runner::{Inbox, Runner},
 };
 use crate::cli::{finish, session::Ready};
@@ -64,12 +65,10 @@ impl Runner<'_> {
                 approver.as_ref().map(|_| 1600),
             )?;
             Box::pin(self.drive(
-                turn,
-                reviewer,
+                Drive::direct(turn, reviewer, &ready.input.images),
                 approver.as_ref(),
                 target,
                 inbox,
-                &ready.input.images,
             ))
             .await
         }
