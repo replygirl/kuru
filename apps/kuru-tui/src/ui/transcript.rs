@@ -466,7 +466,10 @@ impl Transcript {
         }
         page.pending = None;
         let mut incoming = Self::from_page(page, label);
-        incoming.pages[0].entry = old.next.clone();
+        let Some(mut projected) = incoming.pages.pop_front() else {
+            return false;
+        };
+        projected.entry = old.next.clone();
         // Public-page arithmetic below sees only public items; a persisted page
         // may also now contain a formerly local completed turn, which
         // `attach` keeps once, without counting it as omission.
@@ -475,10 +478,10 @@ impl Transcript {
         incoming.items.append(&mut self.items);
         self.text = incoming.text;
         self.items = incoming.items;
-        self.pages
-            .push_front(incoming.pages.pop_front().expect("projected page"));
-        while self.pages.len() > 2 {
-            let removed = self.pages.pop_back().expect("retained newer page");
+        self.pages.push_front(projected);
+        while self.pages.len() > 2
+            && let Some(removed) = self.pages.pop_back()
+        {
             let start = self.pages.iter().map(|page| page.items).sum::<usize>();
             self.text.drain(start..start + removed.items);
             self.items.drain(start..start + removed.items);
@@ -546,15 +549,18 @@ impl Transcript {
             page.pending = None;
         }
         let mut incoming = Self::from_page(page, label);
-        incoming.pages[0].entry = entry;
+        let Some(mut projected) = incoming.pages.pop_front() else {
+            return false;
+        };
+        projected.entry = entry;
         let detached = self.detach();
         let insert = self.pages.iter().map(|page| page.items).sum::<usize>();
         self.text.splice(insert..insert, incoming.text);
         self.items.splice(insert..insert, incoming.items);
-        self.pages
-            .push_back(incoming.pages.pop_front().expect("projected page"));
-        while self.pages.len() > 2 {
-            let removed = self.pages.pop_front().expect("retained older page");
+        self.pages.push_back(projected);
+        while self.pages.len() > 2
+            && let Some(removed) = self.pages.pop_front()
+        {
             self.text.drain(..removed.items);
             self.items.drain(..removed.items);
         }

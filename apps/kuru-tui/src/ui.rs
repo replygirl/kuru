@@ -2789,23 +2789,25 @@ fn editor_rows(
         mark: Option<std::ops::Range<usize>>,
     }
 
-    let mut rows = VecDeque::from([Row::default()]);
+    let mut rows = VecDeque::new();
+    let mut row = Row::default();
     let mut scroll = 0;
     let mut position = None;
     let mut first_match = None;
     // Reuse departed rows until the caret or first search hit is in the
     // viewport. Even a draft of 100,000 newlines needs just the visible rows.
     for cell in editor_cells(input, width) {
-        if cell.y >= scroll + rows.len() {
-            if rows.len() < height {
-                rows.push_back(Row::default());
+        if cell.y > scroll + rows.len() {
+            if rows.len() + 1 < height {
+                rows.push_back(std::mem::take(&mut row));
             } else if position.is_some() || first_match.is_some_and(|(_, y)| y == scroll) {
                 break;
             } else {
-                let mut departed = rows.pop_front().unwrap();
-                departed.text.clear();
-                departed.mark = None;
-                rows.push_back(departed);
+                if let Some(departed) = rows.pop_front() {
+                    rows.push_back(std::mem::replace(&mut row, departed));
+                }
+                row.text.clear();
+                row.mark = None;
                 scroll += 1;
             }
         }
@@ -2815,7 +2817,6 @@ fn editor_rows(
         let marked = marker
             .as_ref()
             .is_some_and(|range| range.start < cell.next && cell.index < range.end);
-        let row = rows.back_mut().unwrap();
         let start = row.text.len();
         row.text.push_str(cell.display);
         if marked {
@@ -2830,6 +2831,7 @@ fn editor_rows(
         }
     }
     let (x, y) = position.or(first_match).unwrap_or((0, scroll));
+    rows.push_back(row);
     let lines = rows
         .into_iter()
         .map(|mut row| {
@@ -3251,6 +3253,22 @@ enum PublicReadKind {
         entry: Option<PublicTranscriptCursor>,
     },
     Search(String),
+}
+
+// A missing request or operation is dormant until a later loop pass
+// installs it. Losing select never consumes the receiver or task.
+async fn next_request<T>(slot: &mut Option<mpsc::Receiver<T>>) -> Option<T> {
+    match slot {
+        Some(receiver) => receiver.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn next_task<T: std::future::Future + Unpin>(slot: &mut Option<T>) -> T::Output {
+    match slot {
+        Some(task) => task.await,
+        None => std::future::pending().await,
+    }
 }
 
 enum LoopWake {
@@ -4237,14 +4255,14 @@ where
                     continue;
                 },
                 ready=surface.host.ready(), if !quit_pending && view.ready_for_input()=>{ready?;continue;},
-                request = async { approval_rx.as_mut().expect("guarded approval receiver").recv().await }, if approval_rx.is_some() => LoopWake::Approval(request),
-                next = questions.next(), if questions.enabled() => LoopWake::Question(next),
+                request = next_request(&mut approval_rx) => LoopWake::Approval(request),
+                request = questions.next(), if questions.enabled() => LoopWake::Question(request),
                 update = context.changed(), if context_open => LoopWake::Context(update),
                 update = tool_updates.recv(), if tool_cards_open => LoopWake::ToolCards(update),
                 (id, preview) = tool_cards::next_preview(&view.tool_cards) => LoopWake::ToolPreview(id, preview),
-                page = async { public_read.as_mut().expect("guarded public read").await }, if public_read.is_some() => LoopWake::PublicRead(Box::new(page)),
-                diff = async { diff_job.as_mut().expect("guarded diff read").await }, if diff_job.is_some() => LoopWake::ToolDiff(diff),
-                history = async { history_read.as_mut().expect("guarded prompt read").await }, if history_read.is_some() => LoopWake::History(history),
+                page = next_task(&mut public_read) => LoopWake::PublicRead(Box::new(page)),
+                diff = next_task(&mut diff_job) => LoopWake::ToolDiff(diff),
+                history = next_task(&mut history_read) => LoopWake::History(history),
                 Some(finished) = checkins.join_next(), if !checkins.is_empty() => {
                     let line=match finished {
                         Ok(Ok(line))=>line,
