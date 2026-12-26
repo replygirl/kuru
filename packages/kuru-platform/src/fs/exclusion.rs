@@ -326,9 +326,36 @@ mod tests {
         assert!(exclusion.verify_directory(&sibling).is_err());
         assert!(!exclusion.excludes_path(&root.join("outside"))?);
 
+        // The exclusion itself still holds the selected leaf. Windows allows
+        // moving that directory, but can refuse to move an ancestor of it.
+        let identity = selected.identity();
         drop((sibling, selected));
-        fs::rename(&tree, root.join("old"))?;
+        fs::rename(&active, active.with_file_name("old-leaf"))
+            .expect("move the bound private leaf");
         let replacement = Directory::ensure_private(&active)?;
+        assert_ne!(replacement.identity(), identity);
+        assert!(exclusion.verify_directory(&replacement).is_err());
+        assert!(exclusion.excludes_directory(&replacement).is_err());
+        #[cfg(target_os = "macos")]
+        assert!(exclusion.policy_path().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn replacing_the_observed_tree_cannot_transfer_a_private_reservation() -> io::Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let tree = Directory::ensure_private(&temporary.path().join("state"))?;
+        let active = tree.path().join("nested/current");
+        let exclusion = DirectoryExclusion::covering(&active, tree.path())?;
+        assert!(exclusion.excludes_directory(&tree)?);
+
+        // Populate the old tree without advancing the reservation below it.
+        let identity = Directory::ensure_private(&active)?.identity();
+        fs::rename(tree.path(), temporary.path().join("old-tree")).expect("move the observed tree");
+        let new_tree = Directory::ensure_private(tree.path())?;
+        assert_ne!(new_tree.identity(), tree.identity());
+        let replacement = Directory::ensure_private(&active)?;
+        assert_ne!(replacement.identity(), identity);
         assert!(exclusion.verify_directory(&replacement).is_err());
         assert!(exclusion.excludes_directory(&replacement).is_err());
         #[cfg(target_os = "macos")]
