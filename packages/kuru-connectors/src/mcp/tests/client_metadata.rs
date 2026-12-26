@@ -77,6 +77,7 @@ async fn serve(
             }
             let request: Value = serde_json::from_slice(&body).unwrap();
             let result = match request["method"].as_str() {
+                Some("server/discover") => return StatusCode::BAD_REQUEST.into_response(),
                 Some("initialize") => {
                     json!({"protocolVersion": VERSION,"capabilities":{"tools":{}}})
                 }

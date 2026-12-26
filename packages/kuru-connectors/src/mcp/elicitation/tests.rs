@@ -118,6 +118,13 @@ async fn bounded_questions_cannot_reuse_ids_or_bypass_validation() {
     let mut call = Support::FormAndLink
         .for_tool("desk", Some(&sender))
         .unwrap();
+    let mut stateless = params.clone();
+    stateless.as_object_mut().unwrap().remove("elicitationId");
+    let mut legacy = Support::FormAndLink.for_tool("desk", None).unwrap();
+    assert_eq!(
+        legacy.reply(&json!(1), &stateless).await.0["error"]["code"],
+        -32602
+    );
     for (id, edits, action) in [
         (1, vec!["unexpected".into()], "cancel"),
         (2, vec![], "accept"),

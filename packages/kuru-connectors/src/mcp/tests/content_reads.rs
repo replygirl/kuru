@@ -59,7 +59,7 @@ fn prompt_request<'a>(arguments: &'a BTreeMap<String, String>) -> McpInput<'a> {
 }
 
 async fn fetch(host: &ToolHost, input: McpInput<'_>) -> Result<String> {
-    host.fetch_mcp_input(input, None, None, std::future::pending())
+    host.fetch_mcp_input(input, Default::default(), None, std::future::pending())
         .await?
         .context("unexpected cancellation")
 }
@@ -111,7 +111,7 @@ async fn unattended_or_denied_selections_never_contact_either_transport() {
 
 #[tokio::test]
 async fn exact_stdio_selection_redacts_text_filters_siblings_and_refuses_prompt_tool_calls() {
-    let script = StdioFixture::new([
+    let script = StdioFixture::legacy_mcp([
         Step::Read,
         Step::Write(json!({"id":1,"result":capabilities()})),
         Step::Read,
@@ -198,7 +198,7 @@ async fn exact_stdio_selection_redacts_text_filters_siblings_and_refuses_prompt_
 
 #[tokio::test]
 async fn cancelled_stdio_prompt_has_one_request_and_releases_its_owner_on_cleanup() {
-    let script = StdioFixture::new([
+    let script = StdioFixture::legacy_mcp([
         Step::Read,
         Step::Write(json!({"id":1,"result":capabilities()})),
         Step::Read,
@@ -220,7 +220,7 @@ async fn cancelled_stdio_prompt_has_one_request_and_releases_its_owner_on_cleanu
             let args = BTreeMap::from([("file".into(), "current".into())]);
             host.fetch_mcp_input(
                 prompt_request(&args),
-                None,
+                Default::default(),
                 Some(barrier),
                 cancel.notified(),
             )
@@ -264,7 +264,7 @@ async fn http_content_is_selected_by_exact_identifier_and_declared_prompt_argume
         replies.extend(listing());
     }
     replies.push(Reply::rpc(json!({"messages":[{"role":"user","content":{"type":"text","text":format!("chapter {SECRET}")}}]})));
-    let peer = HttpFixture::new(replies).await;
+    let peer = HttpFixture::legacy_mcp(replies).await;
     let host = host(Config {
         mcp: http_config(&peer.url),
         ..Default::default()
@@ -340,7 +340,7 @@ async fn malformed_mixed_and_oversized_contents_fail_as_a_unit() {
         replies.extend(listing());
         replies.push(Reply::rpc(case.clone()));
     }
-    let peer = HttpFixture::new(replies).await;
+    let peer = HttpFixture::legacy_mcp(replies).await;
     let host = host(Config {
         mcp: http_config(&peer.url),
         ..Default::default()
@@ -370,7 +370,7 @@ async fn resource_page_advances_across_denied_entries_and_refresh_revokes_the_pr
         0,
         "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/list_changed\"}\n\n",
     );
-    let peer = HttpFixture::new(vec![
+    let peer = HttpFixture::legacy_mcp(vec![
         Reply::rpc(json!({"protocolVersion":VERSION,"capabilities":{"resources":{}}})),
         Reply::json(json!({})),
         page,
@@ -430,7 +430,7 @@ async fn a_retained_tool_cannot_reactivate_its_servers_previous_resource() {
     let mut init =
         Reply::rpc(json!({"protocolVersion":VERSION,"capabilities":{"tools":{},"resources":{}}}));
     init.session = true;
-    let peer = HttpFixture::new(vec![
+    let peer = HttpFixture::legacy_mcp(vec![
         init,
         Reply::json(json!({})),
         Reply::rpc(json!({"tools":[tool("known")]})),
@@ -504,6 +504,7 @@ async fn cancelling_a_pending_http_read_retires_the_bound_request_without_replay
                 let method = request["method"].as_str().unwrap();
                 log.lock().await.push(method.to_owned());
                 let result = match method {
+                    "server/discover" => return StatusCode::BAD_REQUEST.into_response(),
                     "initialize" => {
                         json!({"protocolVersion":VERSION,"capabilities":{"resources":{}}})
                     }
@@ -548,6 +549,7 @@ async fn cancelling_a_pending_http_read_retires_the_bound_request_without_replay
     assert_eq!(
         *log.lock().await,
         [
+            "server/discover",
             "initialize",
             "notifications/initialized",
             "resources/list",
@@ -575,7 +577,7 @@ async fn read(hosts: &McpHosts, prompt: bool, effect: &AtomicBool) -> String {
     };
     let (_, params) = input.permission().unwrap();
     let failure = hosts
-        .fetch_input(input, params, prompt, None, Some(effect))
+        .fetch_input(input, params, prompt, None, Some(effect), None)
         .await
         .unwrap_err();
     assert_eq!(failure.kind, ToolFailureKind::McpCall);
@@ -613,7 +615,7 @@ async fn a_refused_read_or_prompt_keeps_the_session_and_its_tools() {
         steps.extend(pipe(id + 2, reply));
     }
     steps.push(Step::Eof);
-    let script = StdioFixture::new(steps);
+    let script = StdioFixture::legacy_mcp(steps);
 
     let mut ready = Reply::rpc(init);
     ready.session = true;
@@ -625,7 +627,7 @@ async fn a_refused_read_or_prompt_keeps_the_session_and_its_tools() {
     }
     replies.push(Reply::rpc(answer));
     replies.push(Reply::json(json!({})));
-    let peer = HttpFixture::new(replies).await;
+    let peer = HttpFixture::legacy_mcp(replies).await;
 
     for config in [pipe_config(&script).mcp, http_config(&peer.url)] {
         let hosts = McpHosts::new(Path::new("."), &config).unwrap();
@@ -682,7 +684,7 @@ async fn an_expired_read_renews_the_session_without_repeating_the_read() {
         replies.push(Reply::rpc(json!({"content":[]})));
         replies.push(Reply::json(json!({})));
         let count = replies.len();
-        let peer = HttpFixture::new(replies).await;
+        let peer = HttpFixture::legacy_mcp(replies).await;
         let hosts = McpHosts::new(Path::new("."), &http_config(&peer.url)).unwrap();
         hosts.catalog().await.unwrap();
         let text = read(&hosts, prompt, &AtomicBool::new(false)).await;

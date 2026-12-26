@@ -1076,14 +1076,14 @@ impl ToolHost {
     pub async fn fetch_mcp_input(
         &self,
         input: McpInput<'_>,
-        approval: Option<&ApprovalSender>,
+        reviews: ToolReviews<'_>,
         hold: Option<crate::InvocationHold>,
         cancelled: impl std::future::Future<Output = ()>,
     ) -> Result<Option<String>> {
         let result = tokio::select! {
             biased;
             () = cancelled => None,
-            value = self.read_input(input, approval, hold.clone(), None, true) => Some(value),
+            value = self.read_input(input, reviews, hold.clone(), None, true) => Some(value),
         };
         if result.is_none() {
             self.mcp.finish_cancelled_input(input, hold).await?;
@@ -1094,16 +1094,17 @@ impl ToolHost {
     async fn read_input(
         &self,
         input: McpInput<'_>,
-        approval: Option<&ApprovalSender>,
+        reviews: ToolReviews<'_>,
         hold: Option<crate::InvocationHold>,
         effect: Option<&AtomicBool>,
         user: bool,
     ) -> Result<String> {
         let (selector, params) = input.permission()?;
-        self.authorize_outbound(selector, &params, approval).await?;
+        self.authorize_outbound(selector, &params, reviews.permission)
+            .await?;
         match self
             .mcp
-            .fetch_input(input, params, user, hold, effect)
+            .fetch_input(input, params, user, hold, effect, reviews.questions)
             .await
         {
             Ok(value) => {
@@ -1124,7 +1125,7 @@ impl ToolHost {
         &self,
         name: &str,
         args: Value,
-        approval: Option<&ApprovalSender>,
+        reviews: ToolReviews<'_>,
         actor: bool,
         hold: Option<crate::InvocationHold>,
         effect: Option<&AtomicBool>,
@@ -1149,7 +1150,7 @@ impl ToolHost {
                 "resource_read requires alias and uri"
             )));
         };
-        self.read_input(input, approval, hold, effect, !actor).await
+        self.read_input(input, reviews, hold, effect, !actor).await
     }
 
     /// Execute one native or MCP invocation after the central permission gate.
@@ -1374,7 +1375,7 @@ impl ToolHost {
         let mut replan_required = false;
         if matches!(name, "resource_list" | "resource_read") {
             return ActorToolOutcome {
-                result: Box::pin(self.resource_tool(name, args, approval, actor, hold, effect))
+                result: Box::pin(self.resource_tool(name, args, reviews, actor, hold, effect))
                     .await,
                 instructions,
                 replan_required,
@@ -4932,7 +4933,7 @@ mod tests {
     #[tokio::test]
     async fn mcp_names_only_entries_remain_inspectable_but_leave_provider_offers() {
         let schema = json!({"type":"object","description":"x".repeat(crate::MAX_BYTES / 2)});
-        let peer = HttpFixture::new(vec![
+        let peer = HttpFixture::legacy_mcp(vec![
             Reply::rpc(json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{}}})),
             Reply::json(json!({})),
             Reply::rpc(
@@ -4980,7 +4981,7 @@ mod tests {
         let mut initialized =
             Reply::rpc(json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}));
         initialized.session = true;
-        let peer = HttpFixture::new(vec![
+        let peer = HttpFixture::legacy_mcp(vec![
             initialized,
             Reply::json(json!({})),
             Reply::rpc(json!({"tools":[{"name":"remote","inputSchema":{"type":"object"}}]})),
@@ -5199,7 +5200,7 @@ mod tests {
     #[tokio::test]
     async fn toolhost_stdio_mcp_projects_application_success_and_protocol_results() {
         const SECRET: &str = "sk-abcdefghijklmnop";
-        let peer = StdioFixture::new([
+        let peer = StdioFixture::legacy_mcp([
             Step::Read,
             Step::Write(
                 json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}),
@@ -5305,7 +5306,7 @@ mod tests {
 
     #[tokio::test]
     async fn central_permission_gate_denies_stdio_mcp_before_tools_call() {
-        let peer = StdioFixture::new([
+        let peer = StdioFixture::legacy_mcp([
             Step::Read,
             Step::Write(
                 json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}),
@@ -5370,7 +5371,7 @@ mod tests {
 
     #[tokio::test]
     async fn foreground_once_approval_dispatches_stdio_mcp_tool_call() {
-        let peer = StdioFixture::new([
+        let peer = StdioFixture::legacy_mcp([
             Step::Read,
             Step::Write(
                 json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}),
@@ -5448,7 +5449,7 @@ mod tests {
         let mut initialized =
             Reply::rpc(json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}));
         initialized.session = true;
-        let peer = HttpFixture::new(vec![
+        let peer = HttpFixture::legacy_mcp(vec![
             initialized,
             Reply::json(json!({})),
             Reply::rpc(json!({"tools":[{"name":"remote","description":"fixture","inputSchema":{"type":"object"}}]})),
@@ -5552,7 +5553,7 @@ mod tests {
         let payload = "x".repeat(MAX_BYTES - empty.body.replace("\"$ID\"", "3").len());
         let reply = Reply::rpc(json!({"content":[{"type":"text","text":payload}]}));
         assert_eq!(reply.body.replace("\"$ID\"", "3").len(), MAX_BYTES);
-        let peer = HttpFixture::new(vec![initialized, Reply::json(json!({})), Reply::rpc(json!({"tools":[{"name":"remote","description":"fixture","inputSchema":{"type":"object"}}]})), reply, Reply::json(json!({}))]).await;
+        let peer = HttpFixture::legacy_mcp(vec![initialized, Reply::json(json!({})), Reply::rpc(json!({"tools":[{"name":"remote","description":"fixture","inputSchema":{"type":"object"}}]})), reply, Reply::json(json!({}))]).await;
         let root = tempfile::tempdir().unwrap();
         let host = ToolHost::new(
             root.path(),
@@ -6424,7 +6425,7 @@ if ($launcher.ExitCode -ne 0) {{ throw 'stdout-retaining fixture launcher failed
     #[cfg(unix)]
     #[tokio::test]
     async fn unix_shutdown_cancels_starting_and_active_shells_and_closes_mcp() {
-        let peer = StdioFixture::new([
+        let peer = StdioFixture::legacy_mcp([
             Step::Read,
             Step::Write(
                 json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}),

@@ -18,7 +18,7 @@ fn prompt(name: &str) -> Value {
 
 #[tokio::test]
 async fn content_only_server_pages_both_lists_and_restarts_with_private_stale_metadata() {
-    let peer = HttpFixture::new(vec![
+    let peer = HttpFixture::legacy_mcp(vec![
         init(json!({"resources":{}, "prompts":{}})),
         Reply::json(json!({})),
         Reply::rpc(json!({"resources":[resource("one")],"nextCursor":"same"})),
@@ -92,7 +92,7 @@ async fn independent_resource_and_prompt_only_pipes_refresh_from_idle_notificati
                 prompt(label)
             }
         };
-        let script = StdioFixture::new([
+        let script = StdioFixture::legacy_mcp([
             Step::Read,
             Step::Write(json!({"id":1,"result":{"protocolVersion":VERSION,
                 "capabilities":{(key):{"listChanged":true}}}})),
@@ -139,7 +139,7 @@ async fn independent_resource_and_prompt_only_pipes_refresh_from_idle_notificati
 
 #[tokio::test]
 async fn invalid_content_cannot_displace_another_alias_or_publish_a_partial_tool() {
-    let good = HttpFixture::new(vec![
+    let good = HttpFixture::legacy_mcp(vec![
         init(json!({"prompts":{}})),
         Reply::json(json!({})),
         Reply::rpc(json!({"prompts":[prompt("ok")]})),
@@ -196,7 +196,7 @@ async fn invalid_content_cannot_displace_another_alias_or_publish_a_partial_tool
     .into_iter()
     .enumerate()
     {
-        let peer = HttpFixture::new(vec![
+        let peer = HttpFixture::legacy_mcp(vec![
             init(json!({"tools":{},(key):{}})),
             Reply::json(json!({})),
             Reply::rpc(json!({"tools":[tool("partial")]})),
@@ -246,7 +246,7 @@ async fn aggregate_byte_and_cursor_bounds_apply_before_a_content_listing_is_publ
             json!({"resources":[resource("two")],"padding":"b".repeat(MAX_BYTES/2)}),
         ),
     ] {
-        let peer = HttpFixture::new(vec![
+        let peer = HttpFixture::legacy_mcp(vec![
             init(json!({"resources":{}})),
             Reply::json(json!({})),
             Reply::rpc(first),
@@ -285,7 +285,7 @@ fn tiny_arguments_cannot_expand_into_an_unbounded_typed_listing() {
 #[tokio::test]
 async fn a_username_in_a_resource_address_keeps_the_servers_tools() {
     let uri = "postgres://app@localhost/users/schema";
-    let peer = HttpFixture::new(vec![
+    let peer = HttpFixture::legacy_mcp(vec![
         init(json!({"tools":{},"resources":{}})),
         Reply::json(json!({})),
         Reply::rpc(json!({"tools":[tool("query")]})),
@@ -325,7 +325,7 @@ async fn a_content_listing_too_large_to_cache_leaves_the_tools_cached() {
             replies.push(Reply::rpc(json!({"tools":[tool("known")]})));
         }
         replies.push(Reply::rpc(json!({"resources":resources})));
-        let peer = HttpFixture::new(replies).await;
+        let peer = HttpFixture::legacy_mcp(replies).await;
         let project = tempfile::tempdir().unwrap();
         let private = tempfile::tempdir().unwrap();
         let config = http_config(&peer.url);

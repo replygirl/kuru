@@ -5,6 +5,7 @@ pub use fetch::McpInput;
 pub(crate) mod notifications;
 mod retention;
 pub mod server;
+pub(crate) mod stateless;
 mod stream;
 
 use std::{
@@ -51,7 +52,7 @@ use crate::{
         refresh_access_token, register_dynamic_client, revoke_remote, select_initial_scopes,
         select_step_up_scopes,
     },
-    rpc::Rpc,
+    rpc::{ExitedOnProbe, Rpc},
     tool_output::ToolFailureKind,
 };
 
@@ -446,6 +447,15 @@ impl McpCallFailure {
         Self {
             kind: ToolFailureKind::McpCall,
             error: anyhow::anyhow!("configured MCP server {alias} is unavailable"),
+        }
+    }
+
+    fn unconfirmed(alias: &str) -> Self {
+        Self {
+            kind: ToolFailureKind::McpCall,
+            error: anyhow::anyhow!(
+                "MCP server {alias} asked for input that was not confirmed. The call did not finish."
+            ),
         }
     }
 }
@@ -1122,15 +1132,23 @@ impl McpHosts {
         {
             listed = client.list_held(state, headers, hold.clone()).await;
         }
-        let candidate = listed.and_then(|listing| {
+        // A rejected catalog must never change how an existing call is
+        // encoded. Publish the header plan and routes under the alias lock.
+        let mut tool_headers = stateless::ToolHeaders::default();
+        let candidate = listed.and_then(|mut listing| {
             ensure!(!client.changes.retired(), "MCP session is no longer active");
+            if state.stateless && client.config.url.is_some() {
+                state.diagnostic = tool_headers.collect(&mut listing.tools, &client.config)?;
+            }
             Ok((
                 project_live(alias, &client.config, listing.tools)?,
                 listing.content,
+                listing.recheck,
             ))
         });
         let cause = candidate.as_ref().err().map(listing_failure);
-        let Ok(((candidate_routes, candidate_specs, selectors, cached_tools), content)) = candidate
+        let Ok(((candidate_routes, candidate_specs, selectors, cached_tools), content, recheck)) =
+            candidate
         else {
             let names_only = match &state.previous {
                 Some(previous) => {
@@ -1238,7 +1256,9 @@ impl McpHosts {
         }
         routes.retain(|_, (owner, _)| owner != alias);
         routes.extend(candidate_routes);
+        state.tool_headers = tool_headers;
         drop(routes);
+        client.changes.recheck_at(recheck);
         state.previous = PreviousCatalog::new(context, cached_tools);
         if !content.resources.is_empty() || !content.prompts.is_empty() {
             // Independent of tool-schema retention. Even a server with an
@@ -1266,7 +1286,9 @@ impl McpHosts {
                 availability: McpAvailability::Live,
                 content,
                 names_only: false,
-                diagnostic: cache_failure.then(|| "MCP catalog cache could not be updated".into()),
+                diagnostic: state.diagnostic.clone().or_else(|| {
+                    cache_failure.then(|| "MCP catalog cache could not be updated".into())
+                }),
             },
         ))
     }
@@ -1345,6 +1367,10 @@ impl McpHosts {
         {
             return Err(McpCallFailure::call(&alias));
         }
+        let headers = state
+            .tool_headers
+            .for_call(&original, &arguments)
+            .map_err(McpCallFailure::route)?;
         let mut disable = DisableOnDrop::new(&client.available);
         if let Some(previous) = &state.previous
             && previous.binding == CatalogBinding::Retained
@@ -1363,9 +1389,17 @@ impl McpHosts {
         if let Some(effect) = effect {
             effect.store(true, Ordering::Release);
         }
-        let request = Request::tool(&original, arguments, preview)
+        let mut request = Request::tool(&original, arguments, preview)
             .with_questions(state.elicitation.for_tool(&alias, questions));
-        let result = client.request_held(&mut state, request, hold.clone()).await;
+        request.headers = headers;
+        let result = client
+            .request_held(
+                &mut state,
+                request,
+                hold.clone(),
+                questions.map(|sender| (alias.as_str(), sender)),
+            )
+            .await;
         let result = match result {
             Ok(result) => {
                 disable.disarm();
@@ -1387,7 +1421,7 @@ impl McpHosts {
                     error: anyhow::anyhow!("MCP server {alias} reported a tool call failure"),
                 });
             }
-            Err(error) => {
+            Err(error) if error.is::<elicitation::LinkRequired>() => {
                 let Ok(required) = error.downcast::<elicitation::LinkRequired>() else {
                     return Err(McpCallFailure::call(&alias));
                 };
@@ -1414,6 +1448,22 @@ impl McpHosts {
                     error: anyhow::anyhow!("MCP server {alias} did not run this call. {step}"),
                 });
             }
+            Err(error) if error.is::<stateless::Unconfirmed>() => {
+                disable.disarm();
+                if let Some(effect) = effect {
+                    effect.store(false, Ordering::Release);
+                }
+                return Err(McpCallFailure::unconfirmed(&alias));
+            }
+            Err(_) if state.stateless => {
+                return Err(McpCallFailure {
+                    kind: ToolFailureKind::McpCall,
+                    error: anyhow::anyhow!(
+                        "MCP tool outcome unknown for {alias}. The call was not repeated."
+                    ),
+                });
+            }
+            Err(_) => return Err(McpCallFailure::call(&alias)),
         };
         if result["isError"] == true {
             Ok(McpExecution::ApplicationError(result["content"].clone()))
@@ -1700,27 +1750,13 @@ fn hash_field(digest: &mut Sha256, bytes: &[u8]) {
     digest.update(bytes);
 }
 
-fn is_reserved_header(name: &HeaderName) -> bool {
-    matches!(
-        name.as_str(),
-        "accept"
-            | "connection"
-            | "content-length"
-            | "content-type"
-            | "host"
-            | "last-event-id"
-            | "mcp-protocol-version"
-            | "mcp-session-id"
-            | "te"
-            | "trailer"
-            | "transfer-encoding"
-            | "upgrade"
-    )
-}
-
 #[derive(Default)]
 struct ClientState {
     transport: Option<Transport>,
+    stateless: bool,
+    // This server needs the handshake first. A failed one clears the choice.
+    legacy: bool,
+    tool_headers: stateless::ToolHeaders,
     elicitation: elicitation::Support,
     listings: Vec<Surface>,
     content: Option<([u8; 32], Content)>,
@@ -1764,12 +1800,9 @@ impl McpClient {
         let mut headers = HeaderMap::new();
         let mut total_bytes = 0_usize;
         for (name, environment) in &self.config.header_env {
+            McpConfig::validate_static_header(name)?;
             let name = HeaderName::from_bytes(name.as_bytes())
                 .map_err(|_| anyhow::anyhow!("configured MCP static header name is invalid"))?;
-            ensure!(
-                !is_reserved_header(&name),
-                "configured MCP static header is reserved for protocol ownership"
-            );
             let value = static_header_value(
                 environment,
                 std::env::var_os(environment).with_context(|| {
@@ -1922,6 +1955,27 @@ impl McpClient {
         headers: HeaderMap,
         hold: Option<crate::InvocationHold>,
     ) -> Result<()> {
+        let result = self.connect(state, headers.clone(), hold.clone()).await;
+        if !result
+            .as_ref()
+            .is_err_and(|error| error.is::<ExitedOnProbe>())
+            || state.transport.is_some()
+        {
+            return result;
+        }
+        // The process is confirmed gone and saw only the probe, so starting
+        // the same command again repeats no effect. Begin with the handshake.
+        state.legacy = true;
+        state.diagnostic = None;
+        self.connect(state, headers, hold).await
+    }
+
+    async fn connect(
+        &self,
+        state: &mut ClientState,
+        headers: HeaderMap,
+        hold: Option<crate::InvocationHold>,
+    ) -> Result<()> {
         self.changes.reset();
         state.transport = Some(if let Some(url) = &self.config.url {
             Transport::Http(HttpRpc::new(url.clone(), headers)?)
@@ -1940,30 +1994,55 @@ impl McpClient {
             )?))
         });
         state.close_attempted = false;
-        let initialization = async {
+        let initialization: Result<()> = async {
             let transport = state
                 .transport
                 .as_mut()
                 .context("MCP initialization failed")?;
             self.while_open(transport.ready()).await?;
+            state.stateless = false;
+            if !state.legacy {
+                let discovery = self.while_open(transport.request_held(Request::probe(), hold.clone())).await?;
+                if !discovery.is_null() {
+                    state.listings = Surface::advertised(&discovery["capabilities"])?;
+                    state.stateless = true;
+                    state.elicitation = elicitation::Support::default();
+                    if let Some(filter)=stateless::subscription::Filter::advertised(&discovery["capabilities"]) {
+                        match transport {
+                            Transport::Stdio(rpc)=>self.while_open(rpc.listen(filter,self.changes.clone(),hold.clone())).await?,
+                            Transport::Http(http)=>http.listen(self.changes.clone(),Some(filter))?,
+                        }
+                    }
+                    return Ok(());
+                }
+            }
             let request = Request::new("initialize", json!({"protocolVersion":VERSION,"capabilities":{"roots":{},"elicitation":{"form":{},"url":{}}},"clientInfo":{"name":"kuru","version":env!("CARGO_PKG_VERSION")}}));
             let result = self.while_open(transport.request_held(request, hold.clone())).await?;
             let version = result["protocolVersion"].as_str().context("MCP initialize lacks protocolVersion")?;
-            ensure!(SUPPORTED.contains(&version), "MCP server chose an unsupported protocol version");
+            if !SUPPORTED.contains(&version) {
+                return Err(stateless::Refusal::versions(&json!([version])).into());
+            }
             state.listings = Surface::advertised(&result["capabilities"])?;
             state.elicitation = elicitation::Support::negotiated(version);
-            if let Transport::Http(http) = &mut *transport { http.version = Some(version.into()); }
+            if let Transport::Http(http) = &mut *transport {
+                http.version = Some(version.into());
+                state.legacy = true;
+            }
             self.while_open(transport.notify_held("notifications/initialized", json!({}), hold.clone())).await?;
             if let Transport::Http(http) = transport
                 && matches!(version, "2025-03-26" | "2025-06-18" | "2025-11-25")
                 && state.listings.iter().any(|surface| result["capabilities"][surface.key()]["listChanged"] == true)
             {
-                http.listen(self.changes.clone())?;
+                http.listen(self.changes.clone(),None)?;
             }
             Ok(())
         }.await;
         if let Err(error) = initialization {
+            state.legacy = false;
             let _ = close_transport_held(state, hold.clone()).await;
+            if let Some(refusal) = error.downcast_ref::<stateless::Refusal>() {
+                state.diagnostic = Some(refusal.to_string());
+            }
             return Err(error);
         }
         Ok(())
@@ -1974,33 +2053,45 @@ impl McpClient {
         state: &mut ClientState,
         request: Request,
         hold: Option<crate::InvocationHold>,
+        reviewer: Option<(&str, &crate::questions::Sender)>,
     ) -> Result<Value> {
-        ensure!(
-            state.transport.is_some(),
-            "MCP route is not initialized; rediscover its catalog"
-        );
+        let transport = state
+            .transport
+            .as_mut()
+            .context("MCP route is not initialized; rediscover its catalog")?;
         let refusable = request.refusable();
-        let result = self
-            .while_open(
-                state
-                    .transport
-                    .as_mut()
-                    .context("MCP initialization failed")?
-                    .request_held(
-                        request
-                            .with_workspace(&self.root_guard, self.admission.exclusion.get())
-                            .track(&self.changes),
-                        hold.clone(),
-                    ),
-            )
-            .await;
-        if result
-            .as_ref()
-            .is_err_and(|error| !notifications::keeps_session(refusable, error))
+        let mut request = request.track(&self.changes);
+        if state.stateless {
+            request.era = stateless::Era::Stateless;
+        } else {
+            request = request.with_workspace(&self.root_guard, self.admission.exclusion.get());
+        }
+        let result = if state.stateless
+            && let Some((alias, sender)) = reviewer
         {
+            self.while_open(Box::pin(stateless::interactive(
+                transport,
+                request,
+                hold.clone(),
+                alias,
+                sender,
+            )))
+            .await
+        } else {
+            self.while_open(transport.request_held(request, hold.clone()))
+                .await
+        };
+        if result.as_ref().is_err_and(|error| {
+            !notifications::keeps_session(refusable, error) && !error.is::<stateless::Unconfirmed>()
+        }) {
             // Never automatically retry a tool mutation. A subsequent explicit
             // call may establish a fresh session after a failed transport.
             let _ = close_transport_held(state, hold).await;
+            if let Err(error) = &result
+                && let Some(refusal) = error.downcast_ref::<stateless::Refusal>()
+            {
+                state.diagnostic = Some(refusal.to_string());
+            }
         }
         result
     }
@@ -2037,8 +2128,18 @@ impl McpClient {
             let mut seen = BTreeSet::new();
             loop {
                 let mut result = self
-                    .request_held(state, Request::new(surface.method(), params), hold.clone())
+                    .request_held(
+                        state,
+                        Request::new(surface.method(), params),
+                        hold.clone(),
+                        None,
+                    )
                     .await?;
+                if state.stateless
+                    && let Some(ttl) = result.get("ttlMs")
+                {
+                    listing.lifetime(ttl);
+                }
                 if !matches!(surface, Surface::Tools) {
                     // Bound new retained metadata across pages. Preserve the
                     // existing limits for large multi-page tool catalogs.
@@ -2589,6 +2690,21 @@ impl HttpRpc {
         self.check(response)
     }
 
+    fn stateless_post(
+        &self,
+        client: &reqwest::Client,
+        message: &Value,
+        mut headers: HeaderMap,
+    ) -> Result<reqwest::RequestBuilder> {
+        stateless::standard_headers(message, &mut headers)?;
+        Ok(self
+            .prepare_with(client, reqwest::Method::POST)
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", stateless::VERSION)
+            .headers(headers)
+            .json(message))
+    }
+
     fn check(&mut self, response: reqwest::Response) -> Result<reqwest::Response> {
         if response.status() == reqwest::StatusCode::NOT_FOUND && self.session.take().is_some() {
             // The server already terminated this session. Do not DELETE it.
@@ -2629,15 +2745,55 @@ impl HttpRpc {
         self.exchange(Request::new(method, params)).await
     }
 
-    async fn exchange(&mut self, request: Request) -> Result<Value> {
-        self.next_id += 1;
-        let id = json!(self.next_id);
+    async fn exchange(&mut self, mut request: Request) -> Result<Value> {
+        let era = request.era;
+        let id = era.id(&mut self.next_id);
+        let headers = request.headers.take();
         let (message, notifications) = request.frame(&id);
         ensure!(
             message.to_string().len() <= MAX_BYTES,
             "MCP request exceeds size limit"
         );
-        let response = self.post(&message).await?;
+        let response = if era == stateless::Era::Handshake {
+            self.post(&message).await?
+        } else {
+            let response = self
+                .stateless_post(
+                    &self.client,
+                    &message,
+                    headers.map(|h| *h).unwrap_or_default(),
+                )?
+                .send()
+                .await?;
+            let status = response.status();
+            // Any client error can come from a server that expects a handshake
+            // first. Authorization failures keep their own path.
+            let refused = if era == stateless::Era::Probe {
+                status.is_client_error()
+                    && !matches!(
+                        status,
+                        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+                    )
+            } else {
+                status == reqwest::StatusCode::BAD_REQUEST
+            };
+            if refused {
+                let body = http::bounded_body(response).await?;
+                if let Ok(error) = serde_json::from_slice(&body) {
+                    stateless::reject_modern_error(&error, era)?;
+                }
+                if era == stateless::Era::Probe {
+                    return Ok(Value::Null);
+                }
+                bail!("MCP HTTP request refused");
+            }
+            // A per-request response cannot establish an MCP session.
+            if status.is_success() {
+                response
+            } else {
+                self.check(response)?
+            }
+        };
         stream::read(self, response, &id, notifications).await
     }
 }
@@ -2652,6 +2808,7 @@ mod tests {
     mod recovery;
     mod retention;
     mod roots;
+    mod stateless_client;
     mod status;
 
     use super::*;
@@ -2814,6 +2971,7 @@ mod tests {
                     }
                     let alias = path.trim_start_matches('/');
                     let result = match request["method"].as_str() {
+                        Some("server/discover") => return StatusCode::BAD_REQUEST.into_response(),
                         Some("initialize") => json!({
                             "protocolVersion": VERSION,
                             "capabilities": {"tools": {}}
@@ -3891,6 +4049,7 @@ mod tests {
                     }
                     let request: Value = serde_json::from_slice(&body).unwrap();
                     let result = match request["method"].as_str() {
+                        Some("server/discover") => return StatusCode::BAD_REQUEST.into_response(),
                         Some("initialize") => json!({
                             "protocolVersion": VERSION,
                             "capabilities": {"tools": {}}
@@ -4177,7 +4336,8 @@ mod tests {
     #[tokio::test]
     async fn oauth_status_tracks_mixed_alias_state_without_projecting_secrets() {
         let live =
-            HttpFixture::new((0..5).map(|_| Reply::json(json!({}))).collect::<Vec<_>>()).await;
+            HttpFixture::legacy_mcp((0..5).map(|_| Reply::json(json!({}))).collect::<Vec<_>>())
+                .await;
         let disabled = HttpFixture::new(Vec::new()).await;
         let project = tempfile::tempdir().unwrap();
         let private = tempfile::tempdir().unwrap();
@@ -4277,7 +4437,7 @@ mod tests {
     async fn disabled_and_filtered_aliases_never_publish_routes_or_omitted_metadata() {
         let disabled = StdioFixture::new([Step::Read, Step::Eof]);
         let disabled_http = HttpFixture::new(Vec::new()).await;
-        let peer = HttpFixture::new(vec![
+        let peer = HttpFixture::legacy_mcp(vec![
             initialized(),
             Reply::json(json!({})),
             Reply::rpc(json!({"tools":[
@@ -4355,7 +4515,7 @@ mod tests {
 
     #[tokio::test]
     async fn offline_restart_projects_cache_as_stale_without_an_executable_route() {
-        let peer = HttpFixture::new(vec![
+        let peer = HttpFixture::legacy_mcp(vec![
             initialized(),
             Reply::json(json!({})),
             Reply::rpc(json!({"tools":[tool("read")]})),
@@ -4390,7 +4550,7 @@ mod tests {
 
     #[tokio::test]
     async fn healthy_rediscovery_repairs_a_corrupt_cache_without_losing_its_route() {
-        let peer = HttpFixture::new(vec![
+        let peer = HttpFixture::legacy_mcp(vec![
             initialized(),
             Reply::json(json!({})),
             Reply::rpc(json!({"tools":[tool("read")]})),
@@ -4440,7 +4600,7 @@ mod tests {
 
     #[tokio::test]
     async fn cache_write_failure_keeps_live_route_and_reports_safe_diagnostic() {
-        let peer = HttpFixture::new(vec![
+        let peer = HttpFixture::legacy_mcp(vec![
             initialized(),
             Reply::json(json!({})),
             Reply::rpc(json!({"tools":[tool("read")]})),
@@ -4522,7 +4682,7 @@ mod tests {
 
     #[tokio::test]
     async fn mixed_alias_failures_preserve_live_and_stale_catalogs_independently() {
-        let live_peer = HttpFixture::new(vec![
+        let live_peer = HttpFixture::legacy_mcp(vec![
             initialized(),
             Reply::json(json!({})),
             Reply::rpc(json!({"tools":[tool("live-read")]})),
@@ -4530,9 +4690,9 @@ mod tests {
         ])
         .await;
         let disabled_peer = HttpFixture::new(Vec::new()).await;
-        let stale_peer = HttpFixture::new(vec![Reply::json(json!({}))]).await;
-        let failed_peer = HttpFixture::new(vec![Reply::json(json!({}))]).await;
-        let corrupt_peer = HttpFixture::new(vec![Reply::json(json!({}))]).await;
+        let stale_peer = HttpFixture::legacy_mcp(vec![Reply::json(json!({}))]).await;
+        let failed_peer = HttpFixture::legacy_mcp(vec![Reply::json(json!({}))]).await;
+        let corrupt_peer = HttpFixture::legacy_mcp(vec![Reply::json(json!({}))]).await;
 
         let config = BTreeMap::from([
             (
@@ -4651,7 +4811,7 @@ mod tests {
     async fn static_header_environment_reference_applies_to_the_whole_http_session() {
         let expected = std::env::var("PATH").expect("test runner PATH is required");
         HeaderValue::from_str(&expected).expect("test runner PATH must be a valid HTTP value");
-        let peer = HttpFixture::new(vec![
+        let peer = HttpFixture::legacy_mcp(vec![
             initialized(),
             Reply::json(json!({})),
             Reply::rpc(json!({"tools":[tool("read")]})),
@@ -4715,7 +4875,7 @@ mod tests {
 
     #[tokio::test]
     async fn changed_http_headers_close_the_captured_session_before_rediscovery() {
-        let peer = HttpFixture::new(vec![
+        let peer = HttpFixture::legacy_mcp(vec![
             initialized(),
             Reply::json(json!({})),
             Reply::rpc(json!({"tools":[tool("first")]})),
@@ -4833,7 +4993,7 @@ mod tests {
         }
         let mut initialize = primed(json!({"protocolVersion":VERSION,"capabilities":{"tools":{}}}));
         initialize.session = true;
-        let peer = HttpFixture::new(vec![
+        let peer = HttpFixture::legacy_mcp(vec![
             initialize,
             Reply::json(json!({})),
             Reply::rpc(json!({"tools":[tool("file_read")],"nextCursor":"p2"})),
@@ -4869,7 +5029,7 @@ mod tests {
     #[tokio::test]
     async fn stdio_discovery_preserves_server_state_and_sequential_concurrency() {
         let counter = json!({"tools":[{"name":"counter","inputSchema":{"type":"object"}}]});
-        let script = StdioFixture::new([
+        let script = StdioFixture::legacy_mcp([
             Step::Read,
             Step::Write(
                 json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}),
@@ -4943,7 +5103,7 @@ mod tests {
     async fn isolated_stdio_mcp_keeps_inherited_environment_and_configured_override() {
         const CHILD: &str = "KURU_MCP_ENVIRONMENT_TEST_CHILD";
         if std::env::var_os(CHILD).is_some() {
-            let script = StdioFixture::new([
+            let script = StdioFixture::legacy_mcp([
                 Step::Read,
                 Step::Write(
                     json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":VERSION,"capabilities":{"tools":{}}}}),
@@ -5102,7 +5262,7 @@ mod tests {
         for (reply, expected) in [
             (
                 json!({"protocolVersion":"2099-01-01","capabilities":{"tools":{}}}),
-                "unsupported",
+                "2099-01-01",
             ),
             (
                 json!({"protocolVersion":VERSION,"capabilities":{}}),
@@ -5110,7 +5270,7 @@ mod tests {
             ),
             (json!({}), "protocolVersion"),
         ] {
-            let peer = HttpFixture::new(vec![Reply::rpc(reply)]).await;
+            let peer = HttpFixture::legacy_mcp(vec![Reply::rpc(reply)]).await;
             let workspace = tempfile::tempdir().unwrap();
             let root = Arc::new(
                 Directory::open(workspace.path(), Privacy::Inherited, NameRetention::Pinned)
@@ -5136,7 +5296,7 @@ mod tests {
                     .contains(expected)
             );
         }
-        let peer = HttpFixture::new(vec![
+        let peer = HttpFixture::legacy_mcp(vec![
             initialized(),
             Reply::json(json!({})),
             Reply::rpc(json!({"tools":[tool("a"),tool("a")]})),
@@ -5148,7 +5308,7 @@ mod tests {
         assert!(catalog.tools.is_empty());
         assert!(!catalog.statuses[0].available());
         hosts.shutdown().await.unwrap();
-        let peer = HttpFixture::new(vec![
+        let peer = HttpFixture::legacy_mcp(vec![
             initialized(),
             Reply::json(json!({})),
             Reply::rpc(json!({"tools":[],"nextCursor":"same"})),
@@ -5162,7 +5322,7 @@ mod tests {
         assert!(!catalog.statuses[0].available());
         hosts.shutdown().await.unwrap();
 
-        let peer = HttpFixture::new(vec![
+        let peer = HttpFixture::legacy_mcp(vec![
             initialized(),
             Reply::json(json!({})),
             Reply::rpc(json!({"tools":(0..=10_000).map(|index| tool(&format!("tool-{index}"))).collect::<Vec<_>>()})),
@@ -5178,7 +5338,7 @@ mod tests {
 
     #[tokio::test]
     async fn tool_application_error_retains_the_session_while_protocol_failure_is_typed() {
-        let peer = HttpFixture::new(vec![
+        let peer = HttpFixture::legacy_mcp(vec![
             initialized(),
             Reply::json(json!({})),
             Reply::rpc(json!({"tools":[tool("a")]})),
@@ -5227,7 +5387,7 @@ mod tests {
     async fn failed_call_retains_unconfirmed_http_close_without_replay() {
         let mut rejected = Reply::json(json!({}));
         rejected.status = axum::http::StatusCode::INTERNAL_SERVER_ERROR;
-        let peer = HttpFixture::new(vec![
+        let peer = HttpFixture::legacy_mcp(vec![
             initialized(),
             Reply::json(json!({})),
             Reply::rpc(json!({"tools":[tool("mutate")]})),
@@ -5260,7 +5420,7 @@ mod tests {
 
     #[tokio::test]
     async fn explicit_catalog_recovers_a_failed_alias_without_replaying_its_call() {
-        let recovering = HttpFixture::new(vec![
+        let recovering = HttpFixture::legacy_mcp(vec![
             initialized(),
             Reply::json(json!({})),
             Reply::rpc(json!({"tools":[tool("mutate")]})),
@@ -5273,7 +5433,7 @@ mod tests {
             Reply::json(json!({})),
         ])
         .await;
-        let steady = HttpFixture::new(vec![
+        let steady = HttpFixture::legacy_mcp(vec![
             initialized(),
             Reply::json(json!({})),
             Reply::rpc(json!({"tools":[tool("steady")]})),
@@ -5370,7 +5530,7 @@ mod tests {
 
     #[tokio::test]
     async fn received_stdio_mutation_disconnects_once_and_disables_later_calls() {
-        let script = StdioFixture::new([
+        let script = StdioFixture::legacy_mcp([
             Step::Read,
             Step::Write(
                 json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":VERSION,"capabilities":{"tools":{}}}}),
@@ -5448,7 +5608,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_stdio_call_is_never_dispatched_twice() {
-        let script = StdioFixture::new([
+        let script = StdioFixture::legacy_mcp([
             Step::Read,
             Step::Write(
                 json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":VERSION,"capabilities":{"tools":{}}}}),
@@ -5501,14 +5661,14 @@ mod tests {
     #[tokio::test]
     async fn catalog_keeps_healthy_http_alias_when_stdio_alias_fails_in_either_order() {
         for failed_first in [true, false] {
-            let healthy = HttpFixture::new(vec![
+            let healthy = HttpFixture::legacy_mcp(vec![
                 initialized(),
                 Reply::json(json!({})),
                 Reply::rpc(json!({"tools":[tool("usable")]})),
                 Reply::json(json!({})),
             ])
             .await;
-            let failed = StdioFixture::new([Step::Read, Step::Raw("not JSON"), Step::Read]);
+            let failed = StdioFixture::legacy_mcp([Step::Read, Step::Raw("not JSON"), Step::Read]);
             let (failed_alias, healthy_alias) = if failed_first {
                 ("a_failed", "z_healthy")
             } else {
@@ -5569,7 +5729,7 @@ mod tests {
     #[tokio::test]
     async fn catalog_keeps_healthy_stdio_alias_when_http_alias_fails_in_either_order() {
         for failed_first in [true, false] {
-            let healthy = StdioFixture::new([
+            let healthy = StdioFixture::legacy_mcp([
                 Step::Read,
                 Step::Write(
                     json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":VERSION,"capabilities":{"tools":{}}}}),
@@ -5585,7 +5745,7 @@ mod tests {
             ]);
             let mut rejected = Reply::json(json!({}));
             rejected.status = axum::http::StatusCode::INTERNAL_SERVER_ERROR;
-            let failed = HttpFixture::new(vec![rejected]).await;
+            let failed = HttpFixture::legacy_mcp(vec![rejected]).await;
             let (failed_alias, healthy_alias) = if failed_first {
                 ("a_failed", "z_healthy")
             } else {
@@ -5650,7 +5810,7 @@ mod tests {
                 })),
                 _ => unreachable!(),
             };
-            let failed = HttpFixture::new(vec![
+            let failed = HttpFixture::legacy_mcp(vec![
                 initialized(),
                 Reply::json(json!({})),
                 Reply::rpc(json!({"tools":[tool("partial")],"nextCursor":"p2"})),
@@ -5658,7 +5818,7 @@ mod tests {
                 Reply::json(json!({})),
             ])
             .await;
-            let healthy = HttpFixture::new(vec![
+            let healthy = HttpFixture::legacy_mcp(vec![
                 initialized(),
                 Reply::json(json!({})),
                 Reply::rpc(json!({"tools":[tool("usable")]})),
@@ -5716,7 +5876,7 @@ mod tests {
 
     #[tokio::test]
     async fn multipage_discovery_serializes_same_alias_while_other_alias_proceeds() {
-        let slow = StdioFixture::new([
+        let slow = StdioFixture::legacy_mcp([
             Step::Read,
             Step::Write(
                 json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":VERSION,"capabilities":{"tools":{}}}}),
@@ -5737,7 +5897,7 @@ mod tests {
             ),
             Step::Eof,
         ]);
-        let independent = StdioFixture::new([
+        let independent = StdioFixture::legacy_mcp([
             Step::Read,
             Step::Write(
                 json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":VERSION,"capabilities":{"tools":{}}}}),
@@ -5895,7 +6055,7 @@ mod tests {
 
     #[tokio::test]
     async fn repeated_shutdown_waits_for_pending_client_cleanup() {
-        let script = StdioFixture::new([
+        let script = StdioFixture::legacy_mcp([
             Step::Read,
             Step::Write(
                 json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":VERSION,"capabilities":{"tools":{}}}}),
@@ -5941,7 +6101,7 @@ mod tests {
 
     #[tokio::test]
     async fn shutdown_interrupts_active_call_and_rejects_later_admission() {
-        let script = StdioFixture::new([
+        let script = StdioFixture::legacy_mcp([
             Step::Read,
             Step::Write(
                 json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":VERSION,"capabilities":{"tools":{}}}}),
@@ -6019,7 +6179,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_pending_startup_is_cleaned_before_explicit_recovery_spawns() {
-        let script = StdioFixture::new([
+        let script = StdioFixture::legacy_mcp([
             Step::Read,
             Step::Write(
                 json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":VERSION,"capabilities":{"tools":{}}}}),
@@ -6151,7 +6311,7 @@ mod tests {
             "data: {{\"method\":\"notice\"}}\n\ndata: {{\"id\":900,\"method\":\"ping\"}}\n\ndata: {{\"id\":901,\"method\":\"sampling/createMessage\"}}\n\n{}",
             stream.body
         );
-        let peer = HttpFixture::new(vec![
+        let peer = HttpFixture::legacy_mcp(vec![
             initialized(),
             Reply::json(json!({})),
             stream,
@@ -6177,7 +6337,7 @@ mod tests {
         stream.body = ": ended without response\n\n".into();
         let mut failed_delete = Reply::json(json!({}));
         failed_delete.status = axum::http::StatusCode::INTERNAL_SERVER_ERROR;
-        let peer = HttpFixture::new(vec![
+        let peer = HttpFixture::legacy_mcp(vec![
             initialized(),
             Reply::json(json!({})),
             stream,
@@ -6192,7 +6352,7 @@ mod tests {
         hosts.shutdown().await.unwrap();
         let mut failed_delete = Reply::json(json!({}));
         failed_delete.status = axum::http::StatusCode::INTERNAL_SERVER_ERROR;
-        let peer = HttpFixture::new(vec![
+        let peer = HttpFixture::legacy_mcp(vec![
             initialized(),
             Reply::json(json!({})),
             Reply::rpc(json!({"tools":[]})),

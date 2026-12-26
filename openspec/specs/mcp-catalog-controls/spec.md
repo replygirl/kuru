@@ -135,3 +135,36 @@ Kuru SHALL offer resource listing and reading to workspace-capable parts when ac
 
 - **WHEN** content is stale, on a disabled server or outside the current authority
 - **THEN** no resource or prompt can be retrieved using that listing
+
+### Requirement: Generate checked stateless MCP headers
+
+The HTTP client SHALL derive protocol, method, name and parameter headers from the admitted stateless request and the exact live tool declaration. A configured header MUST NOT override them. Invalid header annotations MUST omit only the affected tool with a bounded name and reason in the alias diagnostic. Unusable argument values MUST fail before dispatch.
+
+#### Scenario: Nested parameter values
+
+- **WHEN** a tool schema marks an optional nested primitive in a chain of properties
+- **THEN** the client extracts the exact argument path, omits absent values and encodes non-ASCII, unsafe or sentinel-shaped values, including request names, with the protocol encoding.
+
+#### Scenario: Invalid declaration among valid tools
+
+- **WHEN** header names collide without regard to case, violate HTTP tokens, describe an unsupported type or annotate a non-static path
+- **THEN** the rejected tool has no callable route, a safe diagnostic identifies it, and the other tools remain usable.
+
+#### Scenario: Configuration tries to replace generated values
+
+- **WHEN** a static header declaration occupies a protocol-owned name
+- **THEN** it cannot reach an outgoing request.
+
+### Requirement: Recheck expired stateless MCP listings
+
+Kuru SHALL consider a positive stateless list lifetime only until the earliest explicit page expiry. A zero lifetime or an acknowledged list change can make the alias immediately due for a new listing. A lifetime MUST NOT trigger background polling, extend authority or bypass a checked listing.
+
+#### Scenario: Independent page lifetime
+
+- **WHEN** one page has expired and the remaining pages are within their freshness hints
+- **THEN** Kuru checks the affected alias at the next eligible offer boundary, without contacting unaffected aliases
+
+#### Scenario: An earlier notification
+
+- **WHEN** a notification arrives before the advertised lifetime expires while earlier tool calls are in flight
+- **THEN** those calls settle under their original offers and the next wave sees the checked replacement, with the existing stale behavior on failure
