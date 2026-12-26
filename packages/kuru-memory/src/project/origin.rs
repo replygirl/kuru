@@ -68,9 +68,7 @@ impl Project {
             started_in: NativePath::new(self.workspace()),
             workspace: self.workspace.identity().to_bytes(),
             link: self.link.as_ref().map(|link| LinkedOrigin {
-                name: NativePath::new(Path::new(
-                    link.record.path().file_name().expect("worktree name"),
-                )),
+                name: NativePath::new(Path::new(&link.record_name)),
                 record: link.record.identity().to_bytes(),
                 checkout: link.checkout.identity().to_bytes(),
                 bare: link.bare,

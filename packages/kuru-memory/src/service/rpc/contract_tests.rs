@@ -1277,6 +1277,37 @@ fn only_connection_resources_and_external_backup_mutate_without_a_durable_receip
     Ok(())
 }
 
+#[tokio::test]
+async fn ordinary_dispatch_rejects_an_unadmitted_dream_step() -> Result<()> {
+    crate::test_support::closing(async {
+        let store = MemoryStore::temporary().await?;
+        let result = async {
+            let revision = store.revision().await?;
+            let error = dispatch(
+                &store,
+                &mut AttachmentState::default(),
+                None,
+                Uuid::new_v4(),
+                ServiceCall::AdvanceDream {
+                    decision: HANDLE,
+                    branch: "candidate".into(),
+                    step: crate::joint::Phase::Preparing,
+                },
+            )
+            .await
+            .err()
+            .context("ordinary dispatch accepted a dream step")?;
+            ensure!(error.to_string().contains("dream step requires admission"));
+            ensure!(store.revision().await? == revision);
+            Ok(())
+        }
+        .await;
+        store.close().await?;
+        result
+    })
+    .await
+}
+
 #[test]
 fn attachment_resources_include_the_dream_lease_but_handles_do_not() -> Result<()> {
     let mut state = AttachmentState::default();

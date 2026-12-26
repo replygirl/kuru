@@ -2717,7 +2717,11 @@ async fn candidate_reconciliation_outcome<S: AsyncRead + Unpin>(
         id: query.id,
     };
     let sample = match gate_outcome(progress, &key, OutcomeProbe::None, client).await? {
-        OutcomeGate::Committed => unreachable!("candidate reconciliation has no lock-free probe"),
+        OutcomeGate::Committed => {
+            return Ok(ServiceValue::CandidateReconciliationOutcome(
+                CandidateReconciliationOutcome::StillUncertain,
+            ));
+        }
         OutcomeGate::InFlight => {
             return Ok(ServiceValue::CandidateReconciliationOutcome(
                 CandidateReconciliationOutcome::InFlight,
@@ -2744,27 +2748,27 @@ async fn candidate_reconciliation_outcome<S: AsyncRead + Unpin>(
     let result = match recovered {
         Ok(Ok(recovery)) => {
             use crate::store::CandidateReconciliationObservation as Observation;
-            match recovery.observation {
-                Observation::StillUncertain => CandidateReconciliationOutcome::StillUncertain,
-                observation => {
-                    let candidate = recovery
-                        .candidate
-                        .context("proved reconciliation has no checked candidate")?;
-                    let status = recovery
-                        .status
-                        .context("proved reconciliation has no checked status")?;
-                    let handle = Uuid::new_v4();
-                    state.candidates.insert(handle, candidate);
-                    match observation {
-                        Observation::Committed { .. } => {
-                            CandidateReconciliationOutcome::Committed { handle, status }
-                        }
-                        Observation::NotCommitted => {
-                            CandidateReconciliationOutcome::NotCommitted { handle, status }
-                        }
-                        Observation::StillUncertain => unreachable!(),
-                    }
+            let committed = match recovery.observation {
+                Observation::Committed { .. } => true,
+                Observation::NotCommitted => false,
+                Observation::StillUncertain => {
+                    return Ok(ServiceValue::CandidateReconciliationOutcome(
+                        CandidateReconciliationOutcome::StillUncertain,
+                    ));
                 }
+            };
+            let candidate = recovery
+                .candidate
+                .context("proved reconciliation has no checked candidate")?;
+            let status = recovery
+                .status
+                .context("proved reconciliation has no checked status")?;
+            let handle = Uuid::new_v4();
+            state.candidates.insert(handle, candidate);
+            if committed {
+                CandidateReconciliationOutcome::Committed { handle, status }
+            } else {
+                CandidateReconciliationOutcome::NotCommitted { handle, status }
             }
         }
         Ok(Err(_)) | Err(_) => CandidateReconciliationOutcome::StillUncertain,
@@ -2936,7 +2940,11 @@ async fn candidate_transition_outcome<S: AsyncRead + Unpin>(
         id,
     };
     let sample = match gate_outcome(progress, &key, OutcomeProbe::None, client).await? {
-        OutcomeGate::Committed => unreachable!("transition outcomes have no lock-free probe"),
+        OutcomeGate::Committed => {
+            return Ok(ServiceValue::CandidateTransitionOutcome(
+                CandidateTransitionResult::StillUncertain,
+            ));
+        }
         OutcomeGate::InFlight => {
             return Ok(ServiceValue::CandidateTransitionOutcome(
                 CandidateTransitionResult::InFlight,
@@ -2998,7 +3006,11 @@ async fn candidate_outcome<S: AsyncRead + Unpin>(
         id,
     };
     match gate_outcome(progress, &key, OutcomeProbe::None, client).await? {
-        OutcomeGate::Committed => unreachable!("candidate creation has no lock-free probe"),
+        OutcomeGate::Committed => {
+            return Ok(ServiceValue::CandidateOutcome(
+                CandidateCreationOutcome::StillUncertain,
+            ));
+        }
         OutcomeGate::InFlight => {
             return Ok(ServiceValue::CandidateOutcome(
                 CandidateCreationOutcome::InFlight,
@@ -3268,9 +3280,9 @@ async fn dispatch(
     let unit_receipt = call.unit_receipt_bytes(&unit_receipt_view)?;
     let value = match call {
         ServiceCall::AdvanceDream { .. } => {
-            unreachable!("a dream step is admitted before dispatch")
+            bail!("dream step requires admission before dispatch")
         }
-        ServiceCall::Backup { .. } => unreachable!("backup observes peer EOF before dispatch"),
+        ServiceCall::Backup { .. } => bail!("maintenance backup needs a live peer"),
         ServiceCall::SelectSessionDriver { selection } => {
             ensure!(
                 !state.holds_handles() && state.dream_lease.is_none(),
@@ -3322,9 +3334,6 @@ async fn dispatch(
         ServiceCall::LiveSessionDrivers => {
             ServiceValue::LiveSessionDrivers(store.live_session_drivers()?)
         }
-        ServiceCall::SessionDriverOutcome { .. } => {
-            unreachable!("driver outcomes are handled before dispatch")
-        }
         ServiceCall::RetireIfIdle => ServiceValue::Retirement {
             accepted: !state.holds_resources()
                 && retirement.is_some_and(Retirement::request_if_idle),
@@ -3375,21 +3384,14 @@ async fn dispatch(
         ServiceCall::Get { key } => ServiceValue::StoredValue(store.get(&key).await?),
         ServiceCall::Reconcile => ServiceValue::Reconciled(store.reconcile().await?),
         ServiceCall::Revision => ServiceValue::Revision(store.revision().await?),
-        ServiceCall::Outcome { .. } => unreachable!("outcome queries are handled before dispatch"),
-        ServiceCall::CandidateOutcome { .. } => {
-            unreachable!("candidate outcome queries are handled before dispatch")
-        }
-        ServiceCall::LedgerOutcome { .. } => {
-            unreachable!("usage outcome queries are handled before dispatch")
-        }
-        ServiceCall::CandidateTransitionOutcome { .. } => {
-            unreachable!("candidate transition outcome queries are handled before dispatch")
-        }
-        ServiceCall::SelectedAbandonOutcome { .. } => {
-            unreachable!("selected abandonment outcome queries are handled before dispatch")
-        }
-        ServiceCall::CandidateReconciliationOutcome { .. } => {
-            unreachable!("candidate reconciliation outcomes are handled before dispatch")
+        ServiceCall::Outcome { .. }
+        | ServiceCall::SessionDriverOutcome { .. }
+        | ServiceCall::CandidateOutcome { .. }
+        | ServiceCall::LedgerOutcome { .. }
+        | ServiceCall::CandidateTransitionOutcome { .. }
+        | ServiceCall::SelectedAbandonOutcome { .. }
+        | ServiceCall::CandidateReconciliationOutcome { .. } => {
+            bail!("outcome query lacks its checked receipt context")
         }
         ServiceCall::CandidateInventory { after, limit } => ServiceValue::CandidateInventory(
             store.candidate_inventory(after.as_deref(), limit).await?,
@@ -4194,6 +4196,43 @@ mod tests {
                 .contains("context summary checkpoint exceeds 64 MiB")
         );
         Ok(())
+    }
+
+    #[test]
+    fn interrupted_progress_never_proves_non_commit() {
+        let progress = Arc::new(ReceiptProgress::default());
+        let key = ReceiptKey {
+            view: "main".into(),
+            id: Uuid::new_v4(),
+        };
+        let completed = ReceiptKey {
+            view: "main".into(),
+            id: Uuid::new_v4(),
+        };
+        progress.begin(completed.clone()).settle();
+        assert!(matches!(
+            progress.status(&completed),
+            ReceiptProgressState::Completed
+        ));
+        let running = progress.begin(key.clone());
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _state = progress.state.lock().unwrap();
+            panic!("interrupt receipt bookkeeping");
+        }));
+        assert!(interrupted.is_err());
+        assert!(matches!(
+            progress.status(&completed),
+            ReceiptProgressState::Unknown
+        ));
+        assert!(matches!(
+            progress.status(&key),
+            ReceiptProgressState::Running
+        ));
+        running.settle();
+        assert!(matches!(
+            progress.status(&key),
+            ReceiptProgressState::Unknown
+        ));
     }
 
     #[test]

@@ -318,7 +318,7 @@ struct ServerInner {
     /// Every branch or revision a caller asked [`Server::pool`] for, in order.
     #[cfg(test)]
     pool_requests: StdMutex<Vec<String>>,
-    owner: Mutex<Option<Owner>>,
+    shutdown: Mutex<Shutdown>,
     reap_guard: Arc<StdMutex<Option<File>>>,
     closed: AtomicBool,
     /// The progress counter of the open that started this server, if any.
@@ -393,6 +393,19 @@ impl fmt::Debug for Server {
     }
 }
 
+// A read-only attachment starts without an owner. Taking an owned child
+// during close also leaves this slot empty, so track the outcome separately.
+struct Shutdown {
+    owner: Option<Owner>,
+    state: CloseState,
+}
+
+enum CloseState {
+    Open,
+    Unconfirmed,
+    Complete,
+}
+
 // Dropping this closes stdin. Do not kill the supervisor on drop: it needs to
 // receive EOF and reap Dolt, including when an open/close future is cancelled.
 struct Owner {
@@ -411,6 +424,14 @@ struct Owner {
     ledger: Option<crate::test_support::engine_ledger::LiveEngine>,
 }
 
+// The slot is installed once and moved only as a whole. Even if the
+// mutex has been poisoned, the exact file must accompany a live child.
+fn take_startup_guard(slot: &StdMutex<Option<File>>) -> Option<File> {
+    slot.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+}
+
 impl Drop for Owner {
     fn drop(&mut self) {
         drop(self.lifetime.take());
@@ -418,11 +439,7 @@ impl Drop for Owner {
             return;
         };
         let retained = self.retained.take();
-        let guard = self
-            .reap_guard
-            .lock()
-            .expect("memory reap guard lock")
-            .take();
+        let guard = take_startup_guard(&self.reap_guard);
         // Test-support only: the fixture ledger now waits for this reaper's
         // report instead of recording when the owner drops.
         #[cfg(any(test, feature = "test-support"))]
@@ -646,8 +663,11 @@ impl Server {
     /// drain correctly keeps store ownership held.
     #[cfg(all(test, unix))]
     pub(crate) async fn observe_next_owner_reap(&self) -> Result<oneshot::Receiver<()>> {
-        let mut owner = self.0.owner.lock().await;
-        let owner = owner.as_mut().context("memory server has no owned child")?;
+        let mut shutdown = self.0.shutdown.lock().await;
+        let owner = shutdown
+            .owner
+            .as_mut()
+            .context("memory server has no owned child")?;
         ensure!(
             owner.reaped_observer.is_none(),
             "memory owner reap observer is already installed"
@@ -962,7 +982,7 @@ impl Server {
             let child = owner
                 .child
                 .as_mut()
-                .expect("newly spawned memory supervisor");
+                .context("new memory supervisor is unavailable")?;
             let lifetime = child
                 .stdin
                 .take()
@@ -971,12 +991,12 @@ impl Server {
                 .stdout
                 .take()
                 .context("supervisor readiness pipe missing")?;
-            owner.lifetime = Some(pipe::Sender::from_owned_fd(OwnedFd::from(lifetime))?);
+            let channel = owner
+                .lifetime
+                .insert(pipe::Sender::from_owned_fd(OwnedFd::from(lifetime))?);
             let mut output = pipe::Receiver::from_owned_fd(OwnedFd::from(output))?;
             let response = async {
-                request
-                    .send(owner.lifetime.as_mut().expect("owned lifetime"), spawned)
-                    .await?;
+                request.send(channel, spawned).await?;
                 request
                     .readiness(&mut output, spawned, options.ticks.as_ref())
                     .await
@@ -1066,8 +1086,7 @@ impl Server {
                     options.ticks.as_ref(),
                     crate::open_timeline::Event::ChannelAccepted,
                 );
-                owner.lifetime = Some(accepted);
-                let channel = owner.lifetime.as_mut().expect("owned lifetime");
+                let channel = owner.lifetime.insert(accepted);
                 request.send(channel, spawned).await?;
                 request
                     .readiness(channel, spawned, options.ticks.as_ref())
@@ -1209,7 +1228,10 @@ impl Server {
             next_pool_authentication_gate: StdMutex::new(None),
             #[cfg(test)]
             pool_requests: StdMutex::new(Vec::new()),
-            owner: Mutex::new(owner),
+            shutdown: Mutex::new(Shutdown {
+                owner,
+                state: CloseState::Open,
+            }),
             reap_guard,
             closed: AtomicBool::new(false),
             ticks,
@@ -1341,12 +1363,21 @@ impl Server {
 
     /// End the opening phase once the store that started this server is
     /// ready. Later pools use the ordinary statement silence interval.
+    /// The window is always one complete choice, even after interruption.
     pub(crate) fn finish_opening(&self) {
-        *self.0.opening_window.lock().expect("opening window lock") = None;
+        *self
+            .0
+            .opening_window
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     pub(crate) fn opening_window(&self) -> Option<Duration> {
-        *self.0.opening_window.lock().expect("opening window lock")
+        *self
+            .0
+            .opening_window
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn pool_attempt(&self, first_acquire_window: Option<Duration>) -> PoolAttemptOptions {
@@ -1566,34 +1597,34 @@ impl Server {
     }
 
     pub async fn close(&self) -> Result<()> {
-        // The owner mutex also makes concurrent close callers wait for reaping.
-        let mut owner = self.0.owner.lock().await;
+        let mut shutdown = self.0.shutdown.lock().await;
+        match shutdown.state {
+            CloseState::Open => {}
+            CloseState::Complete => return Ok(()),
+            CloseState::Unconfirmed => {
+                bail!("previous memory close did not confirm pool drain and supervisor reap")
+            }
+        }
         self.0.closed.store(true, Ordering::Release);
         let pools = std::mem::take(&mut *self.0.pools.lock().await)
             .values()
             .filter_map(Weak::upgrade)
             .collect::<Vec<_>>();
-        close_pools_and_owner(&pools, owner.take()).await
+        // No await between detaching the pools, recording uncertainty and
+        // handing off the child. Keep the mutex through both drains and reap.
+        shutdown.state = CloseState::Unconfirmed;
+        close_pools_and_owner(&pools, shutdown.owner.take()).await?;
+        shutdown.state = CloseState::Complete;
+        Ok(())
     }
 
-    pub(crate) fn take_reap_guard(&self) -> File {
-        self.0
-            .reap_guard
-            .lock()
-            .expect("memory reap guard lock")
-            .take()
-            .expect("installed memory reap guard")
+    pub(crate) fn take_reap_guard(&self) -> Result<File> {
+        take_startup_guard(&self.0.reap_guard).context("memory startup lock is unavailable")
     }
 
     pub(crate) async fn close_installed_guard(&self) -> Result<File> {
-        let mut owner = self.0.owner.lock().await;
-        self.0.closed.store(true, Ordering::Release);
-        let pools = std::mem::take(&mut *self.0.pools.lock().await)
-            .values()
-            .filter_map(Weak::upgrade)
-            .collect::<Vec<_>>();
-        close_pools_and_owner(&pools, owner.take()).await?;
-        Ok(self.take_reap_guard())
+        self.close().await?;
+        self.take_reap_guard()
     }
 
     /// Transfer an ephemeral fixture's directory to the lifecycle owner. It is
@@ -1611,8 +1642,9 @@ impl Server {
             files::directory(&self.0.directory)?.is_within(&ancestor)?,
             "retained directory does not own memory storage"
         );
-        let mut owner = self.0.owner.lock().await;
-        let owner = owner
+        let mut shutdown = self.0.shutdown.lock().await;
+        let owner = shutdown
+            .owner
             .as_mut()
             .context("only the sidecar owner can retain a temporary directory")?;
         ensure!(
@@ -1822,7 +1854,7 @@ impl LifecycleLease {
         #[cfg(windows)]
         let (lock_directory, lock_name): (_, std::ffi::OsString) = {
             let root = files::open_directory(
-                root.expect("validated Windows lifecycle root"),
+                root.context("Windows memory requires an explicit external lifecycle_root")?,
                 Privacy::OwnerOnly,
                 NameRetention::Pinned,
             )?;
@@ -3992,10 +4024,11 @@ async fn bootstrap_database(
         Err(error) if !error.is::<tokio::time::error::Elapsed>() => {
             Err(error.context(format!("Dolt database bootstrap failed while {phase}")))
         }
-        Err(_) if foreign.is_some() => Err(foreign.take().expect("retained foreign observation")
+        Err(error) => match foreign.take() { Some(observation) => Err(observation
             .context("the last data-directory probe timed out; retaining the previously observed foreign listener")
             .context("authenticated Dolt startup deadline exceeded")),
-        Err(error) => Err(error.context(format!("Dolt database bootstrap deadline exceeded while {phase}"))),
+        None => Err(error.context(format!("Dolt database bootstrap deadline exceeded while {phase}"))),
+        }
     }
 }
 
