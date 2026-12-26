@@ -142,8 +142,13 @@ fn templates() -> Vec<String> {
         },
         Voice::Exchange { with: peer() },
     ];
+    #[expect(
+        clippy::expect_used,
+        reason = "the fixed ASCII slot is a nonempty tendency with no reserved instructions"
+    )]
+    let template = canonical_peer_instruction("<tendency>").expect("fixed tendency");
     let mut common = vec![
-        canonical_peer_instruction("<tendency>").expect("fixed tendency"),
+        template,
         part("<name>", "<role>", "<id>", "<instruction>"),
         instructions(
             "<project>",
@@ -208,6 +213,10 @@ fn templates() -> Vec<String> {
 }
 
 fn digest(templates: &[String]) -> [u8; 32] {
+    #[expect(
+        clippy::expect_used,
+        reason = "the in-memory tuple serializes only UTF-8 strings and arrays without a fallible writer"
+    )]
     let bytes = serde_json::to_vec(&("kuru.prompts.v1", templates)).expect("string templates");
     Sha256::digest(bytes).into()
 }

@@ -213,7 +213,7 @@ impl Harness {
         let recipient = self
             .participant(&to)
             .context("exchange requires a live recipient")?;
-        let budget = self.tool_batches.result_context(actor, call).budget;
+        let budget = self.tool_batches.result_context(actor, call)?.budget;
         match action {
             Action::Ask {
                 stance,

@@ -729,38 +729,30 @@ struct RawTurnJournal {
 
 fn decode_turn_journal(value: Value) -> Result<TurnJournal> {
     let raw: RawTurnJournal = serde_json::from_value(value)?;
-    ensure!(
-        matches!(raw.format, 1..=7),
-        "unsupported turn journal format"
-    );
-    let output = raw
-        .output
-        .map(|output| {
-            let events = output
-                .events
-                .into_iter()
-                .map(|wire| {
-                    Ok(match raw.format {
-                        1 => Event::from_wire_v1(wire.kind, wire.actor, wire.detail),
-                        2..=7 => Event::from_wire_v2(wire.kind, wire.actor, wire.detail),
-                        _ => unreachable!(),
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?;
-            Ok::<_, anyhow::Error>(TurnOutput {
-                session: output.session,
-                speaker: output.speaker,
-                text: output.text,
-                relationship: output.relationship,
-                input_tokens: output.input_tokens,
-                output_tokens: output.output_tokens,
-                limited: output.limited,
-                limit_reasons: output.limit_reasons,
-                response_outcome: output.response_outcome,
-                events,
-            })
-        })
-        .transpose()?;
+    let decode_event = match raw.format {
+        1 => Event::from_wire_v1,
+        2..=7 => Event::from_wire_v2,
+        _ => anyhow::bail!("unsupported turn journal format"),
+    };
+    let output = raw.output.map(|output| {
+        let events = output
+            .events
+            .into_iter()
+            .map(|wire| decode_event(wire.kind, wire.actor, wire.detail))
+            .collect();
+        TurnOutput {
+            session: output.session,
+            speaker: output.speaker,
+            text: output.text,
+            relationship: output.relationship,
+            input_tokens: output.input_tokens,
+            output_tokens: output.output_tokens,
+            limited: output.limited,
+            limit_reasons: output.limit_reasons,
+            response_outcome: output.response_outcome,
+            events,
+        }
+    });
     Ok(TurnJournal {
         format: raw.format,
         id: raw.id,
@@ -1024,6 +1016,8 @@ struct AbortedTurn {
 
 /// A dropped invocation or an admitted error whose terminal checkpoint did
 /// not settle retains its exact tuple for same-Harness recovery.
+/// Updates replace an entire optional tuple. A recovered guard is still
+/// checked against durable state before any later turn is admitted.
 struct TurnDropGuard {
     slot: Arc<Mutex<Option<AbortedTurn>>>,
     active: Arc<AtomicBool>,
@@ -1038,7 +1032,10 @@ impl Drop for TurnDropGuard {
         }
         if let Some(turn) = self.turn.take() {
             turn.cancellation.cancel();
-            *self.slot.lock().expect("aborted turn lock poisoned") = Some(turn);
+            *self
+                .slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(turn);
         }
     }
 }
@@ -2494,11 +2491,14 @@ impl Harness {
         // A failure leaves the accepted selection explicitly staged, so the
         // next reconciliation cannot resume the old private session by guess.
         let selected = self.session_memory(pending.profile.mode, &pending.session.id)?;
-        self.tools.permission_service().reset_session()?;
         let pending = self
             .pending_selection
             .take()
-            .expect("checked staged selection");
+            .context("selected session needs recovery")?;
+        if let Err(error) = self.tools.permission_service().reset_session() {
+            self.pending_selection = Some(pending);
+            return Err(error);
+        }
         self.memory = selected;
         self.config = pending.config;
         self.profile = pending.profile;
@@ -3176,7 +3176,7 @@ impl Harness {
     }
 
     async fn close_tool_batches(&mut self, turn_id: &str) -> Result<()> {
-        for actor in self.tool_batches.actors() {
+        for actor in self.tool_batches.actors()? {
             let Some((invocation, pending, admitted)) = self
                 .tool_batches
                 .recover(&self.memory, &actor, &self.session.id)
@@ -3196,7 +3196,7 @@ impl Harness {
                         &pending.call,
                         true,
                         started,
-                    );
+                    )?;
                     (card, anyhow::Error::new(ToolStop::NotStarted))
                 } else if pending
                     .effect
@@ -3213,7 +3213,7 @@ impl Harness {
                     started,
                     ResultOrigin::Runtime,
                     card.as_ref(),
-                );
+                )?;
                 self.emit_event(settled);
             }
             self.tool_batches.flush(&self.memory, &actor).await?;
@@ -3543,7 +3543,7 @@ impl Harness {
         if run.annotations.is_empty() {
             return Ok(());
         }
-        let access = if let Some(grant) = self.tool_batches.grant(actor) {
+        let access = if let Some(grant) = self.tool_batches.grant(actor)? {
             memory.for_actor(grant)
         } else {
             let phase = if memory.selected_view_name() == "main" {
@@ -3650,15 +3650,22 @@ impl Harness {
             .take(result_count)
             .collect::<Vec<_>>();
         let mut running = FuturesUnordered::new();
+        let mut receipt_write = Ok(());
         for prepared in wave {
-            let (card, mcp) = self.admit_tool_card(
+            let (card, mcp) = match self.admit_tool_card(
                 actor,
                 invocation_id,
                 turn_id,
                 &prepared.call,
                 false,
                 prepared.admitted,
-            );
+            ) {
+                Ok(binding) => binding,
+                Err(error) => {
+                    receipt_write = Err(error);
+                    break;
+                }
+            };
             let read_cancellation = cancellation.inner.for_read();
             let active = card.as_ref().map(|card| {
                 self.tool_read_control
@@ -3684,7 +3691,6 @@ impl Harness {
             });
         }
 
-        let mut receipt_write = Ok(());
         let mut annotating = FuturesUnordered::new();
         while !running.is_empty() || !annotating.is_empty() {
             let (position, call, admitted, result, card) = tokio::select! {
@@ -3697,7 +3703,7 @@ impl Harness {
             };
             // Capture the worker's actual outcome now, but keep the existing
             // activity event at the end of that member's post-hook chain.
-            let (receipt, settled, post) = self.record_tool(
+            let (receipt, settled, post) = match self.record_tool(
                 actor,
                 &call,
                 (
@@ -3708,7 +3714,13 @@ impl Harness {
                 admitted,
                 ResultOrigin::ToolHost,
                 card.as_ref(),
-            );
+            ) {
+                Ok(receipt) => receipt,
+                Err(error) => {
+                    receipt_write = receipt_write.and(Err(error));
+                    continue;
+                }
+            };
             let host = self.tools.hook_host();
             annotating.push(async move {
                 let hooks = run_post_tool_hooks(
@@ -3757,22 +3769,22 @@ impl Harness {
         call: &ToolCall,
         metadata_only: bool,
         admitted: tokio::time::Instant,
-    ) -> (Option<ToolCardBinding>, Option<kuru_core::McpToolIdentity>) {
-        let mcp = self.tool_batches.mcp_identity(actor, call);
-        let card = self.tool_cards.admit(
-            &kuru_connectors::ToolInvocationContext {
-                session_id: self.session.id.clone(),
-                turn_id: turn_id.into(),
-                actor_id: actor.into(),
-                invocation_id: invocation_id.into(),
-                call_id: call.id.clone(),
-            },
-            call,
-            metadata_only || is_cognitive(&call.name),
-            mcp.as_ref(),
-        );
-        self.tool_batches.admit(actor, call, card.clone(), admitted);
-        (card, mcp)
+    ) -> Result<(Option<ToolCardBinding>, Option<kuru_core::McpToolIdentity>)> {
+        self.tool_batches
+            .admit(actor, invocation_id, call, admitted, |mcp| {
+                self.tool_cards.admit(
+                    &kuru_connectors::ToolInvocationContext {
+                        session_id: self.session.id.clone(),
+                        turn_id: turn_id.into(),
+                        actor_id: actor.into(),
+                        invocation_id: invocation_id.into(),
+                        call_id: call.id.clone(),
+                    },
+                    call,
+                    metadata_only || is_cognitive(&call.name),
+                    mcp,
+                )
+            })
     }
 
     /// Model a missing transient observation in the existing caller-drop
@@ -3786,16 +3798,20 @@ impl Harness {
     ) -> Option<String> {
         self.tool_cards
             .begin(&self.session.id, self.memory.selected_view_name());
-        self.admit_tool_card(
-            actor,
-            "fixture-missing-observation",
-            turn,
-            call,
-            false,
-            tokio::time::Instant::now(),
-        )
-        .0
-        .map(|binding| binding.id)
+        self.tool_cards
+            .admit(
+                &kuru_connectors::ToolInvocationContext {
+                    session_id: self.session.id.clone(),
+                    turn_id: turn.into(),
+                    actor_id: actor.into(),
+                    invocation_id: "fixture-missing-observation".into(),
+                    call_id: call.id.clone(),
+                },
+                call,
+                false,
+                None,
+            )
+            .map(|binding| binding.id)
     }
 
     fn record_tool(
@@ -3810,19 +3826,11 @@ impl Harness {
         admitted: tokio::time::Instant,
         origin: ResultOrigin,
         card: Option<&ToolCardBinding>,
-    ) -> (Message, Event, Receipt) {
-        let context = self.tool_batches.result_context(actor, call);
+    ) -> Result<(Message, Event, Receipt)> {
+        let context = self.tool_batches.result_context(actor, call)?;
         let from_host = matches!(origin, ResultOrigin::ToolHost);
-        let (mut message, stored) = self.tool_results.settle(context, call, result, origin);
+        let (mut message, stored) = self.tool_results.settle(context, call, result, origin)?;
         let outcome = tool_outcome(call, result, &stored);
-        self.observe_check(
-            actor,
-            &call.name,
-            outcome,
-            from_host,
-            &stored.output,
-            &message,
-        );
         // Only this actor's continuation and private history carry pixels.
         // Recovery, observations, hooks and cards use the metadata above.
         let mut private = stored.message(call);
@@ -3831,7 +3839,15 @@ impl Harness {
             private.blocks.push(block.clone());
             message.blocks.push(block);
         }
-        let mcp = self.tool_batches.record(actor, card, private);
+        let mcp = self.tool_batches.record(actor, call, card, private)?;
+        self.observe_check(
+            actor,
+            &call.name,
+            outcome,
+            from_host,
+            &stored.output,
+            &message,
+        );
         let stored = if opaque_handoff(&call.name) && (call.name == "exchange" || !stored.is_error)
         {
             // Keep the participant's receipt on its actor path. Public
@@ -3879,7 +3895,7 @@ impl Harness {
             actor: actor.into(),
             observation,
         };
-        (message, settled, stored)
+        Ok((message, settled, stored))
     }
 
     #[cfg(test)]
@@ -4410,6 +4426,21 @@ impl Harness {
     }
 
     fn publish_pending(&mut self) -> Result<()> {
+        // A turn keeps its original roster when a sibling session edits
+        // membership. Validate the exact projected actors before consuming
+        // the publication proof or changing the active profile.
+        let in_turn = self.active_turn.load(Ordering::Acquire);
+        if in_turn
+            && let Some(pending) = &mut self.pending_publication
+            && let PublicationScope::Relationship(relation) = &pending.scope
+        {
+            pending.actor_namespaces = projected_actor_namespaces(
+                &self.scope,
+                &pending.profile,
+                &self.topology,
+                Some(relation),
+            )?;
+        }
         // Keep the proof staged until the destination generation is bound.
         if let Some(pending) = &self.pending_publication
             && matches!(pending.scope, PublicationScope::Session)
@@ -4482,7 +4513,7 @@ impl Harness {
                 PublicationScope::Relationship(relation) => {
                     self.profile = pending.profile;
                     self.topology.file = pending.topology.file;
-                    if self.active_turn.load(Ordering::Acquire) {
+                    if in_turn {
                         if let Some(first) = pending.topology.first_members.get(&relation.id) {
                             self.topology
                                 .first_members
@@ -4498,8 +4529,6 @@ impl Harness {
                         }
                         self.session = pending.session;
                         self.topology.focus = self.session.focus.clone();
-                        self.restore_live_actors()
-                            .expect("published relationship has checked namespaces");
                     } else {
                         self.topology.first_members = pending.topology.first_members;
                         self.topology.changes = pending.topology.changes;
@@ -4509,8 +4538,8 @@ impl Harness {
                         self.topology.focus = self.session.focus.clone();
                         topology_state::clear_inactive_focus(&mut self.topology);
                         self.session.focus = self.topology.focus.clone();
-                        self.sync_actors_with(&pending.actor_namespaces);
                     }
+                    self.sync_actors_with(&pending.actor_namespaces);
                 }
             }
         }
@@ -4540,7 +4569,7 @@ impl Harness {
             if let Some(aborted) = self
                 .aborted_turn
                 .lock()
-                .expect("aborted turn lock poisoned")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .as_ref()
             {
                 aborted.cancellation.cancel();
@@ -4566,7 +4595,7 @@ impl Harness {
         let (memory, driver) = self
             .reopening_driver
             .as_ref()
-            .expect("retained reopen")
+            .context("retained driver is unavailable during owner recovery")?
             .clone();
         if driver.reconcile_selection().await?.is_none() && driver.proof()?.is_none() {
             let catalog = memory
@@ -5411,17 +5440,17 @@ impl Harness {
         kind: RelationshipKind,
         members: Vec<String>,
     ) -> Result<Relationship> {
-        for attempt in 0..3 {
+        let mut retries = 2;
+        loop {
             self.reconcile().await?;
             match self
                 .relate_once(origin.clone(), kind, members.clone())
                 .await
             {
-                Err(error) if error.is::<StateStale>() && attempt < 2 => continue,
+                Err(error) if error.is::<StateStale>() && retries > 0 => retries -= 1,
                 result => return result,
             }
         }
-        unreachable!("bounded relationship attempts always return")
     }
 
     async fn relate_once(
@@ -6591,7 +6620,7 @@ impl Harness {
         let aborted = self
             .aborted_turn
             .lock()
-            .expect("aborted turn lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         let Some(aborted) = aborted else {
             return Ok(());
@@ -6667,7 +6696,7 @@ impl Harness {
         *self
             .aborted_turn
             .lock()
-            .expect("aborted turn lock poisoned") = None;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         Ok(())
     }
 
@@ -7131,7 +7160,9 @@ impl Harness {
                     self.activation.task = None;
                 }
                 for id in recipients {
-                    let inputs = batch.get_mut(&id).expect("checked input recipient");
+                    let inputs = batch
+                        .get_mut(&id)
+                        .context("admitted input recipient is no longer selected")?;
                     inputs.extend_from_slice(&messages);
                 }
                 for (id, inputs) in &mut batch {
@@ -7165,7 +7196,7 @@ impl Harness {
                     // dispatch until its marker has been reconciled.
                     Err(error)
                         if error.is::<crate::actor::AccountingFailure>()
-                            || self.tool_batches.contains(&id) =>
+                            || self.tool_batches.contains(&id)? =>
                     {
                         return Err(error);
                     }
@@ -7415,7 +7446,7 @@ impl Harness {
             // The open batch keeps the grant that this answer was given under.
             let personal_storage = self
                 .tool_batches
-                .grant(&speaker)
+                .grant(&speaker)?
                 .is_some_and(|grant| grant.uses_personal_storage());
             let withheld = response.is_none()
                 && calls
@@ -7715,7 +7746,7 @@ impl Harness {
                 Box::pin(self.search_memory(sender, call, speaking, cancellation)).await
             }
             tool_results::READ => self.tool_results.read(
-                self.tool_batches.result_context(sender, call),
+                self.tool_batches.result_context(sender, call)?,
                 &call.arguments,
                 |ability| !self.withheld(ability),
                 |peer, named| {
@@ -7838,7 +7869,7 @@ impl Harness {
                     }
                 };
                 self.tool_batches
-                    .serial_effect(sender)
+                    .serial_effect(sender)?
                     .store(true, Ordering::Release);
                 let relation = match self.relate_from(origin, kind, resolved).await {
                     Ok(relation) => relation,
@@ -7873,7 +7904,7 @@ impl Harness {
                 let mut topology = self.topology.clone();
                 topology.states.insert(sender.into(), report.clone());
                 self.tool_batches
-                    .serial_effect(sender)
+                    .serial_effect(sender)?
                     .store(true, Ordering::Release);
                 if let Err(error) = self.persist_report(sender, topology, &report).await {
                     if self.pending_publication.is_none() {
@@ -7897,7 +7928,7 @@ impl Harness {
             "record_finding" => {
                 let (key, value) = self.checked_finding(sender, call.arguments.clone())?;
                 self.tool_batches
-                    .serial_effect(sender)
+                    .serial_effect(sender)?
                     .store(true, Ordering::Release);
                 let memory = writers::by(&self.memory, &self.tool_writer(sender)?)?;
                 if let Err(error) = memory.put(&key, &value).await {
@@ -7918,7 +7949,7 @@ impl Harness {
                 );
                 let grant = self
                     .tool_batches
-                    .grant(sender)
+                    .grant(sender)?
                     .context("missing private note grant")?;
                 ensure!(
                     grant.can_revise_notes() && !grant.personal_notes(),
@@ -7929,7 +7960,7 @@ impl Harness {
                     .for_actor(grant)?
                     .authored(&self.tool_writer(sender)?)?;
                 self.tool_batches
-                    .serial_effect(sender)
+                    .serial_effect(sender)?
                     .store(true, Ordering::Release);
                 if let Err(error) = access.revise_note(reference, text).await {
                     self.resolve_cognitive_write(error).await?;
@@ -7990,7 +8021,7 @@ impl Harness {
                     active.access.check().await?;
                     cancellation.check()?;
                     self.tool_batches
-                        .serial_effect(sender)
+                        .serial_effect(sender)?
                         .store(true, Ordering::Release);
                     if let Err(error) =
                         Box::pin(access.remember_personal(&active.access, target, text)).await
@@ -8011,7 +8042,7 @@ impl Harness {
                     access.grant().shared_store(name, true)?;
                 }
                 self.tool_batches
-                    .serial_effect(sender)
+                    .serial_effect(sender)?
                     .store(true, Ordering::Release);
                 let write = match target {
                     Some(name) => access.write_shared(name, text).await,
@@ -8032,7 +8063,7 @@ impl Harness {
             }
             "a2a_send" => {
                 ensure!(
-                    self.actors.contains_key(sender) && self.tool_batches.contains(sender),
+                    self.actors.contains_key(sender) && self.tool_batches.contains(sender)?,
                     "external exchange requires the acting part's admitted call"
                 );
                 let alias = string_arg(&call.arguments, "agent")?;
@@ -8060,7 +8091,7 @@ impl Harness {
                     )
                     .await?;
                 cancellation.check()?;
-                let effect = self.tool_batches.serial_effect(sender);
+                let effect = self.tool_batches.serial_effect(sender)?;
                 request
                     .send_until(
                         &effect,
@@ -8359,6 +8390,15 @@ pub(crate) fn prepared_actor_namespaces(
     profile: &ModeProfile,
     topology: &Topology,
 ) -> Result<BTreeMap<String, String>> {
+    projected_actor_namespaces(scope, profile, topology, None)
+}
+
+fn projected_actor_namespaces(
+    scope: &str,
+    profile: &ModeProfile,
+    topology: &Topology,
+    joining: Option<&Relationship>,
+) -> Result<BTreeMap<String, String>> {
     let active = topology
         .parts
         .iter()
@@ -8369,6 +8409,7 @@ pub(crate) fn prepared_actor_namespaces(
         topology
             .relationships
             .iter()
+            .chain(joining.filter(|new| !topology.relationships.iter().any(|old| old.id == new.id)))
             .filter(|relation| {
                 relation
                     .members
@@ -8398,20 +8439,17 @@ fn tool_outcome(call: &ToolCall, result: &Result<String>, stored: &Receipt) -> T
             ToolOutcome::Error
         }
         Ok(_) => ToolOutcome::Ok,
-        Err(error) if error.is::<ToolStop>() => {
-            match error.downcast_ref::<ToolStop>().expect("typed tool stop") {
-                ToolStop::NotStarted => ToolOutcome::NotStarted,
-                ToolStop::Unknown => ToolOutcome::Unknown,
-            }
-        }
-        Err(error)
-            if turn_was_cancelled(error)
+        Err(error) => match error.downcast_ref::<ToolStop>() {
+            Some(ToolStop::NotStarted) => ToolOutcome::NotStarted,
+            Some(ToolStop::Unknown) => ToolOutcome::Unknown,
+            None if turn_was_cancelled(error)
                 || error.is::<kuru_connectors::ParallelReadCancelled>() =>
-        {
-            ToolOutcome::Cancelled
-        }
-        Err(error) if is_permission_denied(error) => ToolOutcome::Denied,
-        Err(_) => ToolOutcome::Error,
+            {
+                ToolOutcome::Cancelled
+            }
+            None if is_permission_denied(error) => ToolOutcome::Denied,
+            None => ToolOutcome::Error,
+        },
     }
 }
 
@@ -9059,6 +9097,95 @@ pub(crate) fn validate_roster(
 mod publication_tests {
     use super::*;
     use kuru_connectors::DemoProvider;
+
+    #[tokio::test]
+    async fn invalid_turn_relationship_retains_its_unpublished_proof() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            let project = tempfile::tempdir()?;
+            let memory = MemoryStore::temporary().await?;
+            let mut harness = Harness::new(
+                Config {
+                    provider: "demo".into(),
+                    model: "demo".into(),
+                    dream_on_exit: false,
+                    ..Config::default()
+                },
+                project.path(),
+                memory.clone(),
+                Arc::new(DemoProvider),
+                None,
+            )
+            .await?;
+            let relation = Relationship {
+                id: "invalid/link".into(),
+                kind: RelationshipKind::Alliance,
+                members: harness
+                    .topology
+                    .parts
+                    .iter()
+                    .filter(|part| part.active)
+                    .take(2)
+                    .map(|part| part.id.clone())
+                    .collect(),
+            };
+            let before = harness.topology.relationships.clone();
+            harness.active_turn.store(true, Ordering::Release);
+            harness.pending_publication = Some(PendingPublication {
+                config: harness.config.clone(),
+                profile: harness.profile.clone(),
+                actor_namespaces: BTreeMap::new(),
+                topology: harness.topology.clone(),
+                session: harness.session.clone(),
+                updates: Vec::new(),
+                proof: PublicationProof::LiveValues,
+                scope: PublicationScope::Relationship(relation),
+            });
+            ensure!(harness.publish_pending().is_err());
+            ensure!(harness.pending_publication.take().is_some());
+            ensure!(harness.topology.relationships == before);
+            harness.active_turn.store(false, Ordering::Release);
+            harness.shutdown(false).await?;
+            memory.close().await?;
+            Ok(())
+        })
+        .await
+    }
+
+    #[test]
+    fn poisoned_abort_slot_still_records_the_exact_turn_on_drop() {
+        let slot = Arc::new(Mutex::new(None));
+        let active = Arc::new(AtomicBool::new(true));
+        let refresh = Arc::new(AtomicBool::new(false));
+        let cancellation = CancellationToken::new();
+        let guard = TurnDropGuard {
+            slot: slot.clone(),
+            active: active.clone(),
+            refresh: refresh.clone(),
+            turn: Some(AbortedTurn {
+                session_id: "owner".into(),
+                turn_id: "admitted".into(),
+                generation: 3,
+                cancellation: cancellation.clone(),
+            }),
+        };
+        crate::poison(&slot);
+        drop(guard);
+        assert!(!active.load(Ordering::Acquire));
+        assert!(refresh.load(Ordering::Acquire));
+        assert!(cancellation.is_cancelled());
+        let held = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let saved = held.as_ref().unwrap();
+        assert_eq!(
+            (
+                saved.session_id.as_str(),
+                saved.turn_id.as_str(),
+                saved.generation
+            ),
+            ("owner", "admitted", 3)
+        );
+    }
 
     #[tokio::test]
     async fn mode_profile_publishes_only_after_durable_state_reconciliation() {

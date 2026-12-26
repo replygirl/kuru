@@ -108,10 +108,15 @@ impl Batch {
         (self.key.clone(), json!([self.invocation, count]))
     }
 
-    fn confirm(&mut self) {
+    fn confirm(&mut self) -> Result<()> {
+        ensure!(
+            self.writing <= self.receipts.len(),
+            "tool receipt count changed during checkpoint"
+        );
         self.receipts.drain(..self.writing);
         self.saved += self.writing;
         self.writing = 0;
+        Ok(())
     }
 }
 
@@ -119,8 +124,8 @@ impl Batch {
 pub(crate) struct ToolBatches(Arc<Mutex<BTreeMap<String, Batch>>>);
 
 impl ToolBatches {
-    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Batch>> {
-        self.0.lock().expect("tool batch lock poisoned")
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, BTreeMap<String, Batch>>> {
+        self.0.lock().map_err(|_| anyhow::anyhow!("tool receipts uncertain after interruption. Reopen the session and check prior outcomes before retrying"))
     }
 
     pub(crate) fn propose(
@@ -132,7 +137,7 @@ impl ToolBatches {
         budget: ToolResultBudget,
         offered: Offered,
     ) -> Result<(String, Value)> {
-        let mut batches = self.lock();
+        let mut batches = self.lock()?;
         ensure!(
             !batches.contains_key(&invocation.actor_id),
             "actor still has an unsettled tool batch"
@@ -179,85 +184,102 @@ impl ToolBatches {
         Ok(marker)
     }
 
-    pub(crate) fn result_context(&self, actor: &str, call: &ToolCall) -> ResultContext {
-        let batches = self.lock();
-        let batch = &batches[actor];
-        ResultContext {
+    pub(crate) fn result_context(&self, actor: &str, call: &ToolCall) -> Result<ResultContext> {
+        let batches = self.lock()?;
+        let batch = batches
+            .get(actor)
+            .context("tool result lost its proposal")?;
+        Ok(ResultContext {
             owner: batch.key.clone(),
             budget: batch.budget,
             id: Uuid::new_v5(
                 &Uuid::NAMESPACE_OID,
                 format!("{}:{}", batch.invocation, call.id).as_bytes(),
             ),
-        }
-    }
-
-    pub(crate) fn mcp_identity(&self, actor: &str, call: &ToolCall) -> Option<McpToolIdentity> {
-        if !call.name.starts_with("mcp_") {
-            return None;
-        }
-        let batches = self.lock();
-        let batch = batches.get(actor)?;
-        let entry = batch.pending.get(batch.admitted)?;
-        if entry.call.id != call.id || entry.call.name != call.name {
-            return None;
-        }
-        entry.mcp.as_deref().cloned()
+        })
     }
 
     pub(crate) fn admit(
         &self,
         actor: &str,
+        invocation: &str,
         call: &ToolCall,
-        card: Option<ToolCardBinding>,
         started: tokio::time::Instant,
-    ) {
-        let mut batches = self.lock();
-        let Some(batch) = batches.get_mut(actor) else {
-            return;
-        };
-        let entry = &mut batch.pending[batch.admitted];
+        bind: impl FnOnce(Option<&McpToolIdentity>) -> Option<ToolCardBinding>,
+    ) -> Result<(Option<ToolCardBinding>, Option<McpToolIdentity>)> {
+        let mut batches = self.lock()?;
+        let batch = batches
+            .get_mut(actor)
+            .context("tool admission lost its proposal")?;
+        let entry = batch
+            .pending
+            .get_mut(batch.admitted)
+            .context("tool admission exceeds its proposal")?;
+        ensure!(
+            batch.invocation == invocation && entry.call.id == call.id,
+            "tool admission changed since proposal"
+        );
+        let mcp = entry
+            .mcp
+            .as_deref()
+            .filter(|_| call.name.starts_with("mcp_") && entry.call.name == call.name)
+            .cloned();
+        let card = bind(mcp.as_ref());
         entry.call.name.clone_from(&call.name);
-        entry.card = card;
+        entry.card = card.clone();
         entry.started = Some(started);
         batch.admitted += 1;
+        Ok((card, mcp))
     }
 
     /// Admission crosses effect boundaries serially. Each handoff can have
     /// several earlier, admitted siblings still awaiting settlement.
-    pub(crate) fn serial_effect(&self, actor: &str) -> Arc<AtomicBool> {
+    pub(crate) fn serial_effect(&self, actor: &str) -> Result<Arc<AtomicBool>> {
         let flag = Arc::default();
-        if let Some(batch) = self.lock().get_mut(actor) {
-            batch.pending[batch.admitted.saturating_sub(1)].effect = Some(Arc::clone(&flag));
+        if let Some(batch) = self.lock()?.get_mut(actor) {
+            let entry = batch
+                .admitted
+                .checked_sub(1)
+                .and_then(|index| batch.pending.get_mut(index))
+                .context("tool effect lacks its admission")?;
+            entry.effect = Some(Arc::clone(&flag));
         }
-        flag
+        Ok(flag)
     }
 
     pub(crate) fn record(
         &self,
         actor: &str,
+        call: &ToolCall,
         card: Option<&ToolCardBinding>,
         message: Message,
-    ) -> Option<Box<McpToolIdentity>> {
-        let mut batches = self.lock();
+    ) -> Result<Option<Box<McpToolIdentity>>> {
+        let mut batches = self.lock()?;
         let batch = batches
             .get_mut(actor)
-            .expect("tool settlement lacks its proposal");
+            .context("tool settlement lacks its proposal")?;
         let index = batch
             .pending
             .iter()
             .take(batch.admitted)
-            .position(|pending| pending.card.as_ref().map(|c| &c.id) == card.map(|c| &c.id))
-            .expect("tool settlement lacks its admission");
-        let pending = batch.pending.remove(index);
+            .position(|pending| {
+                pending.call.id == call.id
+                    && pending.call.name == call.name
+                    && pending.card.as_ref().map(|c| &c.id) == card.map(|c| &c.id)
+            })
+            .context("tool settlement lacks its admission")?;
+        let pending = batch
+            .pending
+            .remove(index)
+            .context("tool admission disappeared")?;
         batch.admitted -= 1;
         batch.receipts.push(message);
-        pending.and_then(|entry| entry.mcp)
+        Ok(pending.mcp)
     }
 
     pub(crate) async fn flush(&self, memory: &MemoryStore, actor: &str) -> Result<()> {
         let (grant, messages, marker) = {
-            let mut batches = self.lock();
+            let mut batches = self.lock()?;
             let batch = batches
                 .get_mut(actor)
                 .context("tool receipt lost its batch")?;
@@ -278,45 +300,52 @@ impl ToolBatches {
                 .checkpoint_tools(&messages, marker)
                 .await?;
         }
-        let mut batches = self.lock();
+        let mut batches = self.lock()?;
         let batch = batches
             .get_mut(actor)
             .context("tool batch changed during checkpoint")?;
-        batch.confirm();
+        batch.confirm()?;
         if batch.pending.is_empty() {
             batches.remove(actor);
         }
         Ok(())
     }
 
-    pub(crate) fn contains(&self, actor: &str) -> bool {
-        self.lock().contains_key(actor)
+    pub(crate) fn contains(&self, actor: &str) -> Result<bool> {
+        Ok(self.lock()?.contains_key(actor))
     }
 
-    pub(crate) fn writer(&self, actor: &str) -> Option<kuru_memory::Writer> {
-        self.lock().get(actor).map(|batch| batch.writer.clone())
+    pub(crate) fn writer(&self, actor: &str) -> Result<Option<kuru_memory::Writer>> {
+        Ok(self.lock()?.get(actor).map(|batch| batch.writer.clone()))
     }
 
-    pub(crate) fn grant(&self, actor: &str) -> Option<Arc<NamespaceGrant>> {
-        self.lock().get(actor).map(|batch| batch.grant.clone())
+    pub(crate) fn grant(&self, actor: &str) -> Result<Option<Arc<NamespaceGrant>>> {
+        Ok(self.lock()?.get(actor).map(|batch| batch.grant.clone()))
     }
 
-    pub(crate) fn image_read_offered(&self, actor: &str) -> bool {
-        self.lock()
+    pub(crate) fn image_read_offered(&self, actor: &str) -> Result<bool> {
+        Ok(self
+            .lock()?
             .get(actor)
-            .is_some_and(|batch| batch.offered.image_read)
+            .is_some_and(|batch| batch.offered.image_read))
     }
 
-    pub(crate) fn search(&self, actor: &str) -> Option<Box<SearchOffer>> {
-        self.lock().get(actor)?.offered.search.clone()
+    pub(crate) fn search(&self, actor: &str) -> Result<Option<Box<SearchOffer>>> {
+        Ok(self
+            .lock()?
+            .get(actor)
+            .and_then(|batch| batch.offered.search.clone()))
     }
 
-    pub(crate) fn worker(&self, actor: &str) -> Option<Box<WorkerOffer>> {
-        self.lock().get(actor)?.offered.worker.clone()
+    pub(crate) fn worker(&self, actor: &str) -> Result<Option<Box<WorkerOffer>>> {
+        Ok(self
+            .lock()?
+            .get(actor)
+            .and_then(|batch| batch.offered.worker.clone()))
     }
 
-    pub(crate) fn actors(&self) -> Vec<String> {
-        self.lock().keys().cloned().collect()
+    pub(crate) fn actors(&self) -> Result<Vec<String>> {
+        Ok(self.lock()?.keys().cloned().collect())
     }
 
     /// Called after memory reconciliation, when the actor workers are drained.
@@ -326,9 +355,14 @@ impl ToolBatches {
         actor: &str,
         session: &str,
     ) -> Result<Option<(String, VecDeque<OutstandingCall>, usize)>> {
-        let key = self.lock()[actor].key.clone();
+        let key = self
+            .lock()?
+            .get(actor)
+            .context("interrupted tool batch disappeared")?
+            .key
+            .clone();
         let actual = memory.get(&key).await?;
-        let mut batches = self.lock();
+        let mut batches = self.lock()?;
         let batch = batches
             .get_mut(actor)
             .context("interrupted tool batch disappeared")?;
@@ -337,7 +371,7 @@ impl ToolBatches {
             "tool batch belongs to another session"
         );
         if actual.as_ref() == Some(&batch.marker(batch.saved + batch.writing).1) {
-            batch.confirm();
+            batch.confirm()?;
         } else if actual.as_ref() == Some(&batch.marker(batch.saved).1) {
             batch.writing = 0;
         } else {
@@ -363,4 +397,101 @@ pub(crate) struct ResultContext {
     pub owner: String,
     pub budget: ToolResultBudget,
     pub id: Uuid,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_admission_and_wrong_receipts_preserve_every_sibling() -> Result<()> {
+        let batches = ToolBatches::default();
+        let grant = kuru_core::ModeProfile::builtin(kuru_core::Mode::Ifs).grant(
+            kuru_core::visibility::Request {
+                actor: "actor",
+                session: "session",
+                scope: "project",
+                view: "main",
+                phase: kuru_core::ActorPhase::Speak,
+                completed_turns: 0,
+            },
+        )?;
+        let invocation = InvocationStart {
+            actor_id: "actor".into(),
+            session_id: "session".into(),
+            invocation_id: "invocation".into(),
+            operation_id: "operation".into(),
+            route: "demo".into(),
+            model: "demo".into(),
+            phase: kuru_core::UsagePhase::Speak,
+            effort: None,
+            price_at_invocation: None,
+        };
+        let calls = ["first", "second"].map(|id| ToolCall {
+            id: id.into(),
+            name: "file_read".into(),
+            arguments: json!({}),
+        });
+        let blocks = calls.each_ref().map(|call| ContentBlock::ToolUse {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            arguments: call.arguments.clone(),
+            mcp: None,
+        });
+        let admit = |call| {
+            batches.admit(
+                "actor",
+                "invocation",
+                call,
+                tokio::time::Instant::now(),
+                |_| None,
+            )
+        };
+        let settle =
+            |call: &ToolCall| batches.record("actor", call, None, Message::text("tool", &call.id));
+        assert!(admit(&calls[0]).is_err());
+        assert!(settle(&calls[0]).is_err());
+        batches.propose(
+            &Arc::new(grant),
+            &kuru_memory::Writer::Runtime,
+            &invocation,
+            &blocks,
+            ToolResultBudget::default(),
+            Offered {
+                image_read: false,
+                search: None,
+                worker: None,
+            },
+        )?;
+        assert!(admit(&calls[1]).is_err());
+        assert!(batches.serial_effect("actor").is_err());
+        assert!(settle(&calls[0]).is_err());
+        admit(&calls[0])?;
+        assert!(settle(&calls[1]).is_err());
+        admit(&calls[1])?;
+        assert!(admit(&calls[1]).is_err());
+        settle(&calls[1])?;
+        assert!(settle(&calls[1]).is_err());
+        settle(&calls[0])?;
+        Ok(())
+    }
+
+    #[test]
+    fn poisoned_batch_refuses_to_consume_a_receipt() {
+        let batches = ToolBatches::default();
+        crate::poison(&batches.0);
+        assert!(batches.actors().is_err());
+        assert!(batches.grant("actor").is_err());
+        assert!(batches.serial_effect("actor").is_err());
+        let call = ToolCall {
+            id: "call".into(),
+            name: "file_read".into(),
+            arguments: json!({}),
+        };
+        assert!(
+            batches
+                .record("actor", &call, None, Message::text("tool", "read"))
+                .is_err()
+        );
+    }
 }

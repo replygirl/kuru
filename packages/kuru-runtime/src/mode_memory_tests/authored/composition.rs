@@ -178,6 +178,16 @@ async fn paired_links(project: &Path, memory: &MemoryStore) -> Result<()> {
     let mut single = cfg.clone();
     single.mode = Mode::authored("workshop")?;
     let (mut h, _) = open(memory, project, cfg.clone(), None).await?;
+    let mut missing = h.topology.clone();
+    missing
+        .file
+        .as_mut()
+        .context("missing shared file roster")?
+        .clear_member_proofs();
+    let error =
+        crate::topology_state::validate_shared(&missing, &h.profile, cfg.max_parts).unwrap_err();
+    ensure!(error.to_string().contains("[composition.member] missing"));
+    crate::topology_state::validate_shared(&h.topology, &h.profile, cfg.max_parts)?;
     for label in ["builder", "Reader", "reviewer"] {
         ensure!(h.resolve(label).is_err());
     }

@@ -179,19 +179,22 @@ impl Personal {
     }
 
     async fn apply(&mut self, provider: &dyn Provider, action: PersonalCommand) -> Result<()> {
-        let review = self
-            .review
-            .take()
-            .context("Check /personal before changing this project.")?;
+        let mut reviewed = || {
+            self.review
+                .take()
+                .context("Check /personal before changing this project.")
+        };
         let changed = "Personal memory destination changed. Check /personal again.";
-        let (store, confirm) = match action {
+        let (store, destination) = match action {
+            PersonalCommand::Inspect => return Ok(()),
             PersonalCommand::Off => {
                 return self
                     .tree
-                    .set_personal(review.choice, PersonalChoice::Off)
+                    .set_personal(reviewed()?.choice, PersonalChoice::Off)
                     .await;
             }
             PersonalCommand::On { recipient_shown } => {
+                let review = reviewed()?;
                 let confirm = recipient_shown;
                 if confirm {
                     ensure!(verified(provider).await == review.destination, changed);
@@ -203,9 +206,10 @@ impl Personal {
                 self.tree
                     .set_personal(review.choice, PersonalChoice::On(store.clone()))
                     .await?;
-                (store, confirm)
+                (store, review.destination.filter(|_| confirm))
             }
             PersonalCommand::Approve { recipient_shown } => {
+                let review = reviewed()?;
                 ensure!(
                     review.inspected,
                     "Inspect /personal before approving a destination."
@@ -221,12 +225,10 @@ impl Personal {
                     recipient_shown,
                     "Widen the terminal to see the full recipient, then check /personal again."
                 );
-                (store, true)
+                (store, review.destination)
             }
-            PersonalCommand::Inspect => unreachable!("inspection changes no selection"),
         };
-        if confirm
-            && let Some(target) = review.destination
+        if let Some(target) = destination
             && !target.is_local()
         {
             self.tree.check_personal(&store).await?;
@@ -416,11 +418,7 @@ impl Harness {
         );
         let provider = self.provider.as_ref();
         let inspect = matches!(command, PersonalCommand::Inspect);
-        let result = if inspect {
-            Ok(())
-        } else {
-            Box::pin(personal.apply(provider, command)).await
-        };
+        let result = Box::pin(personal.apply(provider, command)).await;
         let report = personal.inspect(provider, inspect).await;
         personal.report = Some(report.clone());
         result?;

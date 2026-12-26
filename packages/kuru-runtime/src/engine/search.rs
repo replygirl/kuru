@@ -127,7 +127,7 @@ impl Harness {
                 }
             }
         }
-        project(page, self.tool_batches.result_context(sender, call).budget)
+        project(page, self.tool_batches.result_context(sender, call)?.budget)
     }
 }
 

@@ -72,6 +72,7 @@ impl Admitted {
             Box::pin(self.execute(harness, expanded, images, questions.filter(|_| self.local)))
                 .await;
         self.host.settle(&result);
+        self.host.state().check()?;
         result
     }
 
@@ -82,6 +83,7 @@ impl Admitted {
         images: Option<&kuru_connectors::images::Attachments>,
         questions: Option<kuru_connectors::questions::Sender>,
     ) -> Result<ControlledTurnOutput> {
+        self.host.state().check()?;
         ensure!(
             self.local || self.active.inbox.is_channel() || images.is_none(),
             "only a local submission or channel delivery can carry images"

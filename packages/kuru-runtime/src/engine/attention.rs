@@ -38,7 +38,7 @@ fn replay(program: &Exercise, mut rows: Vec<Option<Value>>) -> Result<ExercisePr
         .context("missing procedure stop")?
         .map(serde_json::from_value::<u8>)
         .transpose()?;
-    let mut progress = ExerciseProgress::initial(program);
+    let mut progress = ExerciseProgress::initial(program)?;
     let mut at_stop = None;
     let mut gap = false;
     for entry in rows {

@@ -319,12 +319,15 @@ impl Worker {
         let (call, result, from_host) = match admission {
             ToolHookAdmission::Dispatch(call) if call.name == "delegate" => {
                 turn.cancellation.check()?;
-                let result = Box::pin(harness.delegate_child(turn, actor, &call, self)).await;
-                if let Err(error) = &result
-                    && (error.is::<MemoryFailure>() || error.is::<AccountingFailure>())
+                let result = match Box::pin(harness.delegate_child(turn, actor, &call, self)).await
                 {
-                    return Err(result.unwrap_err());
-                }
+                    Err(error)
+                        if error.is::<MemoryFailure>() || error.is::<AccountingFailure>() =>
+                    {
+                        return Err(error);
+                    }
+                    result => result,
+                };
                 (call, result, false)
             }
             ToolHookAdmission::Dispatch(call) => {
@@ -463,7 +466,7 @@ impl Harness {
                 Requester::Part(actor.to_owned()),
                 1,
                 self.tool_batches
-                    .worker(actor)
+                    .worker(actor)?
                     .context("delegation was not offered for this request")?,
             ),
         };
@@ -527,7 +530,8 @@ impl Harness {
         };
         let root_effect = parent
             .is_none()
-            .then(|| self.tool_batches.serial_effect(actor));
+            .then(|| self.tool_batches.serial_effect(actor))
+            .transpose()?;
         // If either write fails, recovery consumes the flag with the admitted
         // proposal as an unknown outcome. Do not turn a lost reply into a
         // cancellation receipt or replay the worker.

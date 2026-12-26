@@ -76,7 +76,7 @@ impl Harness {
     pub(super) fn tool_writer(&self, id: &str) -> Result<kuru_memory::Writer> {
         // A relationship may have changed focus since this proposal. Direct
         // dispatch outside a batch uses the current checked identity.
-        if let Some(writer) = self.tool_batches.writer(id) {
+        if let Some(writer) = self.tool_batches.writer(id)? {
             Ok(writer)
         } else {
             Ok(self.instruction_parts(None, id, "", ActorPhase::Speak)?.2)

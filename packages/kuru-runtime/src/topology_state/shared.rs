@@ -107,22 +107,18 @@ impl Aside {
 }
 
 impl MembershipRecord {
-    fn project(&self, shared: &Shared, owner: Option<Mode>) -> Self {
-        let belongs = |id: &str| shared.identities.get(id).copied() == owner;
+    fn project(&self, shared: &Shared, owner: Option<(Mode, &Owner)>) -> Self {
+        let mode = owner.map(|(mode, _)| mode);
+        let belongs = |id: &str| shared.identities.get(id).copied() == mode;
         let parts = self
             .parts
             .iter()
             .filter(|part| belongs(&part.id))
             .map(|part| {
-                // Restore the member's own wording. Labels, standing and the
-                // checked change record travel back to an existing part.
-                let original = owner.and_then(|mode| {
-                    shared.members[&mode]
-                        .record
-                        .parts
-                        .iter()
-                        .find(|p| p.id == part.id)
-                });
+                // Restore the member's own labels and wording. Standing, labels
+                // and its checked change record travel back to an existing part.
+                let original = owner
+                    .and_then(|(_, member)| member.record.parts.iter().find(|p| p.id == part.id));
                 let (name, role) = shared.own_label(part);
                 Part {
                     name,
@@ -135,7 +131,7 @@ impl MembershipRecord {
         let relationships: Vec<_> = self
             .relationships
             .iter()
-            .filter(|link| shared.link_owner(link) == owner)
+            .filter(|link| shared.link_owner(link) == mode)
             .cloned()
             .collect();
         let first_members = self
@@ -152,7 +148,7 @@ impl MembershipRecord {
             .collect();
         let file = match owner {
             None => self.file.clone(),
-            Some(mode) => shared.members[&mode].record.file.clone(),
+            Some((_, member)) => member.record.file.clone(),
         };
         let mut record = Self {
             record_format: MEMBERSHIP_FORMAT.into(),
@@ -181,7 +177,7 @@ pub(crate) fn append_membership(
     let record = MembershipRecord::from_topology(topology);
     let own = if let Some(shared) = shared(topology) {
         for (&mode, owner) in &shared.members {
-            let projected = record.project(shared, Some(mode));
+            let projected = record.project(shared, Some((mode, owner)));
             conditions.push((owner.key.clone(), owner.expected));
             updates.push((owner.key.clone(), serde_json::to_value(projected)?));
         }
@@ -260,7 +256,13 @@ pub(crate) fn validate(topology: &Topology, profile: &ModeProfile, max_parts: us
     let shared = shared(topology).context("composition is missing existing membership")?;
     let record = MembershipRecord::from_topology(topology);
     for (member, _) in profile.existing_members() {
-        let projected = record.project(shared, Some(member.mode));
+        let owner = shared.members.get(&member.mode).with_context(|| {
+            format!(
+                "{} [composition.member] missing {}",
+                profile.mode, member.mode
+            )
+        })?;
+        let projected = record.project(shared, Some((member.mode, owner)));
         let local = projected.into_topology();
         crate::engine::validate_roster(&local, member, max_parts)
             .with_context(|| format!("{} [composition.member] {}", profile.mode, member.mode))?;

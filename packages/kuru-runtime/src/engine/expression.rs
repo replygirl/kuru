@@ -474,7 +474,7 @@ impl Harness {
                 // outcome is unknown outranks work that is already complete.
                 if turn_was_cancelled(&error)
                     || error.is::<crate::actor::AccountingFailure>()
-                    || self.tool_batches.contains(with)
+                    || self.tool_batches.contains(with)?
                 {
                     return Err(error);
                 }

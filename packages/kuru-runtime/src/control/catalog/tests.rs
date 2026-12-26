@@ -1,6 +1,25 @@
 use super::*;
 
 #[tokio::test]
+async fn missing_management_connection_leaves_the_driver_idle() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let (host, mut owner) = Host::start("current".into(), State::default())?;
+        let peer = host.attach()?;
+        host.state().schedule.clients.remove(&owner.id);
+        let error = owner
+            .manage(Operation::List { after: None })
+            .await
+            .unwrap_err();
+        ensure!(error.to_string().contains("connection has closed"));
+        let state = host.state();
+        ensure!(!state.managing && state.catalog.is_none());
+        ensure!(state.schedule.clients.contains_key(&peer.id));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn an_admitted_operation_prevents_new_connections_and_turns_until_settled() -> Result<()> {
     kuru_memory::test_support::closing(async {
         let (host, mut owner) = Host::start("current".into(), State::default())?;
