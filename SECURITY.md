@@ -21,4 +21,13 @@ Shell execution, when explicitly enabled, uses the user's process permissions;
 it is not an operating-system sandbox. See [protocols](docs/protocols.md) and
 [configuration](docs/configuration.md) for supported behavior.
 
+[Project memory sealing](docs/memory.md#project-protection) is optional.
+It protects project text and subsequent native backups copied without
+the key. Store and record IDs, sizes, dates, kinds and revision links
+remain visible. Personal memory, readable exports, earlier backups,
+preserved SQLite files, sign-in state, diagnostics and caches lie
+outside that guarantee. Sealing cannot contain processes running as
+the account owner and does not guarantee secure erasure. Never include
+a recovery key in an issue, log or disclosure.
+
 The project is provided under the [MIT license](LICENSE).

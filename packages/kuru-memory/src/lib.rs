@@ -21,7 +21,8 @@ mod spawn_gate;
 mod store;
 
 pub use backup::{BackupCancellation, BackupResult, RestoreResult};
-pub use sealing::KeyRefusal as MemoryKeyRefusal;
+pub use sealing::{KeyRefusal as MemoryKeyRefusal, RecoveryPresentation};
+pub use store::seal::{SealOutcome, SealStatus};
 
 pub use facade::{
     ActiveExportSnapshot, ActiveTransfer, ActorMemory, ActorProfile, Candidate,

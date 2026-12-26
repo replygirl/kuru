@@ -110,6 +110,17 @@ access to work around a file refusal.
 
 ## Project memory
 
+The optional `protection` field comes from local metadata. `plain` means
+unsealed and `sealed` identifies a protected project. Doctor never asks for
+a recovery key or opens a stopped database. A missing field gives no
+evidence about protection.
+
+- **Project sealing is incomplete** (`sealing_incomplete`). Keep all memory
+  directories and run `kuru memory seal --yes` again. `original_retained`
+  means the plaintext predecessor can still be restored. `cleanup_required`
+  means the sealed store was published but predecessor removal needs to
+  finish. Protect the entire data directory in both cases.
+
 - **No project memory yet** (`not_initialized`). Open the project normally
   when you want to create memory. The doctor leaves a fresh project untouched.
 - **Cold database health was not checked** (`cold_health_unchecked`).

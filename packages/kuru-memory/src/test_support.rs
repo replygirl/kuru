@@ -23,6 +23,8 @@
 //! migrations to run. When in doubt, use the cold constructor.
 /// Fixture roots whose teardown refuses to release a live memory owner.
 mod fixture_dir;
+#[cfg(feature = "test-support")]
+pub use crate::sealing::fixture::{ENV as ISOLATED_MEMORY_KEYS, invoke as installed_memory_key};
 pub use fixture_dir::{CreatorTeardown, TempDir, release_after_creator_exit};
 /// In-process service owners a fixture retires, or reports, on every exit
 /// path, including an elapsed fixture deadline.

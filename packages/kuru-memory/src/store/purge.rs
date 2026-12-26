@@ -19,11 +19,13 @@ pub struct PurgeOutcome {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PurgeControl {
+struct ProjectControl {
     format: u32,
     project_scope: String,
     suppress_legacy_import: bool,
     pending: Option<PendingPurge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sealing: Option<seal::Intent>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -102,6 +104,10 @@ impl MemoryStore {
 
         let control_path = control_path(memory, &options.project_scope)?;
         let mut control = load_control(&control_path, &options.project_scope)?;
+        ensure!(
+            control.as_ref().is_none_or(|c| c.sealing.is_none()),
+            seal::INCOMPLETE
+        );
         let pending = match control.as_mut().and_then(|control| control.pending.take()) {
             Some(pending) => pending,
             None => {
@@ -126,10 +132,11 @@ impl MemoryStore {
                     Duration::from_secs(options.config.startup_timeout_secs),
                 )
                 .await?;
-                let next = PurgeControl {
+                let next = ProjectControl {
                     format: CONTROL_FORMAT,
                     project_scope: options.project_scope.clone(),
                     suppress_legacy_import: true,
+                    sealing: None,
                     pending: Some(pending.clone()),
                 };
                 if let Some(owner) = &selected {
@@ -142,10 +149,11 @@ impl MemoryStore {
             }
         };
 
-        let next = PurgeControl {
+        let next = ProjectControl {
             format: CONTROL_FORMAT,
             project_scope: options.project_scope.clone(),
             suppress_legacy_import: true,
+            sealing: None,
             pending: Some(pending.clone()),
         };
         // Existing intent is already durable. Do not rewrite it before the
@@ -175,12 +183,21 @@ impl MemoryStore {
     }
 }
 
-pub(super) fn ensure_open_allowed(data_dir: &Path, project_scope: &str) -> Result<()> {
+pub(crate) fn ensure_open_allowed(data_dir: &Path, project_scope: &str) -> Result<()> {
+    ensure!(
+        open_control(data_dir, project_scope)?.is_none(),
+        seal::INCOMPLETE
+    );
+    Ok(())
+}
+
+pub(super) fn open_control(data_dir: &Path, project_scope: &str) -> Result<Option<seal::Intent>> {
     let project = storage_directory(data_dir, project_scope)?;
     let memory = project.parent().context("project store has no parent")?;
-    if load_control(&control_path(memory, project_scope)?, project_scope)?
-        .is_some_and(|control| control.pending.is_some())
-    {
+    let Some(control) = load_control(&control_path(memory, project_scope)?, project_scope)? else {
+        return Ok(None);
+    };
+    if control.pending.is_some() {
         if project_scope.starts_with("personal/") {
             bail!(
                 "personal purge is incomplete. Resume `kuru memory --personal purge --yes` before opening memory"
@@ -190,13 +207,60 @@ pub(super) fn ensure_open_allowed(data_dir: &Path, project_scope: &str) -> Resul
             "project purge is incomplete; resume `kuru memory purge --yes` before opening memory"
         );
     }
-    Ok(())
+    Ok(control.sealing)
+}
+
+// Hold the same startup lock as purge. A legacy-suppression choice survives
+// sealing exactly. A project without an old record returns to that state.
+pub(super) fn update_sealing(
+    memory: &Path,
+    scope: &str,
+    before: Option<&seal::Intent>,
+    after: Option<&seal::Intent>,
+) -> Result<()> {
+    let path = control_path(memory, scope)?;
+    let mut control = load_control(&path, scope)?.unwrap_or_else(|| ProjectControl {
+        format: CONTROL_FORMAT,
+        project_scope: scope.to_owned(),
+        suppress_legacy_import: false,
+        pending: None,
+        sealing: None,
+    });
+    ensure!(
+        control.pending.is_none() && control.sealing.as_ref() == before,
+        seal::INCOMPLETE
+    );
+    if after.is_none() && !control.suppress_legacy_import {
+        let (parent, file) = files::read(&path, Privacy::OwnerOnly)?;
+        let observed = files::read_held_then(&parent, &path, file.try_clone()?, 32 * 1024, || {})?;
+        ensure!(observed == serde_json::to_vec(&control)?, seal::INCOMPLETE);
+        parent.remove_file(files::name(&path)?, file)?;
+        return Ok(());
+    }
+    control.sealing = after.cloned();
+    write_control(&path, &control)
+}
+
+pub(super) fn sole_active(memory: &Path, scope: &str) -> Result<[u8; 24]> {
+    let inventory = inventory_targets(memory, scope, Uuid::new_v4()).context(
+        "Sealing requires a single active project. Preserve and inspect any recovery directories",
+    )?;
+    let [target] = inventory.as_slice() else {
+        bail!(
+            "sealing requires a single active project. Preserve and inspect any recovery directories"
+        );
+    };
+    ensure!(
+        matches!(target.source, SourceLocation::Active),
+        "no active project to seal"
+    );
+    Ok(target.identity)
 }
 
 async fn complete_pending(
     memory: &Path,
     control_path: PathBuf,
-    mut control: PurgeControl,
+    mut control: ProjectControl,
     leases: Vec<PurgeLease>,
     _startup_lock: File,
 ) -> Result<PurgeOutcome> {
@@ -382,7 +446,7 @@ fn inventory_staging(
         match fs::symlink_metadata(path.join("ready.json")) {
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => bail!(
-                "unverified interrupted project staging prevents an explicit purge: {}",
+                "unverified interrupted project staging at {}",
                 path.display()
             ),
             Err(error) => return Err(error.into()),
@@ -516,19 +580,24 @@ fn purge_directory(memory: &Path) -> Result<PathBuf> {
     Ok(memory.join("purged"))
 }
 
-fn load_control(path: &Path, scope: &str) -> Result<Option<PurgeControl>> {
+fn load_control(path: &Path, scope: &str) -> Result<Option<ProjectControl>> {
     match fs::symlink_metadata(path) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     }
-    let control: PurgeControl = serde_json::from_slice(&files::read_bytes(path, 32 * 1024)?)?;
+    let control: ProjectControl = serde_json::from_slice(&files::read_bytes(path, 32 * 1024)?)?;
     ensure!(
         control.format == CONTROL_FORMAT
             && control.project_scope == scope
-            && control.suppress_legacy_import,
-        "project purge control identity is invalid"
+            && (control.suppress_legacy_import || control.sealing.is_some())
+            && (control.pending.is_none() || control.sealing.is_none()),
+        "project control identity is invalid"
     );
+    if let Some(intent) = &control.sealing {
+        ensure!(scope.starts_with("project/"), seal::INCOMPLETE);
+        intent.check()?;
+    }
     if let Some(pending) = &control.pending {
         ensure!(
             pending.targets.len() <= MAX_TARGETS,
@@ -561,7 +630,7 @@ fn load_control(path: &Path, scope: &str) -> Result<Option<PurgeControl>> {
     Ok(Some(control))
 }
 
-fn write_control(path: &Path, control: &PurgeControl) -> Result<()> {
+fn write_control(path: &Path, control: &ProjectControl) -> Result<()> {
     let parent = path.parent().context("purge control has no parent")?;
     private_dir(parent)?;
     files::write(path, &serde_json::to_vec(control)?)
@@ -788,10 +857,11 @@ mod tests {
         let path = control_path(memory, &scope)?;
         write_control(
             &path,
-            &PurgeControl {
+            &ProjectControl {
                 format: CONTROL_FORMAT,
                 project_scope: scope.clone(),
                 suppress_legacy_import: true,
+                sealing: None,
                 pending: Some(PendingPurge {
                     operation,
                     targets: vec![target],
@@ -821,10 +891,11 @@ mod tests {
         fs::remove_file(quarantined.join("ready.json"))?;
         write_control(
             &path,
-            &PurgeControl {
+            &ProjectControl {
                 format: CONTROL_FORMAT,
                 project_scope: scope.clone(),
                 suppress_legacy_import: true,
+                sealing: None,
                 pending: Some(PendingPurge {
                     operation,
                     targets: vec![PurgeTarget {
@@ -863,10 +934,11 @@ mod tests {
         let path = control_path(memory, &scope)?;
         write_control(
             &path,
-            &PurgeControl {
+            &ProjectControl {
                 format: CONTROL_FORMAT,
                 project_scope: scope.clone(),
                 suppress_legacy_import: true,
+                sealing: None,
                 pending: Some(PendingPurge {
                     operation,
                     targets: vec![target],

@@ -2041,6 +2041,8 @@ pub(crate) mod hooks;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::{CHILD_OUTCOME, spawn_child, wait_child};
 
 #[cfg(test)]
 mod open_tests;

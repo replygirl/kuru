@@ -708,6 +708,95 @@ no copy of Kuru is running. That stage is never collected automatically.
 
 An operating-system writer lock prevents two Kuru processes from overwriting the same project's topology. Read-only session listing remains available.
 
+## Seal project memory
+
+Project stores start unsealed by default. To protect an existing project's
+history, close its sessions and run the following in that project.
+
+```sh
+kuru memory seal
+kuru memory seal --yes
+kuru doctor
+```
+
+The first command shows the removal warning and stops. The second asks for
+exclusive access to this project's store, including shared worktrees. Kuru
+builds a private replacement, checks the retained revisions and branches and
+opens the published store before removing the plaintext original. Keep the
+directory together if this stops. If doctor reports incomplete sealing,
+preserve both copies and retry `kuru memory seal --yes`. Before publication
+Kuru can restore the original. After publication it keeps the sealed store
+and verifies it again before finishing cleanup. The predecessor can still
+be readable until then. Removal does not guarantee secure erasure.
+
+To start future projects sealed, set `seal_new = true` under `[memory]` in
+your user configuration file. This also applies to new stores built from
+legacy SQLite input. Ordinary opens, setting changes and software updates
+leave existing stores in their original format. Native restores keep the
+backup's protection. You can explicitly seal a restored plaintext project.
+
+### Keep the recovery key
+
+Use a private terminal for the first seal in each data directory. Kuru
+stores the directory key in the native credential store, reads it back and
+shows its recovery form once. Save it outside this directory and any
+terminal log. Type `saved` and press Enter to confirm. A cancelled handoff
+can be repeated until you confirm. **Losing both the recovery key and the
+keychain entry loses access to that memory.** The same key covers later
+projects sealed in this directory and their native backups. Purging one
+store leaves that key available to the others.
+
+An unattended first seal stops without creating or converting a store,
+even with `--yes`. Run an interactive chat with the setting enabled to
+create a new sealed project, or run the explicit command in a terminal
+for an existing project. Later projects can use the confirmed directory
+key unattended. If key storage is unavailable, restore the OS service
+before choosing a new seal. Kuru never substitutes a plaintext project.
+
+For an existing sealed store or image, use `--recover-memory` if the
+keychain item is missing, inaccessible or on another computer. Kuru
+prompts without echo for this operation only. Supply the key saved when
+the source was sealed. Never put it in a command, chat or configuration
+file. A wrong key leaves the original intact. When access is denied, you
+can also unlock or authorize your keychain and retry.
+
+```sh
+kuru --recover-memory
+kuru --recover-memory memory verify PATH
+kuru --recover-memory memory restore PATH --remap-project
+```
+
+Restore into an absent target. Omit `--remap-project` for the original
+canonical project. Remapping changes project ownership and gives the
+store a fresh local instance. Its content still needs the source key,
+including when restoring into a different data directory. A private
+whole-directory copy taken with all owners stopped can also be restored
+intact at the original project path and opened with the saved key. The
+prompt does not save a new keychain item. Repeat it whenever needed.
+
+### What stays readable
+
+Kuru encrypts the project's content before sending it to the bundled
+database. This includes conversations, private histories, tool and turn
+journals, notes, summaries, dream branches, saved prompts, session labels,
+part display names and derived text. It applies to the project store under
+`memory/<project-hash>/`, its protected stages and native backups made
+after sealing. Search runs on opened records in the memory owner without
+a plaintext search index. Doctor reads local protection metadata without
+opening a closed database or looking up the key. The marker alone cannot
+prove the contents are intact.
+
+A copy still reveals identifiers, including project, actor and record
+IDs, namespaces, kinds, timestamps, sizes, revision relationships and
+key identifiers. Exports are deliberately readable. Earlier backups,
+preserved SQLite databases and snapshots, any plaintext copies you kept
+and temporary originals awaiting cleanup remain outside this guarantee.
+Other project stores, personal memory, sign-in state, diagnostics, file
+checkpoints and engine and tool-list caches are separate. Keep the whole
+data directory private. Sealing cannot contain another process running
+as your user, including an approved shell command, or protect text
+displayed on screen or sent to a provider.
+
 ## Migration and backups
 
 Close older Kuru sessions before the first launch with Dolt. Kuru imports the current project's rows from `memory.sqlite3`, verifies them, and preserves the original plus a complete snapshot under `memory/legacy/`. Other projects are imported when opened. After migration, older Kuru versions write only to the old SQLite store, so avoid using them with the same data directory.

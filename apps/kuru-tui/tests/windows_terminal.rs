@@ -294,6 +294,39 @@ impl Sandbox {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_conpty_memory_recovery_hides_input_and_restores_console_on_refusal() -> Result<()> {
+    let _serial = SERIAL.lock().await;
+    let sandbox = Sandbox::warmed().await?;
+    let outcome = (|| {
+        for (label, reply) in [
+            ("recover-wrong", "private-recovery-sentinel\r"),
+            ("recover-cancel", "private-recovery-sentinel\x03"),
+        ] {
+            let mut terminal = sandbox.start(
+                label,
+                "app",
+                &["--recover-memory", "memory", "verify", "no-image"],
+                true,
+                "demo",
+                &[],
+            )?;
+            terminal.text(&["Memory recovery key (hidden) >"], READY)?;
+            terminal.send(reply.as_bytes())?;
+            ensure!(
+                terminal.finish(EXIT)?["status"]
+                    .as_i64()
+                    .is_some_and(|code| code != 0)
+            );
+            ensure!(
+                !String::from_utf8_lossy(&terminal.output).contains("private-recovery-sentinel")
+            );
+        }
+        Ok(())
+    })();
+    sandbox.release(outcome)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_conpty_parent_controls_show_live_parent_and_change_the_private_limit() -> Result<()>
 {
     let _serial = SERIAL.lock().await;

@@ -2139,7 +2139,7 @@ impl MemoryStore {
     }
 
     fn open_resolved(
-        options: OpenOptions,
+        mut options: OpenOptions,
         project: PathBuf,
         executable: PathBuf,
     ) -> (
@@ -2169,6 +2169,9 @@ impl MemoryStore {
                 service::attach_or_start_observed(&options, &project, &executable, &mut reporter)
                     .await?
             };
+            // The attached service owns the opened store. Never carry the
+            // one-time input into sessions, personal publication or retries.
+            options.sealing.recovery = None;
             if !options.read_only {
                 Box::pin(publication::recover(&options, &executable, None)).await?;
             }
@@ -4200,6 +4203,29 @@ impl MemoryStore {
         personal::require_project(&options.project_scope)?;
         let _permit = service::acquire_maintenance_permit(&options).await?;
         store::MemoryStore::purge(options).await
+    }
+
+    /// Read only the project markers. No engine, credential or enrollment.
+    pub fn seal_status(data: &Path, scope: &str) -> Result<crate::SealStatus> {
+        personal::require_project(scope)?;
+        store::seal::status(data, scope)
+    }
+
+    /// Explicit, exclusive maintenance. A disconnected caller cannot
+    /// abandon either engine during reconstruction or publication.
+    pub async fn seal_project(
+        options: OpenOptions,
+        project: &Path,
+        present: Option<crate::RecoveryPresentation>,
+    ) -> Result<crate::SealOutcome> {
+        personal::require_project(&options.project_scope)?;
+        let selected = service::ensure_project_scope(project, &options.project_scope).await?;
+        let permit = service::acquire_maintenance_permit(&options).await?;
+        tokio::spawn(async move {
+            let _permit = permit;
+            store::seal::run(options, selected, present).await
+        })
+        .await?
     }
 
     pub async fn close(self) -> Result<()> {

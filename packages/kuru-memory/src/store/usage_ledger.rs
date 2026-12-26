@@ -856,7 +856,6 @@ fn parse_record(message: &str) -> Option<UsageRecord<'_>> {
     })
 }
 
-#[cfg(test)]
 pub(super) async fn protected_usage_message(
     message: &str,
     target: &mut MySqlConnection,
