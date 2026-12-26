@@ -490,6 +490,10 @@ Kuru accepts a new effort unless the selected model advertises a nonempty list w
 
 On wide terminals, Activity shows how a turn starts. **All** asks the pool unless you target one part. **Shortlist** asks up to a declared limit. **Facing only** starts directly with a speaker. [IFS](../concepts/frameworks#ifs) starts with up to three peers or goes directly to an addressed part. Skipped parts keep their messages, private memory and identities. Activity marks any later join without showing the private draft.
 
+For [Messages](/guide/authentication#use-anthropic-messages), `/cost` includes
+both cache reads and cache writes in input. A separate line shows reported
+writes. An unavailable cache-write rate makes the price incomplete.
+
 `/cost` lists the optional [draft tier](./configuration#codex-deliberation-tier) separately from current part choices. It applies only to project choices during deliberation. A change in model or effort also changes the cache key. Compare cached input and the total estimate together.
 
 `/cost` shows session totals first. Page down for each part and relationship, including archived IDs. The model and effort shown are current. Token counts and estimates come from actual invocation records, including reported usage from compaction and interrupted work. Subscription prices are comparisons to API pricing. They do not indicate a bill or quota.
@@ -1141,27 +1145,27 @@ interrupted.
 
 ## Global options
 
-| Option                    | Effect                                                                                           |
-| ------------------------- | ------------------------------------------------------------------------------------------------ |
-| `-C`, `--directory PATH`  | Select the project directory                                                                     |
-| `--config PATH`           | Add a final configuration-file layer                                                             |
-| `-c KEY=VALUE`            | Override a dotted setting with a TOML value, such as `-c max_rounds=4`. Repeat to set more keys. |
-| `--data-dir PATH`         | Choose a private storage base for all local users                                                |
-| `--profile NAME`          | Choose a [local user](../concepts/data-privacy#local-user-profiles) for this launch              |
-| `--plain`                 | [Read interactive chat in terminal scrollback](#accessibility)                                   |
-| `--debug`                 | Add bounded local operational detail for runtime-owning commands                                 |
-| `--provider NAME`         | Choose `codex`, `responses`, `demo` or a [named provider](./configuration.md#named-providers)    |
-| `--mode NAME`             | Choose a built-in by name or a [file-backed mode](/reference/authored-modes) by exact `@ID`      |
-| `--model ID`              | Use a provider model ID. See `kuru models` for advertised IDs.                                   |
-| `--effort LEVEL`          | Set model-specific reasoning effort. See `kuru models` for advertised values.                    |
-| `--resume ID`             | Resume a saved conversation in its own checkout                                                  |
-| `--continue`              | Continue the latest local session here, skipping A2A and MCP sessions                            |
-| `--allow-write`           | Permit built-in file mutation tools                                                              |
-| `--allow-shell`           | Permit shell under the selected profile unless a rule restricts it                               |
-| `--shell-profile PROFILE` | Select `read-only`, `workspace-write` or `unrestricted` (default)                                |
-| `--trust-workspace-once`  | Approve only this command's applicable workspace claims without persisting                       |
-| `--no-dream`              | Disable periodic and session-end dreaming for this invocation                                    |
-| `--metrics FORMAT`        | Write a final `text` or `json` operation report to standard error                                |
+| Option                    | Effect                                                                                                     |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `-C`, `--directory PATH`  | Select the project directory                                                                               |
+| `--config PATH`           | Add a final configuration-file layer                                                                       |
+| `-c KEY=VALUE`            | Override a dotted setting with a TOML value, such as `-c max_rounds=4`. Repeat to set more keys.           |
+| `--data-dir PATH`         | Choose a private storage base for all local users                                                          |
+| `--profile NAME`          | Choose a [local user](../concepts/data-privacy#local-user-profiles) for this launch                        |
+| `--plain`                 | [Read interactive chat in terminal scrollback](#accessibility)                                             |
+| `--debug`                 | Add bounded local operational detail for runtime-owning commands                                           |
+| `--provider NAME`         | Choose `codex`, `responses`, `anthropic`, `demo` or a [named provider](./configuration.md#named-providers) |
+| `--mode NAME`             | Choose a built-in by name or a [file-backed mode](/reference/authored-modes) by exact `@ID`                |
+| `--model ID`              | Use a provider model ID. See `kuru models` for advertised IDs.                                             |
+| `--effort LEVEL`          | Set model-specific reasoning effort. See `kuru models` for advertised values.                              |
+| `--resume ID`             | Resume a saved conversation in its own checkout                                                            |
+| `--continue`              | Continue the latest local session here, skipping A2A and MCP sessions                                      |
+| `--allow-write`           | Permit built-in file mutation tools                                                                        |
+| `--allow-shell`           | Permit shell under the selected profile unless a rule restricts it                                         |
+| `--shell-profile PROFILE` | Select `read-only`, `workspace-write` or `unrestricted` (default)                                          |
+| `--trust-workspace-once`  | Approve only this command's applicable workspace claims without persisting                                 |
+| `--no-dream`              | Disable periodic and session-end dreaming for this invocation                                              |
+| `--metrics FORMAT`        | Write a final `text` or `json` operation report to standard error                                          |
 
 Global options can be used alongside subcommands. Choose at most one of
 `--continue` and `--resume`, including when they appear on opposite sides of

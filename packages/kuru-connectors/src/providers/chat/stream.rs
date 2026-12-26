@@ -7,14 +7,14 @@ use kuru_core::{Completion, ContentBlock, Usage};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::super::api_stream::{self, Decode, Flow};
 use super::super::{
-    ProviderEvent, ProviderFailureKind, ProviderSink, TextDeltaSource,
+    ProviderEvent, ProviderSink, TextDeltaSource,
     diagnostics::{self, Operation},
 };
-use crate::{MAX_BYTES, ProviderSilence, http};
+use crate::MAX_BYTES;
 
 const OP: Operation = Operation::ChatCompletion;
-const MAX_WIRE: usize = 32 * MAX_BYTES;
 pub(super) struct Reply {
     pub(super) completion: Completion,
     pub(super) exchange: Option<(Value, Vec<String>)>,
@@ -69,7 +69,7 @@ struct Call {
 
 #[derive(Default)]
 struct Decoder {
-    data: String,
+    flow: Flow,
     id: Option<String>,
     text: String,
     refusal: bool,
@@ -77,50 +77,36 @@ struct Decoder {
     calls: Vec<Call>,
     usage: Usage,
     terminal_usage: bool,
-    retained: usize,
     finish_reason: Option<String>,
-    done: bool,
-    observations: Vec<ProviderEvent>,
 }
 
 fn invalid() -> anyhow::Error {
     diagnostics::stream_protocol(OP)
 }
 
-impl Decoder {
-    fn line(&mut self, line: &str) -> Result<()> {
-        if let Some(field) = line.strip_prefix("data:") {
-            let value = field.strip_prefix(' ').unwrap_or(field);
-            ensure!(
-                !self.done && self.data.len() + value.len() < MAX_BYTES,
-                invalid()
-            );
-            if !self.data.is_empty() {
-                self.data.push('\n');
-            }
-            self.data.push_str(value);
-        } else if line.is_empty() && !self.data.is_empty() {
-            if self.data.trim() == "[DONE]" {
-                ensure!(self.finish_reason.is_some(), invalid());
-                self.done = true;
-            } else {
-                let chunk: Chunk = serde_json::from_str(&self.data).map_err(|_| invalid())?;
-                self.chunk(chunk)?;
-            }
-            self.data.clear();
-        } else if line
-            .strip_prefix("event:")
-            .is_some_and(|v| v.trim() == "error")
-        {
-            return Err(diagnostics::stream_failed(OP));
+impl Decode for Decoder {
+    const OPERATION: Operation = OP;
+
+    fn flow(&mut self) -> &mut Flow {
+        &mut self.flow
+    }
+
+    fn event(&mut self, data: &str) -> Result<()> {
+        if data.trim() == "[DONE]" {
+            ensure!(self.finish_reason.is_some(), invalid());
+            self.flow.done = true;
+        } else {
+            self.chunk(serde_json::from_str(data).map_err(|_| invalid())?)?;
         }
         Ok(())
     }
+}
 
+impl Decoder {
     fn charge(&mut self, size: usize) -> Result<()> {
-        self.retained = self.retained.saturating_add(size);
+        self.flow.retained = self.flow.retained.saturating_add(size);
         ensure!(
-            self.retained <= MAX_BYTES,
+            self.flow.retained <= MAX_BYTES,
             "Chat response exceeds size limit"
         );
         Ok(())
@@ -163,6 +149,7 @@ impl Decoder {
                 cached_input_tokens: usage["prompt_tokens_details"]["cached_tokens"]
                     .as_u64()
                     .or_else(|| usage["prompt_cache_hit_tokens"].as_u64()),
+                cache_write_input_tokens: None,
                 reasoning_output_tokens: usage["completion_tokens_details"]["reasoning_tokens"]
                     .as_u64(),
             };
@@ -170,7 +157,7 @@ impl Decoder {
             // Account for them even if the stream later fails or truncates.
             super::super::merge_usage(&mut self.usage, &usage);
             self.terminal_usage = self.finish_reason.is_some();
-            self.observations.push(ProviderEvent::Usage(usage));
+            self.flow.observations.push(ProviderEvent::Usage(usage));
         }
         if let Some(reason) = &self.finish_reason {
             let expected = if self.calls.is_empty() {
@@ -210,7 +197,7 @@ impl Decoder {
                 self.charge(text.len())?;
                 self.refusal |= source == TextDeltaSource::Refusal;
                 self.text.push_str(&text);
-                self.observations.push(ProviderEvent::TextDelta {
+                self.flow.observations.push(ProviderEvent::TextDelta {
                     item_id: "chat-answer".to_owned(),
                     output_index: 0,
                     content_index: 0,
@@ -261,7 +248,7 @@ impl Decoder {
         let call = self.calls.get_mut(index).ok_or_else(invalid)?;
         if !arguments.is_empty() {
             call.arguments.push_str(&arguments);
-            self.observations.push(ProviderEvent::ToolCallDelta {
+            self.flow.observations.push(ProviderEvent::ToolCallDelta {
                 item_id: format!("chat-tool-{index}"),
                 output_index: index as u64,
                 arguments_fragment: arguments,
@@ -272,7 +259,7 @@ impl Decoder {
 
     fn settle(self) -> Result<Reply> {
         ensure!(
-            self.done && (!self.text.is_empty() || !self.calls.is_empty()),
+            self.flow.done && (!self.text.is_empty() || !self.calls.is_empty()),
             invalid()
         );
         let mut completion = Completion {
@@ -324,51 +311,11 @@ impl Decoder {
 }
 
 pub(super) async fn read(
-    mut response: reqwest::Response,
+    response: reqwest::Response,
     sink: &mut dyn ProviderSink,
     idle: Duration,
 ) -> Result<Reply> {
-    ensure!(
-        http::event_stream(&response),
-        "Chat response is not an event stream"
-    );
-    ensure!(
-        response.content_length().unwrap_or(0) <= MAX_WIRE as u64,
-        "Chat stream exceeds wire size limit"
-    );
-    let mut lines = http::EventLines::default();
     let mut decoder = Decoder::default();
-    let mut wire = 0usize;
-    let mut deadline = tokio::time::Instant::now() + idle;
-    loop {
-        let chunk = tokio::time::timeout_at(deadline, response.chunk())
-            .await
-            .map_err(|_| ProviderSilence("Chat stream exceeded idle timeout".into()))?
-            .map_err(|error| diagnostics::transport(OP, error))?;
-        let Some(chunk) = chunk else {
-            sink.emit(ProviderEvent::Failed {
-                kind: ProviderFailureKind::Incomplete,
-            })
-            .await?;
-            anyhow::bail!("Chat stream closed before [DONE]");
-        };
-        wire = wire.saturating_add(chunk.len());
-        ensure!(wire <= MAX_WIRE, "Chat stream exceeds wire size limit");
-        for bytes in chunk.chunks(8192) {
-            let progress = decoder.retained;
-            let result = lines.push(bytes, |line| decoder.line(line));
-            if decoder.retained > progress {
-                // Private thinking counts as progress without becoming an event.
-                sink.request_progress(Duration::ZERO);
-            }
-            for event in decoder.observations.drain(..) {
-                sink.emit(event).await?;
-            }
-            result?;
-            if decoder.done {
-                return decoder.settle();
-            }
-            deadline = tokio::time::Instant::now() + idle;
-        }
-    }
+    api_stream::drive(response, sink, idle, &mut decoder).await?;
+    decoder.settle()
 }

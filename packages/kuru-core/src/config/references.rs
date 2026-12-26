@@ -181,7 +181,8 @@ impl References {
     pub(super) fn check_credentials(&self) -> Result<()> {
         for name in self.values.keys() {
             ensure!(
-                name != "OPENAI_API_KEY" && !self.credentials.contains(name),
+                !matches!(name.as_str(), "OPENAI_API_KEY" | "ANTHROPIC_API_KEY")
+                    && !self.credentials.contains(name),
                 "configuration reference {name} names a credential variable"
             );
         }
@@ -537,7 +538,7 @@ impl ConfigSnapshot {
             resolution.visit(base, "api_base")?;
             endpoint("api_base", base.as_str().context("invalid api_base")?)?;
             self.check_section("api_base", value)?;
-        } else if !Config::PROVIDERS.contains(&provider.as_str()) {
+        } else if !matches!(provider.as_str(), "codex" | "demo" | "responses") {
             resolution.named_endpoint(
                 value
                     .as_table_mut()
@@ -607,7 +608,7 @@ impl ConfigSnapshot {
             .and_then(toml::Value::as_str)
             .context("expected provider")?
             .to_owned();
-        if !Config::PROVIDERS.contains(&provider.as_str()) {
+        if !matches!(provider.as_str(), "codex" | "demo" | "responses") {
             let protocol =
                 provider::protocol(fields, &provider)?.context("expected named provider")?;
             if active(scope, protocol.claim()) {

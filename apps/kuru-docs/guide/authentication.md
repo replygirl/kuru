@@ -1,11 +1,12 @@
 # Authentication & models
 
-Kuru has three built-in providers and supports [named connections](/reference/configuration#named-providers). The peer pool, memories, and tool permissions belong to Kuru regardless of which provider you choose.
+Kuru has four built-in providers and supports [named connections](/reference/configuration#named-providers). The peer pool, memories, and tool permissions belong to Kuru regardless of which provider you choose.
 
 | Provider    | Authentication                     | Use                                                        |
 | ----------- | ---------------------------------- | ---------------------------------------------------------- |
 | `codex`     | ChatGPT browser or device sign-in  | Direct ChatGPT subscription requests; the default provider |
 | `responses` | API key in an environment variable | Direct OpenAI Responses API access                         |
+| `anthropic` | API key in an environment variable | Anthropic Messages with a model you select                 |
 | `demo`      | None                               | Deterministic offline exploration                          |
 
 ## Sign in with ChatGPT
@@ -221,6 +222,38 @@ For this provider, `api_key_env` changes the environment variable name, and
 `api_base` changes the API base URL. Put the variable name in configuration,
 never the key itself. ChatGPT credentials are not sent to this configurable
 endpoint, and setting an API key does not change the selected provider.
+
+## Use Anthropic Messages
+
+Make `ANTHROPIC_API_KEY` available to the process that starts Kuru. Keep
+the value in your environment or secret manager. Use these commands to
+check local key availability and list models on your account.
+
+```sh
+kuru --provider anthropic auth
+kuru --provider anthropic models
+```
+
+Replace `MODEL_ID` with an ID from that list. This command sends a paid
+request using the [Messages API](https://platform.claude.com/docs/en/api/messages/create).
+
+```sh
+kuru --provider anthropic --model MODEL_ID run 'Summarize the active project instructions.'
+```
+
+To start an interactive session, omit `run` and the prompt. You can save
+the model choice for this provider. With no explicit or remembered model,
+automatic selection stops before contacting the service.
+
+Kuru sends text and tools to this route. Images are unsupported. Each part
+keeps its own context. Kuru marks the shared instructions and growing
+conversation for caching. The service decides whether to cache them.
+`/cost` shows cache reads and reported writes as parts of total input.
+
+For a different Messages endpoint, configure its own
+[named connection](/reference/configuration#named-providers). Review the
+destination and key variable before approving a project's connection. An
+authentication failure leaves the other connections untouched.
 
 ## Use a Chat Completions server
 

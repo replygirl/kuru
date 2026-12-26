@@ -37,7 +37,8 @@ precedence over unverified checks.
 - **The selected environment variable is absent or empty** (`route_key_absent`).
   Set the variable for the process that starts Kuru. Keep keys out of
   project files and diagnostic messages. See the
-  [Responses route](./authentication#use-the-responses-api) or the selected
+  [Responses route](./authentication#use-the-responses-api),
+  [Messages route](./authentication#use-anthropic-messages) or the selected
   [named connection](/reference/configuration#named-providers).
 - **A keyless server** (`route_key_unneeded`). Kuru will send no authorization
   header to this connection. This finding says nothing about server

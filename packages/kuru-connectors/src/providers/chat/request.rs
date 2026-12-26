@@ -1,8 +1,7 @@
 //! The request sent over HTTP and the request measured for fit are identical.
 use anyhow::{Context, Result, ensure};
 use kuru_core::{
-    CompletionRequest, ContentBlock, ContextBudget, ContextEstimate, ContextSizing,
-    ContextSourceKind, ContextSourceSize, Message, ToolSpec, estimated_tokens_for_bytes,
+    CompletionRequest, ContentBlock, ContextBudget, ContextEstimate, Message, ToolSpec,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -152,46 +151,15 @@ pub(super) fn prepare(
     };
     let payload = serde_json::to_vec(&body)?;
     let bytes = payload.len() as u64;
-    let overhead = bytes.saturating_sub(prefix_bytes + tools_bytes + input_bytes);
-    let source = |kind, serialized_bytes, units, mandatory| ContextSourceSize {
-        kind,
-        serialized_bytes,
-        estimated_tokens: estimated_tokens_for_bytes(serialized_bytes),
-        units,
-        mandatory,
-    };
-    let context = ContextEstimate::from_measured_final_body(
-        budget,
+    let context = super::super::ApiSizes {
         bytes,
-        estimated_tokens_for_bytes(bytes),
-        ContextSizing::ConservativeByteFallback,
+        prefix_bytes,
+        tools_bytes,
+        input_bytes,
+        units,
         live,
-        vec![
-            source(
-                ContextSourceKind::SelectedInstructions,
-                prefix_bytes,
-                1,
-                false,
-            ),
-            source(
-                ContextSourceKind::ToolSchemas,
-                tools_bytes,
-                request.tools.len() as u64,
-                true,
-            ),
-            source(
-                if live {
-                    ContextSourceKind::NativeContinuation
-                } else {
-                    ContextSourceKind::SelectedInput
-                },
-                input_bytes,
-                units,
-                live,
-            ),
-            source(ContextSourceKind::WireOverhead, overhead, 1, true),
-        ],
-    );
+    }
+    .estimate(budget, request.tools.len());
     let messages = body["messages"]
         .as_array_mut()
         .context("expected Chat messages")?;

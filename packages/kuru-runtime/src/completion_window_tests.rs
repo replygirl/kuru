@@ -52,6 +52,7 @@ fn completed() -> ProviderEvent {
             input_tokens: Some(1),
             output_tokens: Some(1),
             cached_input_tokens: Some(0),
+            cache_write_input_tokens: None,
             reasoning_output_tokens: None,
         },
         stop_reason: None,
