@@ -91,8 +91,8 @@ fn dispatch_with(images: Images) -> Option<ExitCode> {
         if args.next().is_some() || rustix::process::geteuid().is_root() {
             return Err("unsupported shell host".into());
         }
-        // Do not inherit a runtime's threads or unaccounted descriptors. With
-        // one thread, the fd used to enumerate is closed before the recheck.
+        // The reserved entry runs before the host opens files or starts a
+        // runtime. Never alter a shared descriptor table.
         let mut tasks = std::fs::read_dir("/proc/self/task")?;
         if tasks.next().transpose()?.is_none() || tasks.next().is_some() {
             return Err("late shell dispatch".into());
@@ -102,12 +102,21 @@ fn dispatch_with(images: Images) -> Option<ExitCode> {
             .map(|entry| entry.map(|item| (item.file_name(), item.path())))
             .collect::<io::Result<Vec<_>>>()?;
         for (name, path) in descriptors {
-            if name.to_string_lossy().parse::<u32>()? > 2
-                && !std::fs::symlink_metadata(path)
+            let fd = name.to_string_lossy().parse::<i32>()?;
+            // The directory iterator itself has closed by now. A launcher
+            // may have passed other files through exec without CLOEXEC.
+            if fd <= libc::STDERR_FILENO
+                || std::fs::symlink_metadata(path)
                     .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
             {
+                continue;
+            }
+            if !broker {
                 return Err("unexpected inherited descriptor".into());
             }
+            // Only the fresh broker discards inherited handles. The child
+            // independently requires a clean table before taking the policy.
+            nix::unistd::close(fd)?;
         }
         let code = if broker {
             run(source, serde_json::from_str(&std::env::var(POLICY)?)?)?
