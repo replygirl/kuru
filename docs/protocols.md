@@ -1140,6 +1140,10 @@ withhold personal memory. Shared project notes can still inform replies.
 An authorized photo uses the same checked image path as a local attachment.
 Choose an image-capable subscription model, or use text on the API-key and
 demo routes. An unsupported photo never submits its caption as a text turn.
+When Kuru scales a photo to fit 2048 by 2048 pixels, the gateway appends
+the original and reduced sizes to the new reply in the same conversation.
+This leaves the caption, stored answer and voice reading unchanged.
+Recovering an earlier result does not repeat the size notice.
 
 A scheduled check-in uses the same sender and visibility rules. Only a
 recorded opt-in for that exact destination can authorize it. The
