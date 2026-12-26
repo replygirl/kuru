@@ -36,7 +36,7 @@ impl std::fmt::Display for PublicationPending {
 
 impl std::error::Error for PublicationPending {}
 
-const LIMIT: u64 = 384 * 1024;
+pub(crate) const LIMIT: u64 = 384 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -480,6 +480,14 @@ impl Coordinator {
                 matches!(record.phase, Phase::Published | Phase::Cancelled),
                 UNSETTLED
             );
+            if record.phase == Phase::Published {
+                crate::facade::forget_companion(
+                    retained.data.path(),
+                    &record.selection.project.branch(),
+                    &record.selection.project.instance,
+                    Some(&record.selection.personal),
+                );
+            }
             for side in [&record.selection.personal, &record.selection.project] {
                 if let Some(current) = Decision::load(retained.data.path(), &side.scope)? {
                     ensure!(current == record, MISMATCH);

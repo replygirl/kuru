@@ -1181,6 +1181,15 @@ reverses the project's membership or stage change and leaves personal
 summaries in place. You can reject a staged dream after signing out.
 Keep the original personal store enabled here to resolve its candidate.
 
+If rejection stops after Kuru discards the personal draft, inspect the same
+project candidate again and choose **Reject** to finish. A confirmed
+personal rejection rules out acceptance. The `candidate-abandon` command
+also checks and discards the linked personal draft, including when Kuru
+stopped before the final report. A changed store or uncertain result stops
+the operation. Keep both stores and reopen the original project to check
+the outcome. For an older proposal whose final report is the only link to
+personal memory, use `/dreams BRANCH` to review and reject it.
+
 Publishing a mixed dream waits for the memory requests that are already
 running, first in the project's store and then in the personal one. A store
 that is still waiting serves every session, and new sessions can open both
@@ -1190,8 +1199,9 @@ refused request was not started. Nothing was read or changed, so it can be
 tried again.
 
 Cancelling the dream ends the wait. Publication does not wait for a backup.
-It stops and leaves both stores unchanged if a backup is running, or if a
-write changed a store while it waited.
+Kuru reconciles independent changes in either store, including notes added
+since review began. A conflicting edit, repeated movement during publication
+or an active backup stops acceptance with both live stores unchanged.
 
 Close standalone readers if the stores are busy. If publication stops
 between stores, reopen the original project with the same data directory.

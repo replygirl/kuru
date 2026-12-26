@@ -258,15 +258,50 @@ impl MemoryStore {
         let (Some(head), Some(base)) = (status.head, status.base) else {
             return Err(MessageRefusal::Revision.into());
         };
+        let captured = self.dream_commit(status.branch, &head).await?;
+        let row = captured.last_dream_row(namespace).await?;
+        // Only the live pool can resolve both sides of the merge.
+        let staged = candidate_reconciliation::staged_parent(&self.pool, head, base)
+            .await
+            .context("read staged parent")?;
+        Ok(CandidateRecord { row, staged })
+    }
+
+    // Before private draft tracking, only the final report identified a
+    // pair. It can veto a bare ref deletion, never authorize a private write.
+    // A reviewed decision validates the full report before adopting its seal.
+    pub(crate) async fn ensure_no_unlinked_dream(&self, branch: &str, head: &str) -> Result<()> {
+        let captured = self.dream_commit(branch.into(), head).await?;
+        for mode in layout::stored_modes(self, head).await? {
+            let scope = self.history_scope();
+            let namespace = MessageNamespace {
+                history_scope: scope.into(),
+                stream: MessageStream::Named {
+                    name: format!("{scope}/{mode}/dream-log"),
+                },
+            };
+            if let Some(row) = captured.last_dream_row(namespace).await?
+                && row.message.role == "dream"
+                && let Some(text) = row.message.plain_text()
+                && let Ok(report) = serde_json::from_str::<Value>(text)
+                && report["completion"]["personal"]["project_branch"].as_str() == Some(branch)
+            {
+                return Err(CandidateRefRejected(CandidateRefRefusal::Changed).into());
+            }
+        }
+        Ok(())
+    }
+
+    async fn dream_commit(&self, branch: String, head: &str) -> Result<Self> {
         // Select the immutable commit, never a mutable candidate handle.
         let captured = Self {
             pool: self
                 .shared
                 .server
-                .pool(&head)
+                .pool(head)
                 .await
                 .context("select private commit")?,
-            branch: status.branch,
+            branch,
             logical_receipt: None,
             ..self.clone()
         };
@@ -274,7 +309,14 @@ impl MemoryStore {
             revision(&captured.pool).await? == head,
             MessageRefusal::Revision
         );
-        let mut page = captured
+        Ok(captured)
+    }
+
+    async fn last_dream_row(
+        &self,
+        namespace: MessageNamespace,
+    ) -> Result<Option<AddressedMessage>> {
+        let mut page = self
             .read_messages(
                 MessageScope {
                     namespace,
@@ -290,15 +332,7 @@ impl MemoryStore {
                 },
             )
             .await?;
-        // The checked live pool resolves the graph across both branches.
-        // A detached commit pool cannot resolve the live side of a merge.
-        let staged = candidate_reconciliation::staged_parent(&self.pool, head, base)
-            .await
-            .context("read staged parent")?;
-        Ok(CandidateRecord {
-            row: page.rows.pop(),
-            staged,
-        })
+        Ok(page.rows.pop())
     }
 
     pub(crate) async fn read_messages(

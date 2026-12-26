@@ -8,7 +8,7 @@ use std::{convert::Infallible, sync::Arc};
 pub(crate) enum Companion {
     Writing(PersonalCandidate),
     Sealed(PersonalDream),
-    Rejected,
+    Rejected(Option<PersonalDream>),
 }
 
 impl Harness {
@@ -96,6 +96,15 @@ impl Harness {
         proof: Option<PersonalDream>,
         accept: bool,
     ) -> Result<()> {
+        if let Some(Companion::Rejected(previous)) = self.companion.as_deref() {
+            // A stopped rejection can finish the project step only. Never
+            // turn it back into an approvable mixed dream.
+            ensure!(
+                !accept && *previous == proof,
+                "personal dream already rejected"
+            );
+            return Ok(());
+        }
         if let Some(pending) = self.companion.as_deref() {
             ensure!(
                 matches!(pending, Companion::Sealed(checked) if Some(checked) == proof.as_ref()),
@@ -141,17 +150,21 @@ impl Harness {
     }
 
     pub(crate) async fn reject_companion(&mut self, project: &Candidate) -> Result<()> {
-        match self.companion.as_deref_mut() {
-            None | Some(Companion::Rejected) => return Ok(()),
-            Some(Companion::Writing(branch)) => branch.abandon().await?,
+        let rejected = match self.companion.as_deref_mut() {
+            None | Some(Companion::Rejected(_)) => return Ok(()),
+            Some(Companion::Writing(branch)) => {
+                branch.abandon().await?;
+                None
+            }
             Some(Companion::Sealed(proof)) => {
                 let proof = proof.clone();
                 self.reject_personal_dream(&proof, project).await?;
+                Some(proof)
             }
-        }
+        };
         // An interrupted project abandonment can never fall back to
         // project-only promotion once the companion has been rejected.
-        self.companion = Some(Box::new(Companion::Rejected));
+        self.companion = Some(Box::new(Companion::Rejected(rejected)));
         Ok(())
     }
 }
