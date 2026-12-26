@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    fixture_mode::{actor, current},
+    *,
+};
 use crate::{Event, ExpressionNotice};
 use kuru_core::{
     ModeProfile,
@@ -222,6 +225,11 @@ async fn exchanges_reveal_only_final_words_and_observation_cannot_dispatch() -> 
         let out = h.run("user marker").await?;
         let requests = take(&provider);
         let parts = mode.roles.seeds();
+        let speaker = requests
+            .iter()
+            .find(|r| r.instructions.contains("Phase: speak"))
+            .unwrap();
+        assert!(!current(speaker).contains("ask_consent"));
         assert!(
             out.text
                 .contains(&format!("{} ↔ {}", parts[0].name, parts[1].name))
@@ -424,6 +432,114 @@ async fn an_exchange_without_a_second_place_stops_before_either_speaks() -> Resu
                 || r.instructions.contains("Phase: public exchange")
         }));
         h.shutdown(false).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_public_exchange_needs_the_second_speakers_contact_grant() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        use crate::{Consent, InteractionNotice};
+        use kuru_core::interaction::Step;
+
+        let mut decl = ModeDeclaration::empty(Mode::Freudian);
+        let ids = decl.resolve(16)?.roles.authored_order();
+        for (key, value) in [
+            ("work.order", json!("direct")),
+            ("peering.consent", json!({"contact":"hold"})),
+            (
+                "expression.voices",
+                json!({(ids[0].clone()):{"as":"exchange","with":ids[1]}}),
+            ),
+        ] {
+            decl.statements.insert(key.into(), Statement::Value(value));
+        }
+        let mode = decl.resolve(16)?;
+        for (holder, decision, expected) in [
+            (None, "", Consent::Missing),
+            (Some(&ids[1]), "decline", Consent::Declined),
+            (Some(&ids[2]), "accept", Consent::Missing),
+            (Some(&ids[1]), "accept", Consent::Accepted),
+        ] {
+            let root = tempfile::tempdir()?;
+            let memory = MemoryStore::temporary().await?;
+            let to = holder.cloned();
+            let asked = AtomicBool::new(false);
+            let provider = Fake::new(move |r| {
+                if r.instructions.contains("Phase: public exchange") {
+                    return answer("second public marker");
+                }
+                if r.instructions.contains("Phase: peer consultation:") {
+                    return answer(decision);
+                }
+                if let Some(peer) = &to
+                    && !asked.swap(true, Ordering::SeqCst)
+                {
+                    return answer("private proposal").with_calls(vec![call(
+                        "ask_consent",
+                        json!({"to":peer,"step":"contact"}),
+                    )]);
+                }
+                answer("first public marker")
+            });
+            let mut h = open(&root, &memory, &provider, mode.clone(), None).await?;
+            let out = h.run_for("check", Some(&ids[0])).await?;
+            let requests = take(&provider);
+            let granted = expected == Consent::Accepted;
+            // The invitation costs one consultation and one return to the first speaker.
+            let calls = 1 + 2 * usize::from(holder.is_some()) + usize::from(granted);
+            assert_eq!(requests.len(), calls, "{holder:?} {decision}: {}", out.text);
+            assert_eq!(h.session_usage().await?.invocation_count, calls as u64);
+            assert_eq!(out.input_tokens, 7 * calls as u64);
+            assert!(out.events.iter().any(|e| matches!(e,
+                Event::Interaction { actor, notice: InteractionNotice::Consent {
+                    holder, step: Step::Contact, decision, ..
+                }} if actor == &ids[0] && holder == &ids[1] && *decision == expected
+            )));
+            let speaking = &requests[0];
+            assert_eq!(actor(speaking), ids[0]);
+            assert!(speaking.instructions.contains("Phase: speak"));
+            assert!(current(speaking).contains("ask_consent"));
+            if let Some(peer) = holder {
+                let invitation = &requests[1];
+                assert_eq!(actor(invitation), peer);
+                assert!(invitation.tools.is_empty());
+                assert!(
+                    invitation
+                        .instructions
+                        .contains("Phase: peer consultation:")
+                );
+                let sent = serde_json::to_string(invitation)?;
+                assert!(
+                    sent.contains("contact")
+                        && !sent.contains("private proposal")
+                        && !sent.contains("first public marker")
+                );
+            }
+            let exchanges: Vec<_> = requests
+                .iter()
+                .filter(|r| r.instructions.contains("Phase: public exchange"))
+                .collect();
+            assert_eq!(exchanges.len(), usize::from(granted));
+            assert!(out.text.contains("first public marker"));
+            if granted {
+                assert!(out.text.contains("second public marker"));
+                assert_eq!(actor(exchanges[0]), ids[1]);
+                let sent = serde_json::to_string(exchanges[0])?;
+                assert!(sent.contains("first public marker") && !sent.contains("private proposal"));
+                let later = h.run_for("next", Some(&ids[0])).await?;
+                assert!(later.text.contains("no reply from"));
+                assert_eq!(take(&provider).len(), 1);
+            } else {
+                assert!(
+                    out.text.contains("no reply from")
+                        && !out.text.contains("second public marker")
+                );
+            }
+            h.shutdown(false).await?;
+            memory.close().await?;
+        }
+        Ok(())
     })
     .await
 }
