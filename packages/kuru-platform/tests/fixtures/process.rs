@@ -268,6 +268,46 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 return Err(format!("inherited console public contracts failed: {report}").into());
             }
         }
+        "console-held-key" => {
+            use kuru_platform::windows::console_input::{
+                lower_fixture_integrity, queue_held_key_fixture,
+            };
+            // Queue the key first: a lower integrity level cannot write it.
+            queue_held_key_fixture()?;
+            let read_only = args[1] == "read-only";
+            let input = File::options()
+                .read(true)
+                .write(!read_only)
+                .open("CONIN$")?;
+            if !read_only {
+                lower_fixture_integrity()?;
+            }
+            let mut child = child_spec()?;
+            child.args = vec!["console-held-key-read".into(), args[1].clone()];
+            child.console = Console::Inherit;
+            child.stdin = Stdio::Handle(input.into());
+            child.stderr = Stdio::Pipe;
+            let mut child = child.spawn().await?;
+            let mut report = String::new();
+            let mut stderr = child.take_stderr().ok_or("missing child stderr")?;
+            stderr.read_to_string(&mut report).await?;
+            let status = child.wait(Duration::from_secs(5)).await?;
+            if !status.success() {
+                return Err(format!("reading a held key failed: {report}").into());
+            }
+        }
+        "console-held-key-read" => {
+            use std::os::windows::io::AsHandle;
+            let read_only = args[1] == "read-only";
+            kuru_platform::windows::console_input::read_held_key_fixture(|| {
+                if read_only {
+                    std::io::stdin().as_handle().try_clone_to_owned()
+                } else {
+                    let options = File::options().read(true).write(true).open("CONIN$");
+                    options.map(Into::into)
+                }
+            })?;
+        }
         "console-edit" => {
             let _ = kuru_platform::windows::console::configure_test_baseline()?;
         }

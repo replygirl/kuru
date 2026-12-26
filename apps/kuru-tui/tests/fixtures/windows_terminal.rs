@@ -204,7 +204,8 @@ async fn main() -> anyhow::Result<()> {
             restored?;
             return Ok(0);
         }
-        ensure!(plan.mode == "app", "unknown terminal fixture mode");
+        let lower = plan.mode == "app-with-lower-integrity";
+        ensure!(lower || plan.mode == "app", "unknown terminal fixture mode");
         // The observer shares the console too. Keep it alive for the
         // editor interrupt, without changing the child process's handler.
         let _interrupt = plan
@@ -223,6 +224,10 @@ async fn main() -> anyhow::Result<()> {
         spec.stdin = inherited_stdio(StandardStream::Input)?;
         spec.stdout = inherited_stdio(StandardStream::Output)?;
         spec.stderr = inherited_stdio(StandardStream::Error)?;
+        if lower {
+            // The console host keeps its level. Kuru inherits the lower one.
+            kuru_platform::windows::console_input::lower_fixture_integrity()?;
+        }
         let mut child = spec.spawn().await?;
         let mut sequence = 0;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(240);

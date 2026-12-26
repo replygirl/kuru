@@ -325,3 +325,127 @@ pub(super) fn verify_fixture() -> io::Result<()> {
     assert!(!console.wait()?, "input restarted a stopped wait");
     console.remove_first()
 }
+
+/// A console client may be refused input writes. Only fixtures use the rest of
+/// this file, each in its own disposable process.
+#[cfg(feature = "test-support")]
+const HELD_PRESSES: u16 = 3;
+
+/// Leave a held key as the last record of this process's private console.
+#[cfg(feature = "test-support")]
+pub fn queue_held_key_fixture() -> io::Result<()> {
+    use windows_sys::Win32::System::Console::{
+        INPUT_RECORD_0, KEY_EVENT_RECORD, KEY_EVENT_RECORD_0,
+    };
+    let key = KEY_EVENT_RECORD {
+        bKeyDown: 1,
+        wRepeatCount: HELD_PRESSES,
+        wVirtualKeyCode: 0x58,
+        wVirtualScanCode: 0,
+        uChar: KEY_EVENT_RECORD_0 {
+            UnicodeChar: 'x' as u16,
+        },
+        dwControlKeyState: 0,
+    };
+    let input = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open("CONIN$")?;
+    super::console::queue_input(
+        &input.into(),
+        INPUT_RECORD {
+            EventType: KEY_EVENT as u16,
+            Event: INPUT_RECORD_0 { KeyEvent: key },
+        },
+    )
+}
+
+/// Read that key after checking that `refused` describes this process.
+#[cfg(feature = "test-support")]
+pub fn read_held_key_fixture(refused: impl FnOnce() -> io::Result<OwnedHandle>) -> io::Result<()> {
+    let write = refused().and_then(|input| {
+        super::console::queue_input(
+            &input,
+            INPUT_RECORD {
+                EventType: MENU_EVENT as u16,
+                ..Default::default()
+            },
+        )
+    });
+    assert_eq!(
+        write.err().map(|error| error.kind()),
+        Some(io::ErrorKind::PermissionDenied),
+        "this console accepted the write that the fixture needs refused"
+    );
+    let console = ConsoleInput::open()?;
+    let input = console.read(|| console.remove_first().map(Some))?;
+    assert_eq!(input.map(|input| input.presses), Some(HELD_PRESSES));
+    assert!(console.first()?.is_none(), "a record was left behind");
+    Ok(())
+}
+
+/// Give this process, and any child it starts, a lower integrity level than
+/// the console host that already serves it.
+#[cfg(feature = "test-support")]
+pub fn lower_fixture_integrity() -> io::Result<()> {
+    use windows_sys::Win32::{
+        Security::{
+            GetSidSubAuthority, GetTokenInformation, SetTokenInformation, TOKEN_ADJUST_DEFAULT,
+            TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel,
+        },
+        System::{
+            SystemServices::{
+                SECURITY_MANDATORY_HIGH_RID, SECURITY_MANDATORY_LOW_RID,
+                SECURITY_MANDATORY_MEDIUM_RID,
+            },
+            Threading::{GetCurrentProcess, OpenProcessToken},
+        },
+    };
+    let mut token = ptr::null_mut();
+    // SAFETY: the process pseudo-handle is borrowed and the token is an out slot.
+    let opened = unsafe {
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_QUERY | TOKEN_ADJUST_DEFAULT,
+            &mut token,
+        )
+    };
+    succeeded(opened != 0)?;
+    // SAFETY: successful opening transfers one owned handle.
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    // usize storage aligns the label, and its one-part SID fits well inside.
+    let (mut label, mut bytes) = ([0_usize; 16], 0);
+    // SAFETY: the token is retained and the buffer has the declared size.
+    let read = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenIntegrityLevel,
+            label.as_mut_ptr().cast(),
+            size_of_val(&label) as u32,
+            &mut bytes,
+        )
+    };
+    succeeded(read != 0)?;
+    // SAFETY: the successful query wrote a label whose SID lies in the live
+    // buffer. An integrity SID always has exactly one sub-authority.
+    unsafe {
+        let sid = (*label.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        let level = GetSidSubAuthority(sid, 0);
+        *level = if *level >= SECURITY_MANDATORY_HIGH_RID as u32 {
+            SECURITY_MANDATORY_MEDIUM_RID as u32
+        } else {
+            SECURITY_MANDATORY_LOW_RID as u32
+        };
+    }
+    // SAFETY: the token and the edited label stay live for the call.
+    succeeded(
+        unsafe {
+            SetTokenInformation(
+                token.as_raw_handle(),
+                TokenIntegrityLevel,
+                label.as_ptr().cast(),
+                bytes,
+            )
+        } != 0,
+    )
+}
