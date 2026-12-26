@@ -913,7 +913,7 @@ pub(crate) async fn retire_idle_service_traced(
     trace: &crate::service::MaintenanceTrace,
 ) -> (Result<()>, Option<std::thread::JoinHandle<()>>) {
     enum Asked {
-        Permit(crate::service::MaintenancePermit),
+        Permit(Box<crate::service::MaintenancePermit>),
         Closing(crate::service::ClosingReading),
     }
     let mut refusals: u32 = 0;
@@ -930,7 +930,7 @@ pub(crate) async fn retire_idle_service_traced(
                 closing = trace.closing() => break Ok(Asked::Closing(closing)),
             };
             match acquired {
-                Ok(permit) => break Ok(Asked::Permit(permit)),
+                Ok(permit) => break Ok(Asked::Permit(Box::new(permit))),
                 Err(error)
                     if error
                         .to_string()
