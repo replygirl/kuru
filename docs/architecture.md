@@ -504,7 +504,10 @@ A later dream can condense its older notes, linking the sources and
 leaving their access and ordinary recall intact.
 No relationship can be selected by direct address in IFS.
 
-The approved Polyvagal mapping keeps three overlapping tendencies. The
+The approved Polyvagal mapping keeps three overlapping tendencies. Its
+closed roster starts with one peer per role and disables membership
+proposals during consolidation. Earlier projects keep their stored
+roster, including prior additions and retirements. In a new project the
 first ordinary discussion starts with Connection and Mobilization. A
 literal request to slow down, a stated blocker or a request for detail can
 change that pair. The first matching cue wins. An exact current-directory
