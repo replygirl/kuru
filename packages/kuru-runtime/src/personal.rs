@@ -302,8 +302,12 @@ impl Harness {
         Some(Arc::clone(active))
     }
 
-    pub(crate) async fn prepare_personal(&mut self) -> Result<()> {
+    pub(crate) async fn prepare_personal(
+        &mut self,
+        cancellation: &crate::CancellationToken,
+    ) -> Result<()> {
         self.release_personal().await?;
+        cancellation.check()?;
         if self.is_agent_conversation()
             || (self.profile.memory.personal().is_none() && self.profile.memory.profile().is_none())
         {
@@ -322,7 +326,11 @@ impl Harness {
                 ..
             }) = &personal.review
         {
-            match personal.tree.open_personal(selected).await {
+            match cancellation
+                .wait(personal.tree.open_personal(selected))
+                .await
+            {
+                Err(error) if crate::turn_was_cancelled(&error) => return Err(error),
                 Ok(access) => {
                     personal.active = Some(Arc::new(Active {
                         access,
