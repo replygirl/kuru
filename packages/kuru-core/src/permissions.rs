@@ -72,6 +72,8 @@ pub enum PermissionSelector {
     Native { name: NativeTool },
     McpServer { name: ServedTool },
     Mcp { alias: String, tool: String },
+    McpResource { alias: String, uri: String },
+    McpPrompt { alias: String, prompt: String },
     A2a { alias: String },
 }
 
@@ -100,13 +102,27 @@ impl PermissionSelector {
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::Native { .. } | Self::McpServer { .. } => Ok(()),
-            Self::Mcp { alias, tool } => {
+            Self::Mcp { alias, tool }
+            | Self::McpPrompt {
+                alias,
+                prompt: tool,
+            } => {
                 validate_alias(alias)?;
                 ensure!(
                     !tool.is_empty()
                         && tool.chars().count() <= 256
                         && !tool.chars().any(char::is_control),
-                    "MCP permission tool name must be 1–256 non-control characters"
+                    "MCP permission name must be 1–256 non-control characters"
+                );
+                Ok(())
+            }
+            Self::McpResource { alias, uri } => {
+                validate_alias(alias)?;
+                ensure!(
+                    !uri.is_empty()
+                        && uri.chars().count() <= 4096
+                        && !uri.chars().any(|c| c.is_control() || c.is_whitespace()),
+                    "MCP resource selector must be 1–4096 characters without whitespace or controls"
                 );
                 Ok(())
             }
@@ -159,11 +175,43 @@ impl PermissionRule {
         selector: &PermissionSelector,
         target: Option<&ProjectRelativeTarget>,
     ) -> bool {
-        self.selector == *selector
+        let matches = match (&self.selector, selector) {
+            (
+                PermissionSelector::McpResource {
+                    alias,
+                    uri: pattern,
+                },
+                PermissionSelector::McpResource { alias: other, uri },
+            ) => alias == other && resource_matches(pattern, uri),
+            _ => self.selector == *selector,
+        };
+        matches
             && self.path.as_ref().is_none_or(|pattern| {
                 target.is_some_and(|target| glob_matches(pattern, target.as_str()))
             })
     }
+}
+
+/// Only configured rules interpret '*'. Invocation and remembered grants
+/// compare exact opaque addresses, including query punctuation.
+fn resource_matches(pattern: &str, uri: &str) -> bool {
+    let Some((prefix, rest)) = pattern.split_once('*') else {
+        return pattern == uri;
+    };
+    let (middle, suffix) = rest.rsplit_once('*').unwrap_or(("", rest));
+    let Some(mut remaining) = uri
+        .strip_prefix(prefix)
+        .and_then(|s| s.strip_suffix(suffix))
+    else {
+        return false;
+    };
+    for literal in middle.split('*').filter(|s| !s.is_empty()) {
+        let Some((_, tail)) = remaining.split_once(literal) else {
+            return false;
+        };
+        remaining = tail;
+    }
+    true
 }
 
 /// Lexically normalized spelling of a target already validated by platform

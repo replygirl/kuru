@@ -11,6 +11,7 @@ use std::{
     sync::Arc,
 };
 
+use crate::mcp::content::Content;
 use anyhow::{Context, Result, ensure};
 use kuru_core::ManifestDigest;
 use kuru_platform::fs::{
@@ -20,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-const SCHEMA: u16 = 1;
+const SCHEMA: u16 = 2;
 const MAX_RECORD_BYTES: usize = 512 * 1024;
 const MAX_TOOLS: usize = 256;
 const MAX_ORIGINAL_NAME_CHARS: usize = 256;
@@ -43,6 +44,7 @@ struct CatalogRecord {
     authority: [u8; 32],
     context: [u8; 32],
     tools: Vec<CachedMcpTool>,
+    content: Content,
 }
 
 /// Application-injected private storage. The retained project handle and
@@ -100,7 +102,7 @@ impl McpCatalogStore {
         &self,
         alias: &str,
         context: [u8; 32],
-    ) -> Result<Option<Vec<CachedMcpTool>>> {
+    ) -> Result<Option<(Vec<CachedMcpTool>, Content)>> {
         self.check_root()?;
         let Some(directory) = self.open_directory()? else {
             return Ok(None);
@@ -127,10 +129,11 @@ impl McpCatalogStore {
             "MCP catalog cache record exceeds its byte limit"
         );
         directory.verify(OsStr::new(&names.record), &file)?;
-        let record: CatalogRecord =
+        let mut record: CatalogRecord =
             serde_json::from_slice(&bytes).context("MCP catalog cache record is malformed")?;
         self.validate_record(&record, alias, context)?;
-        Ok(Some(record.tools))
+        record.content.check()?;
+        Ok(Some((record.tools, record.content)))
     }
 
     pub(crate) fn save(
@@ -138,22 +141,27 @@ impl McpCatalogStore {
         alias: &str,
         context: [u8; 32],
         tools: Vec<CachedMcpTool>,
+        content: Content,
     ) -> Result<()> {
         self.check_root()?;
-        let record = CatalogRecord {
+        let mut record = CatalogRecord {
             schema: SCHEMA,
             alias: alias.to_owned(),
             project_identity: self.project_identity,
             authority: self.authority,
             context,
             tools,
+            content,
         };
-        self.validate_record(&record, alias, context)?;
-        let bytes = serde_json::to_vec(&record)?;
-        ensure!(
-            bytes.len() <= MAX_RECORD_BYTES,
-            "MCP catalog cache record exceeds its byte limit"
-        );
+        let bytes = match self.encode(&record, alias, context) {
+            // Live discovery accepts far longer content listings than one
+            // record holds. The tools stay useful offline without them.
+            Err(_) if !record.tools.is_empty() && record.content != Content::default() => {
+                record.content = Content::default();
+                self.encode(&record, alias, context)?
+            }
+            encoded => encoded?,
+        };
         let directory = self.create_directory()?;
         let names = names(alias);
         let lock = directory.lock_file(OsStr::new(&names.lock))?;
@@ -184,6 +192,16 @@ impl McpCatalogStore {
         Ok(())
     }
 
+    fn encode(&self, record: &CatalogRecord, alias: &str, context: [u8; 32]) -> Result<Vec<u8>> {
+        self.validate_record(record, alias, context)?;
+        let bytes = serde_json::to_vec(record)?;
+        ensure!(
+            bytes.len() <= MAX_RECORD_BYTES,
+            "MCP catalog cache record exceeds its byte limit"
+        );
+        Ok(bytes)
+    }
+
     fn validate_record(
         &self,
         record: &CatalogRecord,
@@ -204,6 +222,11 @@ impl McpCatalogStore {
         ensure!(
             record.tools.len() <= MAX_TOOLS,
             "MCP catalog cache exceeds its tool limit"
+        );
+        ensure!(
+            record.content.resources.len() <= MAX_TOOLS
+                && record.content.prompts.len() <= MAX_TOOLS,
+            "MCP catalog cache exceeds its content entry limit"
         );
         let mut names = BTreeSet::new();
         for tool in &record.tools {
@@ -373,11 +396,11 @@ mod tests {
         let context = [7; 32];
         fixture
             .store
-            .save("remote", context, vec![tool("read")])
+            .save("remote", context, vec![tool("read")], Content::default())
             .unwrap();
         assert_eq!(
             fixture.store.load("remote", context).unwrap(),
-            Some(vec![tool("read")])
+            Some((vec![tool("read")], Content::default()))
         );
         assert!(fixture.store.load("remote", [8; 32]).is_err());
 
@@ -400,8 +423,14 @@ mod tests {
         let context = [3; 32];
         fixture
             .store
-            .save("remote", context, vec![tool("read")])
+            .save("remote", context, vec![tool("read")], Content::default())
             .unwrap();
+        let path = record_path(&fixture, "remote");
+        let mut old: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        old["schema"] = serde_json::json!(1);
+        old.as_object_mut().unwrap().remove("content");
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(fixture.store.load("remote", context).is_err());
         std::fs::write(record_path(&fixture, "remote"), b"{").unwrap();
         assert!(fixture.store.load("remote", context).is_err());
 
@@ -412,6 +441,7 @@ mod tests {
             authority: fixture.store.authority,
             context,
             tools: vec![tool("read")],
+            content: Content::default(),
         };
         std::fs::write(
             record_path(&fixture, "remote"),
@@ -423,13 +453,23 @@ mod tests {
         assert!(
             fixture
                 .store
-                .save("many", context, vec![tool("read"); MAX_TOOLS + 1])
+                .save(
+                    "many",
+                    context,
+                    vec![tool("read"); MAX_TOOLS + 1],
+                    Content::default()
+                )
                 .is_err()
         );
         assert!(
             fixture
                 .store
-                .save("duplicate", context, vec![tool("read"), tool("read")])
+                .save(
+                    "duplicate",
+                    context,
+                    vec![tool("read"), tool("read")],
+                    Content::default()
+                )
                 .is_err()
         );
         let mut oversized = tool("read");
@@ -437,14 +477,14 @@ mod tests {
         assert!(
             fixture
                 .store
-                .save("description", context, vec![oversized])
+                .save("description", context, vec![oversized], Content::default())
                 .is_err()
         );
         let oversized = tool(&"x".repeat(MAX_ORIGINAL_NAME_CHARS + 1));
         assert!(
             fixture
                 .store
-                .save("name", context, vec![oversized])
+                .save("name", context, vec![oversized], Content::default())
                 .is_err()
         );
         let mut oversized = tool("schema");
@@ -453,7 +493,7 @@ mod tests {
         assert!(
             fixture
                 .store
-                .save("record", context, vec![oversized])
+                .save("record", context, vec![oversized], Content::default())
                 .is_err()
         );
     }
@@ -467,7 +507,7 @@ mod tests {
         assert!(
             fixture
                 .store
-                .save("remote", context, vec![invalid])
+                .save("remote", context, vec![invalid], Content::default())
                 .is_err()
         );
 
@@ -543,7 +583,7 @@ mod tests {
         let context = [5; 32];
         fixture
             .store
-            .save("remote", context, vec![tool("read")])
+            .save("remote", context, vec![tool("read")], Content::default())
             .unwrap();
         let record = record_path(&fixture, "remote");
         let substitute = fixture._private.path().join("substitute.json");

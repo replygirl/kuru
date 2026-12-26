@@ -688,8 +688,7 @@ impl PreparedRead {
                 result = host.execute_inner(
                         self.kind.name(),
                         self.args,
-                        None,
-                        None,
+                        Default::default(),
                         false,
                         ToolInvocationOrigin::Actor(self.context),
                         None,

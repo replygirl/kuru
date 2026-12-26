@@ -19,6 +19,7 @@ pub mod permissions;
 #[cfg(windows)]
 mod process;
 mod providers;
+pub mod questions;
 mod redaction;
 mod retry;
 mod rpc;
@@ -57,8 +58,8 @@ pub use instruction_review::{
     InstructionReviewRequest, InstructionReviewSender, SkillGate,
 };
 pub use mcp::{
-    McpAvailability, McpBrowserLogin, McpDeviceLogin, McpOAuthAliasStatus, McpOAuthLogout,
-    McpStatus, valid_mcp_identity,
+    McpAvailability, McpBrowserLogin, McpDeviceLogin, McpInput, McpOAuthAliasStatus,
+    McpOAuthLogout, McpStatus, valid_mcp_identity,
 };
 pub use mcp_cache::McpCatalogStore;
 pub use mcp_credentials::McpCredentialStore;
@@ -96,7 +97,7 @@ pub use tools::ParallelReadTestGate;
 pub use tools::{
     ActorToolOutcome, MentionListing, MentionSource, ParallelReadAdmission,
     ParallelReadCancellation, ParallelReadCancelled, PreparedRead, ToolCatalog, ToolHost,
-    ToolInvocationContext,
+    ToolInvocationContext, ToolReviews,
 };
 
 /// Maximum protocol message/body size; limits also apply to chunked responses.

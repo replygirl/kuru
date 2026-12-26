@@ -107,7 +107,7 @@ impl McpHosts {
 
 impl McpClient {
     /// Recheck local authority without a network probe or token rotation.
-    async fn local_context(
+    pub(super) async fn local_context(
         &self,
         alias: &str,
         store: Option<&Arc<McpCredentialStore>>,

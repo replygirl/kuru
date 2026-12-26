@@ -11,7 +11,11 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 use url::Url;
 
-use crate::{McpProgress, ToolProgress};
+use super::elicitation::LinkRequired;
+use crate::{
+    McpProgress, ToolProgress,
+    http::{RpcRejection, rpc_result},
+};
 
 /// Readers only signal changes. Discovery remains under the alias lock.
 #[derive(Clone, Default)]
@@ -23,8 +27,14 @@ impl Changes {
     const EXPIRED: u8 = 4;
 
     pub(crate) fn observe(&self, message: &Value) {
-        if message["method"] == "notifications/tools/list_changed"
-            && message.get("id").is_none()
+        if matches!(
+            message["method"].as_str(),
+            Some(
+                "notifications/tools/list_changed"
+                    | "notifications/resources/list_changed"
+                    | "notifications/prompts/list_changed"
+            )
+        ) && message.get("id").is_none()
             && message.get("error").is_none()
             && message.get("result").is_none()
             && message
@@ -85,6 +95,7 @@ impl Workspace {
 }
 
 pub(crate) struct Request {
+    questions: Option<super::elicitation::Call>,
     method: &'static str,
     params: Value,
     preview: Option<ToolProgress>,
@@ -95,6 +106,7 @@ pub(crate) struct Request {
 impl Request {
     pub(crate) fn new(method: &'static str, params: Value) -> Self {
         Self {
+            questions: None,
             method,
             params,
             preview: None,
@@ -110,6 +122,11 @@ impl Request {
         }
     }
 
+    pub(super) fn with_questions(mut self, questions: Option<super::elicitation::Call>) -> Self {
+        self.questions = questions;
+        self
+    }
+
     pub(super) fn with_workspace(
         mut self,
         directory: &Arc<Directory>,
@@ -122,8 +139,13 @@ impl Request {
         self
     }
 
-    pub(crate) fn is_listing(&self) -> bool {
-        self.method == "tools/list"
+    /// An error is an ordinary answer to these requests, for example about a
+    /// missing resource. It leaves the session as usable as a result does.
+    pub(crate) fn refusable(&self) -> bool {
+        matches!(
+            self.method,
+            "tools/list" | "resources/list" | "prompts/list" | "resources/read" | "prompts/get"
+        )
     }
 
     pub(super) fn track(mut self, changes: &Changes) -> Self {
@@ -142,6 +164,7 @@ impl Request {
             frame,
             Notifications {
                 token,
+                questions: self.questions,
                 preview: self.preview,
                 workspace: self.workspace,
                 changes: self.changes,
@@ -151,8 +174,15 @@ impl Request {
     }
 }
 
+/// Whether a failed request leaves its connection open. Both transports and
+/// the client above them must agree, or one of them closes it anyway.
+pub(crate) fn keeps_session(refusable: bool, error: &anyhow::Error) -> bool {
+    error.is::<LinkRequired>() || refusable && error.is::<RpcRejection>()
+}
+
 #[derive(Default)]
 pub(crate) struct Notifications {
+    questions: Option<super::elicitation::Call>,
     workspace: Option<Workspace>,
     token: Option<Value>,
     latest: Option<f64>,
@@ -162,6 +192,15 @@ pub(crate) struct Notifications {
 }
 
 impl Notifications {
+    /// Read this request's own reply.
+    pub(crate) fn settle(self, mut reply: Value, id: &Value) -> Result<Value> {
+        let links = self.questions.and_then(|call| call.refused(&mut reply));
+        rpc_result(reply, id).map_err(|error| match links {
+            Some(links) if error.is::<RpcRejection>() => links.into(),
+            _ => error,
+        })
+    }
+
     /// True only for evidence that this operation has advanced. Never forward
     /// free-form status text or notification metadata to a card or a result.
     pub(crate) fn receive(&mut self, message: &Value) -> Result<bool> {
@@ -204,11 +243,24 @@ impl Notifications {
 
 /// Only the originating client request can carry a workspace. Idle readers
 /// handle ping but never disclose client data. Sampling stays unsupported.
-pub(crate) async fn client_reply(message: &Value, active: Option<&Notifications>) -> Option<Value> {
+pub(crate) async fn client_reply(
+    message: &Value,
+    mut active: Option<&mut Notifications>,
+) -> Option<Value> {
     let id = message.get("id")?;
     let method = message.get("method")?;
     Some(if method == "ping" {
         json!({"jsonrpc":"2.0","id":id,"result":{}})
+    } else if method == "elicitation/create"
+        && let Some(state) = active.as_deref_mut()
+        && let Some(questions) = &mut state.questions
+    {
+        let started = Instant::now();
+        let (reply, waited) = questions.reply(id, &message["params"]).await;
+        if waited && let Some(last) = &mut state.last_advance {
+            *last += started.elapsed();
+        }
+        reply
     } else if method == "roots/list"
         && let Some(root) = active.and_then(|request| request.workspace.clone())
     {

@@ -1554,7 +1554,7 @@ fn ensure_within(actual: usize, bound: usize) -> Result<(), ProjectionError> {
     }
 }
 
-fn sensitive_json_key(key: &str) -> bool {
+pub(crate) fn sensitive_json_key(key: &str) -> bool {
     CONTEXT_NAMES
         .iter()
         .chain(AUTHORIZATION_NAMES)

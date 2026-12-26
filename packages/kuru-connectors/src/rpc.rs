@@ -18,10 +18,10 @@ use tokio::{
 
 use crate::{
     MAX_BYTES,
-    http::{rpc_result, write_frame},
+    http::write_frame,
     mcp::{
         Admission,
-        notifications::{Changes, Request, client_reply},
+        notifications::{Changes, Request, client_reply, keeps_session},
     },
     native_cleanup::{self, IdleWindow, Owner, POLL},
     redaction::Scanner,
@@ -697,7 +697,7 @@ impl Session {
         reply: &mut oneshot::Sender<HeldReply<Value>>,
     ) -> Operation<Value> {
         self.next_id = self.next_id.saturating_add(1);
-        let listing = request.is_listing();
+        let refusable = request.refusable();
         self.changes.clone_from(&request.changes);
         let operation = self.request_wire(json!(self.next_id), request, duration);
         tokio::pin!(operation);
@@ -706,7 +706,7 @@ impl Session {
             _ = reply.closed() => Operation::CallerLost,
             result = &mut operation => match result {
                 Ok(value) => Operation::Complete(Ok(value)),
-                Err(error) if listing && error.is::<crate::http::RpcRejection>() => {
+                Err(error) if keeps_session(refusable, &error) => {
                     Operation::Complete(Err(error))
                 }
                 Err(error) if error.is::<tokio::time::error::Elapsed>() => {
@@ -724,7 +724,7 @@ impl Session {
         loop {
             let message = self.read_wire(Some(idle)).await?;
             if message.get("id") == Some(&id) && message.get("method").is_none() {
-                return rpc_result(message, &id);
+                return notifications.settle(message, &id);
             }
             if notifications.receive(&message)? {
                 side_messages = 0;
@@ -732,7 +732,7 @@ impl Session {
             }
             ensure!(side_messages < MAX_SIDE_MESSAGES, "too many side messages");
             side_messages += 1;
-            if let Some(reply) = client_reply(&message, Some(&notifications)).await {
+            if let Some(reply) = client_reply(&message, Some(&mut notifications)).await {
                 self.send_wire(reply, idle).await?;
             } else {
                 ensure!(message.get("id").is_none(), "unexpected response ID");
