@@ -44,10 +44,10 @@ fn held_shift_preserves_edits_and_explicit_bindings_win() -> anyhow::Result<()> 
 fn unavailable_alt_actions_never_type_into_the_draft() -> anyhow::Result<()> {
     let mut view = fixture();
     view.keys
-        .configure("composer.parts = ['Alt+V']\ncomposer.queue = ['Alt+M']")?;
+        .configure("composer.parts = ['Alt+X']\ncomposer.queue = ['Alt+M']")?;
     view.paste("keep this");
     view.busy = true;
-    assert!(view.key(press(alt(Char('v')))).is_none());
+    assert!(view.key(press(alt(Char('x')))).is_none());
     view.busy = false;
     assert!(view.key(press(alt(Char('m')))).is_none());
     assert_eq!(view.input, "keep this");
@@ -337,6 +337,7 @@ fn invalid_or_conflicting_keys_leave_the_original_mapping_intact() {
             "edit.up=['Ctrl+T']\nnavigation.model=['ctrl+t']",
             "navigation.model",
         ),
+        ("composer.parts=['Alt+V']", "composer.dictate"),
         ("palette.fill=['Ctrl+P']", "composer.parts"),
         ("note_edit.clear=['F2']", "note.confirm"),
         ("note.close=['g']", "note.close"),
