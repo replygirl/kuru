@@ -24,6 +24,7 @@ enum CheckId {
     Invocation,
     ChatgptSubscription,
     ResponsesRoute,
+    ProviderConnection,
     OtherProviders,
     Configuration,
     WorkspaceTrust,
@@ -50,6 +51,7 @@ enum Condition {
     SignedOut,
     RouteVariablePresent,
     RouteKeyAbsent,
+    RouteKeyUnneeded,
     RouteNotSelected,
     OtherProvidersUnchecked,
     RouteUnverified,
@@ -89,6 +91,7 @@ enum Action {
     None,
     SignIn,
     ConfigureResponses,
+    ConfigureProviderKey,
     SelectProvider,
     ReviewWorkspaceTrust,
     CheckConfiguration,
@@ -240,6 +243,7 @@ fn human_id(value: CheckId) -> &'static str {
     match value {
         CheckId::ChatgptSubscription => "ChatGPT subscription",
         CheckId::ResponsesRoute => "Responses API route",
+        CheckId::ProviderConnection => "Selected API connection",
         CheckId::OtherProviders => "Other configured providers",
         CheckId::Configuration => "Configuration",
         CheckId::WorkspaceTrust => "Workspace trust",
@@ -267,6 +271,7 @@ fn human_condition(value: Condition) -> &'static str {
         Condition::RouteVariablePresent => {
             "the selected environment variable is non-empty; API access was not tested"
         }
+        Condition::RouteKeyUnneeded => "the selected connection uses no API key",
         Condition::RouteKeyAbsent => "the selected environment variable is absent or empty",
         Condition::RouteNotSelected => "the Responses route is not selected",
         Condition::OtherProvidersUnchecked => "unselected providers were not checked",
@@ -316,6 +321,9 @@ fn human_action(value: Action, command: &str) -> String {
         }
         Action::SelectProvider => {
             return format!("Run `{command} --provider NAME doctor` to check one.");
+        }
+        Action::ConfigureProviderKey => {
+            "Configure the selected provider's API-key environment variable."
         }
         Action::ConfigureResponses => {
             "Configure the selected Responses API-key environment variable."
@@ -463,11 +471,11 @@ async fn run(
                 let trust = workspace_trust(root, &snapshot, &exclusion);
                 let route_authorized = trust.route_authorized || cli.trust_workspace_once;
                 checks.push(trust.finding);
-                let (finding, responses) = responses_route(&snapshot, route_authorized);
+                let (finding, api) = api_route(&snapshot, route_authorized);
                 route = if chatgpt_selected {
                     online::Route::Subscription
-                } else if let Some(responses) = responses {
-                    online::Route::Responses(responses)
+                } else if let Some(api) = api {
+                    online::Route::Api(api)
                 } else {
                     online::Route::Skip(finding.action)
                 };
@@ -633,11 +641,12 @@ fn workspace_trust(
     snapshot: &ConfigSnapshot,
     exclusion: &DirectoryExclusion,
 ) -> TrustObservation {
-    let has_responses_claim = snapshot
-        .manifest()
-        .claims()
-        .iter()
-        .any(|claim| claim.category() == AuthorityClaimCategory::ResponsesRoute);
+    let has_api_claim = snapshot.manifest().claims().iter().any(|claim| {
+        matches!(
+            claim.category(),
+            AuthorityClaimCategory::ResponsesRoute | AuthorityClaimCategory::ProviderConnection
+        )
+    });
     if snapshot.manifest().claims().is_empty() {
         return TrustObservation {
             finding: Finding::new(
@@ -646,7 +655,7 @@ fn workspace_trust(
                 Condition::ApprovalNotRequired,
                 Action::None,
             ),
-            route_authorized: !has_responses_claim,
+            route_authorized: !has_api_claim,
         };
     }
     match ApprovalStore::new(exclusion.path(), root)
@@ -669,7 +678,7 @@ fn workspace_trust(
                 Condition::Unapproved,
                 Action::ReviewWorkspaceTrust,
             ),
-            route_authorized: !has_responses_claim,
+            route_authorized: !has_api_claim,
         },
         ApprovalState::Stale => TrustObservation {
             finding: Finding::new(
@@ -678,7 +687,7 @@ fn workspace_trust(
                 Condition::ApprovalChanged,
                 Action::ReviewWorkspaceTrust,
             ),
-            route_authorized: !has_responses_claim,
+            route_authorized: !has_api_claim,
         },
         ApprovalState::Invalid => TrustObservation {
             finding: Finding::new(
@@ -687,7 +696,7 @@ fn workspace_trust(
                 Condition::ApprovalInvalid,
                 Action::ReviewWorkspaceTrust,
             ),
-            route_authorized: !has_responses_claim,
+            route_authorized: !has_api_claim,
         },
         ApprovalState::Unreadable(_) => TrustObservation {
             finding: Finding::new(
@@ -696,23 +705,33 @@ fn workspace_trust(
                 Condition::InspectionUnavailable,
                 Action::RetryInspection,
             ),
-            route_authorized: !has_responses_claim,
+            route_authorized: !has_api_claim,
         },
     }
 }
 
-fn responses_route(
+fn api_route(
     snapshot: &ConfigSnapshot,
     authorized: bool,
-) -> (Finding, Option<kuru_core::ResponsesRouteConfig>) {
-    let local =
-        |state, condition, action| Finding::new(CheckId::ResponsesRoute, state, condition, action);
-    let requires_review = snapshot
+) -> (Finding, Option<kuru_core::ApiRouteConfig>) {
+    let connection = snapshot
         .manifest()
         .claims()
         .iter()
-        .any(|claim| claim.category() == AuthorityClaimCategory::ResponsesRoute);
-    if requires_review && !authorized {
+        .any(|claim| claim.category() == AuthorityClaimCategory::ProviderConnection);
+    let local = |state, condition, action| {
+        Finding::new(
+            if connection {
+                CheckId::ProviderConnection
+            } else {
+                CheckId::ResponsesRoute
+            },
+            state,
+            condition,
+            action,
+        )
+    };
+    if !authorized {
         return (
             local(
                 State::Unverified,
@@ -722,7 +741,7 @@ fn responses_route(
             None,
         );
     }
-    let route = match snapshot.responses_route() {
+    let route = match snapshot.api_route() {
         Ok(Some(route)) => route,
         Ok(None) => {
             return (
@@ -745,7 +764,20 @@ fn responses_route(
             );
         }
     };
-    if std::env::var_os(route.api_key_env()).is_some_and(|value| !value.is_empty()) {
+    let (id, configure) = match route.protocol() {
+        kuru_core::ProviderProtocol::Responses => {
+            (CheckId::ResponsesRoute, Action::ConfigureResponses)
+        }
+        _ => (CheckId::ProviderConnection, Action::ConfigureProviderKey),
+    };
+    let local = |state, condition, action| Finding::new(id, state, condition, action);
+    let Some(name) = route.api_key_env() else {
+        return (
+            local(State::Healthy, Condition::RouteKeyUnneeded, Action::None),
+            Some(route),
+        );
+    };
+    if std::env::var_os(name).is_some_and(|value| !value.is_empty()) {
         (
             local(
                 State::Healthy,
@@ -756,11 +788,7 @@ fn responses_route(
         )
     } else {
         (
-            local(
-                State::Problem,
-                Condition::RouteKeyAbsent,
-                Action::ConfigureResponses,
-            ),
+            local(State::Problem, Condition::RouteKeyAbsent, configure),
             None,
         )
     }

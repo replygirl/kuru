@@ -28,8 +28,12 @@ use crate::{
 
 mod canary;
 mod catalog;
+mod chat;
 mod continuity;
-pub use catalog::{CatalogObservation, observe_responses_catalog, observe_subscription_catalog};
+pub use catalog::{
+    CatalogObservation, observe_api_catalog, observe_responses_catalog,
+    observe_subscription_catalog,
+};
 pub use continuity::Continuity;
 mod destination;
 pub use destination::ContextDestination;
@@ -434,6 +438,12 @@ pub enum ProviderRetryOutcome {
 /// Async, fallible callback for provider observations. Implementations must
 /// retain bounded state; an error stops the provider request.
 pub trait ProviderSink: Send {
+    /// Stable identity of the active session and operation. Used only to
+    /// protect a live tool exchange across successive transport attempts.
+    fn request_scope(&self) -> Option<(&str, &str)> {
+        None
+    }
+
     /// Private to an eligible actor invocation. No material enters the
     /// event stream or the generic serialized completion request.
     fn continuity(&mut self) -> Option<&mut Continuity> {
@@ -520,6 +530,10 @@ struct CompletionCollector<'a> {
 }
 
 impl ProviderSink for CompletionCollector<'_> {
+    fn request_scope(&self) -> Option<(&str, &str)> {
+        self.observer.as_ref()?.request_scope()
+    }
+
     fn continuity(&mut self) -> Option<&mut Continuity> {
         self.observer.as_mut()?.continuity()
     }
@@ -633,6 +647,14 @@ async fn provider_with_auth(
             let initial = manager.credentials_snapshot().await?;
             Ok(Arc::new(ResponsesProvider::subscription(manager, initial)?))
         }
+        ProviderRoute::ChatCompletions {
+            api_base,
+            api_key_env,
+        } => Ok(Arc::new(chat::ChatProvider::new(
+            api_base,
+            api_key_env,
+            config.provider_models().clone(),
+        )?)),
         ProviderRoute::Responses {
             api_base,
             api_key_env,
@@ -910,8 +932,6 @@ impl ResponsesProvider {
         mut sink: Option<&mut dyn ProviderSink>,
         environment: Option<&str>,
     ) -> Result<reqwest::Response> {
-        let started = Instant::now();
-        use diagnostics::Operation;
         let mut recovering = false;
         if let Some(continuity) = sink.as_mut().and_then(|sink| sink.continuity()) {
             ensure!(
@@ -920,129 +940,22 @@ impl ResponsesProvider {
             );
             recovering = continuity.refused();
         }
-        let mut credentials = match &self.auth {
-            Authentication::Subscription { manager, initial } => {
-                let observed = manager.credentials_snapshot().await?;
-                same_session(initial, &observed)?;
-                let current = manager.resolve_for_operation(&observed, budget).await?;
-                Some(current)
-            }
+        let subscription = match &self.auth {
+            Authentication::Subscription { manager, initial } => Some((manager, initial)),
             Authentication::Environment(_) => None,
         };
-        let template = builder
-            .try_clone()
-            .context("provider request is not replayable")?;
-        let mut rotated = false;
-        loop {
-            budget.take_provider_send()?;
-            let mut request = template
-                .try_clone()
-                .context("provider request is not replayable")?;
-            if let Some(key) = environment {
-                request = request.bearer_auth(key);
-            }
-            if let Some(current) = &credentials {
-                request = subscription_headers(request, current)?;
-            }
-            // Credentials and any server-directed pacing are now complete.
-            // Start measuring silence again as this attempt goes on the wire.
-            if let Some(observer) = sink.as_mut() {
-                if let Some(check) = observer.dispatch_check() {
-                    check.await?;
-                    if self.is_subscription() {
-                        self.check_local_identity().await?;
-                    }
-                }
-                observer.request_progress(Duration::ZERO);
-                observer.attempt_started()?;
-            }
-            let response = {
-                let retry = sink
-                    .as_mut()
-                    .filter(|_| budget.provider_attempts() > 1)
-                    .map(|sink| RetrySend {
-                        sink: *sink,
-                        start: tokio::time::Instant::now(),
-                        outcome: ProviderRetryOutcome::Interrupted,
-                    });
-                let response = match operation {
-                    // Keep the multipart upload future off the ordinary completion stack.
-                    Operation::ChatgptDictation => Box::pin(self.upload_dictation(request)).await,
-                    Operation::ChatgptCompletion | Operation::ResponsesCompletion => {
-                        tokio::time::timeout(self.start_timeout, request.send())
-                            .await
-                            .context(START_TIMEOUT_MESSAGE)
-                    }
-                    Operation::ChatgptCatalog | Operation::ResponsesCatalog => {
-                        tokio::time::timeout(crate::IO_TIMEOUT, request.send())
-                            .await
-                            .context("model catalog response headers timed out")
-                    }
-                };
-                if let Some(mut retry) = retry {
-                    retry.outcome = if matches!(&response, Ok(Ok(r)) if r.status().is_success()) {
-                        ProviderRetryOutcome::Ok
-                    } else {
-                        ProviderRetryOutcome::Error
-                    };
-                }
-                response?.map_err(|error| diagnostics::transport(operation, error))?
-            };
-            if let Some(observer) = sink.as_mut() {
-                observer.request_progress(Duration::ZERO);
-            }
-            if response.status().is_success() {
-                return Ok(response);
-            }
-            if response.status() == reqwest::StatusCode::UNAUTHORIZED
-                && credentials.is_some()
-                && !rotated
-                && !recovering
-            {
-                let current = credentials.as_ref().unwrap();
-                let Authentication::Subscription { manager, initial } = &self.auth else {
-                    unreachable!();
-                };
-                drop(response);
-                if let Some(observer) = &mut sink {
-                    observer.attempt_finished();
-                }
-                let allowance = budget.begin_rotation(crate::IO_TIMEOUT)?;
-                let refreshed = manager.refresh_with_allowance(current, allowance).await?;
-                same_session(initial, &refreshed)?;
-                credentials = Some(refreshed);
-                rotated = true;
-                continue;
-            }
-            let retry_after = retry::retry_after(response.headers());
-            let status = response.status().as_u16();
-            let rejected = diagnostics::rejected(response, operation, || {
-                if let Some(observer) = sink.as_mut() {
-                    observer.request_progress(Duration::ZERO);
-                }
-            })
-            .await;
-            if let Some(observer) = &mut sink {
-                observer.attempt_finished();
-            }
-            if !rejected.retryable || recovering {
-                tracing::info!(target: "kuru.provider", operation = operation.tracing_label(), attempt = budget.provider_attempts(), status = status, elapsed_ms = started.elapsed().as_millis() as u64, "provider retry terminal");
-                return Err(rejected.error);
-            }
-            match budget.retry_delay(retry_after.as_ref(), std::time::SystemTime::now()) {
-                RetryDecision::Delay(delay) => {
-                    tracing::info!(target: "kuru.provider", operation = operation.tracing_label(), attempt = budget.provider_attempts(), status = status, delay_ms = delay.as_millis() as u64, elapsed_ms = started.elapsed().as_millis() as u64, "provider retry scheduled");
-                    if let Some(observer) = sink.as_mut() {
-                        observer.request_progress(delay);
-                    }
-                    tokio::time::sleep(delay).await;
-                }
-                RetryDecision::Exhausted => {
-                    tracing::info!(target: "kuru.provider", operation = operation.tracing_label(), attempt = budget.provider_attempts(), status = status, elapsed_ms = started.elapsed().as_millis() as u64, "provider retry exhausted");
-                    return Err(retry::exhausted(operation, budget.provider_attempts()));
-                }
-            }
-        }
+        send_http(
+            authorize(builder, environment),
+            operation,
+            budget,
+            sink,
+            SendPolicy {
+                subscription,
+                recovering,
+                start_timeout: self.start_timeout,
+            },
+        )
+        .await
     }
 
     async fn actor(&self, name: &str) -> Result<Arc<Mutex<Option<Pending>>>> {
@@ -1055,6 +968,175 @@ impl ResponsesProvider {
             .entry(name.into())
             .or_insert_with(|| Arc::new(Mutex::new(None)))
             .clone())
+    }
+}
+
+fn authorize(builder: reqwest::RequestBuilder, key: Option<&str>) -> reqwest::RequestBuilder {
+    match key {
+        Some(key) => builder.bearer_auth(key),
+        None => builder,
+    }
+}
+
+/// A configured transport supplies its own approved headers. It cannot read
+/// or rotate a login, including after a rejection or a server-directed wait.
+async fn send_api(
+    builder: reqwest::RequestBuilder,
+    operation: diagnostics::Operation,
+    budget: &OperationBudget,
+    sink: Option<&mut dyn ProviderSink>,
+) -> Result<reqwest::Response> {
+    send_http(
+        builder,
+        operation,
+        budget,
+        sink,
+        SendPolicy {
+            subscription: None,
+            recovering: false,
+            start_timeout: COMPLETION_TIMEOUT,
+        },
+    )
+    .await
+}
+
+struct SendPolicy<'a> {
+    subscription: Option<(&'a AuthManager, &'a RequestCredentials)>,
+    recovering: bool,
+    start_timeout: Duration,
+}
+
+async fn send_http(
+    builder: reqwest::RequestBuilder,
+    operation: diagnostics::Operation,
+    budget: &OperationBudget,
+    mut sink: Option<&mut dyn ProviderSink>,
+    policy: SendPolicy<'_>,
+) -> Result<reqwest::Response> {
+    let started = Instant::now();
+    use diagnostics::Operation;
+    let mut credentials = match policy.subscription {
+        Some((manager, initial)) => {
+            let observed = manager.credentials_snapshot().await?;
+            same_session(initial, &observed)?;
+            let current = manager.resolve_for_operation(&observed, budget).await?;
+            Some(current)
+        }
+        None => None,
+    };
+    let template = builder
+        .try_clone()
+        .context("provider request is not replayable")?;
+    let mut rotated = false;
+    loop {
+        budget.take_provider_send()?;
+        let mut request = template
+            .try_clone()
+            .context("provider request is not replayable")?;
+        if let Some(current) = &credentials {
+            request = subscription_headers(request, current)?;
+        }
+        // Credentials and any server-directed pacing are now complete.
+        // Start measuring silence again as this attempt goes on the wire.
+        if let Some(observer) = sink.as_mut() {
+            if let Some(check) = observer.dispatch_check() {
+                check.await?;
+                if let Some((manager, initial)) = policy.subscription {
+                    same_session(initial, &manager.credentials_snapshot().await?)?;
+                }
+            }
+            observer.request_progress(Duration::ZERO);
+            observer.attempt_started()?;
+        }
+        let response = {
+            let retry = sink
+                .as_mut()
+                .filter(|_| budget.provider_attempts() > 1)
+                .map(|sink| RetrySend {
+                    sink: *sink,
+                    start: tokio::time::Instant::now(),
+                    outcome: ProviderRetryOutcome::Interrupted,
+                });
+            let response = match operation {
+                // Only the upload tracks transport progress, and it must
+                // recheck its original login before every replay.
+                Operation::ChatgptDictation => Box::pin(policy.upload_dictation(request)).await,
+                Operation::ChatgptCompletion | Operation::ResponsesCompletion => {
+                    tokio::time::timeout(policy.start_timeout, request.send())
+                        .await
+                        .context(START_TIMEOUT_MESSAGE)
+                }
+                Operation::ChatCompletion => {
+                    tokio::time::timeout(policy.start_timeout, request.send())
+                        .await
+                        .context("Chat Completions request timed out before stream startup")
+                }
+                Operation::ChatgptCatalog
+                | Operation::ResponsesCatalog
+                | Operation::ChatCatalog => tokio::time::timeout(crate::IO_TIMEOUT, request.send())
+                    .await
+                    .context("model catalog response headers timed out"),
+            };
+            if let Some(mut retry) = retry {
+                retry.outcome = if matches!(&response, Ok(Ok(r)) if r.status().is_success()) {
+                    ProviderRetryOutcome::Ok
+                } else {
+                    ProviderRetryOutcome::Error
+                };
+            }
+            response?.map_err(|error| diagnostics::transport(operation, error))?
+        };
+        if let Some(observer) = sink.as_mut() {
+            observer.request_progress(Duration::ZERO);
+        }
+        if response.status().is_success() {
+            return Ok(response);
+        }
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED
+            && !rotated
+            && !policy.recovering
+            && let (Some(current), Some((manager, initial))) =
+                (credentials.as_ref(), policy.subscription)
+        {
+            drop(response);
+            if let Some(observer) = &mut sink {
+                observer.attempt_finished();
+            }
+            let allowance = budget.begin_rotation(crate::IO_TIMEOUT)?;
+            let refreshed = manager.refresh_with_allowance(current, allowance).await?;
+            same_session(initial, &refreshed)?;
+            credentials = Some(refreshed);
+            rotated = true;
+            continue;
+        }
+        let retry_after = retry::retry_after(response.headers());
+        let status = response.status().as_u16();
+        let rejected = diagnostics::rejected(response, operation, || {
+            if let Some(observer) = sink.as_mut() {
+                observer.request_progress(Duration::ZERO);
+            }
+        })
+        .await;
+        if let Some(observer) = &mut sink {
+            observer.attempt_finished();
+        }
+        if !rejected.retryable || policy.recovering {
+            tracing::info!(target: "kuru.provider", operation = operation.tracing_label(), attempt = budget.provider_attempts(), status = status, elapsed_ms = started.elapsed().as_millis() as u64, "provider retry terminal");
+            return Err(rejected.error);
+        }
+        match budget.retry_delay(retry_after.as_ref(), std::time::SystemTime::now()) {
+            RetryDecision::Delay(delay) => {
+                tracing::info!(target: "kuru.provider", operation = operation.tracing_label(), attempt = budget.provider_attempts(), status = status, delay_ms = delay.as_millis() as u64, elapsed_ms = started.elapsed().as_millis() as u64, "provider retry scheduled");
+                if let Some(observer) = sink.as_mut() {
+                    observer.request_progress(delay);
+                }
+                tokio::time::sleep(delay).await;
+            }
+            RetryDecision::Exhausted => {
+                tracing::info!(target: "kuru.provider", operation = operation.tracing_label(), attempt = budget.provider_attempts(), status = status, elapsed_ms = started.elapsed().as_millis() as u64, "provider retry exhausted");
+                return Err(retry::exhausted(operation, budget.provider_attempts()));
+            }
+        }
     }
 }
 
@@ -1079,6 +1161,17 @@ fn provider_client() -> Result<reqwest::Client> {
         .retry(reqwest::retry::never())
         .build()
         .map_err(|_| diagnostics::client())
+}
+
+fn api_key(variable: Option<&str>) -> Result<Option<String>> {
+    variable
+        .map(|name| {
+            std::env::var(name)
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .context("configured API key is missing, empty or invalid")
+        })
+        .transpose()
 }
 
 fn environment_key(name: &str) -> Result<String> {

@@ -1,8 +1,12 @@
 //! Transcription belongs to the bound subscription session. It cannot be
 //! requested with an API key or a login still awaiting project approval.
-use super::{Provider, ResponsesProvider, SubscriptionSession};
+use super::{Provider, SubscriptionSession};
 use crate::{
-    providers::diagnostics::{self, Operation},
+    providers::{
+        SendPolicy,
+        diagnostics::{self, Operation},
+        same_session,
+    },
     retry::OperationBudget,
     speech,
 };
@@ -62,7 +66,7 @@ impl SubscriptionSession {
     }
 }
 
-impl ResponsesProvider {
+impl SendPolicy<'_> {
     /// Keep the multipart template replayable. Only the current attempt owns
     /// a streaming body, and every attempt checks the clip's login again.
     pub(in crate::providers) async fn upload_dictation(
@@ -76,7 +80,10 @@ impl ResponsesProvider {
         request
             .headers_mut()
             .insert(reqwest::header::CONTENT_LENGTH, size.into());
-        self.check_local_identity().await?;
+        let (manager, initial) = self
+            .subscription
+            .context("dictation requires a subscription")?;
+        same_session(initial, &manager.credentials_snapshot().await?)?;
         let (progress, latest) = watch::channel(Instant::now());
         *request.body_mut() = Some(reqwest::Body::wrap_stream(upload(body, size, progress)));
         while_progressing(client.execute(request), latest, self.start_timeout).await
