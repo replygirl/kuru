@@ -217,6 +217,14 @@ async fn native_auth_status_and_api_key_have_no_fresh_store_effects() {
     let fixture = Fixture::new(vec![]).await;
     assert!(!fixture.manager.status().await.unwrap().authenticated);
     assert!(!fixture.temp.path().join("data").exists());
+    let blank = AuthManager::new(
+        fixture.temp.path().join("data"),
+        fixture.temp.path().join("project"),
+        Some(" \t\u{2003}".into()),
+    )
+    .unwrap();
+    assert!(!blank.status().await.unwrap().api_key_available);
+    assert!(blank.credentials(AuthRoute::ApiKey).await.is_err());
     let key = AuthManager::new(
         fixture.temp.path().join("data"),
         fixture.temp.path().join("project"),

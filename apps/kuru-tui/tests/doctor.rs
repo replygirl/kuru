@@ -168,7 +168,7 @@ fn doctor_reports_fixed_local_states_without_creating_data_or_leaking_values() -
     ensure!(human.contains("ChatGPT subscription: Not configured or not selected"));
     ensure!(human.contains("Responses API route: OK"));
     ensure!(human.contains("API access was not tested"));
-    ensure!(human.contains("environment variable is non-empty"));
+    ensure!(human.contains("environment variable contains nonblank text"));
     ensure!(!human.contains("DOCTOR_SECRET_SENTINEL"));
     ensure!(!human.contains("private-project"));
     Ok(())

@@ -85,9 +85,9 @@ before choosing an action.
 ## Can the doctor test my key or repair memory?
 
 Plain `kuru doctor` checks local evidence. It can report whether a selected
-key variable is populated and ask an existing memory owner for status. It
-leaves a cold database closed and makes no provider request, sign-in refresh
-or repair. Find your [report result](./troubleshooting#report-states-and-exit-codes)
+key variable contains usable text and ask an existing memory owner for
+status. It leaves a cold database closed and makes no provider request,
+sign-in refresh or repair. Find your [report result](./troubleshooting#report-states-and-exit-codes)
 to see what to try next.
 
 Use `kuru doctor --online` to check for an update and test access to the

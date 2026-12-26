@@ -646,12 +646,12 @@ unchanged. For API-key access, set `OPENAI_API_KEY` and select
 
 `kuru doctor` reports fixed human or JSON observations without contacting a
 provider, refreshing credentials, starting memory, provisioning Dolt, or
-repairing data. A selected Responses environment variable is only checked for
-non-empty presence after applicable workspace authority is approved; the key
-is not validated. A valid cold memory store can remain unverified because the
-doctor only queries an already-published owner through a bounded read-only
-connection. See [Troubleshooting](/guide/troubleshooting) for states and exit
-codes.
+repairing data. After any required workspace review, it checks the selected
+API key variable for nonblank Unicode text suitable for a request header.
+Only the provider can confirm access. A cold memory store can remain unverified
+because the doctor only queries an already-published owner through a bounded
+read-only connection. See [Troubleshooting](/guide/troubleshooting) for states
+and exit codes.
 
 `kuru doctor --online` adds [two checks](/guide/troubleshooting#online-checks).
 It requests the selected provider's model catalog once when authorized and
