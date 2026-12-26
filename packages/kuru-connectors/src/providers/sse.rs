@@ -63,7 +63,9 @@ pub(super) async fn response(
                 kind: ProviderFailureKind::Incomplete,
             })
             .await?;
-            bail!("Responses stream closed before response.completed");
+            bail!(diagnostics::StreamCutOff(
+                "Responses stream closed before response.completed"
+            ));
         };
         let value = match decoder.push(&chunk) {
             Ok(value) => value,

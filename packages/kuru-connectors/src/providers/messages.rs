@@ -44,12 +44,12 @@ pub(super) struct MessagesProvider {
     variable: String,
     client: reqwest::Client,
     models: ProviderModels,
-    features: Mutex<BTreeMap<String, Features>>,
+    features: Arc<Mutex<BTreeMap<String, Features>>>,
     actors: Mutex<BTreeMap<String, Arc<Mutex<Option<Pending>>>>>,
 }
 
 #[derive(Clone, Copy, Default)]
-struct Features {
+pub(super) struct Features {
     adaptive: bool,
     strict: bool,
 }
@@ -117,14 +117,19 @@ fn enrich(mut info: ModelInfo, row: &Value) -> ModelInfo {
 }
 
 impl MessagesProvider {
-    pub(super) fn new(base: &str, variable: &str, models: ProviderModels) -> Result<Self> {
+    pub(super) fn new(
+        base: &str,
+        variable: &str,
+        models: ProviderModels,
+        features: Arc<Mutex<BTreeMap<String, Features>>>,
+    ) -> Result<Self> {
         catalog::api_url(base, &["messages"])?;
         Ok(Self {
             base: base.into(),
             variable: variable.into(),
             client: provider_client()?,
             models,
-            features: Mutex::default(),
+            features,
             actors: Mutex::default(),
         })
     }
@@ -306,7 +311,7 @@ impl Provider for MessagesProvider {
             features.adaptive,
         )
         .await;
-        sink.attempt_finished();
+        sink.attempt_result(diagnostics::stream_outcome(&result));
         let stream::Reply {
             completion,
             assistant,

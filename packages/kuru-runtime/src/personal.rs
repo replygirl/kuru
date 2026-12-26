@@ -289,6 +289,9 @@ impl Harness {
         }
         let personal = self.personal.as_ref().filter(|p| !p.withheld)?;
         let active = personal.active.as_ref()?;
+        if self.actor_recipient(grant, topology).as_ref() != Some(&active.target) {
+            return None;
+        }
         self.profile
             .check_personal_identity(
                 grant.request().actor,

@@ -18,6 +18,7 @@ use super::{
     destinations::{self, Decision, Destinations},
     logout_message, open_browser,
 };
+use crate::headless::DestinationRefusal;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Gate {
@@ -88,6 +89,64 @@ pub(crate) struct Terminal {
     pub notice: Feedback,
 }
 
+pub(crate) struct Review<'a> {
+    pub workspace: &'a std::path::Path,
+    pub plain: bool,
+}
+
+impl Review<'_> {
+    async fn confirm(
+        &self,
+        name: &str,
+        recipient: &kuru_connectors::ContextDestination,
+    ) -> Result<()> {
+        let project = crate::memory_notice::display_directory(self.workspace);
+        let plain = self.plain;
+        let label = recipient.label();
+        let name = name.escape_debug().to_string();
+        let confirmed = tokio::task::spawn_blocking(move || -> Result<bool> {
+            use std::io::{self, BufRead, IsTerminal, Read, Write};
+            let out: &mut dyn Write = if plain {
+                ensure!(
+                    io::stdout().is_terminal(),
+                    "sharing review requires a terminal"
+                );
+                &mut io::stdout()
+            } else {
+                ensure!(
+                    io::stderr().is_terminal(),
+                    "sharing review requires a terminal"
+                );
+                &mut io::stderr()
+            };
+            ensure!(
+                io::stdin().is_terminal(),
+                "sharing review requires a terminal"
+            );
+            writeln!(out, "Project: {project}\nProvider: {name} · {label}")?;
+            writeln!(
+                out,
+                "Share this project's conversations and memory with this destination?"
+            )?;
+            write!(
+                out,
+                "1. Share with this destination\n2. Cancel\nChoice [2]: "
+            )?;
+            out.flush()?;
+            let mut answer = String::new();
+            io::stdin().lock().take(32).read_line(&mut answer)?;
+            Ok(matches!(answer.as_str(), "1\n" | "1\r\n"))
+        })
+        .await
+        .context("read provider sharing decision")??;
+        ensure!(
+            confirmed,
+            "sharing declined. Nothing sent to the selected provider"
+        );
+        Ok(())
+    }
+}
+
 pub(crate) struct Launch<'a> {
     pub profile: Option<&'a str>,
     pub data: Arc<Directory>,
@@ -95,24 +154,65 @@ pub(crate) struct Launch<'a> {
     pub memory: &'a MemoryStore,
     pub scope: &'a str,
     pub cold: bool,
-    pub interactive: bool,
+    pub terminal: Option<Review<'a>>,
     pub retry: bool,
 }
 
 impl Launch<'_> {
+    async fn check_destination(&self, name: &str, provider: &dyn Provider) -> Result<()> {
+        let recipient = provider
+            .destination()
+            .context("provider destination unavailable")?;
+        if recipient.is_local() {
+            return Ok(());
+        }
+        let store = Destinations::project(self.data.clone(), self.scope, self.memory)?;
+        // An unusable connection cannot silently reserve the only first
+        // destination and claim this project's later work.
+        if self.cold {
+            provider.check_local_identity().await?;
+        }
+        let empty = self.cold && destinations::empty(self.memory, false).await?;
+        if store
+            .recognizes(&recipient, Decision::Open { empty })
+            .await?
+        {
+            return Ok(());
+        }
+        let Some(review) = &self.terminal else {
+            return Err(DestinationRefusal::Provider.error());
+        };
+        review.confirm(name, &recipient).await?;
+        ensure!(
+            store.recognizes(&recipient, Decision::Confirm).await?,
+            "provider approval unavailable"
+        );
+        Ok(())
+    }
+
     pub(crate) async fn prepare(
         self,
         config: &mut Config,
     ) -> Result<(Arc<dyn Provider>, Vec<ModelInfo>, Option<Terminal>)> {
+        let interactive = self.terminal.is_some();
         if config.provider != "codex" {
+            // A missing model is a local selection error. Do not ask for
+            // project consent or reserve its first destination for it.
+            if !self.retry {
+                config
+                    .provider_route()?
+                    .check_model_before_discovery(&config.provider, &config.model)?;
+            }
             let provider = provider_for_private_state(config, self.exclusion.clone()).await?;
+            self.check_destination(&config.provider, provider.as_ref())
+                .await?;
             let models = if self.retry {
                 provider.check_local_identity().await?;
                 Vec::new()
             } else {
                 crate::cli::select_model(config, &provider).await?
             };
-            let terminal = if self.interactive {
+            let terminal = if interactive {
                 Some(Terminal {
                     data: self.data,
                     account: Account {
@@ -132,20 +232,16 @@ impl Launch<'_> {
         let (login, refused) = match SubscriptionLogin::capture(&auth).await {
             Ok(login) => (login, None),
             // The terminal still opens history, /auth and /login without it.
-            Err(error) if self.interactive && error.is::<CredentialIssue>() => (None, Some(error)),
+            Err(error) if interactive && error.is::<CredentialIssue>() => (None, Some(error)),
             Err(error) => return Err(error),
         };
         ensure!(
-            self.interactive || login.is_some(),
+            interactive || login.is_some(),
             "ChatGPT is not authenticated. Run {} login.",
             crate::cli::profiles::command(self.profile)
         );
         let provider = Arc::new(SubscriptionSession::default());
-        let destinations = Destinations::new(
-            self.data.clone(),
-            self.scope,
-            self.memory.store_instance(self.scope)?,
-        );
+        let destinations = Destinations::project(self.data.clone(), self.scope, self.memory)?;
         let empty = self.cold && destinations::empty(self.memory, false).await?;
         let last = login.as_ref().map(|login| login.account_id().to_owned());
         let access = destinations
@@ -163,8 +259,8 @@ impl Launch<'_> {
                 ));
             }
             Some(login) if !access.known => {
-                if !self.interactive {
-                    return Err(crate::headless::destination_refusal());
+                if !interactive {
+                    return Err(DestinationRefusal::Account.error());
                 }
                 notice.review(&login);
                 pending = Some((login, None));
@@ -173,17 +269,17 @@ impl Launch<'_> {
                 provider.bind(Some(login)).await?;
                 if !self.retry {
                     match provider.models().await {
-                        Ok(list) if !list.is_empty() || !self.interactive => {
+                        Ok(list) if !list.is_empty() || !interactive => {
                             crate::cli::apply_model_catalog(config, &list)?;
                             models = list;
                         }
-                        Err(error) if !self.interactive => return Err(error),
+                        Err(error) if !interactive => return Err(error),
                         _ => notice = unavailable(&auth, &provider).await,
                     }
                 }
             }
         }
-        let terminal = self.interactive.then(|| Terminal {
+        let terminal = interactive.then(|| Terminal {
             data: self.data,
             account: Account {
                 auth,

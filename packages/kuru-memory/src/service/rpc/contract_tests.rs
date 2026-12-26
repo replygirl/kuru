@@ -770,7 +770,10 @@ pub(super) fn ledger_operation_samples() -> Vec<LedgerOperation> {
         LedgerOperation::Settle {
             invocation_id: "invocation".into(),
             outcome: InvocationOutcome::Succeeded,
-            provider_attempt_us: Some(vec![1, 23]),
+            provider_attempt_us: Some(vec![
+                kuru_core::ProviderAttempt::Measured(1, kuru_core::AttemptOutcome::RateLimited),
+                kuru_core::ProviderAttempt::Measured(23, kuru_core::AttemptOutcome::Accepted),
+            ]),
         },
         LedgerOperation::Breakdown {
             session_id: "session".into(),
@@ -1639,6 +1642,10 @@ fn wire_enums() -> Result<Vec<(&'static str, Vec<String>)>> {
         (
             "invocation_outcome",
             serde_variants::<InvocationOutcome>("InvocationOutcome", unknown_unit())?,
+        ),
+        (
+            "attempt_outcome",
+            serde_variants::<kuru_core::AttemptOutcome>("AttemptOutcome", unknown_unit())?,
         ),
         (
             "price_basis",

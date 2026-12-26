@@ -11,6 +11,7 @@ pub(super) struct Panel {
     guide: Option<watch::Receiver<String>>,
     target: Option<String>,
     pub reviewing: bool,
+    pub routing: bool,
     share: bool,
     confirm: bool,
     draft_held: bool,
@@ -49,7 +50,7 @@ impl Panel {
             && let Some(target) = &self.target
         {
             lines.push(format!(
-                "Share this project's conversations and memory with ChatGPT account {target}?"
+                "Share this project's conversations and memory with {target}?"
             ));
             lines.push(if keys.changed(super::KeyContext::Account) {
                 format!(
@@ -82,6 +83,9 @@ impl Panel {
                 self.reviewing = false;
                 self.confirm = visible && self.share && action == KeyAction::AcceptAccount;
                 self.share = false;
+                if self.routing {
+                    return None;
+                }
                 if self.confirm {
                     return Some("/auth".into());
                 }
@@ -105,7 +109,9 @@ impl View {
         if let Some(gate) = feedback.gate {
             self.targets.account_review = false;
             self.account.gate = gate;
-            self.account.target = feedback.review;
+            self.account.target = feedback
+                .review
+                .map(|account| format!("ChatGPT account {account}"));
             self.account.reviewing = self.account.target.is_some();
             self.account.share = false;
         }
@@ -239,5 +245,87 @@ impl View {
         self.account.message.clear();
         self.account.guide = Some(rx);
         Some(Control::Run(account.clone(), action, tx))
+    }
+}
+
+/// A scoped review can never be approved by typing /auth, pasting a
+/// command or answering an unrelated attached-client prompt.
+#[derive(Default)]
+pub(super) struct Reviews {
+    requests: Option<tokio::sync::mpsc::Receiver<crate::authentication::routes::Review>>,
+    pending: Option<tokio::sync::oneshot::Sender<bool>>,
+}
+
+impl Reviews {
+    pub fn start(&mut self) -> tokio::sync::mpsc::Sender<crate::authentication::routes::Review> {
+        let (sender, requests) = tokio::sync::mpsc::channel(1);
+        self.requests = Some(requests);
+        sender
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.requests.is_some()
+    }
+
+    pub async fn next(&mut self) -> Option<crate::authentication::routes::Review> {
+        if let Some(answer) = &mut self.pending {
+            answer.closed().await;
+            None
+        } else {
+            self.requests.as_mut()?.recv().await
+        }
+    }
+
+    pub fn show(&mut self, view: &mut View, review: Option<crate::authentication::routes::Review>) {
+        let Some(review) = review else {
+            self.close(view);
+            return;
+        };
+        if !view.busy
+            || !view.account.ready()
+            || view.account.reviewing
+            || view.question.is_some()
+            || view.instruction_prompt.is_some()
+            || view.permission_prompt.is_some()
+            || review.confirm.is_closed()
+        {
+            return;
+        }
+        view.dismiss_theme_preview();
+        view.close_busy_roster();
+        view.notification_pending = !view.focused;
+        view.targets.clear();
+        view.account.message.clear();
+        view.account.routing = true;
+        view.account.reviewing = true;
+        view.account.target = Some(review.target);
+        view.account.share = false;
+        view.account.confirm = false;
+        self.pending = Some(review.confirm);
+    }
+
+    pub fn answer(&mut self, view: &mut View) {
+        if view.account.routing && !view.account.reviewing {
+            if let Some(reply) = self.pending.take() {
+                let _ = reply.send(view.account.confirm);
+            }
+            self.clear(view);
+        }
+    }
+
+    fn clear(&mut self, view: &mut View) {
+        if view.account.routing {
+            view.account.routing = false;
+            view.account.reviewing = false;
+            view.account.confirm = false;
+            view.account.share = false;
+            view.account.target = None;
+            view.targets.account_review = false;
+        }
+    }
+
+    pub fn close(&mut self, view: &mut View) {
+        *self = Self::default();
+        self.clear(view);
     }
 }

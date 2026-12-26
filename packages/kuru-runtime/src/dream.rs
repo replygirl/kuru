@@ -83,6 +83,7 @@ enum DreamTrigger {
 fn stops_dream(error: &anyhow::Error) -> bool {
     error.is::<crate::actor::MemoryFailure>()
         || error.is::<crate::actor::AccountingFailure>()
+        || crate::engine::routes::blocks_dispatch(error)
         || turn_was_cancelled(error)
 }
 

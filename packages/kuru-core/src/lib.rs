@@ -19,9 +19,9 @@ mod types;
 mod work;
 
 pub use accounting::{
-    ActorUsage, InvocationOutcome, InvocationStart, InvocationUsage, MAX_USAGE_ATTEMPTS,
-    MoneyEstimate, SessionUsage, UnappliedPriceTerm, UsageBreakdown, UsageCompleteness,
-    UsageObservation, UsagePhase,
+    ActorUsage, AttemptOutcome, InvocationOutcome, InvocationStart, InvocationUsage,
+    MAX_USAGE_ATTEMPTS, MoneyEstimate, ProviderAttempt, ProviderUsage, SessionUsage,
+    UnappliedPriceTerm, UsageBreakdown, UsageCompleteness, UsageObservation, UsagePhase,
 };
 pub use activation::{
     ActivationFade, ActivationPolicy, ActivationSource, DirectionPriority, MAX_RECENT_REPORTS,
@@ -33,11 +33,11 @@ pub use config::{
     ConfigDisplayProjection, ConfigDisplayRow, ConfigSnapshot, HookCommand, HookEvent,
     InvocationOverrides, LanguageServerConfig, LifecycleHooks, ManifestDigest, McpConfig,
     McpOAuthConfig, MemoryConfig, ModelOrigin, ModelPreference, ModelRates, ModelSettings,
-    PartModels, ProjectPreferences, ProviderModels, ProviderProtocol, ProviderRoute,
-    ProviderSection, ResponsesRouteConfig, SafeClaimDisplay, SafeManifest, SafeSource,
-    SelectionOverrides, ShellConfig, ShellProfile, ThemeCatalog, ToolHookMatcher, UiConfig,
-    UiNotifications, UiThemeName, UnavailableAliases, UpdateConfig, UserPrompts,
-    instruction_heading, load_instructions,
+    PartAssignments, PartModels, ProjectPreferences, ProviderModels, ProviderProtocol,
+    ProviderRoute, ProviderSection, ProviderSelection, ResponsesRouteConfig, SafeClaimDisplay,
+    SafeManifest, SafeSource, SelectionOverrides, ShellConfig, ShellProfile, ThemeCatalog,
+    ToolHookMatcher, UiConfig, UiNotifications, UiThemeName, UnavailableAliases, UpdateConfig,
+    UserPrompts, instruction_heading, load_instructions,
 };
 pub use context::{
     ContextBudget, ContextCompactionPolicy, ContextEstimate, ContextSizing, ContextSourceKind,

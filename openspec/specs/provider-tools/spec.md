@@ -241,7 +241,7 @@ header, unknown code/type, endpoint URL/query, or other remote diagnostic text.
 ### Requirement: Bounded provider retry and credential rotation
 
 Responses API-key and native ChatGPT subscription catalog and completion
-operations SHALL use one private send and attempt budget across provider
+operations SHALL share a private send and attempt budget across provider
 retries, recovery from explicitly refused historical reasoning, rejected-401 credential rotation, bounded diagnostics, and backoff.
 
 #### Scenario: Recover from a provider error
@@ -250,7 +250,7 @@ retries, recovery from explicitly refused historical reasoning, rejected-401 cre
   silence between catalog reads. It MUST allow progressing reads to finish
   across any number of silence windows within the existing byte limit.
   Successful completion headers begin the existing stream silence checks.
-- **AND** An operation MUST execute at most four application HTTP
+- **AND** A single credential operation MUST execute at most four application HTTP
   sends in total, at most three provider endpoint sends, at most two retry
   delays, at most one logical credential rotation, and at most two refresh HTTP
   sends; the second refresh send is permitted only after the first is proved not
@@ -274,7 +274,7 @@ retries, recovery from explicitly refused historical reasoning, rejected-401 cre
   until the ordinary update after one fully validated completion.
 - **AND** The request body
   and actor-local protocol input MUST be built once and cloned for each ordinary retry.
-  API-key environment resolution MUST occur once per operation.
+  API-key environment resolution MUST occur once for each attempted key in an operation.
 
 #### Scenario: Rejected historical reasoning can be left out once
 
@@ -397,6 +397,31 @@ retries, recovery from explicitly refused historical reasoning, rejected-401 cre
 - **WHEN** the selected delay cannot be represented
 - **THEN** the operation returns a fixed exhaustion failure without sleeping or
   sending a replay
+
+#### Scenario: Reach an approved reserve key
+
+- **WHEN** an API provider has an explicit pool and the current key exhausts its permitted retries on a qualifying rate limit or HTTP 500 or 503 rejection before acceptance
+- **THEN** the connector MAY select the next declared variable for that same endpoint and protocol, observing applicable retry guidance and cancellation
+- **AND** each selected key retains the single-key limits and one total ceiling of nine provider sends covers all pool members for the request, including retries and historical recovery
+- **AND** the replacement remains selected for that actor and turn, while a fresh turn starts at the first key
+
+#### Scenario: Preserve terminal outcomes and the issuing key
+
+- **WHEN** a credential is missing, the selected route makes the rejection terminal, the transport outcome is ambiguous, the stream has begun, the operation was cancelled or a server minimum cannot be represented
+- **THEN** a reserve key MUST NOT receive the request
+- **AND** a 401, quota or billing rejection on a Responses API connection cannot select another key, and a subscription connection has no API key reserve
+- **AND** a live tool continuation stays on the issuing credential even if it rejects the continuation before acceptance, and optional native input MUST be selected again for any different credential
+
+#### Scenario: Exhaust a declared chain
+- **WHEN** one actor request encounters explicit qualifying pre-acceptance rejections until a provider has exhausted its retries and any configured reserves
+- **THEN** Kuru MAY advance only to the next declared and admitted provider and model, respecting provider delay minimums and cancellation
+- **AND** at most nine inference sends cover the entire request, including retries, authorization replay, reserve keys and chain alternatives
+- **AND** exhausting the budget or alternatives ends with a bounded Kuru diagnostic and each observed provider attempt has its own outcome under the actual service
+
+#### Scenario: Respect the issuer's terminal decisions
+- **WHEN** a subscription receives a 429 with a quota code it treats as a rate limit
+- **THEN** it may exhaust its retries and advance to a confirmed compatible entry
+- **AND** the same quota rejection on a Responses API-key route, terminal billing errors, unrecovered 401, missing credentials, ambiguous transport, accepted or partial streams, live tool receipts and cancellation never authorize an alternative
 
 ### Requirement: Recognizable-secret tool-result projection
 
@@ -1686,6 +1711,11 @@ Kuru SHALL take the wire protocol, credential variable, endpoint, model facts an
 - **THEN** `--provider responses` uses the effective Responses settings
 - **AND** selecting the subscription continues to use only native authentication and its fixed destination.
 
+#### Scenario: Choose an explicit alternative
+- **WHEN** a configured chain applies to a named Responses route
+- **THEN** the original connection stays fixed during all ordinary retries
+- **AND** only a qualifying rejection and an explicit approved alternative can move a fresh request to a different provider
+
 ### Requirement: Fit the prepared Chat Completions request
 
 The connector SHALL build and measure the same bounded Chat Completions payload for actor work and compaction. It SHALL preserve instruction, history, model, effort and tool boundaries, and keep the caller's answer constraint separate from tool strictness. The request MUST reject unsupported images and incompatible typed blocks before dispatch.
@@ -1769,3 +1799,44 @@ Kuru SHALL translate selected tools and ordered content into bounded Messages re
 - **WHEN** a request encounters rejection, refusal, truncation, cancellation or an incomplete stream
 - **THEN** Kuru reports a bounded local outcome without exposing a remote body
 - **AND** only an eligible explicit rejection before acceptance can retry within the existing budget
+
+### Requirement: Recognize a project API recipient
+
+A conversation SHALL check the selected API recipient before provider contact. Recognition MUST bind the canonical project and physical store to the protocol and full normalized endpoint. Kuru MUST require affirmative local review before disclosing existing project context to an unknown recipient. Retain only opaque evidence outside history. Only a verified unused project MAY establish one initial direct destination without prior approval.
+
+#### Scenario: Reuse an existing approval
+- **WHEN** a person confirms an endpoint in an existing project and later chooses another alias, credential or model at that exact destination
+- **THEN** the approved destination is recognized on resume and in new sessions without another review.
+
+#### Scenario: Separate configuration authority
+- **WHEN** a trusted configuration or a command selects another endpoint, a different path or a different protocol at the same address
+- **THEN** the person sees the provider name, protocol, origin and destination fingerprint without the private path, query or credentials
+- **AND** declining, missing terminal input or lack of a decision cannot grant permission or trigger a catalog request for the conversation.
+
+#### Scenario: Inspect without disclosing context
+- **WHEN** a person lists models outside a conversation or inspects credentials
+- **THEN** those operations remain independent of project disclosure and grant no approval.
+
+### Requirement: Use the assigned provider through the actor's call
+
+Kuru SHALL use the selected actor's effective provider, model and effort for deliberation, consultation, speech, dreaming and compaction. The corresponding model facts, capabilities, budget and ledger entry MUST agree with the request. Only a checked recipient MAY receive the context. The additional selection MUST preserve the existing tool, prompt and memory boundaries.
+
+#### Scenario: Parallel actors and a tool receipt
+- **WHEN** two participants use separately confirmed services and one invokes a tool
+- **THEN** each service receives only the appropriate actor history and the tool receipt returns to its issuer
+- **AND** the issuer's provider-bound tools and delegated worker keep that assignment and the ledger reports the actual route
+
+#### Scenario: Distinct memory recipients
+- **WHEN** an assignment points to another service
+- **THEN** an approval for disclosing parent or personal records to the default service confers no authority to send them to that other service
+- **AND** another provider's encrypted or native reasoning state is unavailable
+
+#### Scenario: Refuse an unavailable route
+- **WHEN** an assigned provider cannot be admitted or rejects the selected model
+- **THEN** Kuru reports the affected participant and selection without dispatching it on the project's default service
+
+#### Scenario: Retain a replacement for the active operation
+- **WHEN** a qualifying rejection moves an actor to a configured alternative
+- **THEN** later phases in the operation retain that provider, model and effort for this actor, with a new turn starting from its ordinary choice
+- **AND** the replacement receives only its admitted memory and tools under its own model capabilities, prices and budget
+- **AND** its request carries the actor's current input once without duplicating history or inheriting another provider's private continuation

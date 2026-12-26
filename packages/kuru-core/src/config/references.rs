@@ -24,8 +24,8 @@ enum Field {
 fn field(path: &[&str]) -> Field {
     match path {
         ["model" | "effort"]
-        | ["codex_parts", _, _, "model" | "effort"]
-        | ["codex_deliberation", "model" | "effort"] => Field::Model,
+        | ["codex_parts" | "part_models", _, _, "model" | "effort"]
+        | ["codex_deliberation" | "provider_chain", "model" | "effort"] => Field::Model,
         ["memory", "dolt_binary" | "cache_dir"] => Field::Memory,
         ["api_base"] | ["providers", _, "api_base"] => Field::Endpoint,
         ["hooks", _, "command" | "args"] => Field::Hook,
@@ -35,7 +35,7 @@ fn field(path: &[&str]) -> Field {
         ["external_agents", _] => Field::Agent,
         ["lsp", _, "command" | "args"] => Field::LanguageServer,
         ["api_key_env"]
-        | ["providers", _, "api_key_env"]
+        | ["providers", _, "api_key_env" | "api_key_pool"]
         | ["mcp", _, "header_env", _]
         | ["mcp", _, "oauth", "client_secret_env"]
         | ["external_agent_headers", _, _] => Field::Credential,
@@ -274,6 +274,14 @@ pub(super) fn review_models(
             choice(&format!("codex_parts.{mode}.{part}"), model)?;
         }
     }
+    for (index, entry) in config.provider_chain.iter().flatten().enumerate() {
+        choice(&format!("provider_chain.{}", index + 1), &entry.choice)?;
+    }
+    for (mode, parts) in &config.part_models {
+        for (part, selection) in parts {
+            choice(&format!("part_models.{mode}.{part}"), &selection.choice)?;
+        }
+    }
     Ok(())
 }
 
@@ -328,6 +336,7 @@ pub(super) fn target_variables(
             | Claim::LifecycleHooks
             | Claim::ResponsesRoute
             | Claim::ProviderConnection
+            | Claim::ProviderRouting
             | Claim::McpHttp
             | Claim::McpStdio
             | Claim::ExternalAgent
@@ -424,6 +433,12 @@ struct Resolution<'a> {
     lookup: Lookup<'a>,
     remaining: usize,
     reviewed: bool,
+}
+
+// The built-in Responses endpoint has legacy top-level fields. Messages
+// and other configurable APIs take their endpoint from their own section.
+fn section_endpoint(name: &str) -> bool {
+    !matches!(name, "codex" | "demo" | "responses")
 }
 
 impl Resolution<'_> {
@@ -538,7 +553,7 @@ impl ConfigSnapshot {
             resolution.visit(base, "api_base")?;
             endpoint("api_base", base.as_str().context("invalid api_base")?)?;
             self.check_section("api_base", value)?;
-        } else if !matches!(provider.as_str(), "codex" | "demo" | "responses") {
+        } else if section_endpoint(&provider) {
             resolution.named_endpoint(
                 value
                     .as_table_mut()
@@ -608,7 +623,7 @@ impl ConfigSnapshot {
             .and_then(toml::Value::as_str)
             .context("expected provider")?
             .to_owned();
-        if !matches!(provider.as_str(), "codex" | "demo" | "responses") {
+        if section_endpoint(&provider) {
             let protocol =
                 provider::protocol(fields, &provider)?.context("expected named provider")?;
             if active(scope, protocol.claim()) {
@@ -617,11 +632,39 @@ impl ConfigSnapshot {
                 inactive.push("providers");
             }
         }
+        let mut use_responses = provider == "responses";
+        if active(scope, Claim::ProviderRouting) {
+            let chain = fields.get("provider_chain").and_then(toml::Value::as_array);
+            let names = fields
+                .get("part_models")
+                .and_then(toml::Value::as_table)
+                .into_iter()
+                .flat_map(|modes| modes.values())
+                .filter_map(toml::Value::as_table)
+                .flat_map(|parts| parts.values())
+                .chain(chain.into_iter().flatten())
+                .filter_map(|choice| choice.get("provider")?.as_str())
+                .map(str::to_owned)
+                .collect::<BTreeSet<_>>();
+            use_responses |= names.contains("responses");
+            for name in names {
+                if provider != name && section_endpoint(&name) {
+                    resolution.named_endpoint(fields, &name)?;
+                }
+            }
+        } else if fields.remove("provider_chain").is_some() {
+            // An unread Responses endpoint can become the ordinary API
+            // default when removed below. Never classify that placeholder
+            // as a recipient in an inactive chain.
+            inactive.push("provider_chain");
+        }
         for (section, category) in [
             ("model", Claim::ModelEnvironment),
             ("effort", Claim::ModelEnvironment),
             ("codex_deliberation", Claim::ModelEnvironment),
             ("codex_parts", Claim::ModelEnvironment),
+            ("part_models", Claim::ProviderRouting),
+            ("provider_chain", Claim::ProviderRouting),
             ("hooks", Claim::LifecycleHooks),
             ("lsp", Claim::LanguageServer),
             ("api_base", Claim::ResponsesRoute),
@@ -630,7 +673,11 @@ impl ConfigSnapshot {
             let Some(field) = fields.get_mut(section).filter(|v| contains(v)) else {
                 continue;
             };
-            if active(scope, category) && (section != "api_base" || provider == "responses") {
+            if active(scope, category)
+                && (section != "api_base" || use_responses)
+                && (!matches!(section, "part_models" | "provider_chain")
+                    || active(scope, Claim::ModelEnvironment))
+            {
                 resolution.visit(field, section)?;
             } else {
                 // Never hand an unexpanded command or target to a consumer.

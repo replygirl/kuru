@@ -103,7 +103,7 @@ impl Worker {
             request.tools.clear();
         }
         let permits = harness.permits.clone();
-        let provider = harness.provider.clone();
+        let provider = self.offer.provider.clone();
         let ledger = harness.memory.usage_ledger().map_err(AccountingFailure);
         let metrics = harness.metrics();
         let destination = self.offer.destination.clone();
@@ -234,7 +234,7 @@ impl Worker {
         let required = turn
             .cancellation
             .wait(measure_provider_context_for(
-                harness.provider.as_ref(),
+                self.offer.provider.as_ref(),
                 &next,
                 self.offer.destination.as_ref(),
             ))
@@ -519,7 +519,7 @@ impl Harness {
         };
         turn.cancellation.check()?;
         ensure!(
-            self.provider.destination() == offer.destination,
+            offer.provider.destination() == offer.destination,
             "the worker provider changed"
         );
         let origin = WorkerOrigin {
@@ -594,7 +594,11 @@ impl Harness {
         let origin = &worker.writer.info().origin;
         let ordinal = origin.ordinal;
         let actor = origin.part.clone();
-        self.provider.release_worker(&worker.transport).await;
+        worker
+            .offer
+            .provider
+            .release_worker(&worker.transport)
+            .await;
         let cleanup_unknown = worker.owns_jobs
             && self
                 .tools

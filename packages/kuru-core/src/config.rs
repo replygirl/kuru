@@ -12,7 +12,9 @@ pub use shell::{ShellConfig, ShellProfile};
 pub(crate) mod selection;
 use references::References;
 pub use references::UnavailableAliases;
-pub use selection::{CodexPartModels, ModelOrigin, ModelSettings, PartModels};
+pub use selection::{
+    CodexPartModels, ModelOrigin, ModelSettings, PartAssignments, PartModels, ProviderSelection,
+};
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -499,6 +501,7 @@ pub enum AuthorityClaimCategory {
     ModelEnvironment,
     ProjectPackages,
     ProviderConnection,
+    ProviderRouting,
 }
 
 impl AuthorityClaimCategory {
@@ -514,6 +517,7 @@ impl AuthorityClaimCategory {
             Self::MemoryCacheDir => "memory cache",
             Self::ResponsesRoute => "Responses route",
             Self::ProviderConnection => "provider connection",
+            Self::ProviderRouting => "provider routing",
             Self::ExternalAgent => "external agent",
             Self::ProjectInstructions => "project instructions",
             Self::ProjectSkillMetadata => "project skill metadata",
@@ -878,6 +882,11 @@ pub struct Config {
     pub effort: Option<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub codex_parts: CodexPartModels,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub part_models: PartAssignments,
+    /// The selected actor must match the first entry before any move.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_chain: Option<Vec<ProviderSelection>>,
     /// Only for deliberation without a more specific actor choice.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codex_deliberation: Option<ModelPreference>,
@@ -939,6 +948,8 @@ impl Default for Config {
             model: "auto".into(),
             effort: None,
             codex_parts: CodexPartModels::default(),
+            part_models: PartAssignments::default(),
+            provider_chain: None,
             codex_deliberation: None,
             model_settings: ModelSettings::default(),
             initial_profile: None,
@@ -2357,11 +2368,26 @@ impl ConfigSnapshot {
         lookup: references::Lookup<'_>,
     ) -> Result<Config> {
         let (mut config, inactive) = self.resolve_using(preferences, lookup)?;
-        // Keep the full catalog only on the inspection snapshot.
-        config
-            .providers
-            .retain(|name, _| name == &config.provider && !inactive.contains(&"providers"));
-        if config.provider != "responses" {
+        // Only actor commands can use additional routes. Keep the full
+        // connection catalog on the inspection snapshot.
+        if self
+            .scope
+            .as_ref()
+            .is_some_and(|claims| !claims.contains(&AuthorityClaimCategory::ProviderRouting))
+        {
+            config.part_models.clear();
+            config.provider_chain = None;
+        }
+        let assigned: BTreeSet<String> = config
+            .assigned_providers()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        config.providers.retain(|name, _| {
+            (name == &config.provider || assigned.contains(name))
+                && !inactive.contains(&"providers")
+        });
+        if config.provider != "responses" && !assigned.contains("responses") {
             OPENAI_API_BASE.clone_into(&mut config.api_base);
             DEFAULT_KEY_VARIABLE.clone_into(&mut config.api_key_env);
         }
@@ -2385,6 +2411,9 @@ impl ConfigSnapshot {
         let mut config: Config = value
             .try_into()
             .map_err(|_| config_error("type", self.workspace()))?;
+        // Keep the entry-specific, redacted diagnostic after an approved
+        // endpoint has been expanded. Other validation may contain values.
+        config.check_chain()?;
         config.unavailable = unavailable;
         self.retain_inactive_package_servers(&mut config);
         for (alias, server) in &mut config.lsp {
@@ -2441,7 +2470,7 @@ impl ConfigSnapshot {
             let actual = lookup_path(&final_value, path);
             if actual.is_some_and(references::contains)
                 && (!include_saved_choices
-                    || matches!(path.as_slice(), [section, name, ..] if section == "providers" && name != &config.provider))
+                    || matches!(path.as_slice(), [section, name, ..] if section == "providers" && name != &config.provider && !config.assigned_providers().contains(name.as_str())))
             {
                 continue;
             }
@@ -2561,6 +2590,7 @@ impl ConfigSnapshot {
             command_line_origin(),
         );
         apply_overrides(&mut value, &mut origins, &self.overrides)?;
+        provider::omit_legacy_default(&mut value, origins.contains_key("api_key_env"))?;
         Ok((value, origins))
     }
 }
@@ -3684,7 +3714,15 @@ fn derive_manifest(
         }
         if !provider_origins.is_empty() {
             let target = (&config.provider, api_base, route.api_key_env());
-            if protocol == ProviderProtocol::Responses {
+            if !config.provider_key_pool().is_empty() {
+                push_claim(
+                    &mut claims,
+                    protocol.claim(),
+                    (protocol, target, config.provider_key_pool()),
+                    &provider_origins,
+                    format!("{} provider key pool", protocol.as_str()),
+                )?;
+            } else if protocol == ProviderProtocol::Responses {
                 // Keep the existing Responses digest and grants stable.
                 push_claim(
                     &mut claims,
@@ -3702,6 +3740,47 @@ fn derive_manifest(
                     format!("{} provider connection", protocol.as_str()),
                 )?;
             }
+        }
+    }
+    if config.has_provider_routes() {
+        let mut sources = automatic_origins(origins, "part_models");
+        sources.extend(automatic_origins(origins, "provider_chain"));
+        let mut connections = Vec::new();
+        for name in config.assigned_providers() {
+            sources.extend(automatic_origins(origins, &format!("providers.{name}")));
+            if name == "responses" {
+                sources.extend(automatic_origins(origins, "api_base"));
+                sources.extend(automatic_origins(origins, "api_key_env"));
+            }
+            let route = config.provider_route_for(name)?;
+            connections.push((
+                name,
+                route.api(),
+                route.api_key_env(),
+                config.providers.get(name),
+            ));
+        }
+        if !sources.is_empty() {
+            // Bind model templates by declaration. The separate model
+            // claim governs lookup, so only endpoint values bind here.
+            let (choices, label) = if let Some(chain) = &config.provider_chain {
+                (
+                    source_digest(&serde_json::to_vec(&(&config.part_models, chain))?),
+                    "provider fallback chain and part assignments",
+                )
+            } else {
+                (
+                    source_digest(&serde_json::to_vec(&config.part_models)?),
+                    "configured part providers",
+                )
+            };
+            push_claim(
+                &mut claims,
+                AuthorityClaimCategory::ProviderRouting,
+                (choices, connections),
+                &sources,
+                label,
+            )?;
         }
     }
     // A user-configured server can itself execute code from the opened
