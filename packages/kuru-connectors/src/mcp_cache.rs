@@ -15,7 +15,7 @@ use crate::mcp::content::Content;
 use anyhow::{Context, Result, ensure};
 use kuru_core::ManifestDigest;
 use kuru_platform::fs::{
-    Directory, DirectoryExclusion, NameRetention, Privacy, Publication, regular_file_info,
+    Directory, DirectoryExclusion, FileLock, NameRetention, Privacy, Publication, regular_file_info,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -108,9 +108,7 @@ impl McpCatalogStore {
             return Ok(None);
         };
         let names = names(alias);
-        let lock = directory.lock_file(OsStr::new(&names.lock))?;
-        lock.try_lock().context("MCP catalog cache is busy")?;
-        directory.verify(OsStr::new(&names.lock), &lock)?;
+        let _lock = catalog_lock(&directory, &names.lock)?;
         let file = match directory.read(OsStr::new(&names.record)) {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -164,9 +162,7 @@ impl McpCatalogStore {
         };
         let directory = self.create_directory()?;
         let names = names(alias);
-        let lock = directory.lock_file(OsStr::new(&names.lock))?;
-        lock.try_lock().context("MCP catalog cache is busy")?;
-        directory.verify(OsStr::new(&names.lock), &lock)?;
+        let _lock = catalog_lock(&directory, &names.lock)?;
         let temporary = format!("catalog-{}.tmp", uuid::Uuid::new_v4());
         let mut file = directory.create_new(OsStr::new(&temporary))?;
         let publication = (|| -> Result<()> {
@@ -297,6 +293,14 @@ impl McpCatalogStore {
     }
 }
 
+fn catalog_lock(directory: &Directory, name: &str) -> Result<FileLock> {
+    let name = OsStr::new(name);
+    let lock =
+        FileLock::try_exclusive(directory.lock_file(name)?).context("MCP catalog cache is busy")?;
+    directory.verify(name, lock.file())?;
+    Ok(lock)
+}
+
 struct Names {
     record: String,
     lock: String,
@@ -415,6 +419,31 @@ mod tests {
             None,
             "unpublished staging bytes cannot become catalog metadata"
         );
+    }
+
+    #[test]
+    fn cache_lock_rejects_live_contention_and_releases_at_owner_drop() {
+        let fixture = fixture();
+        let store = &fixture.store;
+        let directory = store.create_directory().unwrap();
+        let held = catalog_lock(&directory, &names("remote").lock).unwrap();
+        #[cfg(unix)]
+        let inherited = held.file().try_clone().unwrap();
+
+        let load = || store.load("remote", [7; 32]);
+        let save = || store.save("remote", [7; 32], vec![tool("read")], Content::default());
+        for error in [load().unwrap_err(), save().unwrap_err()] {
+            assert_eq!(error.to_string(), "MCP catalog cache is busy");
+        }
+        drop(held);
+        assert!(load().unwrap().is_none());
+        save().unwrap();
+        assert_eq!(
+            load().unwrap(),
+            Some((vec![tool("read")], Content::default()))
+        );
+        #[cfg(unix)]
+        drop(inherited);
     }
 
     #[test]

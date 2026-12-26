@@ -88,7 +88,14 @@ async fn revise() -> Result<()> {
     let edge = edge()?;
     let policy = mode("compromise", &[])?;
     let fake = compromise(&edge.id);
-    let mut h = open(&root, &memory, policy.clone(), fake.clone(), None).await?;
+    // Avoid reserving space for all five harness opens and results in the
+    // same unoptimized poll frame on the Windows test thread.
+    let open_session = async |policy, session: Option<&str>| {
+        Box::pin(open(&root, &memory, policy, fake.clone(), session))
+            .await
+            .map(Box::new)
+    };
+    let mut h = open_session(policy.clone(), None).await?;
     h.relate(edge.kind, edge.members.clone()).await?;
     let first = h.run("differ").await?;
     let actions = outcomes(&first.events, "end_conflict");
@@ -106,7 +113,7 @@ async fn revise() -> Result<()> {
     h.shutdown(false).await?;
     drop(h);
     let _ = take(&fake);
-    let mut h = open(&root, &memory, policy.clone(), fake.clone(), Some(&session)).await?;
+    let mut h = open_session(policy.clone(), Some(&session)).await?;
     assert_eq!(h.conflict(&edge.id).await?.unwrap(), pending);
     let token = CancellationToken::new();
     let reply = h.run_controlled("revise", None, "revised", &token).await?;
@@ -124,7 +131,7 @@ async fn revise() -> Result<()> {
     assert!(!serde_json::to_string(&repeated.events)?.contains("AGREED-LIMIT"));
     h.shutdown(false).await?;
     drop(h);
-    let mut h = open(&root, &memory, policy, fake.clone(), Some(&session)).await?;
+    let mut h = open_session(policy, Some(&session)).await?;
     h.run("review").await?;
     let requests = take(&fake);
     for peer in ["a", "b", "c"] {
@@ -141,7 +148,7 @@ async fn revise() -> Result<()> {
         "compromise",
         &[("peering.consent", json!({"contact":"hold"}))],
     )?;
-    let mut h = open(&root, &memory, blocked, fake.clone(), Some(&session)).await?;
+    let mut h = open_session(blocked.clone(), Some(&session)).await?;
     h.run("no longer admitted").await?;
     assert!(
         take(&fake)
@@ -151,17 +158,7 @@ async fn revise() -> Result<()> {
     assert_eq!(h.conflict(&edge.id).await?.unwrap(), closed);
     h.shutdown(false).await?;
     drop(h);
-    let mut h = open(
-        &root,
-        &memory,
-        mode(
-            "compromise",
-            &[("peering.consent", json!({"contact":"hold"}))],
-        )?,
-        fake,
-        None,
-    )
-    .await?;
+    let mut h = open_session(blocked, None).await?;
     h.relate(edge.kind, edge.members.clone()).await?;
     let denied = h.run("vote").await?;
     let decisions = outcomes(&denied.events, "end_conflict");
