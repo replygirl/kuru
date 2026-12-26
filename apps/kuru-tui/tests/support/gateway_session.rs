@@ -1,5 +1,8 @@
 //! Native command, private project store and real HTTP transports. The
 //! fixtures own synthetic installation and provider endpoints on loopback.
+#[path = "gateway_session/discord.rs"]
+mod discord;
+
 use super::super::gateway_commands::invoke;
 use super::{Fixture, Reply, Sandbox};
 use anyhow::{Context, Result, bail, ensure};
@@ -256,9 +259,15 @@ fn message(id: u64, account: i64, room: i64, text: &str) -> Value {
     }})
 }
 
-async fn process(env: &Sandbox, endpoint: SocketAddr, stop: &Notify) -> Result<Output> {
+async fn process(
+    env: &Sandbox,
+    endpoint: &str,
+    call: &[&str],
+    token: &str,
+    stop: &Notify,
+) -> Result<Output> {
     #[cfg(windows)]
-    return super::gateway_command(env, CALL, SYNTHETIC.as_bytes(), endpoint, stop).await;
+    return super::gateway_command(env, call, token.as_bytes(), endpoint, stop).await;
     #[cfg(unix)]
     {
         let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_kuru"));
@@ -266,10 +275,13 @@ async fn process(env: &Sandbox, endpoint: SocketAddr, stop: &Notify) -> Result<O
             .arg(&env.project)
             .arg("--data-dir")
             .arg(&env.data)
-            .args(CALL)
+            .args(call)
             .env("XDG_CONFIG_HOME", env.root.path().join("config"))
-            .env("KURU_GATEWAY_FIXTURE", endpoint.to_string())
-            .env("KURU_TEST_CHATGPT_ADDRESS", endpoint.to_string())
+            .env("KURU_GATEWAY_FIXTURE", endpoint)
+            .env(
+                "KURU_TEST_CHATGPT_ADDRESS",
+                endpoint.split(',').next().context("fixture address")?,
+            )
             .env("NO_PROXY", "*")
             .env("KURU_FIXTURE_KEY", "fixture")
             .env_remove("OPENAI_API_KEY")
@@ -280,7 +292,7 @@ async fn process(env: &Sandbox, endpoint: SocketAddr, stop: &Notify) -> Result<O
             );
         super::super::capture_piped_command(
             cmd,
-            SYNTHETIC.as_bytes().to_vec(),
+            token.as_bytes().to_vec(),
             Duration::from_secs(600),
             Some(stop),
         )
@@ -289,8 +301,18 @@ async fn process(env: &Sandbox, endpoint: SocketAddr, stop: &Notify) -> Result<O
 }
 
 async fn during<T>(env: &Sandbox, bot: &Bot, checks: impl Future<Output = Result<T>>) -> Result<T> {
+    during_service(env, &bot.address.to_string(), CALL, SYNTHETIC, checks).await
+}
+
+async fn during_service<T>(
+    env: &Sandbox,
+    endpoint: &str,
+    call: &[&str],
+    token: &str,
+    checks: impl Future<Output = Result<T>>,
+) -> Result<T> {
     let stop = Notify::new();
-    let run = process(env, bot.address, &stop);
+    let run = process(env, endpoint, call, token, &stop);
     tokio::pin!(run);
     let (output, verdict) = tokio::select! {
         output=&mut run=>(output?,Err(anyhow::anyhow!("gateway exited before interruption"))),
@@ -302,6 +324,7 @@ async fn during<T>(env: &Sandbox, bot: &Bot, checks: impl Future<Output = Result
     let logs = String::from_utf8([output.stdout, output.stderr].concat())?;
     for private in [
         SYNTHETIC,
+        discord::TOKEN,
         "synthetic-canary-",
         "SECRET_",
         "PRIVATE_",
@@ -311,11 +334,18 @@ async fn during<T>(env: &Sandbox, bot: &Bot, checks: impl Future<Output = Result
     ] {
         ensure!(!logs.contains(private), "gateway revealed private material");
     }
-    ensure!(output.status.success(), "unexpected gateway stop: {logs}");
+    if !output.status.success() {
+        let reason = format!("unexpected gateway stop ({}): {logs}", output.status);
+        if let Err(error) = verdict {
+            return Err(error.context(reason));
+        }
+        anyhow::bail!("{reason}");
+    }
     ensure!(
         invoke(env, &["status"], b"", true)
             .await?
-            .contains("stopped")
+            .lines()
+            .all(|line| line.ends_with("receiver not running"))
     );
     verdict
 }

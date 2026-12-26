@@ -720,9 +720,10 @@ you can still inspect access, but Kuru blocks dispatch.
 
 | Command                                                 | Effect                                                            |
 | ------------------------------------------------------- | ----------------------------------------------------------------- |
-| `kuru gateway run`                                      | Receive Telegram messages in the foreground.                      |
+| `kuru gateway run`                                      | Connect saved Telegram and Discord bots in the foreground.        |
 | `kuru gateway run --token-stdin telegram`               | Read a token from a pipe for this run only.                       |
-| `kuru gateway status`                                   | Check the receiver locally, even during an outage.                |
+| `kuru gateway run --token-stdin discord`                | Run only Discord with a token from a pipe.                        |
+| `kuru gateway status`                                   | Check each adapter locally, even during an outage.                |
 | `kuru gateway add telegram`                             | Store or rotate a Telegram bot token.                             |
 | `kuru gateway add discord`                              | Store or rotate a Discord bot token.                              |
 | `kuru gateway add slack`                                | Store or rotate the Slack bot and app token together.             |
@@ -772,6 +773,19 @@ the platform already holds.
 4. Send `kuru status` in chat to repeat the retention and audience notice. Use `kuru gateway list` locally to find the session ID, then `kuru -C PROJECT --resume ID` to see the conversation and its source.
 5. Press Ctrl+C where the gateway runs to stop it. Check `kuru gateway status` after an interruption. If a reply is uncertain, inspect the session before sending a new message that could repeat an effect.
 
+### Chat from Discord
+
+1. Create a [Discord bot](https://docs.discord.com/developers/quick-start/getting-started), install it in the intended server and give it permission to view the channel and send messages there. For a thread, allow sending in threads. Kuru receives direct messages and messages that mention the bot without the privileged [message content intent](https://docs.discord.com/developers/events/gateway#message-content-intent).
+2. Pipe its bot token into `kuru gateway add discord` and start `kuru gateway run`. To use a single temporary credential, pipe the token into `kuru gateway run --token-stdin discord`.
+3. Send the bot a direct message. Verify the code, bot ID and sender ID with `kuru gateway list`. Run `kuru -C PROJECT gateway pair CODE --own`. Include `--approve` only if you want tool questions in that private conversation. Wait a second and send a fresh message.
+4. To use a shared conversation, run `kuru gateway group enable discord BOT_USER_ID CHANNEL_ID`. A thread has its own channel ID. Start the message with a mention of the bot. Anyone who can view that channel can see the reply.
+
+### Connection status and permissions
+
+`kuru gateway status` reports each platform separately. If a token is
+rejected the other bot can continue. Press Ctrl+C in the receiver before
+replacing a token. Check the session before resending an uncertain turn.
+
 Each [local user](../concepts/data-privacy#local-user-profiles) has its own
 credentials, pairings and receiver. Add `--profile NAME` to a gateway
 command to work with another one.
@@ -790,7 +804,8 @@ or `kuru deny ID` with the complete request ID shown there. The answer
 covers one invocation. Session grants, saved grants and instruction review
 stay local. While a decision is pending, other senders may need to resend
 later. Replies include the public answer and any permission outcome.
-Telegram receives the question preview when you enable remote approvals.
+The platform operator can see messages, attachments and replies, including
+the question preview when you enable remote approvals.
 
 ## Headless input and output
 
