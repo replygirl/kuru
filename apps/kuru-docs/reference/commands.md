@@ -388,6 +388,7 @@ the session and select the saved text.
 | `/condition`                                 | Inspect the [modeled condition](../concepts/frameworks#modeled-conditions), frame and pace                          |
 | `/condition signal NAME VALUE CONFIDENCE`    | Supply one declared signal while idle                                                                               |
 | `/condition frame NAME`                      | Choose an available frame while idle                                                                                |
+| `/condition reset`                           | Clear supplied signals and restore the initial frame in the current scope                                           |
 | `/parents [stop\|allow\|approve N]`          | Inspect [parent stores](../concepts/memory#parent-directories), set a private limit or approve a listed destination |
 | `/personal [on\|off\|approve\|profile]`      | Choose [personal memory](../concepts/memory#personal-identity), review its recipient or confirm profile entries     |
 | `/dream`                                     | Run consolidation and report the published counts                                                                   |
