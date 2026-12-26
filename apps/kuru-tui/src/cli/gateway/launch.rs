@@ -54,10 +54,17 @@ impl Service {
     ) -> Result<Admission> {
         let project = self.project(input.target).await?;
         let root = project.workspace_root();
-        let snapshot = self
-            .sources
-            .capture(&self.cli, &root, &self.exclusion)
-            .await?;
+        let scheduled;
+        let sources = if input.delivery.source.scheduled {
+            let job = self.receiver.access(|store| store.registered()).await?;
+            scheduled = self
+                .sources
+                .scheduled(&job.profile, job.config, job.managed)?;
+            &scheduled
+        } else {
+            &self.sources
+        };
+        let snapshot = sources.capture(&self.cli, &root, &self.exclusion).await?;
         project.revalidate_async().await?;
         let state = self.receiver.clone();
         let data = tokio::task::spawn_blocking(move || state.data()).await??;

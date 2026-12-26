@@ -13,6 +13,20 @@ impl Approver {
     }
 }
 
+impl Binding {
+    pub(super) fn target(&self, address: &Address, pairing: &Pairing) -> Option<Target> {
+        self.disclosed.then(|| Target {
+            binding: self.id,
+            active_after: self.active_after,
+            invitation: pairing.invitation,
+            address: address.clone(),
+            workspace: pairing.workspace.clone(),
+            own: pairing.own,
+            session: self.session.clone(),
+        })
+    }
+}
+
 impl Book {
     /// Resolve a private reference under the current grants and disclosure.
     pub fn disclosed(&self, binding: Uuid) -> Result<Target> {
@@ -67,19 +81,9 @@ impl Book {
             .iter()
             .find(|pairing| pairing.matches(address))?;
         let binding = self.bindings().iter().find(|binding| {
-            binding.pairing == pairing.id
-                && binding.conversation == address.conversation
-                && binding.disclosed
+            binding.pairing == pairing.id && binding.conversation == address.conversation
         })?;
-        Some(Target {
-            binding: binding.id,
-            active_after: binding.active_after,
-            invitation: pairing.invitation,
-            address: address.clone(),
-            workspace: pairing.workspace.clone(),
-            own: pairing.own,
-            session: binding.session.clone(),
-        })
+        binding.target(address, pairing)
     }
 
     pub fn current(&self, target: &Target) -> bool {
