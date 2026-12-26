@@ -834,12 +834,13 @@ fn draw_header(frame: &mut Frame<'_>, view: &View, area: Rect) {
             .enumerate()
             .map(|(i, c)| Span::styled(c.to_string(), bold(theme, PALETTE[i]))),
     );
-    let profile = if area.width >= 32 {
-        format!("Profile {}", view.profile)
-    } else {
-        view.profile.clone()
-    };
     let mut left = usize::from(area.width).saturating_sub(8);
+    let mut profile = format!("User {} · Profile {}", view.local_user, view.profile);
+    if profile.width() > left {
+        // Keep both names, even with a 64-character conversation profile
+        // in an ordinary 80-column terminal.
+        profile = format!("{}/{}", view.local_user, view.profile);
+    }
     if area.width >= 62 {
         let label = format!(
             "{}  ·  {} {}  ",

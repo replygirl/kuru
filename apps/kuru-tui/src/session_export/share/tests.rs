@@ -20,6 +20,14 @@ fn selection() -> Selection {
 }
 
 fn render(entries: &[PublicTranscriptEntry], selection: &Selection) -> Result<(String, String)> {
+    render_as(entries, selection, "default")
+}
+
+fn render_as(
+    entries: &[PublicTranscriptEntry],
+    selection: &Selection,
+    user: &str,
+) -> Result<(String, String)> {
     let mut spool = tempfile::tempfile()?;
     for entry in entries.iter().rev() {
         let bytes = serde_json::to_vec(entry)?;
@@ -31,7 +39,13 @@ fn render(entries: &[PublicTranscriptEntry], selection: &Selection) -> Result<(S
         ("oak".to_owned(), "Oak".to_owned()),
         ("Ash".to_owned(), "Oak".to_owned()),
     ];
-    let mut document = Document::new(&mut output, selection, &selection.output, names.into())?;
+    let mut document = Document::new(
+        &mut output,
+        selection,
+        &selection.output,
+        names.into(),
+        user,
+    )?;
     document.conversation(
         &mut spool,
         selection,
@@ -209,6 +223,19 @@ fn sharing_labels_later_inputs_and_replies_at_the_original_utc_turn_time() -> Re
 }
 
 #[test]
+fn only_the_reviewed_local_user_can_confirm_even_identical_documents() -> Result<()> {
+    let entries = [PublicTranscriptEntry::Legacy {
+        sequence: 1,
+        message: Message::text("user", "A passage"),
+    }];
+    let robin = render_as(&entries, &selection(), "robin")?;
+    let ash = render_as(&entries, &selection(), "ash")?;
+    ensure!(robin.1 == ash.1 && robin.0 != ash.0);
+    ensure!(!robin.1.contains("robin"));
+    Ok(())
+}
+
+#[test]
 fn review_command_quotes_names_and_excludes_controls_and_setting_values() -> Result<()> {
     let mut cli = Cli::try_parse_from([
         "kuru",
@@ -218,17 +245,23 @@ fn review_command_quotes_names_and_excludes_controls_and_setting_values() -> Res
         "config file.toml",
         "--data-dir",
         "a;b",
+        "--profile",
+        "robin",
         "--recover-memory",
     ])?;
     let mut args = selection();
     args.note.push("reader:3".into());
     args.omit.push("record.1".into());
     let command = args.command(&cli).unwrap();
+    ensure!(command.contains("--profile robin"));
     #[cfg(unix)]
     {
         let parsed = Cli::try_parse_from(shell_words::split(&command)?)?;
         ensure!(
-            parsed.config == cli.config && parsed.data_dir == cli.data_dir && parsed.recover_memory
+            parsed.config == cli.config
+                && parsed.data_dir == cli.data_dir
+                && parsed.profile == cli.profile
+                && parsed.recover_memory
         );
         let Some(crate::cli::Command::Sessions {
             command: Some(crate::cli::SessionCommand::Share(selection)),

@@ -10,6 +10,7 @@ use super::*;
 #[derive(Debug)]
 pub struct DirectoryExclusion {
     path: PathBuf,
+    enclosing: Option<PathBuf>,
     retained: Mutex<Directory>,
 }
 
@@ -21,8 +22,23 @@ impl DirectoryExclusion {
         retained.revalidate()?;
         Ok(Self {
             path,
+            enclosing: None,
             retained: Mutex::new(retained),
         })
+    }
+
+    /// Verify private operations at `path`, while excluding the entire enclosing
+    /// `tree` from ordinary reads and writes. Both share the same retained chain.
+    pub fn covering(path: &Path, tree: &Path) -> io::Result<Self> {
+        let tree = checked_path(tree)?;
+        let mut exclusion = Self::new(path)?;
+        if !exclusion.path.starts_with(&tree) {
+            return Err(invalid(
+                "private directory must be within the excluded tree",
+            ));
+        }
+        exclusion.enclosing = Some(tree);
+        Ok(exclusion)
     }
 
     /// The absolute, normalized pathname reserved by this exclusion.
@@ -30,16 +46,22 @@ impl DirectoryExclusion {
         &self.path
     }
 
-    /// Select the kernel spelling of the longest observed prefix without
-    /// creating any part of a reserved but still missing directory.
+    /// The full tree hidden from ordinary files, even when private
+    /// operations select just one directory inside it.
+    pub fn excluded_tree(&self) -> &Path {
+        self.enclosing.as_deref().unwrap_or(self.path())
+    }
+
+    /// Select the kernel spelling of the excluded tree, which may enclose
+    /// the private leaf. Append only the as-yet missing suffix.
     #[cfg(target_os = "macos")]
     pub fn policy_path(&self) -> io::Result<PathBuf> {
         let held = self.current()?;
-        let suffix = self
-            .path
-            .strip_prefix(held.path())
+        let (tree, anchor) = self.boundary(&held);
+        let suffix = tree
+            .strip_prefix(&anchor.path)
             .map_err(|_| denied("excluded directory no longer matches its reservation"))?;
-        let mut path = held.policy_path()?;
+        let mut path = Directory::policy_anchor(anchor)?;
         if !suffix.as_os_str().is_empty() {
             path.push(suffix);
         }
@@ -101,10 +123,10 @@ impl DirectoryExclusion {
         };
         self.refresh(&mut retained)?;
         parent.revalidate()?;
+        let (tree, anchor) = self.boundary(&retained);
         Ok(self.covers(&retained, &parent, &path)?
-            || (retained.path() == self.path()
-                && directory_identity
-                    .is_some_and(|(_file, identity)| identity == retained.identity())))
+            || (anchor.path == tree
+                && directory_identity.is_some_and(|(_file, identity)| identity == anchor.identity)))
     }
 
     /// Check that an internal state operation holds this exact directory. This
@@ -141,20 +163,34 @@ impl DirectoryExclusion {
         Ok(())
     }
 
+    // While the tree is absent, compare the suffix below its nearest retained
+    // ancestor. Once it exists, use its identity even if the private leaf is deeper.
+    fn boundary<'a>(&self, retained: &'a Directory) -> (&Path, &'a Anchor) {
+        let Some(tree) = self.enclosing.as_deref() else {
+            return (self.path(), retained.anchor());
+        };
+        let anchor = retained
+            .anchors
+            .iter()
+            .find(|anchor| anchor.path == tree)
+            .unwrap_or_else(|| retained.anchor());
+        (tree, anchor)
+    }
+
     fn covers(&self, retained: &Directory, candidate: &Directory, path: &Path) -> io::Result<bool> {
+        let (tree, boundary) = self.boundary(retained);
         let Some(common) = candidate
             .anchors
             .iter()
-            .find(|anchor| anchor.identity == retained.identity())
+            .find(|anchor| anchor.identity == boundary.identity)
         else {
             return Ok(false);
         };
-        if retained.path() == self.path() {
+        if boundary.path == tree {
             return Ok(true);
         }
-        let reserved = self
-            .path()
-            .strip_prefix(retained.path())
+        let reserved = tree
+            .strip_prefix(&boundary.path)
             .map_err(|_| denied("directory exclusion ancestor changed"))?;
         let suffix = path
             .strip_prefix(&common.path)
@@ -252,6 +288,51 @@ mod tests {
         assert!(exclusion.verify_directory(&child).is_err());
         assert!(exclusion.verify_directory(&workspace).is_err());
         drop(file);
+        Ok(())
+    }
+
+    #[test]
+    fn reserves_an_entire_tree_but_checks_the_private_leaf_exactly() -> io::Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let root = Directory::open(temporary.path(), Privacy::Inherited, NameRetention::Movable)?;
+        let root = root.path();
+        let tree = root.join("state");
+        let active = tree.join("nested/current");
+        let other = tree.join("nested/other");
+        assert!(DirectoryExclusion::covering(&active, &other).is_err());
+        let exclusion = DirectoryExclusion::covering(&active, &tree)?;
+        assert_eq!(exclusion.path(), active);
+        assert_eq!(exclusion.excluded_tree(), tree);
+        assert_eq!(DirectoryExclusion::new(&active)?.excluded_tree(), active);
+        assert!(exclusion.excludes_path(&tree)?);
+        assert!(exclusion.excludes_path(&other)?);
+        assert!(!exclusion.excludes_path(&root.join("state-other"))?);
+        assert!(!tree.exists());
+        #[cfg(target_os = "macos")]
+        assert_eq!(exclusion.policy_path()?, root.canonicalize()?.join("state"));
+
+        let sibling = Directory::ensure_private(&other)?;
+        assert!(exclusion.excludes_directory(&sibling)?);
+        #[cfg(target_os = "macos")]
+        assert_eq!(exclusion.policy_path()?, tree.canonicalize()?);
+        assert!(exclusion.excludes_path(&tree.join("direct"))?);
+        assert!(exclusion.verify_directory(&sibling).is_err());
+        let selected = Directory::ensure_private(&active)?;
+        exclusion.verify_directory(&selected)?;
+        #[cfg(target_os = "macos")]
+        assert_eq!(exclusion.policy_path()?, tree.canonicalize()?);
+        assert!(exclusion.excludes_directory(&sibling)?);
+        assert!(exclusion.excludes_path(&tree)?);
+        assert!(exclusion.verify_directory(&sibling).is_err());
+        assert!(!exclusion.excludes_path(&root.join("outside"))?);
+
+        drop((sibling, selected));
+        fs::rename(&tree, root.join("old"))?;
+        let replacement = Directory::ensure_private(&active)?;
+        assert!(exclusion.verify_directory(&replacement).is_err());
+        assert!(exclusion.excludes_directory(&replacement).is_err());
+        #[cfg(target_os = "macos")]
+        assert!(exclusion.policy_path().is_err());
         Ok(())
     }
 

@@ -25,6 +25,8 @@ mod mcp;
 mod package;
 pub use package::PackageCommand;
 mod personal;
+pub(crate) mod profiles;
+pub use profiles::ProfileCommand;
 pub mod sdk;
 mod sealing;
 pub(crate) mod search;
@@ -101,6 +103,9 @@ pub struct Cli {
     /// Store private state under this directory.
     #[arg(long, global = true, env = "KURU_DATA_DIR", hide_env_values = true)]
     pub data_dir: Option<PathBuf>,
+    /// Use a local user for this launch. Choose default for your original data.
+    #[arg(long, global = true, value_name = "NAME", value_parser = profiles::name)]
+    pub profile: Option<String>,
     /// Prompt privately for this project's or backup's memory recovery key.
     #[arg(long, global = true)]
     pub recover_memory: bool,
@@ -178,6 +183,11 @@ pub enum VoiceAction {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Show the local user and storage locations, or remember a default.
+    Profiles {
+        #[command(subcommand)]
+        command: Option<ProfileCommand>,
+    },
     /// Check local speech or read the bundled licenses.
     Voice {
         /// Run an offline speech test or show the bundled license notices.
@@ -1014,15 +1024,18 @@ pub enum MemoryCommand {
     },
 }
 
+impl Cli {
+    pub(crate) fn local_user(&self) -> &str {
+        self.profile.as_deref().unwrap_or(profiles::DEFAULT)
+    }
+}
+
 pub fn paths(cli: &Cli) -> Result<(PathBuf, PathBuf, Option<PathBuf>)> {
-    let cwd = cli
-        .directory
-        .canonicalize()
-        .context("workspace directory does not exist")?;
-    ensure!(cwd.is_dir(), "workspace must be a directory");
-    let user_config = user_config_directory()
-        .map(|path| path.join("config.toml"))
-        .filter(|path| path.exists());
+    let paths = profiles::Paths::resolve(cli)?;
+    Ok((paths.cwd, paths.data, paths.user.configuration(None)?))
+}
+
+fn data_directory(cli: &Cli) -> Result<PathBuf> {
     let data = cli
         .data_dir
         .clone()
@@ -1038,7 +1051,7 @@ pub fn paths(cli: &Cli) -> Result<(PathBuf, PathBuf, Option<PathBuf>)> {
     } else {
         std::env::current_dir()?.join(data)
     };
-    Ok((cwd, data, user_config))
+    Ok(data)
 }
 
 pub(crate) fn user_config_directory() -> Option<PathBuf> {
@@ -1550,7 +1563,17 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         })
         .await?;
     }
-    let (cwd, requested_data, user) = paths(&cli)?;
+    let paths = profiles::Paths::resolve(&cli)?;
+    if let Some(Command::Profiles { command }) = &cli.command {
+        let remember = command.is_some();
+        return tokio::task::spawn_blocking(move || paths.report(remember)).await?;
+    }
+    let profiles::Paths {
+        cwd,
+        data: requested_data,
+        user,
+    } = paths;
+    cli.profile = user.launch_override(&cli).map(str::to_owned);
     // blocking-review: Pin the command root before accepting any invocation configuration.
     let root = Arc::new(
         Directory::open(&cwd, Privacy::Inherited, NameRetention::Movable)
@@ -1559,7 +1582,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     let cwd = root.path().to_path_buf();
     // blocking-review: Capture the excluded state identity alongside the startup workspace.
     let exclusion = Arc::new(
-        DirectoryExclusion::new(&requested_data)
+        profiles::exclusion(&requested_data)
             .map_err(|error| data_directory_error(&requested_data, error))?,
     );
     let data = exclusion.path().to_path_buf();
@@ -1590,7 +1613,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     {
         return Box::pin(personal::run(
             command,
-            cli.mode.unwrap_or_default(),
+            &cli,
             root,
             exclusion,
             &mut invocation_signal,
@@ -1645,7 +1668,8 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         })
     ) {
         let managed = std::env::var_os("KURU_MANAGED_CONFIG").map(PathBuf::from);
-        let config = ConfigSnapshot::user_memory(user.as_deref(), &cwd, managed.as_deref())?;
+        let settings = user.configuration_async(None).await?;
+        let config = ConfigSnapshot::user_memory(settings.as_deref(), &cwd, managed.as_deref())?;
         return legacy::import_all(&exclusion, config, &mut invocation_signal).await;
     }
 
@@ -1903,7 +1927,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             root,
             exclusion,
             &snapshot,
-            cli.recover_memory,
+            &cli,
             &mut invocation_signal,
         )
         .await;
@@ -2111,7 +2135,8 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         report_project(&project).await?;
         writeln!(
             io::stderr().lock(),
-            "Remove personal memory separately with `kuru memory --personal purge --yes`."
+            "Remove personal memory separately with {}.",
+            profiles::personal_purge(&cli)
         )?;
         if project.is_linked() {
             writeln!(
@@ -3089,7 +3114,7 @@ fn permission_host(
     let permissions = Arc::new(PermissionService::new(config.clone(), binding, store)?);
     let host = ToolHost::with_permission_service(root.clone(), config, permissions)?
         .with_directory_exclusion(exclusion.clone())?
-        .protect_user_config(snapshot.user_config_directory())?
+        .protect_user_config(snapshot.user_config_directory().map(profiles::base))?
         .with_mcp_catalog_store(Arc::new(McpCatalogStore::new_excluding(
             root.clone(),
             snapshot.manifest().full_digest(),
@@ -3220,6 +3245,7 @@ fn command_claim_categories(
                 command: ControlCommand::Attach { .. },
             }
             | Command::Man
+            | Command::Profiles { .. }
             | Command::Package { .. }
             | Command::Voice { .. }
             | Command::Login { .. }
@@ -3379,10 +3405,15 @@ async fn preflight_workspace(
             _ => bail!("workspace trust was not granted"),
         };
     }
+    let prefix = profiles::command(cli.profile.as_deref());
     let review = if target.is_some() {
-        "Review the destination with `kuru -C DIRECTORY trust approve`. A one-time approval applies only to the starting directory."
+        format!(
+            "Review the destination with `{prefix} -C DIRECTORY trust approve`. A one-time approval applies only to the starting directory."
+        )
     } else {
-        "Run `kuru trust approve` with the same `-C` directory, or repeat this command with `--trust-workspace-once` after review."
+        format!(
+            "Run `{prefix} trust approve` with the same `-C` directory, or repeat this command with `--trust-workspace-once` after review."
+        )
     };
     let refusal = format!(
         "workspace authority is not approved for this command\n{}\n{review}",

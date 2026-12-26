@@ -127,9 +127,13 @@ fn change(
 
 pub(super) fn run(cli: &Cli, command: &PackageCommand) -> Result<()> {
     use PackageCommand::*;
-    let (_, data, _) = paths(cli)?;
-    let excluded = DirectoryExclusion::new(&data)?;
-    let root = user_config_directory().context("cannot locate user configuration directory")?;
+    let paths = profiles::Paths::resolve(cli)?;
+    let excluded = profiles::exclusion(&paths.data)?;
+    let root = paths
+        .user
+        .directory
+        .context("cannot locate user configuration directory")?;
+    DirectoryExclusion::new(&root)?;
     ensure!(
         root.is_absolute() && !excluded.excludes_path(&root.join(DIRECTORY))?,
         "package directory must be outside private state"

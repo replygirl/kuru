@@ -56,7 +56,8 @@ uses its private credential file. Sign-in confirmation, `/auth` and
 `kuru auth` and the doctor's subscription check uses `native` or
 `private_file` when a location has been selected.
 
-Keep using the same `--data-dir` or `KURU_DATA_DIR` for login and chat.
+Keep using the same [local user](../concepts/data-privacy#local-user-profiles)
+and `--data-dir` or `KURU_DATA_DIR` for login and chat.
 The private `auth/openai` directory holds a binding for a native sign-in.
 Copying that directory to another machine does not transfer the account.
 Run `kuru login` there to sign in again. The same command recovers a sign-in
