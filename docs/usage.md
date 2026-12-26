@@ -846,6 +846,12 @@ carry the original coordinates. Local messages omit `channel_source`.
 There is no separate sender or delivery field. A private chat ID can identify
 the sender, so check the conversation ID before sharing an export.
 
+A `check-in via` label marks a scheduled turn. The message is the purpose
+you supplied when you opted in. Both export formats include
+`record.channel_source.scheduled` set to `true` only for these turns.
+A printable selection identifies the scheduled channel and omits the
+conversation ID.
+
 For a human reader, [preview a printable selection](../apps/kuru-docs/concepts/sessions.md#share-a-selection-with-a-person)
 with `kuru sessions share SESSION_ID --output conversation.html`. Choose
 inclusive UTC dates with `--from` and `--through`, omit individual passages
