@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use kuru_delivery::{
-    homebrew, notes,
+    homebrew, notes, npm,
     release::{self, GitHub, Version},
     signing,
 };
@@ -48,6 +48,15 @@ enum Action {
         directory: PathBuf,
         #[arg(long)]
         notes: PathBuf,
+    },
+    /// Assemble local npm tarballs from the verified native candidate.
+    Npm {
+        #[arg(long)]
+        version: Version,
+        #[arg(long, default_value = "dist")]
+        directory: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
     },
     /// Measure a final candidate or verify both signed Release statements.
     Provenance {
@@ -216,6 +225,16 @@ async fn execute(root: &Path, action: Action) -> Result<()> {
             "Assembled {} release candidate checks",
             release::assemble(&directory, version, &notes)?
         ),
+        Action::Npm {
+            version,
+            directory,
+            output,
+        } => {
+            tokio::task::spawn_blocking(move || {
+                npm::package::assemble(&directory, version, &output)
+            })
+            .await??;
+        }
         Action::Publish {
             version,
             sha,
