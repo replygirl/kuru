@@ -171,14 +171,15 @@ jobs:
       # from Cargo.lock and requires exactly this list.
       ENGINE_ARCHIVE_CRATES: >-
         adler2 allocator-api2 anyhow autocfg bitflags bumpalo cfg-if cfg_aliases
-        constant_time_eq crc32fast equivalent flate2 foldhash futures-channel
-        futures-core futures-io futures-macro futures-sink futures-task
-        futures-util getrandom hashbrown indexmap js-sys libc memchr memoffset miniz_oxide
-        nix once_cell pin-project-lite proc-macro2 quote r-efi rand_core
-        rustversion serde serde_core serde_derive simd-adler32 slab syn typed-path
+        constant_time_eq crc32fast equivalent errno filetime flate2 foldhash
+        futures-channel futures-core futures-io futures-macro futures-sink
+        futures-task futures-util getrandom hashbrown indexmap js-sys libc
+        linux-raw-sys memchr memoffset miniz_oxide nix once_cell
+        pin-project-lite proc-macro2 quote r-efi rand_core rustix rustversion
+        serde serde_core serde_derive simd-adler32 slab syn tar typed-path
         unicode-ident wasm-bindgen wasm-bindgen-macro wasm-bindgen-macro-support
-        wasm-bindgen-shared windows-link windows-sys zeroize zeroize_derive zip
-        zlib-rs
+        wasm-bindgen-shared windows-link windows-sys xattr zeroize
+        zeroize_derive zip zlib-rs
     outputs:
       artifact: ${{ steps.input.outputs.artifact }}
     steps:

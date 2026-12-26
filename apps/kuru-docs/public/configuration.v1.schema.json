@@ -94,6 +94,13 @@
       "items": { "$ref": "#/$defs/permission" },
       "default": []
     },
+    "packages": {
+      "type": "object",
+      "description": "Expected personal package SHA-256 digests. No download or installation.",
+      "maxProperties": 32,
+      "propertyNames": { "maxLength": 64, "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
+      "additionalProperties": { "type": "string", "pattern": "^[0-9a-f]{64}$", "maxLength": 64 }
+    },
     "hooks": {
       "$ref": "#/$defs/hooks",
       "default": {

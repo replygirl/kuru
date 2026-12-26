@@ -208,18 +208,41 @@ impl UiConfig {
 }
 
 impl ThemeCatalog {
+    pub(crate) fn validate_package(name: &str, text: &str) -> Result<()> {
+        ensure!(
+            valid_name(name) && UiThemeName::builtin(name).is_none(),
+            "invalid package theme name"
+        );
+        ensure!(
+            text.len() as u64 <= MAX_THEME_BYTES,
+            "package theme exceeds 16 KiB"
+        );
+        parse_theme(name, text).map(|_| ())
+    }
+
+    pub(crate) fn add_package(&mut self, entries: &BTreeMap<String, String>) -> bool {
+        let files = Arc::make_mut(&mut self.files);
+        for (name, text) in entries {
+            if files.len() >= MAX_FILES {
+                return false;
+            }
+            files
+                .entry(name.clone())
+                .or_insert_with(|| parse_theme(name, text).map_err(|e| e.to_string()));
+        }
+        true
+    }
+
     fn lookup(&self, name: &str) -> Result<()> {
         ensure!(
             valid_name(name),
             "invalid ui.theme name '{}'",
             safe_text(name, 48)
         );
-        if let Some(error) = &self.unavailable {
-            bail!("themes/{name}.toml: {error}");
-        }
         match self.files.get(name) {
             Some(Ok(_)) => Ok(()),
             Some(Err(error)) => bail!("themes/{name}.toml: {error}"),
+            None if let Some(error) = &self.unavailable => bail!("themes/{name}.toml: {error}"),
             None => bail!("unknown ui.theme '{name}' (expected themes/{name}.toml)"),
         }
     }
@@ -304,8 +327,12 @@ fn read_theme(dir: &Directory, name: &str) -> Result<UserTheme> {
     );
     dir.verify(filename.as_ref(), &file)
         .context("theme changed during capture")?;
-    let theme: UserTheme = toml::from_str(&source)
-        .map_err(|error| config_parse_error(Path::new(&filename), &source, &error))?;
+    parse_theme(&filename, &source)
+}
+
+fn parse_theme(filename: &str, source: &str) -> Result<UserTheme> {
+    let theme: UserTheme = toml::from_str(source)
+        .map_err(|error| config_parse_error(Path::new(filename), source, &error))?;
     ensure!(
         !matches!(theme.base, UiThemeName::User(_) | UiThemeName::Auto),
         "base must name a fixed built-in theme"

@@ -56,6 +56,7 @@ export default defineConfig({
           { text: "Commands & shortcuts", link: "/reference/commands" },
           { text: "Configuration", link: "/reference/configuration" },
           { text: "Write a mode", link: "/reference/authored-modes" },
+          { text: "Install packages", link: "/reference/packages" },
           { text: "Tools & permissions", link: "/reference/tools" },
           { text: "Lifecycle hooks", link: "/reference/hooks" },
           { text: "MCP servers", link: "/reference/mcp" },
