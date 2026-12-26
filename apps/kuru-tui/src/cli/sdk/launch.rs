@@ -136,6 +136,14 @@ impl Prepared {
     /// Start without automatically approving anything. A changed or
     /// unapproved manifest fails before any configured authority is used.
     pub async fn open(self) -> Result<Session> {
+        // Check the full startup and rollback future's Send bound here.
+        // A host spawning an SDK session need not raise its recursion limit
+        // to prove traits through every nested driver and storage future.
+        let launch: futures::future::BoxFuture<'static, _> = Box::pin(self.open_inner());
+        launch.await
+    }
+
+    async fn open_inner(self) -> Result<Session> {
         let Self {
             cli,
             reviews,

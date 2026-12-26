@@ -25,8 +25,15 @@ clipboard = [
   "windows-sys/Win32_System_Ole",
 ]
 audio = ["dep:maudio"]
-# Plain test-support is also selected by the installer and update tooling.
-linux-proof = ["test-support", "dep:landlock", "dep:seccompy", "nix/net", "rustix/net"]
+# Only the tool host needs the restricted Linux shell launcher.
+linux-shell = [
+  "dep:landlock",
+  "dep:seccompy",
+  "dep:serde",
+  "dep:serde_json",
+  "nix/net",
+  "rustix/net",
+]
 
 [[bin]]
 name = "kuru-platform-process-fixture"
@@ -97,6 +104,7 @@ portable-pty.workspace = true
 [target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
 landlock = { workspace = true, optional = true }
 seccompy = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dev-dependencies]
 flatbuffers.workspace = true

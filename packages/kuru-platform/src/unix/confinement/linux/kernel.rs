@@ -1,4 +1,4 @@
-use super::{Result, libc::*};
+use super::{Images, Result, libc::*};
 use landlock::{
     ABI, Access, AccessFs, CompatLevel, Compatible, PathBeneath, PathFd, Ruleset, RulesetAttr,
     RulesetCreatedAttr, RulesetStatus,
@@ -20,19 +20,24 @@ const REFUSE: FilterAction = FilterAction::Errno {
     errno: EPERM as u16,
 };
 
-pub(super) fn install() -> Result<OwnedFd> {
+pub(super) fn install(images: Images) -> Result<OwnedFd> {
     seccompy::set_no_new_privileges()?;
     // Shell and interpreter can execute, but no direct workspace access
     // or direct path mutation is available to this process or descendants.
     let rights = AccessFs::Execute | AccessFs::ReadFile;
-    let status = Ruleset::default()
+    let rules = Ruleset::default()
         .set_compatibility(CompatLevel::HardRequirement)
         .handle_access(AccessFs::from_all(ABI::V3))?
         .create()?
-        .add_rule(PathBeneath::new(PathFd::new("/usr")?, rights))?
-        .add_rule(PathBeneath::new(PathFd::new("/proc/self/exe")?, rights))?
-        .restrict_self()?;
-    if status.ruleset != RulesetStatus::FullyEnforced {
+        .add_rule(PathBeneath::new(PathFd::new("/usr")?, rights))?;
+    let rules = match images {
+        Images::System => rules,
+        #[cfg(feature = "test-support")]
+        Images::SystemAndProcessFixture => {
+            rules.add_rule(PathBeneath::new(PathFd::new("/proc/self/exe")?, rights))?
+        }
+    };
+    if rules.restrict_self()?.ruleset != RulesetStatus::FullyEnforced {
         return Err("incomplete Landlock policy".into());
     }
     let mut filter = Filter::new(FilterArgs {

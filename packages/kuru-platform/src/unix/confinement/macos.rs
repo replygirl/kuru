@@ -1,5 +1,5 @@
-use super::{Command, Path, Profile, io};
-use std::{collections::BTreeSet, ffi::OsString};
+use super::{Command, Profile, io};
+use std::{collections::BTreeSet, ffi::OsString, path::Path};
 
 // XNU can change group and session directly through posix_spawn attributes.
 // fork/exec works without granting this separate path out of the owned group.

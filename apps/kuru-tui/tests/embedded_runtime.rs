@@ -974,7 +974,7 @@ impl Installation {
         Ok(self.run_with_stderr(args).await?.0)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     async fn installed_profiles(&self) -> Result<()> {
         // The installed process inherits the fixture's empty PATH. Only
         // the embedded program and stock system components are available.
@@ -2099,7 +2099,7 @@ async fn packaged_roundtrip(root: &Path) -> Result<()> {
         .await
         .with_context(|| format!("verify the direct installation's {}", mode.memory()))?;
     first.api_key_access().await?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     first.installed_profiles().await?;
     first
         .retire_memory()
@@ -2191,7 +2191,7 @@ async fn packaged_roundtrip(root: &Path) -> Result<()> {
         .await
         .with_context(|| format!("verify the updated installation's {}", mode.memory()))?;
     second.api_key_access().await?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     second.installed_profiles().await?;
     second
         .retire_memory()

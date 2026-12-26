@@ -367,8 +367,7 @@ A changed session profile cannot reuse or save shell grants.
 On macOS, Kuru uses the system launcher `/usr/bin/sandbox-exec` for
 each restricted command and its descendants. The
 [macOS manual](https://man.freebsd.org/cgi/man.cgi?manpath=macOS+27.0&query=sandbox-exec&sektion=1)
-marks the launcher deprecated. If setup fails, Kuru refuses the call. Linux and Windows
-currently refuse restrictive profiles.
+marks the launcher deprecated. If setup fails, Kuru refuses the call.
 
 **Read access** is limited to the workspace, any granted write directories
 and selected system programs, libraries and runtime files. Directory
@@ -408,6 +407,59 @@ to developer tools outside this profile. Programs that rely on
 `posix_spawn`, including `xargs`, may also fail. Kuru blocks that operation
 because it can move descendants out of the process group Kuru stops on
 cancellation. A restricted shell can signal children in its own sandbox.
+
+#### Restrictive profiles on Linux
+
+Kuru checks the current host on each restricted launch. It uses Landlock
+and seccomp notifications on Linux x86-64 and Arm64. It requires an
+unprivileged account, a single-threaded launcher, procfs and working
+descriptor transfer. Outbound network also needs permission to duplicate
+a child socket. Containers, security policies and older kernels can deny
+these facilities. Kuru then refuses the operation before starting your
+command. A Rust embedding must opt into [early child dispatch](/reference/sdk#build-your-own-host).
+
+The [protected names](#restrictive-profiles-on-macos) and user
+configuration rules above also apply on Linux, with `keyrings` in place
+of the macOS credential directory. Selecting a named local user keeps
+the entire Kuru data directory private. If the directory or selected
+user's path changes during launch, Kuru can refuse the command. Directory
+listings and metadata can still reveal names, sizes or existence. Kuru
+refuses link traversal, nested mounts and multiply linked regular files
+in the workspace and extra roots. Keep private data and workspace roots
+out of system program and library paths. Do not use a root that another
+process can move or replace during the command.
+
+Kuru checks the contents of a directory before moving it. The move fails
+if it would carry a protected name, if Kuru cannot verify the contents,
+or if the tree exceeds 4,096 entries or 32 directory levels. Keep other
+processes from changing that tree during the move. File and directory
+creation honors the calling process's `umask` and the parent directory's
+default access control list.
+
+Expect ordinary shell builtins and simple system tools. The environment
+uses the same fixed search path, locale and private workspace-write
+temporary directory described above. Only system images may execute.
+The launcher allows fork and blocking vfork but denies thread creation,
+so threaded search tools, builds and language runtimes may fail.
+It permits a narrow query for a system utility's own executable path.
+Network off denies all connections. Enabling network permits connected
+TCP and UDP to non-local IP destinations. Other commands can still run
+while a connection is pending. Each restricted shell can have up to 32
+blocking connection requests pending at once. DNS lookup, inbound sockets,
+loopback and local service access remain unavailable.
+
+#### Restrictive profiles on Windows
+
+On Windows, Kuru refuses `read-only` and `workspace-write` before running a
+command or starting a background job, even with networking enabled. The
+tested Windows Server environment lacked the required native support. In
+a Windows 11 test, a command and its child could read a mock sign-in file
+through a hard link. With workspace writes enabled they could also open
+protected files through other names and create a nested `.git/config`.
+
+The default `unrestricted` shell and any approved unrestricted attempt run
+with your account's file and network access. A Windows Job manages process
+lifetime only. If isolation is required, decline the unrestricted attempt.
 
 ### Command environment
 

@@ -57,6 +57,9 @@ url.workspace = true
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+kuru-platform = { workspace = true, features = ["linux-shell"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 image = { workspace = true, features = ["tiff"] }
 

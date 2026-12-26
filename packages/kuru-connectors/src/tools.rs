@@ -247,7 +247,7 @@ use profiles::{Launch, SetupRefused};
 /// needs native enforcement. MCP servers keep their own authority.
 pub struct ToolHost {
     files: FileTools,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     shell_user_config: Option<PathBuf>,
     subscription: bool,
     language: Option<language::Servers>,
@@ -556,7 +556,7 @@ impl ToolHost {
         root_guard.revalidate()?;
         Ok(Self {
             subscription: config.provider == "codex",
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             shell_user_config: None,
             mcp: McpHosts::with_retained_root(root_guard.clone(), &config.mcp)?
                 .with_unavailable(&config.unavailable.mcp),
@@ -612,7 +612,7 @@ impl ToolHost {
             .context("missing user configuration root")?;
         let prefix = existing.canonicalize()?;
         let resolved = prefix.join(absolute.strip_prefix(existing)?);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             // An extra cache root could cover configuration outside the
             // ordinary workspace. Keep that write exclusion as well.

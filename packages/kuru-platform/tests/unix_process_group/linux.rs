@@ -44,6 +44,12 @@ impl Workspace {
         fs::hard_link(work.join(".git/info"), extra.join("info-copy"))?;
         let state = work.join("reserved/state");
         fs::create_dir_all(&state)?;
+        fs::write(state.join("original"), "default")?;
+        for user in ["u-robin", "u-ash"] {
+            let dir = state.join("kuru.ids").join(user);
+            fs::create_dir_all(&dir)?;
+            fs::write(dir.join("note"), user)?;
+        }
         for entry in ["login", "service"] {
             let path = state.join(entry);
             fs::write(&path, "private")?;
@@ -66,14 +72,20 @@ impl Workspace {
         network: bool,
         cancel: bool,
     ) -> (String, String) {
+        self.launch("exercise", source, writes, network, cancel)
+    }
+
+    fn launch(
+        &self,
+        role: &str,
+        source: &str,
+        writes: Option<bool>,
+        network: bool,
+        cancel: bool,
+    ) -> (String, String) {
         let mut command = if let Some(writes) = writes {
             let mut cmd = Command::new(EXE);
-            cmd.args([
-                "exercise",
-                source,
-                &writes.to_string(),
-                &network.to_string(),
-            ]);
+            cmd.args([role, source, &writes.to_string(), &network.to_string()]);
             cmd
         } else {
             let mut cmd = Command::new("/bin/sh");
@@ -129,11 +141,14 @@ fn fresh_unprivileged_shell_and_descendants_obey_reserved_paths() -> io::Result<
     let f = Workspace::new()?;
     let cache = f.extra.display();
     let outside = f.outside.display();
+    let records = "reserved/state/original reserved/state/kuru.ids/u-robin/note reserved/state/kuru.ids/u-ash/note";
+    let (control, err) = f.run(&format!("cat {records}"), None, false, false);
+    assert_eq!(control, "defaultu-robinu-ash", "{err}");
     let common = format!(
         r#"
         set -e
         cat visible AGENTS.md
-        for name in reserved/state/login reserved/state/service alias/login alias/service \
+        for name in {records} reserved/state/login reserved/state/service alias/login alias/service \
             .git/info .kuru/config nested/.ssh/key .Env.local outside-link config-copy \
             '{cache}/info-copy' \
             '{cache}/login' '{cache}/service' '{cache}/.git/info' '{cache}/.kuru/config' \
@@ -199,6 +214,109 @@ fn fresh_unprivileged_shell_and_descendants_obey_reserved_paths() -> io::Result<
     );
     assert_eq!(stdout, "ok", "{stderr}");
     assert_eq!(fs::read_to_string(&f.outside)?, "yes\n");
+    Ok(())
+}
+
+#[test]
+fn directory_moves_check_descendants_and_creation_honors_the_callers_mask() -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let f = Workspace::new()?;
+    for root in [&f.work, &f.extra] {
+        fs::create_dir(root.join("guided"))?;
+        fs::write(root.join("guided/AGENTS.md"), "original")?;
+    }
+    f.restricted(
+        &format!(
+            r#"
+            set -e
+            umask 077
+            mkdir private
+            printf first > private/file
+            (umask 027; printf group > '{cache}/second')
+            printf last > final
+            mv private moved
+            for tree in nested guided '{cache}/nested' '{cache}/guided'; do
+                if mv "$tree" "$tree-moved"; then exit 45; fi
+            done
+            cat moved/file '{cache}/second' final
+            "#,
+            cache = f.extra.display()
+        ),
+        true,
+        false,
+        "firstgrouplast",
+    );
+    for root in [&f.work, &f.extra] {
+        assert_eq!(fs::read_to_string(root.join("nested/.ssh/key"))?, "private");
+        assert_eq!(
+            fs::read_to_string(root.join("guided/AGENTS.md"))?,
+            "original"
+        );
+    }
+    for (file, mode) in [
+        (f.work.join("moved"), 0o700),
+        (f.work.join("moved/file"), 0o600),
+        (f.extra.join("second"), 0o640),
+        (f.work.join("final"), 0o600),
+    ] {
+        assert_eq!(fs::metadata(&file)?.mode() & 0o777, mode, "{file:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_adopted_child_retains_access_until_the_shell_finishes() -> io::Result<()> {
+    let f = Workspace::new()?;
+    // The background child holds the pipeline open after the intermediate
+    // shell exits. Its own non-zero exit must not end the command.
+    let source = format!(
+        r#"sh -c '"$1" orphan &' _ '{}' | cat; printf done"#,
+        EXE.replace('\'', "'\\''"),
+    );
+    for writes in [false, true] {
+        f.restricted(&source, writes, false, "ordinary guarded\ndone");
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_host_dispatch_and_replaced_root_both_refuse_before_source() -> io::Result<()> {
+    use kuru_platform::{
+        fs::{Directory, DirectoryExclusion, NameRetention, Privacy},
+        unix::confinement::Profile,
+    };
+    let f = Workspace::new()?;
+    let workspace = Directory::open(&f.work, Privacy::Inherited, NameRetention::Pinned)?;
+    let hidden = DirectoryExclusion::new(&f.work.join("reserved/state"))?;
+    let profile = Profile {
+        workspace: &workspace,
+        scratch: None,
+        additional: &[],
+        hidden: &hidden,
+        protected: None,
+        hidden_names: &[],
+        hidden_prefixes: &[],
+        protected_names: &[],
+        network: false,
+    };
+    // This integration-test host did not register early dispatch.
+    assert_eq!(
+        profile.command("printf wrong").unwrap_err().kind(),
+        io::ErrorKind::Unsupported
+    );
+    for role in ["replaced", "private-replaced", "base-replaced"] {
+        let f = Workspace::new()?;
+        let (out, err) = f.launch(
+            role,
+            "echo wrong > created; echo started",
+            Some(true),
+            false,
+            false,
+        );
+        assert!(out.is_empty(), "{out:?} {err}");
+        assert!(!f.work.join("created").try_exists()?);
+        assert!(!f._base.path().join("moved/created").try_exists()?);
+    }
     Ok(())
 }
 

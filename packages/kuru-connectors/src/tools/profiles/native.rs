@@ -9,11 +9,7 @@ use kuru_platform::{
     fs::{Directory, DirectoryExclusion, NameRetention, Privacy},
     unix::confinement::{Profile, SCRATCH_PREFIX},
 };
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-    sync::Arc,
-};
+use std::{path::PathBuf, process::Command, sync::Arc};
 
 pub(crate) struct Boundary {
     pub(super) selected: ShellSelection,
@@ -25,6 +21,8 @@ pub(crate) struct Boundary {
 pub(crate) struct Reservation {
     scratch: Option<Directory>,
     extra: Vec<Directory>,
+    _hidden: Arc<DirectoryExclusion>,
+    _protected: Option<DirectoryExclusion>,
 }
 
 impl Drop for Reservation {
@@ -39,6 +37,10 @@ impl Drop for Reservation {
 
 impl Boundary {
     pub(super) fn checked(host: &ToolHost, selected: ShellSelection) -> Result<Self> {
+        #[cfg(target_os = "linux")]
+        if let Some(reason) = kuru_platform::unix::confinement::unavailable() {
+            return Err(SetupRefused(reason).into());
+        }
         let hidden = host
             .files
             .exclusion
@@ -88,6 +90,8 @@ impl Boundary {
         let mut held = Reservation {
             scratch: None,
             extra: Vec::new(),
+            _hidden: Arc::clone(&self.hidden),
+            _protected: None,
         };
         let config = self.permissions.shell_config();
         if writable {
@@ -109,42 +113,61 @@ impl Boundary {
                     .map_err(unavailable)?,
             );
         }
-        // SBPL compares the kernel's path, which can differ from the
-        // user-selected spelling on a case-insensitive volume.
-        let unavailable = |_| SetupRefused("unavailable shell policy path");
-        let root = workspace.policy_path().map_err(unavailable)?;
-        let scratch = held
-            .scratch
-            .as_ref()
-            .map(Directory::policy_path)
-            .transpose()
-            .map_err(unavailable)?;
-        let extra = held
-            .extra
-            .iter()
-            .map(Directory::policy_path)
-            .collect::<std::io::Result<Vec<_>>>()
-            .map_err(unavailable)?;
-        let additional: Vec<&Path> = extra.iter().map(PathBuf::as_path).collect();
-        let hidden = self.hidden.policy_path().map_err(unavailable)?;
-        let configured = protected
-            .as_ref()
-            .map(DirectoryExclusion::policy_path)
-            .transpose()
-            .map_err(unavailable)?;
-        let command = Profile {
-            workspace: &root,
-            scratch: scratch.as_deref(),
-            additional: &additional,
-            hidden: &hidden,
-            protected: configured.as_deref(),
-            hidden_names: HIDDEN_NAMES,
-            hidden_prefixes: HIDDEN_PREFIXES,
-            protected_names: PROTECTED_NAMES,
-            network: config.network,
-        }
-        .command(source)
-        .map_err(|_| SetupRefused("unsupported shell directory"))?;
+        let launch = |workspace, scratch, additional, hidden, protected| {
+            Profile {
+                workspace,
+                scratch,
+                additional,
+                hidden,
+                protected,
+                hidden_names: HIDDEN_NAMES,
+                hidden_prefixes: HIDDEN_PREFIXES,
+                protected_names: PROTECTED_NAMES,
+                network: config.network,
+            }
+            .command(source)
+        };
+        #[cfg(target_os = "macos")]
+        let command = {
+            // SBPL compares the kernel's path, which can differ from the
+            // caller's spelling on a case-insensitive volume.
+            let unavailable = |_| SetupRefused("unavailable shell policy path");
+            let root = workspace.policy_path().map_err(unavailable)?;
+            let scratch = held
+                .scratch
+                .as_ref()
+                .map(Directory::policy_path)
+                .transpose()
+                .map_err(unavailable)?;
+            let extra = held
+                .extra
+                .iter()
+                .map(Directory::policy_path)
+                .collect::<std::io::Result<Vec<_>>>()
+                .map_err(unavailable)?;
+            let hidden = self.hidden.policy_path().map_err(unavailable)?;
+            let configured = protected
+                .as_ref()
+                .map(DirectoryExclusion::policy_path)
+                .transpose()
+                .map_err(unavailable)?;
+            launch(
+                root.as_path(),
+                scratch.as_deref(),
+                &extra.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
+                hidden.as_path(),
+                configured.as_deref(),
+            )
+        };
+        #[cfg(target_os = "linux")]
+        let command = launch(
+            workspace,
+            held.scratch.as_ref(),
+            &held.extra.iter().collect::<Vec<_>>(),
+            self.hidden.as_ref(),
+            protected.as_ref(),
+        );
+        let command = command.map_err(|_| SetupRefused("unsupported shell directory"))?;
         for dir in held
             .extra
             .iter()
@@ -154,6 +177,7 @@ impl Boundary {
             validate(dir)?;
         }
         self.permissions.check_shell(self.selected)?;
+        held._protected = protected;
         Ok((command, held))
     }
 }

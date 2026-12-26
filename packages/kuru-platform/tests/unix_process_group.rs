@@ -1,7 +1,8 @@
 #![cfg(unix)]
 
 #[cfg(all(
-    feature = "linux-proof",
+    feature = "linux-shell",
+    feature = "test-support",
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]

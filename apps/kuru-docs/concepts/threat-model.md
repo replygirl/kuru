@@ -8,12 +8,18 @@ Automatically discovered repository configuration and instructions are captured 
 
 Built-in file tools and automatic configuration and prompt discovery exclude Kuru’s private data directory. An approved shell command in the default [unrestricted profile](../reference/tools#shell-profiles) has the user’s normal filesystem and process authority, including access to the private data directory and files outside the workspace.
 
-On macOS, `read-only` and `workspace-write` use native restrictions for
+On macOS and [eligible Linux hosts](../reference/tools#restrictive-profiles-on-linux),
+`read-only` and `workspace-write` use native restrictions for
 the command and its descendants. Private state, local services and
 [protected names](../reference/tools#restrictive-profiles-on-macos)
 stay excluded inside writable directories. Check for existing public
 hard links before sharing a folder. Approving an unrestricted retry
 can repeat changes made before a permission error.
+
+On [Windows](../reference/tools#restrictive-profiles-on-windows), Kuru refuses
+both restrictive profiles before launch. A Windows Job manages descendants
+but leaves the shell's access to files and services intact. Decline the
+unrestricted option if you need an enforced boundary.
 
 ## Local data and providers
 

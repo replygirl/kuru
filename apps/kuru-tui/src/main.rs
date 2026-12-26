@@ -1,6 +1,18 @@
 #[cfg(not(windows))]
+fn main() -> anyhow::Result<std::process::ExitCode> {
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    if let Some(code) = kuru_platform::unix::confinement::dispatch() {
+        return Ok(code);
+    }
+    unix_dispatch()
+}
+
+#[cfg(not(windows))]
 #[tokio::main]
-async fn main() -> anyhow::Result<std::process::ExitCode> {
+async fn unix_dispatch() -> anyhow::Result<std::process::ExitCode> {
     finish_dispatch(Box::pin(dispatch()).await)
 }
 

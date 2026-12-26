@@ -2796,6 +2796,7 @@ dependencies = [
  "seccompy",
  "secret-service",
  "security-framework",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

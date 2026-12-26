@@ -922,9 +922,24 @@ File tools retain root containment and protected-path checks regardless of
 grants. The [shell profile](configuration.md#shell-profiles) defaults to
 ordinary process authority. Changing the working directory offers no
 confinement. Restricted macOS launches install a per-command native
-policy inside the owned process group. The worker waits for the trusted
+policy inside the owned process group. On Linux, a registered launcher
+uses the running image as the group leader and sole descriptor broker.
+The child applies its Landlock and syscall restrictions before the
+interpreter starts. The listener handles bounded copies and transfers
+approved descriptors atomically. It never asks the kernel to dereference
+a reviewed path again in the caller. A single runnable task per address
+space is required for the bounded own-image response. Only the platform
+fixture explicitly grants execution of its own image to run thread and
+network probes. The CLI and SDK use the ordinary system-image rule even
+when compiled with test support.
+
+For a named local user, Linux verifies the retained directory identities
+of the data tree and selected profile at handoff. macOS uses the kernel
+spelling of the enclosing tree. Both keep the private and configuration
+reservations through command cleanup. The worker waits for the trusted
 interpreter to acknowledge setup before reporting a running job. A
-missing acknowledgment alone cannot authorize a retry. MCP servers and configured external endpoints can have
-their own authority beyond Kuru's built-in file tools. See
+missing acknowledgment alone cannot authorize a retry. MCP servers and
+configured external endpoints can have their own authority beyond Kuru's
+built-in file tools. See
 [tool permissions](configuration.md#tool-permissions) for rule precedence and
 approval scopes.

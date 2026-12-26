@@ -3,8 +3,9 @@ use super::{
     libc::*,
     request::{Reply, Request, denied},
 };
-use rustix::net::{AddressFamily, SocketFlags, SocketType, connect, socket_with};
+use rustix::net::{AddressFamily, SocketFlags, SocketType, socket_with};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::os::fd::OwnedFd;
 
 fn destination(req: &Request, address: u64, len: u64) -> io::Result<SocketAddr> {
     let size = match len {
@@ -45,12 +46,17 @@ fn destination(req: &Request, address: u64, len: u64) -> io::Result<SocketAddr> 
     Ok(SocketAddr::new(ip, port))
 }
 
-pub(super) fn handle(req: &Request, op: c_long, [a, b, c, ..]: [u64; 6]) -> Reply {
-    if op == SYS_connect {
-        let addr = destination(req, b, c)?;
-        connect(req.socket(a as i32)?, &addr)?;
-        return Ok(None);
-    }
+pub(super) fn connect(
+    req: &Request,
+    [a, b, c, ..]: [u64; 6],
+    pending: usize,
+) -> io::Result<Option<OwnedFd>> {
+    let addr = destination(req, b, c)?;
+    let socket = req.socket(a as i32)?;
+    super::connections::start(socket, addr, pending)
+}
+
+pub(super) fn socket([a, b, c, ..]: [u64; 6]) -> Reply {
     let family = match a as i32 {
         AF_INET => AddressFamily::INET,
         AF_INET6 => AddressFamily::INET6,
