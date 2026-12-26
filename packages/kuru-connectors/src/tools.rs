@@ -227,6 +227,7 @@ use crate::{
     web_fetch,
 };
 
+mod language;
 mod mentions;
 pub use mentions::{MentionListing, MentionSource};
 mod parallel;
@@ -240,6 +241,7 @@ pub use parallel::{
 /// authorization grant process/server authority; cwd is not an OS sandbox.
 pub struct ToolHost {
     files: FileTools,
+    language: Option<language::Servers>,
     root_excluded: bool,
     hooks: Arc<HookHost>,
     permissions: Arc<PermissionService>,
@@ -296,6 +298,8 @@ impl FileTools {
 pub struct ToolCatalog {
     tools: Vec<ToolSpec>,
     mcp: Vec<McpStatus>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    language_server_notices: Vec<String>,
     #[serde(skip)]
     mcp_selectors: BTreeMap<String, PermissionSelector>,
 }
@@ -315,6 +319,9 @@ pub struct ToolReviews<'a> {
     pub permission: Option<&'a ApprovalSender>,
     pub instructions: Option<&'a InstructionReviewSender>,
     pub questions: Option<&'a crate::questions::Sender>,
+    /// The turn's own signal. A committed file change keeps its receipt when
+    /// the turn stops, and only skips the diagnostics that follow it.
+    pub stop: Option<&'a crate::ParallelReadCancellation>,
 }
 
 /// The concrete provider call that proposed a tool effect. Direct user file
@@ -368,6 +375,10 @@ enum ToolInvocationOrigin {
 }
 
 impl ToolCatalog {
+    pub fn language_server_notices(&self) -> &[String] {
+        &self.language_server_notices
+    }
+
     pub fn tools(&self) -> &[ToolSpec] {
         &self.tools
     }
@@ -527,6 +538,7 @@ impl ToolHost {
         root_guard.revalidate()?;
         Ok(Self {
             mcp: McpHosts::with_retained_root(root_guard.clone(), &config.mcp)?,
+            language: language::Servers::new(&config.lsp),
             files: FileTools {
                 root,
                 directory: Arc::new(directory),
@@ -920,6 +932,19 @@ impl ToolHost {
                 json!({"type":"integer","minimum":1,"maximum":10000,"default":200});
             specs.push(file_read);
         }
+        let mut notices = Vec::new();
+        if !self.root_excluded
+            && let Some(servers) = &self.language
+            && self
+                .permissions
+                .advertises(&PermissionSelector::native(NativeTool::Lsp))
+            && self
+                .permissions
+                .advertises(&PermissionSelector::native(NativeTool::FileRead))
+            && let Some(spec) = servers.offer(&self.files, &mut notices).await?
+        {
+            specs.push(spec);
+        }
         if !self.root_excluded
             && self
                 .permissions
@@ -1025,6 +1050,7 @@ impl ToolHost {
             None => self.mcp.catalog().await?,
         };
         let mut catalog = self.project_catalog(specs, mcp);
+        catalog.language_server_notices = notices;
         catalog.sync_resource_tools(&self.permissions);
         Ok(catalog)
     }
@@ -1044,6 +1070,7 @@ impl ToolHost {
         ToolCatalog {
             tools: specs,
             mcp: statuses,
+            language_server_notices: Vec::new(),
             mcp_selectors: selectors,
         }
     }
@@ -1602,8 +1629,9 @@ impl ToolHost {
     ) -> std::result::Result<(PermissionSelector, Option<ProjectRelativeTarget>), ToolFailure> {
         let native = |tool| PermissionSelector::native(tool);
         let facts = match name {
-            "file_read" | "file_list" | "file_write" | "file_edit" | "file_delete" => {
+            "lsp" | "file_read" | "file_list" | "file_write" | "file_edit" | "file_delete" => {
                 let (tool, writing) = match name {
+                    "lsp" => (NativeTool::Lsp, false),
                     "file_read" => (NativeTool::FileRead, false),
                     "file_list" => (NativeTool::FileList, false),
                     "file_delete" => (NativeTool::FileDelete, true),
@@ -1743,6 +1771,7 @@ impl ToolHost {
             permission: approval,
             instructions: instruction_approval,
             questions,
+            stop,
         } = reviews;
         if !args.is_object() {
             return Err(ToolFailure::built_in(anyhow::anyhow!(
@@ -1750,6 +1779,17 @@ impl ToolHost {
             )));
         }
         match name {
+            "lsp" => {
+                Box::pin(self.language_query(
+                    args,
+                    authorized_target,
+                    actor,
+                    instruction_approval,
+                    instructions,
+                    hold,
+                ))
+                .await
+            }
             "file_read" | "file_list" => {
                 let listing = name == "file_list";
                 let target = authorized_target.cloned();
@@ -1782,8 +1822,11 @@ impl ToolHost {
                 .await
                 .map(ToolExecution::Json),
             "file_write" | "file_edit" | "file_delete" => {
+                let diagnostics = self.language_plan(name, authorized_target).await;
+                let capture = matches!(diagnostics, Some(SearchCandidateAccess::Allowed));
                 let target = authorized_target.cloned();
                 let name = name.to_owned();
+                let mutation_hold = hold.clone();
                 // No approval waits remain. Cancellation must now retain the
                 // worker through the actual file and checkpoint outcome.
                 if let Some(flag) = effect {
@@ -1792,14 +1835,15 @@ impl ToolHost {
                 let (result, unresolved) = self
                     .files
                     .run_blocking(move |files| {
-                        let _hold = hold;
+                        let _hold = mutation_hold;
                         #[cfg(any(test, feature = "test-support"))]
                         if let (Some(gate), ToolInvocationOrigin::Actor(context)) =
                             (&files.mutation_gate, &origin)
                         {
                             tokio::runtime::Handle::current().block_on(gate.enter(&name, context));
                         }
-                        let result = files.file_mutation(&name, &args, &origin, target.as_ref());
+                        let result =
+                            files.file_mutation(&name, &args, &origin, target.as_ref(), capture);
                         // Publication can fail after changing the target. The exact
                         // checkpoint distinguishes this from a rejected edit.
                         let unresolved = result.is_err() && files.unresolved_mutation(&origin);
@@ -1807,12 +1851,23 @@ impl ToolHost {
                     })
                     .await
                     .map_err(ToolFailure::built_in)?;
+                // Cancellation after publication still waits for this
+                // checkpoint. A missing server never changes its outcome.
+                let result = match result {
+                    Ok((summary, sources)) => {
+                        if let (Some(plan), Some(target)) = (diagnostics, authorized_target) {
+                            Box::pin(self.describe_edit(summary, target, plan, sources, hold, stop))
+                                .await
+                        } else {
+                            Ok(ToolExecution::Text(summary))
+                        }
+                    }
+                    Err(error) => Err(ToolFailure::built_in(error)),
+                };
                 if let Some(flag) = effect {
                     flag.store(unresolved, Ordering::Release);
                 }
                 result
-                    .map(ToolExecution::Text)
-                    .map_err(ToolFailure::built_in)
             }
             "web_fetch" => {
                 let execution = async {
@@ -2256,21 +2311,30 @@ impl ToolHost {
         // Owned lifecycle-hook trees, including any whose caller was dropped,
         // finish cleanup before this host reports shutdown and before a
         // caller can release the project writer lease.
+        let language_hold = hold.clone();
         let mcp_close = async {
             match hold {
                 Some(hold) => self.mcp.shutdown_held(Some(hold)).await,
                 None => self.mcp.shutdown().await,
             }
         };
-        let (shell, mcp, hooks, ()) = tokio::join!(
+        let language_close = async {
+            if let Some(servers) = &self.language {
+                return servers.close(language_hold).await;
+            }
+            Ok(())
+        };
+        let (shell, mcp, hooks, (), language) = tokio::join!(
             self.shells.shutdown(),
             mcp_close,
             self.hooks.quiesce(),
-            self.drain_file_workers()
+            self.drain_file_workers(),
+            language_close
         );
         let mut failures = [
             shell.err(),
             mcp.err(),
+            language.err(),
             hooks
                 .err()
                 .map(|error| error.context("lifecycle hook cleanup failed")),
@@ -2302,8 +2366,12 @@ impl ToolHost {
 }
 
 impl FileTools {
-    fn read(&self, args: &Value) -> Result<ToolExecution> {
-        let (directory, path, _guard) = self.path(string(args, "path")?, false)?;
+    fn with_read_file<T>(
+        &self,
+        path: &str,
+        read: impl FnOnce(std::fs::File, u64) -> Result<T>,
+    ) -> Result<T> {
+        let (directory, path, _guard) = self.path(path, false)?;
         let mut options = OpenOptions::new();
         options.read(true).follow(FollowSymlinks::No);
         #[cfg(unix)]
@@ -2338,17 +2406,23 @@ impl FileTools {
         let extent = file.metadata()?.len();
         #[cfg(unix)]
         let file = file.into_std();
-        if args.get("offset").is_some() || args.get("limit").is_some() {
-            return Ok(ToolExecution::ProjectedJson(page_file_read(
-                file,
-                extent,
-                page_offset(args)?,
-                page_limit(args)?,
-            )?));
-        }
-        Ok(ToolExecution::ProjectedText(read_file_output(
-            file, extent,
-        )?))
+        read(file, extent)
+    }
+
+    fn read(&self, args: &Value) -> Result<ToolExecution> {
+        self.with_read_file(string(args, "path")?, |file, extent| {
+            if args.get("offset").is_some() || args.get("limit").is_some() {
+                return Ok(ToolExecution::ProjectedJson(page_file_read(
+                    file,
+                    extent,
+                    page_offset(args)?,
+                    page_limit(args)?,
+                )?));
+            }
+            Ok(ToolExecution::ProjectedText(read_file_output(
+                file, extent,
+            )?))
+        })
     }
 
     fn list(&self, args: &Value) -> Result<ToolExecution> {
@@ -2410,7 +2484,8 @@ impl FileTools {
         args: &Value,
         origin: &ToolInvocationOrigin,
         authorized_target: Option<&ProjectRelativeTarget>,
-    ) -> Result<String> {
+        capture: bool,
+    ) -> Result<(String, Option<language::Sources>)> {
         let value = string(args, "path")?;
         #[cfg(windows)]
         let (_, final_name, path_guard) = self.path(value, true)?;
@@ -2455,6 +2530,13 @@ impl FileTools {
         };
         let fingerprint = crate::file_edits::hash(&serde_json::to_vec(&(name, args))?);
         let path = target.as_str();
+        let mut sources = None;
+        let mut observe = |before: Option<&[u8]>, after: Vec<u8>| {
+            if capture {
+                sources = language::Sources::capture(before, &after);
+            }
+            Ok(Some(after))
+        };
         let summary = match name {
             "file_write" => {
                 let content = string(args, "content")?;
@@ -2469,7 +2551,7 @@ impl FileTools {
                     FileEffect::Write,
                     &parent,
                     final_name.as_os_str(),
-                    |_| Ok(Some(content.as_bytes().to_vec())),
+                    |before| observe(before, content.as_bytes().to_vec()),
                 )?
             }
             "file_edit" => {
@@ -2486,7 +2568,7 @@ impl FileTools {
                     |before| {
                         let before =
                             before.context("file_edit requires an existing regular file")?;
-                        Ok(Some(apply_hunks(before, &hunks)?))
+                        observe(Some(before), apply_hunks(before, &hunks)?)
                     },
                 )?
             }
@@ -2507,7 +2589,10 @@ impl FileTools {
             )?,
             _ => bail!("unknown file mutation"),
         };
-        Ok(format!("{} completed; checkpoint {}", name, summary.id))
+        Ok((
+            format!("{} completed; checkpoint {}", name, summary.id),
+            sources,
+        ))
     }
 
     fn path(&self, value: &str, writing: bool) -> Result<(Dir, PathBuf, PathGuard)> {
@@ -3158,7 +3243,7 @@ mod tests {
     #[cfg(unix)]
     const SHELL_MAX_TIMEOUT_MS: u64 = 120_000;
 
-    fn with_test_checkpoints(host: ToolHost, private: &tempfile::TempDir) -> ToolHost {
+    pub(super) fn with_test_checkpoints(host: ToolHost, private: &tempfile::TempDir) -> ToolHost {
         let root = host.files.root_guard.clone();
         host.with_checkpoint_store(Arc::new(
             CheckpointStore::new(&private.path().join("state"), root).unwrap(),

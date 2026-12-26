@@ -36,7 +36,11 @@ run_windows = "$ErrorActionPreference = 'Stop'; cargo run -p kuru-delivery --fea
 
 [tasks."coverage:workspace"]
 shell = "{% if os() == 'windows' %}powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command{% else %}sh -e -c{% endif %}"
-depends = ["//packages/kuru-memory:bundle:prepare", "//packages/kuru-memory:bundle:test-fixtures"]
+depends = [
+  "//packages/kuru-connectors:setup:test-server",
+  "//packages/kuru-memory:bundle:prepare",
+  "//packages/kuru-memory:bundle:test-fixtures",
+]
 description = "Combine all package coverage with the delivery fixture toolchain"
 dir = "{{config_root}}/../.."
 tools."aqua:taiki-e/cargo-llvm-cov" = "0.9.1"
@@ -62,7 +66,11 @@ RUST_TEST_THREADS = "2"
 KURU_TEST_SUPERVISOR_PREPARED = false
 
 [tasks."coverage:shard"]
-depends = ["//packages/kuru-memory:bundle:prepare", "//packages/kuru-memory:bundle:test-fixtures"]
+depends = [
+  "//packages/kuru-connectors:setup:test-server",
+  "//packages/kuru-memory:bundle:prepare",
+  "//packages/kuru-memory:bundle:test-fixtures",
+]
 description = "Run one fail-closed instrumented workspace coverage partition from KURU_COVERAGE_* inputs (CI)"
 dir = "{{config_root}}/../.."
 tools."aqua:taiki-e/cargo-llvm-cov" = "0.9.1"
@@ -79,7 +87,11 @@ KURU_TEST_SUPERVISOR_PREPARED = false
 KURU_OPEN_TIMELINE = "1"
 
 [tasks."test:partition"]
-depends = ["//packages/kuru-memory:bundle:prepare", "//packages/kuru-memory:bundle:test-fixtures"]
+depends = [
+  "//packages/kuru-connectors:setup:test-server",
+  "//packages/kuru-memory:bundle:prepare",
+  "//packages/kuru-memory:bundle:test-fixtures",
+]
 description = "Run one fail-closed uninstrumented test partition of KURU_COVERAGE_PACKAGES from KURU_COVERAGE_* inputs (CI)"
 dir = "{{config_root}}/../.."
 tools."aqua:cocogitto/cocogitto" = "{{vars.kuru_cocogitto_version}}"

@@ -10,31 +10,22 @@ storage and side-effect-free inspection without claiming process sandboxing.
 
 ### Requirement: Immutable provenance-aware workspace configuration
 
-Kuru SHALL parse user, automatic ancestor, explicit configuration and caller
-overrides once into an immutable, side-effect-free snapshot rooted at the exact
-canonical `-C` directory.
+Kuru SHALL parse user, automatic ancestor and explicit configuration and caller overrides once into an immutable, side-effect-free snapshot rooted at the exact canonical `-C` directory. It SHALL derive a canonical, versioned authority manifest from effective automatic-ancestor configuration, automatic instruction sources and each effective language server, preserving field-level final-writer provenance for security-relevant scalar and map leaves.
 
-#### Scenario: Resolve the invocation snapshot
-- **WHEN** Kuru collects workspace configuration and invocation overrides
-- **THEN** The snapshot MUST retain field-level final-writer
-  provenance for security-relevant scalar and map leaves, capture every CLI
-  override including `allow_write`, `allow_shell`, and `no_dream`, and capture the
-  ordered identity and exact bytes of every automatically discovered instruction
-  source, including the project-root `AGENTS.md`.
-- **AND** It MUST derive a canonical,
-  versioned authority manifest only from effective automatic-ancestor
-  configuration and automatic instruction sources. Parsing and manifest
-  derivation MUST NOT open memory, read credentials or configured environment
-  variables, start a process, connect to a configured endpoint, or inject
-  instructions into a provider prompt.
-- **AND** No post-snapshot mutation may add or alter
-  authority configuration or instructions; ordinary model auto-resolution and
-  runtime preference application MAY occur after the final snapshot without
-  rereading configuration or instruction files. Saved preferences MAY affect only
-  mode, model and effort after preflight; they MUST NOT expand the manifest.
+#### Scenario: Capturing instructions and overrides
+
+- **WHEN** Kuru captures configuration before activation
+- **THEN** the snapshot includes every CLI override including `allow_write`, `allow_shell` and `no_dream`, together with the ordered identity and exact bytes of every automatically discovered instruction source, including project-root `AGENTS.md`
+- **AND** parsing and manifest derivation do not open memory, read credentials or configured environment variables, start a process, connect to a configured endpoint or inject instructions into a provider prompt
+
+#### Scenario: Applying preferences after review
+
+- **WHEN** model auto-resolution or runtime preferences are applied after the final snapshot
+- **THEN** Kuru does not reread configuration or instruction files or add or alter authority configuration or instructions
+- **AND** saved preferences can affect only mode, model and effort after preflight and cannot expand the manifest
 
 #### Scenario: Overridden ancestor authority leaf
-- **WHEN** an explicit caller value overrides one authority-bearing leaf while an
+- **WHEN** an explicit caller value overrides one authority-bearing leaf outside language servers while an
   automatic ancestor still contributes another effective leaf in the same map
 - **THEN** the manifest includes only the remaining ancestor-contributed leaf.
 
@@ -258,19 +249,20 @@ Every effective permission rule supplied by automatic ancestor configuration SHA
 
 ### Requirement: Distinct project-local and managed provenance
 
-Kuru SHALL discover `.kuru/config.local.toml` only at the exact canonical workspace root.
+Kuru SHALL discover `.kuru/config.local.toml` only at the exact canonical workspace root, and treat valid local files as explicit user authority. Managed configuration SHALL load only from an explicitly provisioned external absolute path outside the workspace. Final-leaf provenance SHALL prevent local or CLI values from reclassifying remaining repository-origin leaves and instructions as user authority.
 
-#### Scenario: Determine the source of a setting
-- **WHEN** configuration resolution encounters project-local or managed policy input
-- **THEN** The file SHALL be bounded and checked as a regular file, and when the root is inside a Git worktree Kuru SHALL reject the local file if it is tracked or if its untracked status cannot be established. A valid local file SHALL be explicit user-local authority outside the automatic repository trust manifest.
-- **AND** Managed configuration SHALL be loaded only from an explicitly provisioned external absolute path outside the workspace. The immutable snapshot SHALL retain final-leaf provenance across these layers, and a local or CLI value MUST NOT reclassify a remaining repository-origin leaf or instruction as user authority.
+#### Scenario: Checking a local file
+
+- **WHEN** a local file is discovered
+- **THEN** Kuru verifies that it is a bounded regular file and, inside a Git worktree, rejects it if its untracked status cannot be established
+- **AND** its effective language servers require checkout review while other local authority stays outside the automatic repository trust manifest
 
 #### Scenario: Tracked local file
 - **WHEN** a repository tracks `.kuru/config.local.toml`
 - **THEN** Kuru rejects the file as a local override before activation and offers a bounded remedy.
 
 #### Scenario: Untracked local and repo authority coexist
-- **WHEN** an untracked local file changes one leaf and an ancestor config still contributes an effective MCP or tool-permission leaf
+- **WHEN** an untracked local file changes one non-language-server leaf and an ancestor config still contributes an effective MCP or tool-permission leaf
 - **THEN** local authority needs no trust approval, while the remaining repository-origin claim still requires applicable workspace review.
 
 #### Scenario: Dead repository authority
@@ -395,3 +387,17 @@ An automatic endpoint or static header reference SHALL require approval of the c
 
 - **WHEN** the reviewed call is denied or unattended approval is required
 - **THEN** no card or message request is sent and no credential is resolved.
+
+### Requirement: Language server process authority
+
+Kuru SHALL include each effective language server command authority in applicable exact-root workspace reviews and recheck the retained directory at launch. Ordinary read-only inspection of unrelated settings SHALL remain independent of this authority.
+
+#### Scenario: A project changes the configured server
+
+- **WHEN** a workspace changes its language server command or arguments after review
+- **THEN** prior approval cannot authorize the changed server and no such process starts before renewed trust
+
+#### Scenario: Explicit server and automatically discovered project
+
+- **WHEN** a language command comes from user configuration, a local override, a managed setting or an explicit flag
+- **THEN** the effective command, arguments and extension ownership require review for this exact workspace before use by a catalog, direct tool, turn or automatic edit observation

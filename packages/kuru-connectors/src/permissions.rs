@@ -703,6 +703,7 @@ fn selector_label(selector: &PermissionSelector) -> String {
 const fn native_label(name: NativeTool) -> &'static str {
     match name {
         NativeTool::FileRead => "file read",
+        NativeTool::Lsp => "language server file query",
         NativeTool::FileList => "file list",
         NativeTool::Grep => "grep",
         NativeTool::Glob => "glob",
@@ -750,7 +751,9 @@ fn permission_context_digest(config: &Config) -> Result<String> {
         config.allow_shell,
     );
     // Preserve saved approvals for configurations without A2A credentials.
-    let encoded = if config.external_agent_headers.is_empty() {
+    let encoded = if !config.lsp.is_empty() {
+        serde_json::to_vec(&(routes, &config.external_agent_headers, &config.lsp))
+    } else if config.external_agent_headers.is_empty() {
         serde_json::to_vec(&routes)
     } else {
         serde_json::to_vec(&(routes, &config.external_agent_headers))

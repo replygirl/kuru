@@ -584,7 +584,7 @@ deny also removes the tool from discovery. The client’s name has no authority.
 
 See [serving a pool](protocols.md#serve-a-pool-over-stdio) for an example.
 
-Selectors use exact native names (`file_read`, `file_list`, `grep`, `glob`,
+Selectors use exact native names (`file_read`, `file_list`, `grep`, `glob`, `lsp`,
 `file_write`, `file_delete`, `shell`, `web_fetch`), an MCP configuration alias and original server tool
 name, or an outbound A2A configuration alias. To write an MCP rule, copy
 `mcp.alias` and `mcp.original_name` from `kuru tools` into the selector's
@@ -631,8 +631,9 @@ an explicit caller input. Kuru has no separate global-instruction source.
 The trust subject is the exact canonical `-C` directory and its current native
 directory identity. Approval does not inherit to parent or child directories.
 User defaults, managed policy, the untracked project-local file, an explicit
-`--config` file and CLI flags are deliberate caller inputs; an effective value
-supplied by one of those layers does not require workspace approval. A later
+`--config` file and CLI flags are deliberate caller inputs. Their effective
+values normally carry their own authority. A configured [language server](#language-servers)
+also needs review for the exact checkout because it can execute project code. A later
 explicit value can disable repository authority that is no longer effective;
 it cannot reclassify a remaining repository-origin claim.
 
@@ -771,6 +772,38 @@ ChatGPT login or request does not switch to API-key access.
 The former `codex_command` option has been removed. Delete it from existing
 configuration and run `kuru login` to establish Kuru's own session. Existing
 `provider = "codex"` selections remain valid.
+
+## Language servers
+
+Code intelligence starts off. To enable it for Rust, name an installed
+stdio server and the extensions it owns, then review `kuru trust status` and
+approve this checkout. Every configuration source requires this review.
+
+```toml
+[lsp.rust]
+command = "rust-analyzer"
+extensions = ["rs"]
+
+[lsp.typescript]
+command = "typescript-language-server"
+args = ["--stdio"]
+extensions = ["ts", "tsx"]
+```
+
+Configure up to 64 servers. Each key supplies the language ID. Give a
+command name on PATH or a path to the executable, up to 256 arguments
+and 1–64 extensions without dots. Language IDs and extensions use 1–64
+ASCII letters, digits, underscores or hyphens. Extensions must be unique
+across servers, ignoring case. Remove an entry to stop using that server.
+Kuru never installs or updates these programs. Comparing diagnostics after an
+edit needs a server that answers diagnostic requests or publishes a document
+version. `rust-analyzer` does. `typescript-language-server` does neither, so it
+serves direct queries and navigation only. A trusted server runs with
+your process authority and may open other files or run project commands.
+
+`kuru tools` checks command availability without launching language servers.
+See [language queries](protocols.md#language-queries) for file permissions,
+diagnostics and failure handling.
 
 ## MCP servers
 

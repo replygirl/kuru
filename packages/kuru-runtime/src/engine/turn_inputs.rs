@@ -159,6 +159,7 @@ impl Harness {
                 permission: Some(&approval),
                 instructions: Some(&instruction_approval),
                 questions: None,
+                stop: None,
             },
         )
         .await

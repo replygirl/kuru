@@ -82,7 +82,7 @@ tools or private memory.
 
 ## Workspace trust
 
-Kuru reviews effective process, mutation, executable, credential-route, and endpoint authority supplied by automatic ancestor `.kuru/config.toml` files before activation. The trust subject is the exact canonical `-C` directory and its current native identity; approval does not cover a parent, child, or replacement directory. User defaults, externally managed policy, an untracked project-local file, explicit `--config`, and CLI flags are deliberate inputs and authorize their own effective values. They do not approve any remaining repository-origin claims.
+Kuru reviews effective process, mutation, executable, credential-route, and endpoint authority supplied by automatic ancestor `.kuru/config.toml` files before activation. The trust subject is the exact canonical `-C` directory and its current native identity; approval does not cover a parent, child, or replacement directory. User defaults, externally managed policy, an untracked project-local file, explicit `--config`, and CLI flags are deliberate inputs and normally authorize their own effective values. Language servers also require review of the exact checkout, because they can run project code. They do not approve any remaining repository-origin claims.
 
 ```sh
 kuru -C /path/to/project trust status
@@ -381,7 +381,7 @@ To select a tool from another MCP server, use `kind = "mcp"`. Copy
 `mcp.alias` and `mcp.original_name` from `kuru tools` into the rule's
 `alias` and `tool` fields.
 
-Selectors name a native tool exactly (`file_read`, `file_list`, `grep`, `glob`, `file_write`, `file_delete`, `shell`, `web_fetch`), an MCP tool by its configuration alias and original server tool name, or an outbound A2A endpoint by its configuration alias — the same evaluator governs runtime `a2a_send`. `file_edit` has no separate selector; it is evaluated and pattern-matched under the `file_write` selector. Anchored, project-relative path patterns apply only to the native file tools; shell commands and MCP arguments have no pattern matching. Up to 128 rules are accepted; a pattern holds at most 512 Unicode characters, `*`/`?` match within one path segment, and a whole-segment `**` spans zero or more segments. Absolute paths, drive prefixes, backslashes, traversal, control characters, and `[`/`{` pattern syntax are rejected.
+Selectors name a native tool exactly (`file_read`, `file_list`, `grep`, `glob`, `lsp`, `file_write`, `file_delete`, `shell`, `web_fetch`), an MCP tool by its configuration alias and original server tool name, or an outbound A2A endpoint by its configuration alias — the same evaluator governs runtime `a2a_send`. `file_edit` has no separate selector; it is evaluated and pattern-matched under the `file_write` selector. Anchored, project-relative path patterns apply only to the native file tools; shell commands and MCP arguments have no pattern matching. Up to 128 rules are accepted; a pattern holds at most 512 Unicode characters, `*`/`?` match within one path segment, and a whole-segment `**` spans zero or more segments. Absolute paths, drive prefixes, backslashes, traversal, control characters, and `[`/`{` pattern syntax are rejected.
 
 **Any matching `deny` wins, then `ask`, then `allow` — independent of rule order.** Only when no rule matches a call at all do the legacy `allow_write`/`allow_shell` booleans apply, and only to the tools they name: `file_write`/`file_delete` fall back to `allow_write`, `shell` falls back to `allow_shell`, and `web_fetch` falls back to ask. Unmatched reads, listing, and configured MCP/A2A calls stay allowed regardless of those booleans.
 
@@ -390,6 +390,25 @@ Selectors name a native tool exactly (`file_read`, `file_list`, `grep`, `glob`, 
 The TUI offers once, session, always, and deny for a prompted call, answered with 1–4 or Alt+1–4 (plain digits work in terminals that swallow the Alt modifier). Once covers only that exact invocation. Session lives in memory and ends with the process, including before `--resume`. Always is stored privately outside project memory, bound to the workspace's native identity and complete reviewed authority manifest, and is revoked with `/permissions`. A changed authority context invalidates stored always-grants. Explicit `deny` always wins over a saved grant, and closing or cancelling a prompt authorizes nothing.
 
 The shell has your process authority; the project working directory does not constrain what it can access. MCP tools retain their own permissions. See [tools and permissions](./tools).
+
+## Language servers
+
+Code intelligence is off by default. Name an installed stdio command per language, then run `kuru trust status` to review it for the current checkout. A server can execute project code and runs with your process authority. Kuru never downloads or updates a server.
+
+```toml
+[lsp.rust]
+command = "rust-analyzer"
+extensions = ["rs"]
+
+[lsp.typescript]
+command = "typescript-language-server"
+args = ["--stdio"]
+extensions = ["ts", "tsx"]
+```
+
+The table name is the language ID. Use an executable path or command on PATH and optional arguments. Supply 1–64 extensions without a leading dot. Extensions are matched case-insensitively and each must belong to just one server. Kuru accepts at most 64 servers.
+
+`kuru tools` reports a missing command. A server starts only on a permitted matching file. In this example, `typescript-language-server` serves direct queries and navigation but not [edit comparisons](./tools#language-queries), because it does not say which version of a file its diagnostics describe. See [language queries](./tools#language-queries) for examples and edit diagnostics.
 
 ## MCP and external agents
 
