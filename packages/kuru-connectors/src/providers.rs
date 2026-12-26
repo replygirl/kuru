@@ -26,10 +26,12 @@ use crate::{
     retry::{self, OperationBudget, RetryDecision},
 };
 
+mod api_stream;
 mod canary;
 mod catalog;
 mod chat;
 mod continuity;
+mod messages;
 pub use catalog::{
     CatalogObservation, observe_api_catalog, observe_responses_catalog,
     observe_subscription_catalog,
@@ -602,6 +604,9 @@ fn merge_usage(target: &mut Usage, observed: &Usage) {
     if observed.cached_input_tokens.is_some() {
         target.cached_input_tokens = observed.cached_input_tokens;
     }
+    if observed.cache_write_input_tokens.is_some() {
+        target.cache_write_input_tokens = observed.cache_write_input_tokens;
+    }
     if observed.reasoning_output_tokens.is_some() {
         target.reasoning_output_tokens = observed.reasoning_output_tokens;
     }
@@ -616,6 +621,9 @@ fn fill_missing_usage(target: &mut Usage, observed: &Usage) {
     }
     if target.cached_input_tokens.is_none() {
         target.cached_input_tokens = observed.cached_input_tokens;
+    }
+    if target.cache_write_input_tokens.is_none() {
+        target.cache_write_input_tokens = observed.cache_write_input_tokens;
     }
     if target.reasoning_output_tokens.is_none() {
         target.reasoning_output_tokens = observed.reasoning_output_tokens;
@@ -647,6 +655,14 @@ async fn provider_with_auth(
             let initial = manager.credentials_snapshot().await?;
             Ok(Arc::new(ResponsesProvider::subscription(manager, initial)?))
         }
+        ProviderRoute::Messages {
+            api_base,
+            api_key_env,
+        } => Ok(Arc::new(messages::MessagesProvider::new(
+            api_base,
+            api_key_env,
+            config.provider_models().clone(),
+        )?)),
         ProviderRoute::ChatCompletions {
             api_base,
             api_key_env,
@@ -1066,6 +1082,11 @@ async fn send_http(
                         .await
                         .context(START_TIMEOUT_MESSAGE)
                 }
+                Operation::MessagesCompletion => {
+                    tokio::time::timeout(policy.start_timeout, request.send())
+                        .await
+                        .context("Messages request timed out before stream startup")
+                }
                 Operation::ChatCompletion => {
                     tokio::time::timeout(policy.start_timeout, request.send())
                         .await
@@ -1073,9 +1094,12 @@ async fn send_http(
                 }
                 Operation::ChatgptCatalog
                 | Operation::ResponsesCatalog
-                | Operation::ChatCatalog => tokio::time::timeout(crate::IO_TIMEOUT, request.send())
-                    .await
-                    .context("model catalog response headers timed out"),
+                | Operation::ChatCatalog
+                | Operation::MessagesCatalog => {
+                    tokio::time::timeout(crate::IO_TIMEOUT, request.send())
+                        .await
+                        .context("model catalog response headers timed out")
+                }
             };
             if let Some(mut retry) = retry {
                 retry.outcome = if matches!(&response, Ok(Ok(r)) if r.status().is_success()) {
@@ -1161,6 +1185,70 @@ fn provider_client() -> Result<reqwest::Client> {
         .retry(reqwest::retry::never())
         .build()
         .map_err(|_| diagnostics::client())
+}
+
+/// Byte counts from the exact configured API request. The conservative
+/// fallback never applies a tokenizer from a different model family.
+struct ApiSizes {
+    bytes: u64,
+    prefix_bytes: u64,
+    tools_bytes: u64,
+    input_bytes: u64,
+    units: u64,
+    live: bool,
+}
+
+impl ApiSizes {
+    fn estimate(self, budget: ContextBudget, tools: usize) -> ContextEstimate {
+        let Self {
+            bytes,
+            prefix_bytes,
+            tools_bytes,
+            input_bytes,
+            units,
+            live,
+        } = self;
+        let overhead = bytes.saturating_sub(prefix_bytes + tools_bytes + input_bytes);
+        let source = |kind, serialized_bytes, units, mandatory| ContextSourceSize {
+            kind,
+            serialized_bytes,
+            estimated_tokens: estimated_tokens_for_bytes(serialized_bytes),
+            units,
+            mandatory,
+        };
+        ContextEstimate::from_measured_final_body(
+            budget,
+            bytes,
+            estimated_tokens_for_bytes(bytes),
+            ContextSizing::ConservativeByteFallback,
+            live,
+            vec![
+                source(
+                    ContextSourceKind::SelectedInstructions,
+                    prefix_bytes,
+                    1,
+                    false,
+                ),
+                source(
+                    ContextSourceKind::ToolSchemas,
+                    tools_bytes,
+                    tools as u64,
+                    true,
+                ),
+                source(
+                    if live {
+                        ContextSourceKind::NativeContinuation
+                    } else {
+                        ContextSourceKind::SelectedInput
+                    },
+                    input_bytes,
+                    units,
+                    live,
+                ),
+                source(ContextSourceKind::WireOverhead, overhead, 1, true),
+            ],
+        )
+    }
 }
 
 fn api_key(variable: Option<&str>) -> Result<Option<String>> {
@@ -1703,6 +1791,7 @@ fn usage(value: &Value) -> Usage {
         input_tokens: value["usage"]["input_tokens"].as_u64(),
         output_tokens: value["usage"]["output_tokens"].as_u64(),
         cached_input_tokens: value["usage"]["input_tokens_details"]["cached_tokens"].as_u64(),
+        cache_write_input_tokens: None,
         reasoning_output_tokens: value["usage"]["output_tokens_details"]["reasoning_tokens"]
             .as_u64(),
     }

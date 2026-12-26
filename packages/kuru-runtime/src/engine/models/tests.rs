@@ -111,6 +111,7 @@ impl Provider for Probe {
             input_tokens: Some(100),
             output_tokens: Some(100),
             cached_input_tokens: Some(0),
+            cache_write_input_tokens: None,
             reasoning_output_tokens: Some(0),
         };
         sink.emit(ProviderEvent::Completed(response)).await

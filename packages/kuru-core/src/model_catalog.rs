@@ -16,6 +16,7 @@ pub enum ModelRoute {
     OpenAiResponses,
     CustomResponses,
     ChatCompletions,
+    AnthropicMessages,
     Demo,
 }
 

@@ -432,10 +432,10 @@ api_key_env = "OPENAI_API_KEY"
 
 `mode` accepts `ifs`, `polyvagal`, `freudian`, `jungian`, `transactional`,
 `dialogical` or an available `@ID`. `provider` accepts `codex`, `responses`,
-`demo` or a [configured name](#named-providers). The optional `effort` field is a provider-advertised
+`anthropic`, `demo` or a [configured name](#named-providers). The optional `effort` field is a provider-advertised
 string, such as `effort = "high"`. Models and effort levels vary by account and
 provider; consult `kuru models` instead of relying on a hardcoded list.
-`model = "auto"` uses provider selection. Kuru preserves newly advertised effort
+`model = "auto"` uses provider selection where supported. Messages requires a model ID. Kuru preserves newly advertised effort
 strings. The API key itself never belongs in configuration.
 
 For Responses requests, an explicit effort other than `none` also requests
@@ -1206,17 +1206,29 @@ api_key_env = "LAB_KEY"
 [providers.local]
 protocol = "chat-completions"
 api_base = "http://127.0.0.1:11434/v1"
+
+[providers.research]
+protocol = "messages"
+api_base = "https://models.example.org/v1"
+api_key_env = "RESEARCH_MESSAGES_KEY"
 ```
 
 Up to 64 sections can coexist. Names use 1–64 ASCII letters, digits, hyphens
-or underscores. `codex`, `demo` and `anthropic` are reserved. The built-in
+or underscores. `codex` and `demo` have fixed connections. The built-in
 `responses` accepts a section and keeps its default protocol, base URL and
 key variable. Its `api_base` and `api_key_env` can also be written at the top
 level. Choose one spelling of each field per layer. All `-c` arguments form
 one layer.
 
+The built-in `anthropic` connection uses `protocol = "messages"`,
+`https://api.anthropic.com/v1` and `ANTHROPIC_API_KEY`. You can set a
+different `api_base` or `api_key_env` under `[providers.anthropic]`. The
+protocol is fixed. Top-level Responses fields never supply this connection.
+Choose a model explicitly from `kuru --provider anthropic models`. A saved
+choice for that provider also works.
+
 A new name requires `protocol` and `api_base` after layering. Named
-Responses connections also need `api_key_env`. For Chat Completions, omit
+Responses and Messages connections also need `api_key_env`. For Chat Completions, omit
 `api_key_env` when the server needs no key. Kuru then sends no authorization
 header. A configured key must be available before a request can start.
 

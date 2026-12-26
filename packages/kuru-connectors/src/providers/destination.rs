@@ -65,6 +65,7 @@ impl ContextDestination {
                 let label = match protocol {
                     ProviderProtocol::Responses => "Responses",
                     ProviderProtocol::ChatCompletions => "Chat Completions",
+                    ProviderProtocol::Messages => "Anthropic Messages",
                 };
                 format!("{label} at {origin} ({id:016x})")
             }
