@@ -401,6 +401,9 @@ impl OwnedProcessGroup {
                 Phase::PostSignal | Phase::Reaped(_) => Termination::InvalidPhase,
             };
         }
+        // A listing started for pipe observation predates this signal.
+        // Keep its worker for the ordinary join, discarding its evidence.
+        self.cancel_membership();
         let observation = self.observe();
         let group = self.group;
         #[cfg(test)]
@@ -464,9 +467,45 @@ impl OwnedProcessGroup {
             }
             Observation::Exited => {}
         }
+        let members = match self.membership_step(deadline) {
+            Ok(members) => members,
+            Err(step) => return step,
+        };
+        self.fewest_members = self.fewest_members.min(members.len());
+        let root = self.group.as_raw_nonzero().get().unsigned_abs();
+        match membership_state(&members, root) {
+            Membership::Empty => PreReap::Ready,
+            Membership::Live => self.resignal_before_reap(deadline),
+            // Only the real parent or init can reap a descendant zombie.
+            Membership::Zombies => PreReap::Pending,
+        }
+    }
+
+    /// Observe an exited root's group while draining pipes, without sending
+    /// signals, reaping the child or changing the cleanup progress clock.
+    /// A pending listing returns None. Only a completed listing with no live
+    /// descendants confirms exit. A failed observation leaves writers possible.
+    pub fn poll_descendants_exited(&mut self) -> Option<bool> {
+        if !matches!(self.phase, Phase::Anchored) || !self.observed_exit {
+            return Some(false);
+        }
+        match self.membership_step(Instant::now() + snapshot::SNAPSHOT_TIMEOUT) {
+            Ok(members) => {
+                let root = self.group.as_raw_nonzero().get().unsigned_abs();
+                Some(membership_state(&members, root) != Membership::Live)
+            }
+            Err(PreReap::Pending) => None,
+            Err(_) => Some(false),
+        }
+    }
+
+    fn membership_step(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<Vec<snapshot::GroupMember>, PreReap> {
         if let Some(job) = &self.membership {
             if !job.worker.is_finished() {
-                return PreReap::Pending;
+                return Err(PreReap::Pending);
             }
             let job = self
                 .membership
@@ -474,25 +513,12 @@ impl OwnedProcessGroup {
                 .expect("finished membership job is retained");
             let result = join_membership(job);
             if Instant::now() >= deadline {
-                return PreReap::Expired;
+                return Err(PreReap::Expired);
             }
-            let members = match result {
-                Ok(members) => members,
-                Err(error) => return PreReap::Unobserved(error.kind()),
-            };
-            self.fewest_members = self.fewest_members.min(members.len());
-            let root = self.group.as_raw_nonzero().get().unsigned_abs();
-            match membership_state(&members, root) {
-                Membership::Empty => return PreReap::Ready,
-                Membership::Live => return self.resignal_before_reap(deadline),
-                Membership::Zombies => {}
-            }
-            // Descendant zombies remain members until their real parent/init
-            // reaps them. Another destructive signal cannot advance that.
-            return PreReap::Pending;
+            return result.map_err(|error| PreReap::Unobserved(error.kind()));
         }
         if Instant::now() >= deadline {
-            return PreReap::Expired;
+            return Err(PreReap::Expired);
         }
         let cancelled = Arc::new(AtomicBool::new(false));
         let cancellation = Arc::clone(&cancelled);
@@ -524,9 +550,9 @@ impl OwnedProcessGroup {
                 {
                     self.membership_jobs += 1;
                 }
-                PreReap::Pending
+                Err(PreReap::Pending)
             }
-            Err(error) => PreReap::Unobserved(error.kind()),
+            Err(error) => Err(PreReap::Unobserved(error.kind())),
         }
     }
 

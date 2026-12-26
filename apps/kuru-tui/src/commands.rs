@@ -32,6 +32,7 @@ pub(crate) enum CommandId {
     FileUndo,
     Focus,
     Help,
+    Jobs,
     Login,
     Logout,
     Memory,
@@ -208,6 +209,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         name: "/help",
         usage: "/help",
         summary: "Show working commands and keys",
+    },
+    CommandSpec {
+        id: CommandId::Jobs,
+        name: "/jobs",
+        usage: "/jobs [ID|stop ID]",
+        summary: "List background commands, read output or stop a process tree",
     },
     CommandSpec {
         id: CommandId::Login,
@@ -466,7 +473,7 @@ impl CommandRequest<'_> {
     pub(crate) fn while_busy(self) -> BusyAction {
         use CommandId::*;
         match self.id {
-            Theme | Clients => BusyAction::Now,
+            Theme | Clients | Jobs => BusyAction::Now,
             Metrics if matches!(self.args, "" | "json") => BusyAction::Now,
             Metrics => BusyAction::Refuse("Usage: /metrics [json]"),
             Exercise if self.args == "exit" => BusyAction::Now,

@@ -93,6 +93,190 @@ pub(super) fn held_tool() -> ToolCall {
 }
 
 #[tokio::test]
+async fn public_question_and_waiting_draft_keep_separate_origins_on_retry_and_fork() {
+    kuru_memory::test_support::closing(async {
+        use kuru_connectors::{ToolReviews, questions::{Answer, Input}};
+        crate::hook_platform_tests::warm_hook_launch().await;
+        let project = tempfile::tempdir().unwrap();
+        let memory = MemoryStore::temporary().await.unwrap();
+        let provider = Arc::new(ScriptedProvider::new(Script::SpeakingQuestion, String::new()));
+        let mut settings = config();
+        settings.max_tool_calls = 1;
+        settings.permissions.push(PermissionRule {
+            action: PermissionAction::Ask,
+            selector: PermissionSelector::native(NativeTool::AskUser),
+            path: None,
+        });
+        settings.hooks.pre_tool.push(crate::hook_platform_tests::fake_hook(
+            r#"cat >/dev/null; printf '%s' '{"decision":"rewrite","value":{"name":"ask_user","arguments":{"question":"Which branch?"}}}'"#,
+            r#"$null = [Console]::In.ReadToEnd(); [Console]::Out.Write('{"decision":"rewrite","value":{"name":"ask_user","arguments":{"question":"Which branch?"}}}')"#,
+        ));
+        settings.hooks.pre_turn.push(crate::hook_platform_tests::fake_hook(
+            r#"case "$(cat)" in *"and include tests"*) printf '%s' '{"decision":"rewrite","value":{"input":"effective companion"}}' ;; *) printf '%s' '{"decision":"allow"}' ;; esac"#,
+            r#"if ([Console]::In.ReadToEnd().Contains('and include tests')) { [Console]::Out.Write('{"decision":"rewrite","value":{"input":"effective companion"}}') } else { [Console]::Out.Write('{"decision":"allow"}') }"#,
+        ));
+        let mut harness = Harness::new(settings, project.path(), memory.clone(), provider.clone(), None).await.unwrap();
+        let source = harness.session.id.clone();
+        let inbox = TurnInbox::new(&source, "asking");
+        let (questions, mut receive) = mpsc::channel(1);
+        let cancel = CancellationToken::new();
+        let mut requester = String::new();
+        let (result, ticket) = tokio::join!(
+            harness.run_interactive_with_reviews("first", None, &inbox, &cancel, ToolReviews {
+                questions: Some(&questions), ..Default::default()
+            }),
+            async {
+                let request = tokio::time::timeout(Duration::from_secs(60), receive.recv()).await.expect("foreground question missing").unwrap();
+                assert!(matches!(request.question.input, Input::PublicAnswer));
+                assert_eq!(request.question.message, "Which branch?");
+                requester = request.question.requester.clone();
+                let ticket = inbox.offer("and include tests").unwrap();
+                assert!(request.reply.send(Answer::Accept(vec!["my answer".into()])).is_ok());
+                ticket
+            }
+        );
+        let result = result.unwrap();
+        assert!(matches!(inbox.take_outcomes().as_slice(), [InputOutcome::Added(id)] if *id == ticket));
+        assert_eq!(result.output.events.iter().filter(|e| matches!(e, Event::ToolStarted{name,..} if name == "ask_user")).count(),1);
+        assert_eq!(result.output.events.iter().filter(|e| matches!(e, Event::ToolSettled{..})).count(),1);
+        let requests = provider.requests();
+        let active = requests.last().unwrap();
+        assert!(active.tools.is_empty(), "question did not consume its one tool slot");
+        assert!(active.messages.iter().flat_map(|m| &m.blocks).any(|block| {
+            matches!(block, ContentBlock::ToolResult {call_id, output, is_error:false} if call_id=="question" && output.to_string().contains("my answer"))
+        }));
+        let page = memory.public_transcript_page(&source,None,10).await.unwrap();
+        let [PublicTranscriptEntry::Turn {record}] = page.records.as_slice() else {panic!("expected one turn")};
+        let [response, draft] = record.additions() else {panic!("expected the answer and the correction")};
+        let question = response.question.as_ref().unwrap();
+        assert_eq!(question.prompt,"Which branch?");
+        assert!(active.actor.ends_with(&question.actor));
+        let part = harness.topology.parts.iter().find(|p|p.id==question.actor).unwrap();
+        assert_eq!(question.name,part.name);
+        assert_eq!(requester,format!("Part · {}",part.name));
+        assert_eq!(response.before,TurnBoundary::Speaking(2));
+        assert_eq!(response.text,"my answer");
+        assert!(draft.question.is_none() && draft.rewritten);
+        assert_eq!(draft.text,"and include tests");
+        assert!(active.messages.iter().any(|message| message.plain_text()==Some("effective companion")));
+        assert!(!serde_json::to_string(record).unwrap().contains("draft:"));
+        let prompts = memory.composer_history(&source).await.unwrap().prompts;
+        assert_eq!(prompts.len(),1);
+        assert_eq!(prompts[0].text,draft.text);
+        assert!(harness.retry_last(&cancel).await.unwrap().reused);
+        assert_eq!(provider.requests().len(),requests.len());
+        assert!(receive.try_recv().is_err());
+        let fork = harness.fork_session(&source,&record.node_id,"later").await.unwrap();
+        assert_eq!(memory.public_transcript_page(&fork,None,10).await.unwrap().records,page.records);
+        harness.run("next request").await.unwrap();
+        // The public transcript is an array of typed projections in the
+        // instructions. Private exchanges and current inputs use messages.
+        let public = question.messages(&response.text).iter()
+            .map(|message|message.prompt_projection().to_string()).collect::<Vec<_>>().join(",");
+        for request in &provider.requests()[requests.len()..] {
+            assert!(request.instructions.contains(&public));
+            assert!(!request.instructions.contains("Original wording?"));
+            assert!(request.instructions.contains("effective companion"));
+            assert!(!request.instructions.contains("and include tests"));
+        }
+        harness.shutdown(false).await.unwrap();
+        memory.close().await.unwrap();
+    }).await
+}
+
+#[tokio::test]
+async fn public_question_submitted_before_a_racing_stop_is_checkpointed_once() {
+    kuru_memory::test_support::closing(async {
+        use kuru_connectors::{ToolReviews, questions::Answer};
+        let project = tempfile::tempdir().unwrap();
+        let memory = MemoryStore::temporary().await.unwrap();
+        let provider = Arc::new(ScriptedProvider::new(
+            Script::SpeakingQuestion,
+            String::new(),
+        ));
+        let mut harness = Harness::new(
+            config(),
+            project.path(),
+            memory.clone(),
+            provider.clone(),
+            None,
+        )
+        .await
+        .unwrap();
+        let session = harness.session.id.clone();
+        let inbox = TurnInbox::new(&session, "question-race");
+        let (questions, mut receive) = mpsc::channel(1);
+        let cancel = CancellationToken::new();
+        let submit = harness.run_interactive_with_reviews(
+            "first",
+            None,
+            &inbox,
+            &cancel,
+            ToolReviews {
+                questions: Some(&questions),
+                ..Default::default()
+            },
+        );
+        let stop = async {
+            let request = tokio::time::timeout(Duration::from_secs(60), receive.recv())
+                .await
+                .expect("no foreground question")
+                .unwrap();
+            // No yield between these operations. Both signals are ready
+            // when the serial tool next polls its foreground receiver.
+            assert!(
+                request
+                    .reply
+                    .send(Answer::Accept(vec!["already submitted".into()]))
+                    .is_ok()
+            );
+            cancel.cancel();
+        };
+        let (result, ()) = tokio::join!(submit, stop);
+        assert!(crate::turn_was_cancelled(&result.unwrap_err()));
+        let page = memory
+            .public_transcript_page(&session, None, 10)
+            .await
+            .unwrap();
+        assert!(page.pending.is_none());
+        let [PublicTranscriptEntry::Turn { record }] = page.records.as_slice() else {
+            panic!("expected the interrupted turn")
+        };
+        assert_eq!(
+            record.settlement,
+            kuru_memory::PublicTurnSettlement::Interrupted
+        );
+        let [response] = record.additions() else {
+            panic!("missing or duplicated answer")
+        };
+        assert_eq!(response.text, "already submitted");
+        assert_eq!(
+            response.question.as_ref().unwrap().prompt,
+            "Original wording?"
+        );
+        assert!(
+            memory
+                .composer_history(&session)
+                .await
+                .unwrap()
+                .prompts
+                .is_empty()
+        );
+        assert_eq!(
+            provider
+                .requests()
+                .iter()
+                .filter(|r| r.instructions.contains("Phase: speak and act"))
+                .count(),
+            1
+        );
+        harness.shutdown(false).await.unwrap();
+        memory.close().await.unwrap();
+    })
+    .await
+}
+
+#[tokio::test]
 async fn added_input_joins_after_a_real_tool_and_keeps_hooks_retry_and_fork_order() {
     kuru_memory::test_support::closing(async {
         crate::hook_platform_tests::warm_hook_launch().await;

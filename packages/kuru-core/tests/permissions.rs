@@ -30,6 +30,46 @@ fn write(path: impl AsRef<Path>, text: &str) {
 }
 
 #[test]
+fn shell_jobs_obey_the_shell_gate_and_each_specific_operation() {
+    use NativeTool::{Shell, ShellKill, ShellPoll, ShellStart};
+    use PermissionAction::{Allow, Ask, Deny};
+    let mut config = Config::default();
+    let decide =
+        |config: &Config, tool| config.permission_decision(&PermissionSelector::native(tool), None);
+    assert_eq!(decide(&config, ShellStart), Ask);
+    for tool in [ShellPoll, ShellKill] {
+        assert_eq!(decide(&config, tool), Allow);
+    }
+    for tool in [ShellStart, ShellPoll, ShellKill] {
+        assert!(!tool.is_file());
+        config
+            .permissions
+            .push(rule(Allow, PermissionSelector::native(tool), None));
+    }
+    assert_eq!(decide(&config, ShellStart), Ask);
+    config.allow_shell = true;
+    assert_eq!(decide(&config, ShellStart), Allow);
+    for tool in [ShellStart, ShellPoll, ShellKill] {
+        config
+            .permissions
+            .push(rule(Ask, PermissionSelector::native(tool), None));
+        assert_eq!(decide(&config, tool), Ask);
+        config
+            .permissions
+            .push(rule(Deny, PermissionSelector::native(tool), None));
+        assert_eq!(decide(&config, tool), Deny);
+        config.permissions.pop();
+        config.permissions.pop();
+    }
+    config
+        .permissions
+        .push(rule(Deny, PermissionSelector::native(Shell), None));
+    for tool in [ShellStart, ShellPoll, ShellKill] {
+        assert_eq!(decide(&config, tool), Deny);
+    }
+}
+
+#[test]
 fn served_tool_requires_its_own_authority() {
     use PermissionAction::{Allow, Ask, Deny};
     let inbound = PermissionSelector::McpServer {

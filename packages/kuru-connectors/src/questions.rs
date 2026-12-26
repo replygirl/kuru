@@ -6,6 +6,9 @@ use anyhow::{Result, ensure};
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
+#[cfg(test)]
+mod tests;
+
 pub type Sender = mpsc::Sender<Request>;
 
 pub struct Request {
@@ -29,7 +32,70 @@ pub struct Question {
 
 pub enum Input {
     Form(Vec<Field>),
-    Link { host: String, url: String },
+    Link {
+        host: String,
+        url: String,
+    },
+    /// A native part's public question. MCPs cannot select this form.
+    PublicAnswer,
+}
+
+pub const MAX_QUESTION_BYTES: usize = kuru_core::PublicQuestion::MAX_PROMPT;
+
+/// One submitted public exchange. Only a deliberate dismissal has no
+/// answer. Missing responders never yield a record.
+#[derive(Clone)]
+pub struct Exchange {
+    pub question: String,
+    pub answer: Option<String>,
+}
+
+pub(crate) async fn ask_user(
+    args: &Value,
+    respondent: Option<(&Sender, String)>,
+) -> Result<Option<Box<Exchange>>> {
+    let message = args
+        .get("question")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    ensure!(
+        args.as_object().is_some_and(|fields| fields.len() == 1)
+            && !message.trim().is_empty()
+            && message.len() <= MAX_QUESTION_BYTES
+            && safe_text(message),
+        "ask_user needs one public question up to 2048 bytes, without secrets or controls"
+    );
+    let Some((sender, requester)) = respondent else {
+        return Ok(None);
+    };
+    ensure!(
+        !requester.trim().is_empty()
+            // Leave room for the word that says what kind of author this is.
+            && requester.len() <= 2 * kuru_core::PublicQuestion::MAX_LABEL
+            && safe_text(&requester),
+        "invalid question author"
+    );
+    let question = Arc::new(Question {
+        requester,
+        message: message.into(),
+        input: Input::PublicAnswer,
+    });
+    let (reply, rx) = oneshot::channel();
+    if sender.send(Request { question, reply }).await.is_err() {
+        return Ok(None);
+    }
+    let answer = match rx.await {
+        Ok(Answer::Accept(mut edits)) => {
+            Input::PublicAnswer.validate(&edits)?;
+            edits.pop()
+        }
+        Ok(Answer::Decline | Answer::Cancel) => None,
+        Err(_) => return Ok(None),
+    };
+    Ok(Some(Box::new(Exchange {
+        question: message.into(),
+        answer,
+    })))
 }
 
 pub struct Field {
@@ -56,7 +122,7 @@ pub(crate) enum Kind {
     },
 }
 
-pub const MAX_ANSWER_BYTES: usize = 4096;
+pub const MAX_ANSWER_BYTES: usize = kuru_core::PublicQuestion::MAX_ANSWER;
 
 impl Field {
     fn parse(&self, raw: &str) -> Result<Value> {
@@ -138,6 +204,14 @@ impl Input {
     /// A blank optional field stays absent. A default supplied by a server
     /// never becomes an answer on the person's behalf.
     pub fn validate(&self, edits: &[String]) -> Result<Option<Map<String, Value>>> {
+        if matches!(self, Self::PublicAnswer) {
+            ensure!(
+                matches!(edits,[answer] if !answer.trim().is_empty()
+                && answer.len()<=MAX_ANSWER_BYTES && safe_text(answer)),
+                "Enter one answer without secrets or controls"
+            );
+            return Ok(None);
+        }
         let Self::Form(fields) = self else {
             ensure!(edits.is_empty(), "A link cannot include answers");
             return Ok(None);

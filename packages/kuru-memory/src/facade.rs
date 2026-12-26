@@ -6272,6 +6272,7 @@ mod tests {
                             expected_count: 0,
                             before: store::TurnBoundary::Speaking(1),
                             rewritten: vec![false],
+                            question: None,
                         };
                         let messages = [Message::text("user", "correction")];
                         tokio::select! {

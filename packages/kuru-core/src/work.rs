@@ -65,7 +65,7 @@ pub enum SpeakerInputs {
     AllContributions,
 }
 
-/// Controls the access of other peers to a future background command.
+/// Controls the access of other peers to a live session's command.
 /// This declaration alone never starts or transfers a process.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

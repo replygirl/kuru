@@ -250,18 +250,30 @@ impl ShellRegistry {
     }
 
     pub(crate) async fn shutdown(&self) -> Result<()> {
-        {
-            let mut state = self
-                .inner
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.closing = true;
-            for owner in state.owners.values() {
-                owner.cancel();
-            }
-        }
+        self.close();
         self.wait_for_cleanup().await
+    }
+
+    pub(crate) fn close(&self) {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.closing = true;
+        for owner in state.owners.values() {
+            owner.cancel();
+        }
+    }
+
+    pub(crate) fn has_owners(&self) -> bool {
+        !self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .owners
+            .is_empty()
     }
 
     pub(crate) async fn wait_for_cleanup(&self) -> Result<()> {

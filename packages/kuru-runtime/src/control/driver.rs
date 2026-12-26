@@ -122,13 +122,18 @@ impl Admitted {
             permission: Some(&permission),
             instructions: Some(&manifests),
             questions: questions.as_ref(),
-            stop: None,
+            ..Default::default()
         };
         let mut task = Box::pin(async {
             match &self.retry {
                 Some(stored) => {
                     harness
-                        .retry_submission(stored, &active.stop, reviews)
+                        .retry_submission(
+                            stored,
+                            &active.stop,
+                            reviews,
+                            questions.as_ref().map(|_| &active.inbox),
+                        )
                         .await
                 }
                 None => {

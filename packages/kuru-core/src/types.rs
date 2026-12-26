@@ -153,6 +153,58 @@ pub enum ContentBlock {
     },
 }
 
+/// Author and exact text of a question deliberately addressed to the person.
+/// The accompanying public input is empty only for an explicit dismissal.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicQuestion {
+    pub actor: String,
+    pub name: String,
+    pub prompt: String,
+}
+
+impl PublicQuestion {
+    pub const MAX_LABEL: usize = 256;
+    pub const MAX_PROMPT: usize = 2048;
+    pub const MAX_ANSWER: usize = 4096;
+    pub const MAX_BYTES: usize = 2 * Self::MAX_LABEL + Self::MAX_PROMPT + Self::MAX_ANSWER;
+
+    pub fn checked_bytes(&self, answer: &str) -> anyhow::Result<usize> {
+        let valid = |s: &str, max| {
+            !s.trim().is_empty() && s.len() <= max && !s.chars().any(char::is_control)
+        };
+        anyhow::ensure!(
+            valid(&self.actor, Self::MAX_LABEL)
+                && valid(&self.name, Self::MAX_LABEL)
+                && valid(&self.prompt, Self::MAX_PROMPT)
+                && (answer.is_empty() || valid(answer, Self::MAX_ANSWER)),
+            "invalid public question or answer"
+        );
+        Ok(self.actor.len() + self.name.len() + self.prompt.len() + answer.len())
+    }
+
+    /// The same exchange for a reader who may not know who asked.
+    pub fn unattributed(&self) -> Self {
+        Self {
+            name: "A part".into(),
+            ..self.clone()
+        }
+    }
+
+    pub fn messages(&self, answer: &str) -> Vec<Message> {
+        let mut question = format!("{} asks\n{}", self.name, self.prompt);
+        if answer.is_empty() {
+            question.push_str("\n[Dismissed]");
+            vec![Message::text("assistant", question)]
+        } else {
+            vec![
+                Message::text("assistant", question),
+                Message::text("user", answer),
+            ]
+        }
+    }
+}
+
 /// A persisted conversation entry. Roles remain extensible for tool protocols.
 /// New serialization has exactly one canonical ordered content representation.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]

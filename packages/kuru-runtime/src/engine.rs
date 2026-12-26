@@ -2024,6 +2024,12 @@ impl Harness {
     pub fn cwd(&self) -> &Path {
         &self.cwd
     }
+
+    /// A local reader can control the selected jobs without taking the
+    /// driver lock for a second turn or retaining the host's lifetime.
+    pub fn session_jobs(&self) -> kuru_connectors::SessionJobs {
+        self.tools.session_jobs(&self.session.id)
+    }
     /// Use the admitted driver's exact root to check a session destination.
     pub fn workspace_project(&self) -> &Project {
         self.driver.project()
@@ -2282,7 +2288,7 @@ impl Harness {
             .await
         {
             Ok(_) => {
-                self.publish_session_selection()?;
+                self.publish_session_selection().await?;
                 // A new client binding is saved by create_session_with_id.
                 // Never publish a first, unbound version of that conversation.
                 if initialize && !matches!(selection, Selection::Fresh(_)) {
@@ -2299,13 +2305,18 @@ impl Harness {
         }
     }
 
-    fn publish_session_selection(&mut self) -> Result<()> {
+    async fn publish_session_selection(&mut self) -> Result<()> {
         let pending = self
             .pending_selection
             .as_ref()
             .context("session selection is not staged")?;
         self.driver
             .invocation_hold_for_session(&pending.session.id)?;
+        if pending.session.id != self.session.id {
+            // Each job keeps the old native lease independently. Cancel
+            // only after the exact target succeeds, including reconciliation.
+            Box::pin(self.tools.close_session_jobs(&self.session.id)).await?;
+        }
         // A failure leaves the accepted selection explicitly staged, so the
         // next reconciliation cannot resume the old private session by guess.
         let selected = self.session_memory(pending.profile.mode, &pending.session.id)?;
@@ -4331,6 +4342,7 @@ impl Harness {
                 aborted.cancellation.cancel();
             }
             self.drain_actors().await;
+            Box::pin(self.tools.close_session_jobs(&self.session.id)).await?;
             self.tools.hook_host().quiesce().await?;
         }
         self.rebind_main_if_retired().await?;
@@ -4443,7 +4455,7 @@ impl Harness {
         self.memory = memory;
         self.driver = driver;
         self.reopening_driver = None;
-        self.publish_session_selection()?;
+        self.publish_session_selection().await?;
         drop(dream_lease);
         self.recover_aborted_turn().await?;
         self.reconcile_storage(true).await.map(|_| ())
@@ -4577,7 +4589,7 @@ impl Harness {
                         .proof()?
                         .is_some_and(|proof| proof.session_id == target)
                     {
-                        self.publish_session_selection()?;
+                        self.publish_session_selection().await?;
                     } else {
                         bail!(
                             "session selection is staged but not accepted; reconcile its exact outcome"
@@ -6028,6 +6040,7 @@ impl Harness {
             personal,
             received,
             public_origins: self.profile.units.roster.public_origin.is_some(),
+            named_askers: self.named_askers(id),
             recalled,
             memory: access,
             writer: writer.clone(),
@@ -6161,8 +6174,7 @@ impl Harness {
                 tools: kuru_connectors::ToolReviews {
                     permission: Some(&approval),
                     instructions: Some(&instruction_approval),
-                    questions: None,
-                    stop: None,
+                    ..Default::default()
                 },
                 inbox: None,
             },
@@ -6213,7 +6225,7 @@ impl Harness {
             permission: approval,
             ..Default::default()
         };
-        self.retry_submission(&submission, cancellation, reviews)
+        self.retry_submission(&submission, cancellation, reviews, None)
             .await
     }
 
@@ -6222,14 +6234,18 @@ impl Harness {
         Submission(submission): &Submission,
         cancellation: &CancellationToken,
         tools: kuru_connectors::ToolReviews<'_>,
+        inbox: Option<&TurnInbox>,
     ) -> Result<ControlledTurnOutput> {
+        if let Some(inbox) = inbox {
+            inbox.start(&self.session.id, &submission.id)?;
+        }
         self.run_controlled_inner(
             &submission.prompt,
             submission.target.as_deref(),
             &submission.id,
             TurnOrigin::Retry(submission.image_digest.as_deref()),
             cancellation,
-            TurnReviewChannels { tools, inbox: None },
+            TurnReviewChannels { tools, inbox },
         )
         .await
     }
@@ -6777,6 +6793,7 @@ impl Harness {
             turn_id,
             cancellation,
             reviews,
+            next_request: kuru_memory::TurnBoundary::Deliberation(1),
             native_hold: &native_hold,
             hook_host: catalog.hooks(hook_host.clone()),
             hook_budget: &hook_budget,
@@ -6837,6 +6854,8 @@ impl Harness {
                 })
                 .collect::<BTreeMap<_, _>>();
             if let Some(inbox) = reviews.inbox {
+                actions.next_request =
+                    kuru_memory::TurnBoundary::Deliberation(u32::try_from(round + 2)?);
                 let (recipients, messages) = self
                     .add_waiting_inputs(
                         inbox,
@@ -7050,6 +7069,8 @@ impl Harness {
             let request_round = u32::try_from(request_index + 1)
                 .context("speaking request round exceeds progress identity range")?;
             if let Some(inbox) = reviews.inbox {
+                actions.next_request =
+                    kuru_memory::TurnBoundary::Speaking(request_round.saturating_add(1));
                 let (_, messages) = self
                     .add_waiting_inputs(
                         inbox,

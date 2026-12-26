@@ -298,3 +298,30 @@ Only a deliberate paste-image key in the local attachment panel SHALL ask for a 
 
 - **WHEN** a selected clipboard image changes on the desktop before submission
 - **THEN** the reviewed pixels travel with the submitted user message and the normal transcript placeholder appears
+
+### Requirement: Respond to one local part question
+
+The terminal SHALL identify the asking part, present the public question and disclose where a response will appear. The person MUST be able to type an answer, dismiss or interrupt. Answer input SHALL remain separate from permission approval, MCP forms, queued drafts and slash commands.
+
+#### Scenario: Deliberate response
+
+- **WHEN** an acting part asks while the terminal is attached
+- **THEN** the person can review the full question before explicitly submitting a nonempty checked answer
+- **AND** pasted text, a resize or a stale input event cannot automatically submit a response
+
+#### Scenario: Dismiss or interrupt
+
+- **WHEN** the person dismisses the question
+- **THEN** the part receives dismissal and the current turn may continue
+- **WHEN** the turn is interrupted with a question pending
+- **THEN** the prompt closes without inventing an answer or leaving a waiter for the next turn
+
+### Requirement: Local inspection and stopping of session jobs
+
+The originating interactive terminal SHALL let the person list, read and stop session jobs even when the mode withholds peer access. Operations MUST use only the current session's handles, display bounded redacted text as data and preserve any in-flight turn. They SHALL NOT send command output to a model or grant any part permission.
+
+#### Scenario: Person stops a job
+
+- **WHEN** the person lists jobs, inspects a running handle and requests a stop
+- **THEN** the terminal shows its status and new safe output, then confirms stopped or reports unresolved cleanup
+- **AND** a later session cannot operate that handle

@@ -48,6 +48,25 @@ pub struct TurnAddition {
     pub text: String,
     /// A rewritten message needs its private projection on later reads.
     pub rewritten: bool,
+    /// Public question and an answer (or explicit dismissal), never recall.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<Box<kuru_core::PublicQuestion>>,
+}
+
+pub(super) fn checked_answer<'a>(
+    question: &kuru_core::PublicQuestion,
+    messages: &'a [Message],
+) -> Result<&'a str> {
+    let answer = messages
+        .get(1)
+        .and_then(Message::plain_text)
+        .unwrap_or_default();
+    question.checked_bytes(answer)?;
+    ensure!(
+        question.messages(answer) == messages,
+        "public question entries changed"
+    );
+    Ok(answer)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -118,8 +137,13 @@ pub(super) fn validate(record: &PublicTurnRecord) -> Result<()> {
     let mut before = group.entries[0].before;
     for input in &group.entries {
         input.before.validate()?;
-        composer::validate_prompt(&input.text)?;
-        bytes += input.text.len();
+        bytes += if let Some(question) = &input.question {
+            ensure!(!input.rewritten, "a public question cannot be rewritten");
+            question.checked_bytes(&input.text)?
+        } else {
+            composer::validate_prompt(&input.text)?;
+            input.text.len()
+        };
         ensure!(
             bytes <= composer::MAX_COMPOSER_INPUT_BYTES && input.before >= before,
             "public additions exceed the turn limit or are out of order"

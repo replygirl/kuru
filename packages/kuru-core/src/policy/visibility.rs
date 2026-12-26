@@ -211,6 +211,15 @@ impl<'a> Knowledge<'a> {
         self.withheld(|s| peer != self.actor && matches!(s, Source::Peer { id } if id == peer))
     }
 
+    /// Whether a shared record may tell this actor who the peer is. A public
+    /// record is none of the private flows, so any withheld one hides it.
+    pub fn names(&self, peer: &str) -> bool {
+        peer == self.actor
+            || [Flow::Mail, Flow::Consultation, Flow::Contribution]
+                .into_iter()
+                .all(|flow| self.anonymous(peer, flow).is_none())
+    }
+
     pub fn denied(&self, sender: &str, flow: Flow) -> Option<&'a str> {
         self.withheld(|s| matches!(s, Source::Receive { sender: id, flow: kind } if id == sender && *kind == flow))
     }

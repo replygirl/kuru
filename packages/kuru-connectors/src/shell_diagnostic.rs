@@ -52,6 +52,7 @@ struct PreviewState {
 
 #[derive(Default)]
 struct ProgressInner {
+    job: Option<Arc<crate::jobs::Job>>,
     latest: Mutex<PreviewState>,
     sequence: AtomicU64,
     omitted: AtomicU64,
@@ -71,6 +72,17 @@ pub type ShellPreviewSnapshot = ToolPreviewSnapshot;
 impl ToolProgress {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn background(job: Arc<crate::jobs::Job>) -> Self {
+        Self(Arc::new(ProgressInner {
+            job: Some(job),
+            ..Default::default()
+        }))
+    }
+
+    pub(crate) fn job(&self) -> Option<&crate::jobs::Job> {
+        self.0.job.as_deref()
     }
 
     pub(crate) fn publish(&self, preview: ShellPreview) {
@@ -211,8 +223,17 @@ pub(crate) struct ShellCapture {
 
 impl ShellCapture {
     pub(crate) fn new() -> Self {
+        Self::for_progress(None)
+    }
+
+    pub(crate) fn for_progress(progress: Option<&ShellProgress>) -> Self {
+        let bytes = if progress.and_then(ShellProgress::job).is_some() {
+            MAX_SHELL_PREVIEW_BYTES * 2
+        } else {
+            MAX_BYTES
+        };
         Self {
-            projection: Some(redaction::StreamingProjection::new(MAX_BYTES)),
+            projection: Some(redaction::StreamingProjection::new(bytes)),
             preview_projection: None,
             text: None,
             eof: false,
@@ -236,6 +257,7 @@ impl ShellCapture {
     ) -> Result<()> {
         let mut buffer = [0; 8192];
         let mut remaining = MAX_BYTES;
+        let job = progress.and_then(ShellProgress::job);
         loop {
             let count = reader.read(&mut buffer).await?;
             if count == 0 {
@@ -243,16 +265,26 @@ impl ShellCapture {
                 if let Some(clock) = clock {
                     clock.advance();
                 }
+                if let Some(job) = job {
+                    let mut projection = self.projection.take().expect("shell capture is active");
+                    job.publish(stream, projection.recent(true)?);
+                    // Background text has a single destination. The ordinary
+                    // result and diagnostics carry no second copy.
+                    self.text = Some(String::new());
+                }
                 return self.finish();
             }
             if let Some(clock) = clock {
                 clock.read(&mut remaining, count);
             }
-            self.projection
+            let projection = self
+                .projection
                 .as_mut()
-                .expect("shell capture was already finished")
-                .push(&buffer[..count])?;
-            if let Some(progress) = progress {
+                .expect("shell capture was already finished");
+            projection.push(&buffer[..count])?;
+            if let Some(job) = job {
+                job.publish(stream, projection.recent(false)?);
+            } else if let Some(progress) = progress {
                 let preview = self.preview_projection.get_or_insert_with(|| {
                     redaction::StreamingProjection::new(MAX_SHELL_PREVIEW_BYTES)
                 });
@@ -267,8 +299,18 @@ impl ShellCapture {
                 }
             }
             #[cfg(test)]
-            self.bytes.extend_from_slice(&buffer[..count]);
+            if job.is_none() {
+                self.bytes.extend_from_slice(&buffer[..count]);
+            }
         }
+    }
+
+    /// Background jobs only return their exit status. Drop any unresolved
+    /// redaction suffix on a bounded drain, never treating a pause as EOF.
+    #[cfg(unix)]
+    pub(crate) fn close_job(&mut self) {
+        self.projection = None;
+        self.text = Some(String::new());
     }
 
     pub(crate) fn finish(&mut self) -> Result<()> {

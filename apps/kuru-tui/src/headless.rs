@@ -68,6 +68,10 @@ impl std::fmt::Display for ToolRefusal {
 impl ToolRefusal {
     pub(crate) fn direct(name: &str, error: anyhow::Error) -> anyhow::Error {
         let tool = match name {
+            "ask_user" => "ask_user",
+            "shell_start" => "shell_start",
+            "shell_poll" => "shell_poll",
+            "shell_kill" => "shell_kill",
             "image_read" => "image_read",
             "lsp" => "lsp",
             _ => return error,
