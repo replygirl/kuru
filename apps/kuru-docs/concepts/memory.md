@@ -551,7 +551,10 @@ Reading a report leaves live memory and the candidate unchanged.
 
 Acceptance publishes one validated dream, subject to a fresh check of its
 membership, developmental changes and private revision. Rejection discards
-that whole candidate, including its summaries. An incomplete or uncertain
+that whole candidate, including its summaries. You can still reject a
+verified candidate after another dream or undo changes the live stages or
+learned values. Kuru checks the original values for rejection and the
+current values for acceptance. An incomplete or uncertain
 candidate stays outside both actions. A change to live history may still
 allow acceptance if the two revisions can be reconciled. If a reply is
 lost, open `/dreams` and press F2 to check its original outcome. Changes stay
@@ -559,7 +562,11 @@ blocked until that check succeeds. A missing branch alone proves no outcome.
 
 A mode can declare how a recorded observation changes the roster or a
 speaking threshold. The report shows the cause and the earlier and new
-values. A finding counts once until the part reports that code again.
+values. If a step no longer fits, **roster conflict** identifies its track
+by number in the mode declaration. That track stays at its earlier step.
+Other tracks, learned values and summaries can still take effect. A fresh
+finding counts once on publication, even if the step was refused. The part
+can report the same code again later.
 The shipped modes leave these changes off by default.
 
 Undo restores membership, stages and learned values from the latest changing
