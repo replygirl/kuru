@@ -32,6 +32,11 @@ async fn http(listener: &TcpListener, route: &str) -> Result<Request> {
 
 impl<'a> Connection<'a> {
     async fn start(http_api: &'a TcpListener) -> Result<Self> {
+        let ws = Self::identify(http_api).await?;
+        Ok(Self::listen(http_api, ws, 1))
+    }
+
+    async fn identify(http_api: &TcpListener) -> Result<Socket> {
         http(http_api, "GET /api/v10/gateway/bot")
             .await?
             .json(json!({
@@ -48,9 +53,12 @@ impl<'a> Connection<'a> {
             "resume_gateway_url":"wss://gateway-us-east1-b.discord.gg/"
         }}))
         .await?;
+        Ok(ws)
+    }
+
+    fn listen(http_api: &'a TcpListener, mut ws: Socket, mut sequence: u64) -> Self {
         let (events, mut dispatch) = mpsc::channel(4);
         let worker = tokio::spawn(async move {
-            let mut sequence = 1;
             loop {
                 tokio::select! {
                     incoming=ws.receive()=>{
@@ -65,11 +73,11 @@ impl<'a> Connection<'a> {
                 }
             }
         });
-        Ok(Self {
+        Self {
             http: http_api,
             events,
             worker,
-        })
+        }
     }
 
     async fn deliver(&self, event: Value) -> Result<()> {
@@ -211,6 +219,88 @@ async fn replay(f: &Fixture, listener: &TcpListener, request: Value) -> Result<(
     bot.expect("54", "Tool permission denied").await?;
     ensure!(fs::read_to_string(&path)? == "already written");
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gateway_discord_quiet_resume_dispatches_one_due_checkin() -> Result<()> {
+    use crate::checkin_fixture;
+    use kuru_gateway::{
+        Address, Audience, Channel, Conversation, Installation,
+        checkins::{Attempt, Outcome},
+    };
+    kuru_memory::test_support::closing(async {
+        let f = fixture_at("ask", Reply::Guidance, "effect.txt").await?;
+        let env = &f.sandbox;
+        let session = seed(env).await?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = listener.local_addr()?.to_string();
+        let receipt = env.data.join("gateway/checkin-00000000000000000001.json");
+        let exercise = async {
+            let mut original = Connection::identify(&listener).await?;
+            original.send(json!({"op":7})).await?;
+            for _ in 0..2 {
+                drop(listener.accept().await?);
+            }
+            let mut ws = Socket::open(&listener).await?;
+            ws.send(json!({"op":10,"d":{"heartbeat_interval":45000}}))
+                .await?;
+            ensure!(
+                ws.receive().await?
+                    == json!({"op":6,"d":{"token":TOKEN,"session_id":"session","seq":1}})
+            );
+            // The plan becomes due only after the receiver has paused.
+            while !invoke(env, &["status"], b"", true)
+                .await?
+                .contains("Discord · degraded · connection unavailable")
+            {
+                tokio::task::yield_now().await;
+            }
+            let address = Address {
+                installation: Installation {
+                    channel: Channel::Discord,
+                    id: "123".into(),
+                },
+                sender: "88".into(),
+                conversation: Conversation {
+                    audience: Audience::Direct,
+                    room: "50".into(),
+                    thread: None,
+                },
+            };
+            checkin_fixture::seed_at(
+                &env.data,
+                &env.project,
+                Some(Uuid::parse_str(&session)?),
+                address,
+            )
+            .await?;
+            super::scheduled::register(env)?;
+            ensure!(contacts(&f) == (0, 0));
+            ws.send(json!({"op":0,"t":"RESUMED","s":2,"d":{}})).await?;
+            ws.send(json!({"op":0,"t":"RESUMED","s":2,"d":{}})).await?;
+            let bot = Connection::listen(&listener, ws, 2);
+            bot.expect("50", "PUBLIC_HTTP_ANSWER").await?;
+            Ok(())
+        };
+        during_service(env, &endpoint, CALL_DISCORD, TOKEN, async {
+            timeout(Duration::from_secs(120), exercise)
+                .await
+                .with_context(|| {
+                    let outcome = fs::read(&receipt)
+                        .ok()
+                        .and_then(|bytes| Attempt::decode(&bytes).ok())
+                        .map(|row| row.outcome);
+                    format!("quiet Discord recovery missed its check-in, receipt {outcome:?}")
+                })?
+        })
+        .await?;
+        let row = Attempt::decode(&fs::read(&receipt)?)?;
+        ensure!(row.outcome == Outcome::Delivered && row.charged_at.is_some());
+        ensure!(row.destination.session == session && row.destination.address.sender == "88");
+        ensure!(checkin_fixture::policy(&env.data)?.last_number() == 1);
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
