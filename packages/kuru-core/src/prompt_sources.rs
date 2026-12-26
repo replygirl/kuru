@@ -26,8 +26,26 @@ pub(crate) const MAX_MATERIAL_TOTAL: usize = 1024 * 1024;
 pub(crate) const MAX_MATERIAL_SOURCES: usize = 128;
 const MAX_NOTICES: usize = 16;
 
+// A captured source uses its native identities for live revalidation. Only
+// the persisted claim uses volume-stable keys.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PromptBinding {
+    pub directory: [u8; 24],
+    pub file: [u8; 24],
+}
+
+impl PromptBinding {
+    pub fn new(directory: &Directory, file: kuru_platform::fs::FileIdentity) -> Self {
+        Self {
+            directory: directory.authority_key(),
+            file: directory.authority_key_for(file),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct PromptSource {
+    pub binding: PromptBinding,
     pub path: PathBuf,
     pub directory_identity: [u8; 24],
     pub file_identity: [u8; 24],
@@ -605,6 +623,7 @@ fn open_checked(
         file,
         PromptSource {
             path: path.to_owned(),
+            binding: PromptBinding::new(&directory, info.identity),
             directory_identity: directory.identity().to_bytes(),
             file_identity: info.identity.to_bytes(),
             project,

@@ -2786,6 +2786,7 @@ dependencies = [
  "flatbuffers",
  "keyring",
  "landlock",
+ "mac-stat",
  "maudio",
  "nix 0.31.3",
  "objc2",
@@ -2929,6 +2930,17 @@ name = "lru-slab"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
+
+[[package]]
+name = "mac-stat"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fcc4ce755ab580db49c14ba55204c7bc37b6209f5c6e1c4de6981f4e8a817fa4"
+dependencies = [
+ "bitflags 2.13.2",
+ "libc",
+ "zerocopy",
+]
 
 [[package]]
 name = "markup5ever"

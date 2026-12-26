@@ -83,7 +83,7 @@ impl McpCredentialStore {
             data: data.to_owned(),
             exclusion,
             workers: Default::default(),
-            project_identity: root.identity().to_bytes(),
+            project_identity: root.authority_key(),
             root,
             authority: authority.as_bytes(),
             directory_name: format!("mcp-oauth-{}", hex(&digest)),
@@ -99,7 +99,60 @@ impl McpCredentialStore {
     }
 
     pub(crate) async fn acquire(&self, alias: &str) -> Result<McpCredentialLease> {
-        let digest = account_digest(self, alias);
+        self.acquire_digest(account_digest(self, alias), true)
+            .await?
+            .context("missing MCP credential lock")
+    }
+
+    /// A pre-upgrade record carries no volume UUID. Only explicit logout
+    /// can address it, using this mount's exact key and the existing lock
+    /// in this project and local user's private directory.
+    pub(crate) async fn delete_mount_record(&self, alias: &str, binding: [u8; 32]) -> Result<bool> {
+        let native = self.root.identity().to_bytes();
+        if self.project_identity == native {
+            return Ok(false);
+        }
+        let digest = account_digest_for(self, alias, native);
+        let Some(lease) = self.acquire_digest(digest, false).await? else {
+            return Ok(false);
+        };
+        let (lease, Some(record)) = lease.read_locked().await? else {
+            return Ok(false);
+        };
+        let old = McpOAuthCredential::decode(record.secret())?;
+        ensure!(
+            old.project == native && old.alias == binding,
+            "older MCP credential does not match this workspace and alias"
+        );
+        lease.delete(record.generation()).await?;
+        Ok(true)
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) async fn create_mount_fixture(
+        &self,
+        alias: &str,
+        mut credential: McpOAuthCredential,
+    ) -> Result<()> {
+        let native = self.root.identity().to_bytes();
+        ensure!(
+            native != self.project_identity,
+            "fixture needs a volume UUID"
+        );
+        credential.project = native;
+        self.acquire_digest(account_digest_for(self, alias, native), true)
+            .await?
+            .context("mount fixture lock was not created")?
+            .create(credential.encode()?)
+            .await?;
+        Ok(())
+    }
+
+    async fn acquire_digest(
+        &self,
+        digest: [u8; 32],
+        create: bool,
+    ) -> Result<Option<McpCredentialLease>> {
         let name = format!("{}.lock", hex(&digest));
         // Keep synthetic native entries separate even when the host rapidly
         // reuses a project's identity. Exercise the real account and lock
@@ -113,15 +166,26 @@ impl McpCredentialStore {
             fixture.finalize().into()
         };
         let store = self.clone();
-        let (store, directory, name, file) = self
+        let Some((store, directory, name, file)) = self
             .workers
             .run_blocking(move || {
                 store.check_root()?;
                 let directory = store.create_directory()?;
-                let file = directory.lock_file(OsStr::new(&name))?;
-                Ok((store, directory, name, file))
+                let file = if create {
+                    directory.lock_file(OsStr::new(&name))?
+                } else {
+                    match directory.read_write(OsStr::new(&name)) {
+                        Ok(file) => file,
+                        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+                        Err(error) => return Err(error.into()),
+                    }
+                };
+                Ok(Some((store, directory, name, file)))
             })
-            .await?;
+            .await?
+        else {
+            return Ok(None);
+        };
         let started = Instant::now();
         loop {
             match file.try_lock() {
@@ -141,11 +205,11 @@ impl McpCredentialStore {
             .run_blocking(move || {
                 directory.verify(OsStr::new(&name), &file)?;
                 store.check_root()?;
-                Ok(McpCredentialLease {
+                Ok(Some(McpCredentialLease {
                     _lock: file,
                     manifest_account: NativeSecretAccount::from_digest(digest),
                     account_seed: digest,
-                })
+                }))
             })
             .await
     }
@@ -153,7 +217,7 @@ impl McpCredentialStore {
     fn check_root(&self) -> Result<()> {
         self.root.revalidate()?;
         ensure!(
-            self.root.identity().to_bytes() == self.project_identity,
+            self.root.authority_key() == self.project_identity,
             "MCP credential workspace changed"
         );
         Ok(())
@@ -516,6 +580,10 @@ async fn native<T: Send + 'static>(
 }
 
 fn account_digest(store: &McpCredentialStore, alias: &str) -> [u8; 32] {
+    account_digest_for(store, alias, store.project_identity)
+}
+
+fn account_digest_for(store: &McpCredentialStore, alias: &str, project: [u8; 24]) -> [u8; 32] {
     let mut digest = Sha256::new();
     if let Some(leaf) = store
         .exclusion
@@ -532,7 +600,7 @@ fn account_digest(store: &McpCredentialStore, alias: &str) -> [u8; 32] {
         // Preserve accounts created before local profile selection.
         digest.update(b"kuru.mcp.oauth.account.v1\0");
     }
-    digest.update(store.project_identity);
+    digest.update(project);
     digest.update((alias.len() as u64).to_be_bytes());
     digest.update(alias.as_bytes());
     digest.finalize().into()
@@ -630,7 +698,7 @@ mod tests {
         let robin = named("u-robin")?;
         let legacy: [u8; 32] = Sha256::new()
             .chain_update(b"kuru.mcp.oauth.account.v1\0")
-            .chain_update(root.identity().to_bytes())
+            .chain_update(root.authority_key())
             .chain_update(8_u64.to_be_bytes())
             .chain_update(b"calendar")
             .finalize()

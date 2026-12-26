@@ -32,8 +32,8 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::prompt_sources::{
-    MAX_MATERIAL_SOURCES, MAX_MATERIAL_TOTAL, MaterialKind, PromptCatalog, PromptMaterial,
-    select_material,
+    MAX_MATERIAL_SOURCES, MAX_MATERIAL_TOTAL, MaterialKind, PromptBinding, PromptCatalog,
+    PromptMaterial, select_material,
 };
 use crate::{
     Framework, Mode, PermissionAction, PermissionRule, PermissionSelector, ProjectRelativeTarget,
@@ -1242,7 +1242,7 @@ struct InstructionSource {
     safe_source: SafeSource,
     path_digest: [u8; 32],
     directory_identity: [u8; 24],
-    identity: [u8; 24],
+    binding: PromptBinding,
     content: String,
 }
 
@@ -3881,8 +3881,8 @@ fn derive_manifest(
             .map(|source| InstructionClaimEntry {
                 kind: source.kind,
                 path_digest: &source.path_digest,
-                directory_identity: &source.directory_identity,
-                identity: &source.identity,
+                directory_identity: &source.binding.directory,
+                identity: &source.binding.file,
                 content: &source.content,
             })
             .collect::<Vec<_>>();
@@ -3895,8 +3895,8 @@ fn derive_manifest(
             .map(|source| {
                 source_digest_with_identity(
                     source.path_digest,
-                    source.directory_identity,
-                    source.identity,
+                    source.binding.directory,
+                    source.binding.file,
                 )
             })
             .collect::<Vec<_>>();
@@ -3927,8 +3927,8 @@ fn derive_manifest(
                     &skill.name,
                     &skill.description,
                     source_digest(skill.source.path.as_os_str().as_encoded_bytes()),
-                    skill.source.directory_identity,
-                    skill.source.file_identity,
+                    skill.source.binding.directory,
+                    skill.source.binding.file,
                     &skill.frontmatter,
                 )
             })
@@ -3961,8 +3961,8 @@ fn derive_manifest(
                     &command.name,
                     &command.description,
                     source_digest(command.source.path.as_os_str().as_encoded_bytes()),
-                    command.source.directory_identity,
-                    command.source.file_identity,
+                    command.source.binding.directory,
+                    command.source.binding.file,
                     &command.content,
                 )
             })
@@ -3988,8 +3988,8 @@ fn derive_manifest(
             .map(|file| {
                 (
                     source_digest(file.source.path.as_os_str().as_encoded_bytes()),
-                    file.source.directory_identity,
-                    file.source.file_identity,
+                    file.source.binding.directory,
+                    file.source.binding.file,
                     source_digest(&file.bytes),
                 )
             })
@@ -4014,8 +4014,8 @@ fn derive_manifest(
                     material.kind,
                     &material.name,
                     source_digest(material.source.path.as_os_str().as_encoded_bytes()),
-                    material.source.directory_identity,
-                    material.source.file_identity,
+                    material.source.binding.directory,
+                    material.source.binding.file,
                     &material.content,
                 )
             })
@@ -4220,6 +4220,7 @@ struct CheckedInstruction {
     content: Option<String>,
     directory_identity: [u8; 24],
     identity: [u8; 24],
+    binding: PromptBinding,
 }
 
 impl InstructionCapture {
@@ -4311,6 +4312,7 @@ impl InstructionCapture {
             content,
             directory_identity,
             identity,
+            binding,
         }) = checked
         else {
             return Ok(());
@@ -4338,7 +4340,7 @@ impl InstructionCapture {
             path_digest: source_digest(path.as_os_str().as_encoded_bytes()),
             safe_source: safe_source(&path),
             directory_identity,
-            identity,
+            binding,
             content: content.clone(),
         });
         self.active_paths.push(path.clone());
@@ -4502,8 +4504,7 @@ fn read_checked_instruction(
         .map_err(|_| instruction_error("read", path))?;
     let identity = kuru_platform::fs::regular_file_info(&file)
         .map_err(|_| instruction_error("read", path))?
-        .identity
-        .to_bytes();
+        .identity;
     let mut bytes = Vec::new();
     file.by_ref()
         .take((MAX_FILE_BYTES + 1) as u64)
@@ -4527,7 +4528,8 @@ fn read_checked_instruction(
     Ok(Some(CheckedInstruction {
         content,
         directory_identity: directory.identity().to_bytes(),
-        identity,
+        identity: identity.to_bytes(),
+        binding: PromptBinding::new(&directory, identity),
     }))
 }
 

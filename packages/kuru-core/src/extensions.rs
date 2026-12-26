@@ -303,6 +303,7 @@ impl Inventory {
         }
         inventory.source = Some(PromptSource {
             path: directory.path().join(INVENTORY),
+            binding: prompt_sources::PromptBinding::new(directory, info.identity),
             directory_identity: directory.identity().to_bytes(),
             file_identity: info.identity.to_bytes(),
             project: false,
