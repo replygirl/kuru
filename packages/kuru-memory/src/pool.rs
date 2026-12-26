@@ -727,10 +727,11 @@ impl PooledSession {
     /// Remove the session from its pool. Dropping the returned connection
     /// ends the SQL session; the pool opens a replacement when needed.
     pub fn detach(mut self) -> MySqlConnection {
-        let connection = self
-            .connection
-            .take()
-            .expect("pooled session is checked out until consumed");
+        #[expect(
+            clippy::expect_used,
+            reason = "An acquired session owns exactly one connection until detach or release consumes self"
+        )]
+        let connection = self.connection.take().expect("checked-out pooled session");
         self.checked_out.fetch_sub(1, Ordering::SeqCst);
         connection.detach()
     }
@@ -752,17 +753,29 @@ impl Deref for PooledSession {
     type Target = MySqlConnection;
 
     fn deref(&self) -> &MySqlConnection {
-        self.connection
-            .as_deref()
-            .expect("pooled session is checked out until consumed")
+        #[expect(
+            clippy::expect_used,
+            reason = "Deref borrows a live checkout and the only ways to take its connection consume the wrapper"
+        )]
+        let connection = self
+            .connection
+            .as_ref()
+            .expect("checked-out pooled session");
+        connection
     }
 }
 
 impl DerefMut for PooledSession {
     fn deref_mut(&mut self) -> &mut MySqlConnection {
-        self.connection
-            .as_deref_mut()
-            .expect("pooled session is checked out until consumed")
+        #[expect(
+            clippy::expect_used,
+            reason = "DerefMut borrows a live checkout and detach, release and drop consume the wrapper"
+        )]
+        let connection = self
+            .connection
+            .as_mut()
+            .expect("checked-out pooled session");
+        connection
     }
 }
 
@@ -775,7 +788,10 @@ pub struct MemoryTransaction {
 
 impl MemoryTransaction {
     pub async fn commit(mut self) -> Result<()> {
-        let mut session = self.session.take().expect("open memory transaction");
+        let mut session = self
+            .session
+            .take()
+            .context("memory transaction is closed")?;
         within(
             crate::store::QUERY_TIMEOUT,
             <MySql as Database>::TransactionManager::commit(&mut *session),
@@ -790,7 +806,10 @@ impl MemoryTransaction {
     }
 
     pub async fn rollback(mut self) -> Result<()> {
-        let mut session = self.session.take().expect("open memory transaction");
+        let mut session = self
+            .session
+            .take()
+            .context("memory transaction is closed")?;
         within(
             crate::store::QUERY_TIMEOUT,
             <MySql as Database>::TransactionManager::rollback(&mut *session),
@@ -817,15 +836,23 @@ impl Deref for MemoryTransaction {
     type Target = MySqlConnection;
 
     fn deref(&self) -> &MySqlConnection {
-        self.session.as_deref().expect("open memory transaction")
+        #[expect(
+            clippy::expect_used,
+            reason = "Deref borrows an open transaction and only consuming commit, rollback or drop can remove its private session"
+        )]
+        let session = self.session.as_ref().expect("open memory transaction");
+        session
     }
 }
 
 impl DerefMut for MemoryTransaction {
     fn deref_mut(&mut self) -> &mut MySqlConnection {
-        self.session
-            .as_deref_mut()
-            .expect("open memory transaction")
+        #[expect(
+            clippy::expect_used,
+            reason = "DerefMut borrows an open transaction and no method on a borrowed transaction can detach its session"
+        )]
+        let session = self.session.as_mut().expect("open memory transaction");
+        session
     }
 }
 

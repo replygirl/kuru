@@ -309,11 +309,12 @@ impl MemoryStore {
                 );
             }
             let location = |snapshot: &Snapshot<'_>| {
-                snapshot.layouts[&owner.mode].layout.resolve(
-                    snapshot.scope,
-                    owner.mode,
-                    &owner.identity,
-                )
+                snapshot
+                    .layouts
+                    .get(&owner.mode)
+                    .context(HistoryRefusal::Ineligible)?
+                    .layout
+                    .resolve(snapshot.scope, owner.mode, &owner.identity)
             };
             let earlier_location = location(&left)?.notes;
             let location = location(&right)?.notes;

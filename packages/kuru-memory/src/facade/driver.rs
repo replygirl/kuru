@@ -607,10 +607,13 @@ impl SessionDriver {
             .state
             .lock()
             .map_err(|_| anyhow::anyhow!("driver state unavailable"))?;
-        let completed = state
+        let pending = state
             .pending
             .as_ref()
-            .and_then(|pending| pending.completed.clone())
+            .context("driver selection remains pending")?;
+        let completed = pending
+            .completed
+            .clone()
             .context("driver selection remains pending")?;
         match completed {
             Completed::Selected(proof) => {
@@ -627,10 +630,11 @@ impl SessionDriver {
                     factory.publish_driver_proof(Some(proof.clone()))?;
                 }
                 *published = Some(proof.clone());
-                let pending = state.pending.take().expect("checked pending selection");
+                let lease = pending.lease.clone();
+                state.pending.take();
                 state.current = Some(Selected {
                     proof: proof.clone(),
-                    lease: pending.lease,
+                    lease,
                 });
                 Ok(proof)
             }
@@ -813,16 +817,14 @@ async fn run_presence(
             .is_none_or(|inner| inner.presence.lost.load(Ordering::Acquire));
         let result = if recover
             && !was_lost
-            && matches!(
-                completed,
-                Some(
-                    Completed::Selected(_)
-                        | Completed::NotSelected(_)
-                        | Completed::Rejected(_)
-                        | Completed::NotStarted
-                )
-            ) {
-            completed.expect("checked completed selection")
+            && let Some(
+                known @ (Completed::Selected(_)
+                | Completed::NotSelected(_)
+                | Completed::Rejected(_)
+                | Completed::NotStarted),
+            ) = completed
+        {
+            known
         } else {
             exchange(&mut presence, id, &generation, &selection, recover).await
         };
@@ -933,36 +935,31 @@ async fn exchange(
                 original_generation: generation.into(),
                 selection: selection.clone(),
             };
+            let (proof, selected) = match checked.call(request).await {
+                Ok(ServiceValue::SessionDriverOutcome(SessionDriverOutcome::Selected(proof))) => {
+                    (proof, true)
+                }
+                Ok(ServiceValue::SessionDriverOutcome(SessionDriverOutcome::NotSelected(
+                    Some(proof),
+                ))) => (proof, false),
+                // Without the exact receipt neither old nor new ownership is proved.
+                _ => return Completed::Uncertain,
+            };
+            let request = ServiceCall::ReattachSessionDriver {
+                original_id: id,
+                original_generation: generation.into(),
+                selection: selection.clone(),
+            };
             match checked.call(request).await {
-                Ok(ServiceValue::SessionDriverOutcome(
-                    outcome @ (SessionDriverOutcome::Selected(_)
-                    | SessionDriverOutcome::NotSelected(Some(_))),
-                )) => {
-                    let (proof, selected) = match outcome {
-                        SessionDriverOutcome::Selected(proof) => (proof, true),
-                        SessionDriverOutcome::NotSelected(Some(proof)) => (proof, false),
-                        _ => unreachable!("checked exact outcome"),
-                    };
-                    let request = ServiceCall::ReattachSessionDriver {
-                        original_id: id,
-                        original_generation: generation.into(),
-                        selection: selection.clone(),
-                    };
-                    match checked.call(request).await {
-                        Ok(ServiceValue::SessionDriver(transferred)) if transferred == proof => {
-                            checked.retain_after_abandon();
-                            **attachment = checked;
-                            if selected {
-                                Completed::Selected(proof)
-                            } else {
-                                Completed::NotSelected(proof)
-                            }
-                        }
-                        _ => Completed::Uncertain,
+                Ok(ServiceValue::SessionDriver(transferred)) if transferred == proof => {
+                    checked.retain_after_abandon();
+                    **attachment = checked;
+                    if selected {
+                        Completed::Selected(proof)
+                    } else {
+                        Completed::NotSelected(proof)
                     }
                 }
-                // Absence or incomplete/mismatched progress cannot establish
-                // either successful selection or unchanged old ownership.
                 _ => Completed::Uncertain,
             }
         }

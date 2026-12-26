@@ -435,9 +435,7 @@ impl UsageLedger {
         let validated = self
             .store
             .shared
-            .usage_validated
-            .lock()
-            .expect("usage validated lock")
+            .validated_usage()
             .clone()
             .ok_or(UsageLedgerStateChanged)?;
         let store = self.store.clone();
@@ -445,7 +443,7 @@ impl UsageLedger {
             let _guard = guard;
             let operation = Uuid::new_v4().to_string();
             let (mut connection, id) = write_session(&store.pool).await?;
-            *store.shared.uncertain.lock().expect("uncertain lock") = Some(Pending {
+            *store.shared.receipt_slot() = Some(Pending {
                 pool: store.pool.clone(),
                 connection: id,
                 receipt: Receipt::UsageOperation(operation.clone()),
@@ -465,19 +463,15 @@ impl UsageLedger {
                 // Nothing changed and the transaction rolled back: the
                 // session is clean and the outcome receipted.
                 Ok(Ok(None)) => {
-                    *store.shared.uncertain.lock().expect("uncertain lock") = None;
+                    *store.shared.receipt_slot() = None;
                     connection.settle_receipted(QUERY_TIMEOUT).await;
                     Ok(())
                 }
                 // Committed: the session is clean and the outcome receipted.
                 Ok(Ok(Some(produced))) => {
-                    *store.shared.uncertain.lock().expect("uncertain lock") = None;
+                    *store.shared.receipt_slot() = None;
                     // Published only after COMMIT returned.
-                    *store
-                        .shared
-                        .usage_validated
-                        .lock()
-                        .expect("usage validated lock") = Some(produced);
+                    *store.shared.validated_usage() = Some(produced);
                     connection.settle_receipted(QUERY_TIMEOUT).await;
                     Ok(())
                 }
@@ -488,11 +482,7 @@ impl UsageLedger {
                     // Not a receipted success: end the session first.
                     drop(connection);
                     let settled = store.resolve_uncertain().await;
-                    *store
-                        .shared
-                        .usage_validated
-                        .lock()
-                        .expect("usage validated lock") = None;
+                    *store.shared.validated_usage() = None;
                     ensure!(
                         settled? == Some(false),
                         "a refused usage ledger write produced a receipt"
@@ -615,12 +605,8 @@ pub(super) async fn establish(
     }
     #[cfg(not(test))]
     let _ = recorded;
-    *store
-        .shared
-        .usage_validated
-        .lock()
-        .expect("usage validated lock") = Some(after.state_hash);
-    *store.shared.usage_pool.lock().expect("usage pool lock") = Some(pool);
+    *store.shared.validated_usage() = Some(after.state_hash);
+    *store.shared.ledger_pool() = Some(pool);
     Ok(())
 }
 
@@ -750,7 +736,7 @@ async fn record_validation(
     check: &BoundCheck,
 ) -> Result<()> {
     let (mut connection, id) = owned_connection(pool).await?;
-    *store.shared.uncertain.lock().expect("uncertain lock") = Some(Pending {
+    *store.shared.receipt_slot() = Some(Pending {
         pool: pool.clone(),
         connection: id,
         receipt: Receipt::UsageValidation {
@@ -781,7 +767,7 @@ async fn record_validation(
     drop(connection);
     match result {
         Ok(Ok(true)) => {
-            *store.shared.uncertain.lock().expect("uncertain lock") = None;
+            *store.shared.receipt_slot() = None;
             Ok(())
         }
         Ok(Ok(false)) => {
@@ -986,7 +972,7 @@ pub(super) async fn rederive_validated(shared: &Shared, pool: &MemoryPool) -> Re
     .await
     .context("usage ledger working-set validation deadline exceeded")??;
     let check = bound_check(pool).await?;
-    let mut validated = shared.usage_validated.lock().expect("usage validated lock");
+    let mut validated = shared.validated_usage();
     let unchanged = validated.as_deref() == Some(check.state_hash.as_str());
     *validated = (dirty == 0 && (check.bound || unchanged)).then_some(check.state_hash);
     Ok(())
@@ -2367,12 +2353,7 @@ mod tests {
     }
 
     fn validated(store: &MemoryStore) -> Option<String> {
-        store
-            .shared
-            .usage_validated
-            .lock()
-            .expect("usage validated lock")
-            .clone()
+        store.shared.validated_usage().clone()
     }
 
     fn set_pending(ledger: &UsageLedger, connection: u64, receipt: Receipt) {
@@ -3591,11 +3572,7 @@ mod tests {
         // keys; a reopen's scan would refuse them, and the write precondition
         // refuses any foreign change. Adopt the planted content as validated
         // so the probe itself is what this test exercises.
-        *store
-            .shared
-            .usage_validated
-            .lock()
-            .expect("usage validated lock") = Some(state_hash(pool.as_ref()).await?);
+        *store.shared.validated_usage() = Some(state_hash(pool.as_ref()).await?);
         drop(pool);
         let refused = format!(
             "{:#}",
@@ -4622,11 +4599,7 @@ mod tests {
             .bind(AUTHOR)
             .fetch_all(pool.as_ref())
             .await?;
-        *store
-            .shared
-            .usage_validated
-            .lock()
-            .expect("usage validated lock") = Some(state_hash(pool.as_ref()).await?);
+        *store.shared.validated_usage() = Some(state_hash(pool.as_ref()).await?);
         ledger.mark_new_session("probed").await?;
         ensure!(any_owned(pool.as_ref()).await?);
         drop(pool);

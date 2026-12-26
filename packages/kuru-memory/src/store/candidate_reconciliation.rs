@@ -158,10 +158,9 @@ pub(super) async fn observe(
     commit(live)?;
     let names = CandidateNames::from_open(branch)?;
     let heads = candidate_heads(&store.pool, &names).await?;
-    if heads.len() != 1 || !heads.contains_key(branch) {
+    let Some(head) = heads.get(branch).filter(|_| heads.len() == 1) else {
         return Ok(CandidateReconciliationObservation::StillUncertain);
-    }
-    let head = &heads[branch];
+    };
     commit(head)?;
     let pool = store.shared.server.pool(branch).await?;
     if !clean(&pool).await? {
@@ -497,7 +496,7 @@ impl Candidate {
             )
             .await
             .context("candidate digest check exceeded its budget")??;
-            *worker.shared.uncertain.lock().expect("uncertain lock") = Some(Pending {
+            *worker.shared.receipt_slot() = Some(Pending {
                 pool: pool.clone(),
                 connection: id,
                 receipt: Receipt::CandidateReconciliation {

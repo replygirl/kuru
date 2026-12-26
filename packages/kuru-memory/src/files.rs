@@ -788,7 +788,7 @@ fn wait_for_cleanup_retry(
         let attempts = *attempts;
         return Err(first_error
             .take()
-            .expect("a bounded cleanup retry retains its first cause")
+            .unwrap_or_else(|| anyhow::anyhow!("cleanup lost its original failure"))
             .context(StageCleanupExhausted { attempts, elapsed }));
     }
     thread::sleep(

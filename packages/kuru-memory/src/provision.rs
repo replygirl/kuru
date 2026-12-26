@@ -185,7 +185,7 @@ async fn provision_with_extractor_observed(
     let lease = StageLease::new(PrivateTemp::new(".install-", Some(&versions))?, lock, asset);
     progress.report(MemoryOpenStage::ExtractingEmbeddedRuntime);
     crate::open_timeline::stamp(crate::open_timeline::Event::ExtractStart);
-    let candidate = lease.path().join("runtime");
+    let candidate = lease.path()?.join("runtime");
     let candidate_path = candidate.clone();
     let (lease, extraction) = tokio::task::spawn_blocking(move || {
         let result = extractor(&archive, &candidate_path, asset);
@@ -200,7 +200,7 @@ async fn provision_with_extractor_observed(
         return Err(lease.discard_after(error));
     }
     progress.report(MemoryOpenStage::CheckingRuntimeVersion);
-    let probe_home = lease.path().join("probe");
+    let probe_home = lease.path()?.join("probe");
     let candidate_path = candidate.clone();
     let probe_path = probe_home.clone();
     let probe_ticks = progress.ticks().cloned();
@@ -1069,11 +1069,12 @@ impl StageLease {
         }
     }
 
-    fn path(&self) -> &Path {
-        self.staging
+    fn path(&self) -> Result<&Path> {
+        Ok(self
+            .staging
             .as_ref()
-            .expect("a live stage lease owns its stage")
-            .path()
+            .context("install stage is no longer held")?
+            .path())
     }
 
     /// The engine is published and verified: remove the stage, or receipt and
@@ -1097,14 +1098,10 @@ impl StageLease {
 
     /// Preserve the stage as evidence of a failed activation, then release
     /// the lock. The caller names the returned stage in its error.
-    fn keep(mut self) -> PathBuf {
-        let retained = self
-            .staging
-            .take()
-            .expect("a live stage lease owns its stage")
-            .keep();
+    fn keep(mut self) -> Option<PathBuf> {
+        let retained = self.staging.take()?.keep();
         drop(self.lock.take());
-        retained
+        Some(retained)
     }
 
     fn release(&mut self, published: bool) -> Option<StageCleanupReport> {
@@ -1173,7 +1170,10 @@ impl StagedActivation {
         // the cache lock only after stage ownership has been decided.
         drop(source);
         drop(probe);
-        let retained = lease.keep();
+        let Some(retained) = lease.keep() else {
+            return error
+                .context("verified Dolt activation failed and install stage is unavailable");
+        };
         error.context(format!(
             "verified Dolt activation failed; preserved private stage at {}",
             retained.display()
@@ -1226,16 +1226,12 @@ async fn activate_staged_with(
         lease,
     };
     // blocking-review: Bind the verified candidate to the activation lease before publication.
-    activation.source = match files::directory(candidate) {
-        Ok(source) => Some(source),
+    let source = match files::directory(candidate) {
+        Ok(source) => &*activation.source.insert(source),
         Err(error) => {
             return Err(activation.retain(error.context("open verified Dolt activation source")));
         }
     };
-    let source = activation
-        .source
-        .as_ref()
-        .expect("the activation source is set before any move attempt");
 
     #[cfg(not(windows))]
     {

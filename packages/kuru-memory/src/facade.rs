@@ -1852,8 +1852,7 @@ impl MemoryStore {
                     // The opened store's path could not be retained, so no
                     // same-store reap proof is available. Keep admission
                     // instead of releasing it against an unverified path.
-                    std::future::pending::<()>().await;
-                    unreachable!();
+                    return std::future::pending().await;
                 };
                 loop {
                     // One lock-contention observation at a time. Only a
@@ -2443,7 +2442,7 @@ impl MemoryStore {
         );
         match &self.backend {
             Backend::Local(store) => match (public_turn, mode) {
-                (Some(public_turn), None) => {
+                (Some(public_turn), _) => {
                     store
                         .checkpoint_session_turn(
                             namespace,
@@ -2464,7 +2463,6 @@ impl MemoryStore {
                         .checkpoint_session(namespace, session_id, messages, values)
                         .await
                 }
-                (Some(_), Some(_)) => unreachable!("checked above"),
             },
             Backend::Remote(remote) => {
                 remote.ensure_writable()?;
@@ -4296,6 +4294,7 @@ impl MemoryStore {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn fixture_commit_malformed_state(&self, key: &str) -> Result<()> {
         match &self.backend {
             Backend::Local(store) => store.fixture_commit_malformed_state(key).await,

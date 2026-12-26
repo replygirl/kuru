@@ -106,15 +106,17 @@ pub(super) async fn catalog_page(
     }
     drop(source);
     transaction.commit().await?;
-    let next = has_more.then(|| {
+    let next = if has_more {
         let last = records
             .last()
-            .expect("a continuation requires one retained catalog row");
-        SessionCatalogCursor {
+            .context("session catalog page cannot advance")?;
+        Some(SessionCatalogCursor {
             updated_order: last.updated_order,
             session_id: last.session_id.clone(),
-        }
-    });
+        })
+    } else {
+        None
+    };
     let page = SessionCatalogPage {
         lifecycle_state,
         view: branch.to_owned(),
@@ -239,9 +241,11 @@ pub(super) async fn transcript_page(
         );
     }
 
+    // Only complete proofs are published and every read checks its branch,
+    // session and revision, even if a prior reader was interrupted.
     let previous_proof = proof_cache
         .lock()
-        .expect("public proof lock")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
         .filter(|proof| proof.matches(branch, session_id, captured_revision, &page_head));
     let reused_proof = previous_proof
@@ -420,7 +424,9 @@ pub(super) async fn transcript_page(
     validate_public_transcript_page(&page)?;
     #[cfg(test)]
     public_page_fixture::before_publish().await;
-    *proof_cache.lock().expect("public proof lock") =
+    *proof_cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) =
         PublicTranscriptProof::completed(previous_proof, &page, requested, turn_count);
     Ok(page)
 }

@@ -136,6 +136,22 @@ async fn a_port_held_without_a_listener_retries_the_bundled_engine() -> Result<(
     Ok(())
 }
 
+#[test]
+fn an_interrupted_startup_lock_still_transfers_the_exact_handle_once() -> Result<()> {
+    let mut file = tempfile::tempfile()?;
+    std::io::Write::write_all(&mut file, b"test")?;
+    let guard = StdMutex::new(Some(file));
+    let interrupted = std::panic::catch_unwind(|| {
+        let _held = guard.lock().unwrap();
+        panic!("interrupt startup");
+    });
+    assert!(interrupted.is_err());
+    let file = take_startup_guard(&guard).context("lost startup lock")?;
+    assert_eq!(file.metadata()?.len(), 4);
+    assert!(take_startup_guard(&guard).is_none());
+    Ok(())
+}
+
 fn legacy_startup_request() -> Request {
     serde_json::from_value(serde_json::json!({
         "binary": "unused",

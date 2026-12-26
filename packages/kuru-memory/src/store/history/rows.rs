@@ -30,7 +30,12 @@ impl Snapshot<'_> {
         else {
             return Ok(((None, None), RecordKey::Message { sequence }));
         };
-        let layout = &self.layouts[&mode];
+        let Some(layout) = self.layouts.get(&mode) else {
+            // A namespace can predate the file-backed mode catalog. A
+            // matching spelling alone cannot identify its owner or permit
+            // an excerpt. Treat it like any other opaque legacy message.
+            return Ok(((None, None), RecordKey::Message { sequence }));
+        };
         if let Some((_, _, id)) = layout::private_owner(name) {
             let locations = layout.layout.resolve(self.scope, mode, id)?;
             let record = if locations.notes == name {

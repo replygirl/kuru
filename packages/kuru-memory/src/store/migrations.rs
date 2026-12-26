@@ -848,6 +848,9 @@ pub(super) fn template_key_definitions() -> [Vec<String>; 2] {
     [REGISTRY, USAGE_REGISTRY].map(|registry| registry.definitions.iter().map(digest).collect())
 }
 
+// Preserve the original eight-byte framing on every supported architecture.
+const _: () = assert!(usize::BITS <= u64::BITS);
+
 fn digest(definition: &Definition) -> String {
     // Domain separation prevents a receipt digest from being confused with a
     // hash of a user value or another Kuru durable record.
@@ -859,9 +862,7 @@ fn digest(definition: &Definition) -> String {
     hash_field(
         &mut hash,
         b"sql-count",
-        &u64::try_from(definition.sql.len())
-            .expect("bounded definition count")
-            .to_be_bytes(),
+        &(definition.sql.len() as u64).to_be_bytes(),
     );
     for statement in definition.sql {
         hash_field(&mut hash, b"sql", statement.as_bytes());
@@ -875,9 +876,7 @@ fn digest(definition: &Definition) -> String {
     hash_field(
         &mut hash,
         b"failed-status-count",
-        &u64::try_from(definition.failed_status.len())
-            .expect("bounded failed-status count")
-            .to_be_bytes(),
+        &(definition.failed_status.len() as u64).to_be_bytes(),
     );
     for row in definition.failed_status {
         hash_field(&mut hash, b"failed-table", row.table.as_bytes());
@@ -891,17 +890,9 @@ fn digest(definition: &Definition) -> String {
 }
 
 fn hash_field(hash: &mut Sha256, tag: &[u8], value: &[u8]) {
-    hash.update(
-        u64::try_from(tag.len())
-            .expect("static digest tag length")
-            .to_be_bytes(),
-    );
+    hash.update((tag.len() as u64).to_be_bytes());
     hash.update(tag);
-    hash.update(
-        u64::try_from(value.len())
-            .expect("bounded digest field length")
-            .to_be_bytes(),
-    );
+    hash.update((value.len() as u64).to_be_bytes());
     hash.update(value);
 }
 
@@ -1750,7 +1741,7 @@ fn parse_attempt_in(prefix: &str, name: &str) -> Result<(i32, Uuid)> {
     let rest = name
         .strip_prefix(prefix)
         .context("reserved migration branch is malformed")?;
-    let (version, operation) = rest
+    let (version, spelling) = rest
         .strip_prefix('v')
         .and_then(|rest| rest.split_once('_'))
         .context("reserved migration branch is malformed")?;
@@ -1762,9 +1753,9 @@ fn parse_attempt_in(prefix: &str, name: &str) -> Result<(i32, Uuid)> {
         .parse()
         .context("reserved migration branch has invalid version")?;
     let operation =
-        Uuid::parse_str(operation).context("reserved migration branch has invalid UUID")?;
+        Uuid::parse_str(spelling).context("reserved migration branch has invalid UUID")?;
     ensure!(
-        operation.simple().to_string() == name.rsplit_once('_').expect("split above").1,
+        operation.simple().to_string() == spelling,
         "reserved migration branch UUID must use lowercase simple form"
     );
     Ok((version, operation))
@@ -2611,11 +2602,9 @@ async fn branch_head(main: &MemoryPool, name: &str) -> Result<String> {
             .fetch_all(main),
     )
     .await?;
-    ensure!(
-        heads.len() == 1,
-        "historical Dolt migration branch head is missing or ambiguous"
-    );
-    let head = heads.into_iter().next().expect("one head checked");
+    let [head]: [String; 1] = heads.try_into().map_err(|_| {
+        anyhow::anyhow!("historical Dolt migration branch head is missing or ambiguous")
+    })?;
     commit_hash(&head)?;
     Ok(head)
 }
@@ -2661,13 +2650,10 @@ impl RevisionReader {
         expected: i32,
     ) -> Result<()> {
         let database = format!("{DATABASE}/{}", commit_hash(commit)?);
-        if self.connection.is_none() {
-            self.connection = Some(acquire(source).await?.detach());
-        }
-        let connection = self
-            .connection
-            .as_mut()
-            .expect("revision session acquired above");
+        let connection = match &mut self.connection {
+            Some(connection) => connection,
+            slot => slot.insert(acquire(source).await?.detach()),
+        };
         bounded_query(connection.execute(sqlx::AssertSqlSafe(format!("USE `{database}`")))).await?;
         let selected: Option<String> =
             bounded_query(sqlx::query_scalar("SELECT DATABASE()").fetch_one(&mut *connection))
@@ -2784,11 +2770,10 @@ async fn sole_parent(pool: &MemoryPool, commit: &str) -> Result<String> {
         .fetch_all(pool),
     )
     .await?;
-    ensure!(
-        parents.len() == 1,
-        "Dolt migration target does not have exactly one parent"
-    );
-    Ok(parents.into_iter().next().expect("one parent checked"))
+    let [parent]: [String; 1] = parents
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("Dolt migration target does not have exactly one parent"))?;
+    Ok(parent)
 }
 
 async fn validate_commit_version(
@@ -3204,12 +3189,13 @@ async fn migrate_legacy_session_catalog(
             }),
             _ => continue,
         };
+        let catalog_order = u64::try_from(order).context("legacy session order is negative")?;
         let catalog = SessionCatalogRecord {
             session_id: session.id,
             mode: session.mode,
             label: session.label,
-            created_order: u64::try_from(order).expect("positive legacy order"),
-            updated_order: u64::try_from(order).expect("positive legacy order"),
+            created_order: catalog_order,
+            updated_order: catalog_order,
             lifecycle_generation: 0,
             lifecycle_state: SessionLifecycleState::Active,
             head_node_id: None,

@@ -150,6 +150,7 @@ pub(super) fn key_lock_taken(mode: Mode, lock: &KeyLock) {
     if mode == Mode::Shared && slot.is_none() {
         *slot = Some(
             lock.file()
+                .expect("checked shared key lock")
                 .try_clone()
                 .expect("duplicate the shared key lock's open file description"),
         );
