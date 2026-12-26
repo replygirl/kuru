@@ -7,7 +7,7 @@ use serde_json::Value;
 
 pub(crate) mod discord;
 mod reply;
-mod slack;
+pub(crate) mod slack;
 mod telegram;
 pub use reply::SendOutcome;
 pub(crate) use reply::{retry_delay, telegram_destination};

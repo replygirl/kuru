@@ -24,12 +24,6 @@ pub(in crate::cli) async fn run(
     pipe: Option<Platform>,
     mut interrupt: RunSignal,
 ) -> Result<()> {
-    if let Some(platform) = pipe {
-        ensure!(
-            Gateway::ENABLED.contains(&platform.channel()),
-            "adapter not available in this build"
-        );
-    }
     let state = exclusion.clone();
     let receiver = Arc::new(
         tokio::task::spawn_blocking(move || Receiver::open(Store::open(&root, &state)?)).await??,
@@ -133,6 +127,7 @@ fn accounts(piped: Option<(Channel, Zeroizing<Vec<u8>>)>) -> Result<Vec<Account>
 fn fixtures(value: &str, piped: Option<(Channel, Zeroizing<Vec<u8>>)>) -> Result<Vec<Account>> {
     const TELEGRAM: &str = "17:SYNTHETIC-gateway";
     const DISCORD: &str = "fixture.bot.secret";
+    const SLACK: &str = "xoxb-synthetic\nxapp-synthetic";
     let account = |channel, token: &str, address: &str| -> Result<Account> {
         let address = address.parse::<std::net::SocketAddr>()?;
         ensure!(
@@ -150,7 +145,9 @@ fn fixtures(value: &str, piped: Option<(Channel, Zeroizing<Vec<u8>>)>) -> Result
         ensure!(
             matches!(
                 (channel, token),
-                (Channel::Telegram, TELEGRAM) | (Channel::Discord, DISCORD)
+                (Channel::Telegram, TELEGRAM)
+                    | (Channel::Discord, DISCORD)
+                    | (Channel::Slack, SLACK)
             ),
             "invalid gateway fixture"
         );
