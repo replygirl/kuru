@@ -25,7 +25,11 @@ impl Fixture {
             fs::write(dir.join(".Env.development"), "hidden")?;
             fs::write(dir.join("AGENTS.md"), "guidance")?;
         }
-        fs::create_dir_all(&state)?;
+        for user in ["u-robin", "u-ash"] {
+            let dir = state.join("kuru.ids").join(user);
+            fs::create_dir_all(&dir)?;
+            fs::write(dir.join("note"), "synthetic")?;
+        }
         fs::create_dir(cache.join("config"))?;
         fs::write(cache.join("config/prompt"), "header")?;
         fs::write(state.join("account"), "synthetic")?;
@@ -51,7 +55,10 @@ impl Fixture {
         config.shell.profile = profile;
         config.shell.writable_directories = vec![self.cache.clone(), self.root.join("reserved")];
         ToolHost::new(&self.root, &config)?
-            .with_directory_exclusion(Arc::new(DirectoryExclusion::new(&self.state)?))?
+            .with_directory_exclusion(Arc::new(DirectoryExclusion::covering(
+                &self.state.join("kuru.ids/u-robin"),
+                &self.state,
+            )?))?
             .protect_user_config(Some(&self.cache.join("config")))
     }
 }
@@ -62,7 +69,9 @@ async fn checked(host: &ToolHost, source: &str) -> Result<Value> {
 }
 
 const DENIED: &str = r#"
-  for file in reserved/state/account reserved/state/endpoint.json alias/account alias/endpoint.json .git/record .kuru/record nested/.git/record .Env.development .ssh/record Library/Keychains/record off-root; do
+  for file in reserved/state/account reserved/state/endpoint.json alias/account alias/endpoint.json \
+      reserved/state/kuru.ids/u-robin/note reserved/state/kuru.ids/u-ash/note \
+      .git/record .kuru/record nested/.git/record .Env.development .ssh/record Library/Keychains/record off-root; do
     if /bin/sh -c 'cat "$1"' _ "$file" || (printf x >> "$file"); then echo failure "$file"; exit 1; fi
   done
   if (echo x > AGENTS.md) || ln reserved/state/account linked || ln .git/record linked || mv reserved renamed ; then exit 2; fi
@@ -170,7 +179,12 @@ async fn actual_profiles_constrain_foreground_descendants_and_temporaries() -> R
     assert_eq!(fs::read_to_string(f.cache.join("out"))?, "cache\n");
     assert_eq!(fs::read_to_string(f.root.join("local"))?, "write\n");
     assert_eq!(fs::read_to_string(f.root.join("../outside"))?, "outside");
-    for file in ["account", "endpoint.json"] {
+    for file in [
+        "account",
+        "endpoint.json",
+        "kuru.ids/u-robin/note",
+        "kuru.ids/u-ash/note",
+    ] {
         assert_eq!(fs::read_to_string(f.state.join(file))?, "synthetic");
     }
     let host = f.host(ShellProfile::Unrestricted)?;
@@ -434,11 +448,17 @@ async fn cancelling_after_a_confined_grandchild_writes_reaps_before_release() ->
         let lease = Arc::new(());
         let held = Arc::downgrade(&lease);
         let progress = crate::ShellProgress::new();
-        {
+        let scratch = {
             let actor = origin("north");
             let command = host.execute_for_actor_with_context_progress_and_lifetime(
                 "shell",
-                json!({"command":"sh -c 'echo ready; sleep 90' & wait"}),
+                json!({"command":r#"sh -c '
+                    if [ -n "$TMPDIR" ]; then
+                        printf %s "$TMPDIR" > location && echo child > "$TMPDIR/file" || exit 3
+                    fi
+                    echo ready
+                    sleep 90
+                ' & wait"#}),
                 None,
                 None,
                 &actor,
@@ -454,15 +474,23 @@ async fn cancelling_after_a_confined_grandchild_writes_reaps_before_release() ->
                         {
                             assert!(!preview.text.contains("Rready"));
                             assert!(held.upgrade().is_some());
-                            break;
+                            if profile == ShellProfile::WorkspaceWrite {
+                                let path = PathBuf::from(fs::read_to_string(fixture.root.join("location"))?);
+                                assert_eq!(fs::read_to_string(path.join("file"))?, "child\n");
+                                break Ok::<_, anyhow::Error>(Some(path));
+                            }
+                            break Ok(None);
                         }
                         tokio::time::sleep(Duration::from_millis(10)).await;
                     }
-                }) => result.context("grandchild did not report readiness")?,
+                }) => result.context("grandchild did not report readiness")??,
             }
-        }
+        };
         host.shutdown().await?;
         ensure!(held.upgrade().is_none());
+        if let Some(path) = scratch {
+            ensure!(!path.try_exists()?, "scratch survived cancellation");
+        }
     }
     Ok(())
 }
