@@ -22,7 +22,8 @@ pub(crate) use crate::native_vault::Generation as McpCredentialGeneration;
 use crate::{
     mcp_cache::check_state_directory,
     native_vault::{
-        Credential as McpCredentialRecord, MCP_BYTES as LOGICAL_CREDENTIAL_BYTES, Vault,
+        Credential as McpCredentialRecord, LogoutRecord, MCP_BYTES as LOGICAL_CREDENTIAL_BYTES,
+        Vault,
     },
 };
 
@@ -192,18 +193,28 @@ impl McpCredentialLease {
     /// or logout flow. If the caller cancels during the native operation, the
     /// blocking worker retains and eventually drops the lock itself.
     pub(crate) async fn read_locked(self) -> Result<(Self, Option<McpCredentialRecord>)> {
+        self.with_lock(Vault::read).await
+    }
+
+    pub(crate) async fn read_for_logout(self) -> Result<(Self, Option<LogoutRecord>)> {
+        self.with_lock(Vault::read_for_logout).await
+    }
+
+    async fn with_lock<T: Send + 'static>(
+        self,
+        read: fn(&mut Vault) -> Result<T>,
+    ) -> Result<(Self, T)> {
         let Self {
             _lock,
             manifest_account,
             account_seed,
         } = self;
         let (lock, manifest_account, record) = tokio::task::spawn_blocking(move || {
-            let result = Vault::new(
+            let result = read(&mut Vault::new(
                 NativeSecretStore::new(),
                 manifest_account.clone(),
                 account_seed,
-            )
-            .read();
+            ));
             (_lock, manifest_account, result)
         })
         .await
@@ -216,6 +227,15 @@ impl McpCredentialLease {
             },
             record?,
         ))
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn lose_first_chunk(self, generation: McpCredentialGeneration) -> Result<()> {
+        native(move |store| {
+            let _lock = self._lock;
+            Vault::new(store, self.manifest_account, self.account_seed).lose_first_chunk(generation)
+        })
+        .await
     }
 
     pub(crate) async fn create(self, secret: Vec<u8>) -> Result<McpCredentialGeneration> {
