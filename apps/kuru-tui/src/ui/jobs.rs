@@ -28,7 +28,7 @@ impl Local {
     }
 
     pub(super) async fn stopped(&mut self) -> String {
-        let report = self.pending.as_mut().expect("guarded shell job stop").await;
+        let report = super::next_task(&mut self.pending).await;
         self.pending = None;
         report
     }

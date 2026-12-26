@@ -48,7 +48,7 @@ pub(crate) async fn export_selected(
         }
     };
     let mut staged = StagedExport::new(staging_parent)?;
-    let counts = render(&snapshot, format, staged.file_mut()).await?;
+    let counts = render(&snapshot, format, staged.file_mut()?).await?;
     snapshot.verify_counts(
         counts.messages,
         counts.state,
@@ -276,23 +276,22 @@ impl StagedExport {
         })
     }
 
-    pub(crate) fn file_mut(&mut self) -> &mut File {
-        self.file.as_mut().expect("open export staging payload")
+    pub(crate) fn file_mut(&mut self) -> Result<&mut File> {
+        self.file
+            .as_mut()
+            .context("export staging payload is closed")
     }
 
     #[cfg(test)]
     pub(crate) fn stage_path(&self) -> &Path {
-        self.temp
-            .path
-            .as_deref()
-            .expect("private export stage path")
+        &self.temp.path
     }
 
     pub(crate) fn create_auxiliary(&mut self, name: &OsStr) -> Result<File> {
         let file = self
             .directory
             .as_ref()
-            .expect("open export staging directory")
+            .context("export staging directory is closed")?
             .create_new(name)
             .context("create private export auxiliary file")?;
         let retained = file
@@ -312,7 +311,7 @@ impl StagedExport {
         let removed = self
             .directory
             .as_ref()
-            .expect("open export staging directory")
+            .context("export staging directory is closed")?
             .remove_file(&name, file)
             .map_err(anyhow::Error::from)
             .context("remove checked export auxiliary file");
@@ -328,7 +327,7 @@ impl StagedExport {
     }
 
     pub(crate) fn complete(&mut self) -> Result<()> {
-        self.file_mut()
+        self.file_mut()?
             .sync_all()
             .context("flush completed export staging file")
     }
@@ -336,10 +335,11 @@ impl StagedExport {
     /// Only a confirmed, complete payload may reach the chosen directory.
     /// The sensitive source spool and any preview stay on local scratch space.
     pub(crate) fn stage_confirmed(mut self, parent: &Directory) -> Result<Self> {
-        let expected = self.file_mut().stream_position()?;
-        self.file_mut().rewind()?;
+        let source = self.file_mut()?;
+        let expected = source.stream_position()?;
+        source.rewind()?;
         let mut staged = Self::new(parent)?;
-        let bytes = io::copy(self.file_mut(), staged.file_mut())?;
+        let bytes = io::copy(source, staged.file_mut()?)?;
         ensure!(
             bytes == expected,
             "confirmed document changed before publication"
@@ -352,7 +352,7 @@ impl StagedExport {
         let mut source = self
             .file
             .as_ref()
-            .expect("open export staging payload")
+            .context("export staging payload is closed")?
             .try_clone()
             .context("retain completed export staging handle")?;
         source
@@ -384,9 +384,11 @@ impl StagedExport {
         let result = target.directory.publish_file(
             self.directory
                 .as_ref()
-                .expect("open export staging directory"),
+                .context("export staging directory is closed")?,
             OsStr::new(STAGED_PAYLOAD),
-            self.file.as_ref().expect("open export staging payload"),
+            self.file
+                .as_ref()
+                .context("export staging payload is closed")?,
             &target.name,
             policy,
         );
@@ -416,14 +418,17 @@ impl StagedExport {
         let directory = self
             .directory
             .as_ref()
-            .expect("open export staging directory");
+            .context("export staging directory is closed")?;
         while let Some((name, file)) = self.auxiliaries.pop() {
             directory
                 .remove_file(&name, file)
                 .map_err(anyhow::Error::from)
                 .context("remove checked export auxiliary file")?;
         }
-        let file = self.file.take().expect("open export staging payload");
+        let file = self
+            .file
+            .take()
+            .context("export staging payload is closed")?;
         directory
             .remove_file(OsStr::new(STAGED_PAYLOAD), file)
             .map_err(anyhow::Error::from)
@@ -434,8 +439,8 @@ impl StagedExport {
     fn remove_empty_stage(&mut self) -> Result<()> {
         drop(self.file.take());
         drop(self.directory.take());
-        let path = self.temp.take_path();
-        std::fs::remove_dir(&path).with_context(|| {
+        let path = self.temp.keep();
+        std::fs::remove_dir(path).with_context(|| {
             format!(
                 "remove empty private export staging directory {}",
                 path.display()
@@ -453,7 +458,8 @@ impl Drop for StagedExport {
 }
 
 struct PrivateStage {
-    path: Option<PathBuf>,
+    path: PathBuf,
+    keep: bool,
 }
 
 impl PrivateStage {
@@ -463,22 +469,19 @@ impl PrivateStage {
             .create_private_directory(OsStr::new(&name))
             .context("create private export staging directory")?;
         let path = directory.path().to_owned();
-        Ok((Self { path: Some(path) }, directory))
+        Ok((Self { path, keep: false }, directory))
     }
 
-    fn keep(&mut self) -> PathBuf {
-        self.path.take().expect("private export stage path")
-    }
-
-    fn take_path(&mut self) -> PathBuf {
-        self.path.take().expect("private export stage path")
+    fn keep(&mut self) -> &Path {
+        self.keep = true;
+        &self.path
     }
 }
 
 impl Drop for PrivateStage {
     fn drop(&mut self) {
-        if let Some(path) = self.path.take() {
-            let _ = std::fs::remove_dir(path);
+        if !self.keep {
+            let _ = std::fs::remove_dir(&self.path);
         }
     }
 }
@@ -494,8 +497,8 @@ mod render_tests {
         let parent = Directory::open(scratch.path(), Privacy::Inherited, NameRetention::Movable)?;
         let target = OutputTarget::open(Path::new("share.html"), output.path())?;
         let mut source = StagedExport::new(&parent)?;
-        source.file_mut().write_all(b"reviewed document")?;
-        source.file_mut().set_len(1)?;
+        source.file_mut()?.write_all(b"reviewed document")?;
+        source.file_mut()?.set_len(1)?;
         let Err(error) = source.stage_confirmed(target.directory()) else {
             anyhow::bail!("copied a shortened selection")
         };
@@ -520,7 +523,7 @@ mod render_tests {
                     .create_auxiliary(OsStr::new("session.spool"))
                     .unwrap();
                 spool.write_all(b"partial chronological source").unwrap();
-                let stage_path = staged.temp.path.as_ref().unwrap().clone();
+                let stage_path = staged.temp.path.clone();
                 ready_tx.send(stage_path).unwrap();
                 let _ = release_rx.await;
                 spool.sync_all().unwrap();
@@ -550,7 +553,11 @@ mod render_tests {
         std::fs::write(&destination, b"unrelated replacement").unwrap();
 
         let mut staged = StagedExport::new(target.directory()).unwrap();
-        staged.file_mut().write_all(b"completed export").unwrap();
+        staged
+            .file_mut()
+            .unwrap()
+            .write_all(b"completed export")
+            .unwrap();
         staged.complete().unwrap();
         let error = staged.publish(target).unwrap_err();
 
@@ -651,9 +658,13 @@ mod tests {
             expected: None,
         };
         let mut staged = StagedExport::new(&parent).unwrap();
-        staged.file_mut().write_all(b"committed export").unwrap();
+        staged
+            .file_mut()
+            .unwrap()
+            .write_all(b"committed export")
+            .unwrap();
         staged.complete().unwrap();
-        let stage_path = staged.temp.path.as_ref().unwrap().clone();
+        let stage_path = staged.temp.path.clone();
         let source = Directory::open(
             staged.directory.as_ref().unwrap().path(),
             Privacy::OwnerOnly,
