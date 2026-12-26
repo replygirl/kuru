@@ -13,6 +13,7 @@ pub(crate) const CANDIDATE_PAGE_LIMIT: usize = 16;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CommandId {
     Auth,
+    Checkins,
     Clear,
     Clients,
     Voice,
@@ -94,6 +95,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         name: "/auth",
         usage: "/auth",
         summary: "Show local ChatGPT status and review project sharing",
+    },
+    CommandSpec {
+        id: CommandId::Checkins,
+        name: "/checkins",
+        usage: "/checkins [off BINDING|all]",
+        summary: "List or stop scheduled check-ins for this local user",
     },
     CommandSpec {
         id: CommandId::Clear,
@@ -502,7 +509,7 @@ impl CommandRequest<'_> {
     pub(crate) fn while_busy(self) -> BusyAction {
         use CommandId::*;
         match self.id {
-            Theme | Clients | Jobs | Voice => BusyAction::Now,
+            Theme | Checkins | Clients | Jobs | Voice => BusyAction::Now,
             Metrics if matches!(self.args, "" | "json") => BusyAction::Now,
             Metrics => BusyAction::Refuse("Usage: /metrics [json]"),
             Exercise if self.args == "exit" => BusyAction::Now,

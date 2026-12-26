@@ -9,6 +9,9 @@ use std::{
     sync::atomic::Ordering,
 };
 
+#[cfg(windows)]
+#[path = "support/checkin_fixture.rs"]
+mod checkin_fixture;
 #[path = "support/config_set.rs"]
 mod config_set;
 #[path = "support/control.rs"]
