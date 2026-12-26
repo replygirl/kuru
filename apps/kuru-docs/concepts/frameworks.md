@@ -112,8 +112,10 @@ Resetting does not resend a message. If a condition mismatch stopped
 your last prompt before dispatch, use `/retry` when you want to send it.
 
 A mode can also set a pace for each peer. A completed turn advances the
-level once. You can see its baseline, current level and any signal needed
-to release a hold. No clock runs between turns.
+level once. If you address one peer, the others can recover toward their
+baselines. Buildup applies when the mode holds a peer back. You can see
+each level and any signal needed to release a hold. No clock runs between
+turns.
 
 ## Profiles and guided exercises
 

@@ -11,7 +11,7 @@ pub(super) struct Plan {
     reserved: Option<String>,
     previous_focus: Option<String>,
     /// The person chose who answers, so no shortlist decision was made.
-    addressed: bool,
+    pub(super) addressed: bool,
     task_candidates: Vec<String>,
 }
 
