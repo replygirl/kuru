@@ -100,6 +100,17 @@ The display tells you whether the choice applies to this session or to all
 sessions using the same mode in this project. Changes apply on the next
 turn. Inspection and changes send no prompt.
 
+Use `/condition reset` while idle to clear every signal you supplied and
+return to the mode's ambient inputs and initial frame. This can also
+recover a mode after an edit removes a saved signal or frame. Check the
+scope first. In shared scope the reset affects future turns in all sessions
+using this mode in the project. Past turns stay intact and a hold still
+needs its declared signal. Kuru refuses to overwrite a record it cannot
+interpret safely.
+
+Resetting does not resend a message. If a condition mismatch stopped
+your last prompt before dispatch, use `/retry` when you want to send it.
+
 A mode can also set a pace for each peer. A completed turn advances the
 level once. You can see its baseline, current level and any signal needed
 to release a hold. No clock runs between turns.

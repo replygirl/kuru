@@ -6,12 +6,12 @@ use crate::{
     Relationship, RelationshipKind, RelationshipOrigin, WorkPolicy, WorkerLimits,
     arrangement::{Arrangement, Progress},
     canonical_peer_instruction,
-    condition::Scope,
+    condition::{Sample, Scope},
     declaration::{ModeDeclaration, Statement},
     development::{self, Observations},
     edges::{EdgeRule, Edges, Signal},
     interaction::{Conflict, ConflictRule, Ending},
-    participation::Selection,
+    participation::{Selection, Shape},
 };
 use anyhow::Result;
 use serde_json::json;
@@ -32,6 +32,19 @@ fn fixture() -> Result<ModeProfile> {
         (
             "units.kinds",
             json!({"s":{"kind":"state","degree":0.5,"effect":{"raise":"a"}}}),
+        ),
+        (
+            "condition.level",
+            json!({
+                "name":"load","minimum":-1.0,"maximum":1.0,"initial":0.0,
+                "signals":{
+                    "light":{"source":"surroundings","at_zero":-1.0,"at_one":1.0,
+                        "ambient":{"value":0.5,"confidence":0.25}},
+                    "effort":{"source":"body","at_zero":-0.5,"at_one":1.0}
+                },
+                "zones":[{"name":"open","from":-1.0},
+                    {"name":"quiet","from":0.5,"limit":2,"withhold":["message"]}]
+            }),
         ),
         (
             "condition.pace",
@@ -266,11 +279,25 @@ fn decisions(p: &ModeProfile) -> Result<Vec<(&'static str, String)>> {
         ("arrangement", arrangement()?),
         ("conflict", conflict(&relation)?),
         ("condition", {
+            let quantity = p.conditions.quantity.as_ref().unwrap();
+            let ambient = quantity.evaluate(&BTreeMap::new())?;
+            let supplied = quantity.evaluate(&BTreeMap::from([(
+                "effort".into(),
+                Sample {
+                    value: 1.0,
+                    confidence: 0.5,
+                },
+            )]))?;
+            let restricted = [Shape::All, participation.0, Shape::FacingOnly]
+                .map(|shape| supplied.1.restrict(shape));
             let rule = &p.conditions.pace["a"];
             let first = rule.tick(None, Some(1.0), false, 0);
             let next = rule.tick(Some(first), None, true, 0);
             let resting = rule.tick(Some(next), None, false, 0);
             digest((
+                ambient,
+                supplied,
+                restricted,
                 first,
                 rule.audible(first),
                 next,

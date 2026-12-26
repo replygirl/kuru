@@ -92,6 +92,7 @@ if you need access control. See [local user profiles](../apps/kuru-docs/concepts
 | `/condition` | Inspect the modeled condition, frame and pace |
 | `/condition signal NAME VALUE CONFIDENCE` | Supply a declared signal while idle |
 | `/condition frame NAME` | Choose an available frame while idle |
+| `/condition reset` | Clear supplied signals and restore the initial frame in the current scope |
 | `/units` | Inspect standing and manage membership changes |
 | `/workers` | Inspect private worker transcripts in this session |
 | `/profile [NAME]` | List conversation profiles or choose one for the next turn |
@@ -215,6 +216,17 @@ If the mode offers alternatives, use `/condition frame NAME` to select one.
 The display tells you whether the choice applies to this session or to all
 sessions using the same mode in this project. Changes apply on the next
 turn. Inspection and changes send no prompt.
+
+Use `/condition reset` while idle to clear every signal you supplied and
+return to the mode's ambient inputs and initial frame. This can also
+recover a mode after an edit removes a saved signal or frame. Check the
+scope first. In shared scope the reset affects future turns in all sessions
+using this mode in the project. Past turns stay intact and a hold still
+needs its declared signal. Kuru refuses to overwrite a record it cannot
+interpret safely.
+
+Resetting does not resend a message. If a condition mismatch stopped
+your last prompt before dispatch, use `/retry` when you want to send it.
 
 A mode can also set a pace for each peer. A completed turn advances the
 level once. You can see its baseline, current level and any signal needed
