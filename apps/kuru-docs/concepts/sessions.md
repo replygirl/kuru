@@ -138,6 +138,64 @@ You can resume from a script too:
 kuru --resume SESSION_ID run "Continue from our last turn."
 ```
 
+## Share a selection with a person
+
+Use `kuru sessions share` to prepare a document for a professional or
+another person you choose. It prints the selection for you to review first.
+Nothing is sent. The saved HTML opens and prints in a browser offline.
+
+```sh
+kuru sessions
+kuru sessions share SESSION_ID --output conversation.html
+```
+
+Each conversation passage has an ID in square brackets in the preview.
+Copy the ID without the brackets to omit those words. You can also select
+whole UTC days. Both dates are inclusive and either can stand alone.
+Later replies use the original turn's time. Older messages show as undated
+and drop out when you set a date range. A channel message is labelled
+with the service, such as **Person via telegram**. This selection leaves
+out the conversation ID. Review the words themselves for identifying details.
+
+```sh
+kuru sessions share SESSION_ID --from 2026-01-01 --through 2026-01-31 \
+  --omit PASSAGE_ID --output january.html
+```
+
+To include a note, use `kuru --mode MODE memory notes OWNER_ID` for
+the session's mode. Copy the exact part or relationship ID and the
+sequence of the note you want. Repeat `--note` or `--omit` as needed.
+Notes are individual choices and can come from outside the date range.
+
+```sh
+kuru sessions share SESSION_ID --note OWNER_ID:SEQUENCE --output conversation.html
+```
+
+Read the preview, including the list of omissions at the end. Check other
+passages for quotes or references to anything you removed. To save, use
+the confirmation command at the end of that preview in the same directory.
+Use a new filename. If the selection, destination or committed revision has
+changed, preview it again. A relative path starts at the project directory.
+
+The file includes the chosen public text, its speakers and admission times
+where known, plus your selected ordinary project notes in full. Numbered
+authors use names or relationship types from that revision. Numbers
+distinguish authors who share a name. Other entries keep their recorded
+names or IDs where available. The final section gives the committed
+revision and counts of included and omitted
+material. Display controls are replaced. The document omits attachments,
+shell records, pending work, internal reasoning, private histories, state
+reports, mode records, withheld notes and unpromoted changes. Personal
+and parent stores are excluded. You can select a visible dream episode's
+wording. Its source history stays private. You cannot select a digest or
+an original that the current mode has replaced with a digest. For notes in an authored mode, use its session's original
+checkout with the current mode files reviewed.
+
+The preview and HTML may contain sensitive text. Keep both private until
+you decide to share them. The file is unencrypted, even for sealed memory.
+Kuru's parts and relationships are computational interpretations and their
+words do not constitute a clinical assessment.
+
 ## Inspect private worker transcripts
 
 If a part [delegated a task](../reference/tools#temporary-workers), enter
