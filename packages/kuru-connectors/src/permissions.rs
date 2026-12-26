@@ -143,7 +143,7 @@ impl PermissionBinding {
                 "kuru.permission.root-path",
                 root.path().as_os_str().as_encoded_bytes(),
             ),
-            root_identity: hex(&root.identity().to_bytes()),
+            root_identity: hex(&root.authority_key()),
             manifest_digest: manifest.to_string(),
             context_digest: context,
         };
@@ -173,7 +173,7 @@ impl PermissionBinding {
                     "kuru.permission.root-path",
                     root.path().as_os_str().as_encoded_bytes(),
                 )
-                && self.root_identity == hex(&root.identity().to_bytes()),
+                && self.root_identity == hex(&root.authority_key()),
             "permission binding belongs to a different workspace root"
         );
         Ok(())
@@ -187,7 +187,7 @@ impl PermissionBinding {
                 "kuru.permission.root-path",
                 root.path().as_os_str().as_encoded_bytes(),
             ),
-            root_identity: hex(&root.identity().to_bytes()),
+            root_identity: hex(&root.authority_key()),
             manifest_digest: digest("kuru.permission.unreviewed-manifest", b""),
             context_digest: permission_context_digest(config)?,
         };
