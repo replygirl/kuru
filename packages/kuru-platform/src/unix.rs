@@ -49,6 +49,9 @@ pub use attached::run_attached;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 pub mod linux_proof;
+
+#[cfg(target_os = "macos")]
+pub mod confinement;
 pub mod snapshot;
 
 /// Orders every platform spawn's descriptor creation against every other

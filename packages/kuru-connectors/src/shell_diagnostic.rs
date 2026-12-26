@@ -153,6 +153,8 @@ pub(crate) const DIAGNOSTIC_BYTES: usize = 4096;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ShellFailureCategory {
+    #[cfg(target_os = "macos")]
+    SetupRefused,
     TimedOut,
     Cancelled,
     CaptureFailed,
@@ -166,6 +168,8 @@ pub(crate) enum ShellFailureCategory {
 impl ShellFailureCategory {
     fn text(self) -> &'static str {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::SetupRefused => "shell confinement unavailable",
             Self::TimedOut => "shell timed out",
             Self::Cancelled => "shell cancelled",
             Self::CaptureFailed => "shell capture failed",

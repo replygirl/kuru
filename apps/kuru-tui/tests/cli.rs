@@ -3073,6 +3073,62 @@ fn shell_profile_override_rejects_unknown_or_unenforceable_authority() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn shell_profile_excludes_the_selected_account_directory_inside_the_workspace() {
+    let mut env = Sandbox::new();
+    env.data = env.project.join("reserved/account");
+    let login = env.data.join("auth/openai");
+    kuru_platform::fs::Directory::ensure_private(&env.data).unwrap();
+    kuru_platform::fs::Directory::ensure_private(&login).unwrap();
+    let files = [
+        "credentials.json",
+        "credentials-123.tmp",
+        "credentials.lock",
+    ];
+    for file in files {
+        std::fs::write(login.join(file), "synthetic-account").unwrap();
+    }
+    std::os::unix::fs::symlink("reserved/account/auth/openai", env.project.join("alias")).unwrap();
+    let args = serde_json::json!({"command":r#"
+        for root in reserved/account/auth/openai alias; do
+            for name in credentials.json credentials-123.tmp credentials.lock; do
+                if sh -c 'cat "$1"' _ "$root/$name" || (echo bad >> "$root/$name"); then exit 2; fi
+            done
+        done
+        if mv reserved other; then exit 3; fi
+        printf protected
+    "#})
+    .to_string();
+    let extra = format!(
+        "shell.writable_directories=[{}]",
+        serde_json::json!(env.project.join("reserved"))
+    );
+    for profile in ["read-only", "workspace-write"] {
+        let response = env.success(&[
+            "--allow-shell",
+            "--shell-profile",
+            profile,
+            "-c",
+            &extra,
+            "tool",
+            "shell",
+            "--args",
+            &args,
+        ]);
+        let value: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(value["kuru_shell"], profile);
+        assert_eq!(value["stdout"], "protected");
+        assert!(!response.contains("synthetic-account"));
+    }
+    for file in files {
+        assert_eq!(
+            std::fs::read_to_string(login.join(file)).unwrap(),
+            "synthetic-account"
+        );
+    }
+}
+
 #[test]
 fn managed_locks_and_typed_overrides_apply_before_demo_dispatch() {
     let env = Sandbox::new();

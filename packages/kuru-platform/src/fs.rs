@@ -565,6 +565,20 @@ impl Directory {
         &self.anchor().path
     }
 
+    /// Read the kernel spelling of this retained directory for macOS policy matching.
+    #[cfg(target_os = "macos")]
+    pub fn policy_path(&self) -> io::Result<PathBuf> {
+        use std::os::unix::ffi::OsStringExt;
+        self.revalidate()?;
+        let name = rustix::fs::getpath(&self.anchor().file)?;
+        let path = PathBuf::from(std::ffi::OsString::from_vec(name.into_bytes()));
+        let observed = Self::open(&path, Privacy::Inherited, NameRetention::Pinned)?;
+        if observed.identity() != self.identity() {
+            return Err(denied("directory changed while selecting a policy path"));
+        }
+        Ok(path)
+    }
+
     pub fn identity(&self) -> FileIdentity {
         self.anchor().identity
     }
@@ -734,6 +748,21 @@ impl Directory {
     /// caller owns inventory and retry policy; a possible partial deletion is
     /// reported as uncertain and never authorizes selecting a new pathname.
     pub fn remove_tree(self) -> Result<(), RemovalError> {
+        self.remove_owned_tree(
+            #[cfg(unix)]
+            false,
+        )
+    }
+
+    /// Discard an owner-private scratch tree after its process group is gone.
+    /// Unlike checked store removal, this can unlink symlinks and sockets as
+    /// names under a held directory. It never follows them.
+    #[cfg(unix)]
+    pub fn remove_scratch_tree(self) -> Result<(), RemovalError> {
+        self.remove_owned_tree(true)
+    }
+
+    fn remove_owned_tree(self, #[cfg(unix)] scratch: bool) -> Result<(), RemovalError> {
         let identity = self.identity();
         let path = self.path().to_path_buf();
         if self.anchors.len() < 2 {
@@ -799,6 +828,7 @@ impl Directory {
                 descendant: None,
                 error,
             })?;
+        #[cfg(windows)]
         let ancestor_paths: Vec<_> = anchors
             .iter()
             .map(|anchor| (anchor.path.as_path(), anchor.identity))
@@ -808,8 +838,12 @@ impl Directory {
         let mut at = PathBuf::new();
         let removal = native::remove_tree(
             &parent,
+            #[cfg(windows)]
             &ancestor_paths,
+            #[cfg(windows)]
             &path,
+            #[cfg(unix)]
+            scratch,
             name,
             root.file,
             identity,

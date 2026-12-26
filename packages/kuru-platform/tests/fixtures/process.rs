@@ -16,6 +16,11 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
     ) {
         return linux_fixture();
     }
+    #[cfg(target_os = "macos")]
+    if std::env::args().nth(1).as_deref() == Some("boundaries") {
+        macos_boundaries()?;
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
     attached::run()
 }
 
@@ -80,6 +85,29 @@ fn linux_fixture() -> Result<std::process::ExitCode, Box<dyn std::error::Error>>
         _ => return Err("missing fixture role".into()),
     };
     Ok(std::process::ExitCode::from(code as u8))
+}
+
+#[cfg(target_os = "macos")]
+fn macos_boundaries() -> Result<(), Box<dyn std::error::Error>> {
+    use nix::unistd::{getpgrp, getpid, setpgid, setsid};
+    use rustix::net::{AddressFamily, SocketType, connect, socket};
+    assert_eq!(std::env::args().nth(1).as_deref(), Some("boundaries"));
+    let group = getpgrp();
+    let pid = getpid();
+    assert_ne!(pid, group);
+    assert_eq!(setsid(), Err(nix::errno::Errno::EPERM));
+    assert_eq!(setpgid(pid, pid), Err(nix::errno::Errno::EPERM));
+    assert_eq!(getpgrp(), group);
+    // Select a UDP route to a documentation address. Send no datagrams.
+    let route = socket(AddressFamily::INET, SocketType::DGRAM, None)?;
+    let remote: std::net::SocketAddrV4 = "192.0.2.1:9".parse()?;
+    let allowed = match connect(route, &remote) {
+        Ok(()) => true,
+        Err(rustix::io::Errno::PERM | rustix::io::Errno::ACCESS) => false,
+        Err(error) => return Err(error.into()),
+    };
+    println!("retained group, route {allowed}");
+    Ok(())
 }
 
 #[cfg(windows)]

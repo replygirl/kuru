@@ -3831,8 +3831,12 @@ async fn cancel_operation(
             .recv()
             .await
             .context("cancelled TUI job did not publish its settled result")?;
+        let shell_completed = matches!(&completion.1, Ok(DispatchOutcome::Shell(Some(_))));
         let state =
             apply_completion(completion, *generation, events, view, harness, job, false).await?;
+        if shell_completed {
+            view.status = "Cancelled · kept completed shell result".into();
+        }
         *generation = generation.wrapping_add(1);
         *quit_pending = false;
         return Ok(matches!(

@@ -206,6 +206,10 @@ impl Harness {
             asker: asker.as_deref(),
             ..reviews.tools
         };
+        let shell_review = kuru_connectors::ShellReview::default();
+        if call.name == "shell" {
+            tool_reviews.shell = Some(&shell_review);
+        }
         let scoped = worker.and_then(|w| {
             tool_reviews
                 .permission
@@ -258,10 +262,14 @@ impl Harness {
             } else {
                 cancellation.wait(&mut execution).await
             };
-            // Permission prompts remain cancellable. Once a file
-            // mutation has been issued we can still obtain its
-            // actual outcome, including a committed checkpoint.
-            if outcome.is_err()
+            // Collect an exit delivered before the retry question without
+            // advancing approval after a stop. An issued file mutation
+            // still needs its checked outcome and checkpoint.
+            if call.name == "shell" && outcome.as_ref().is_err_and(turn_was_cancelled) {
+                shell_review
+                    .collect_on_cancel(execution.as_mut())
+                    .unwrap_or(outcome)
+            } else if outcome.is_err()
                 && effect.load(Ordering::Acquire)
                 && matches!(
                     call.name.as_str(),
@@ -804,6 +812,9 @@ impl Harness {
             }
             if replying && call.name == "state_report" && result.is_ok() {
                 reports.push(call.id);
+            }
+            if call.name == "shell" {
+                cancellation.check()?;
             }
             inputs.push(receipt);
         }

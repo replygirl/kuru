@@ -5,7 +5,11 @@ use crate::{
     InvocationHold, ShellProgress, ShellStream, ToolInvocationContext,
     command_time::{CommandTime, Limit},
     redaction::Recent,
-    tools::{SHELL_IDLE, ShellRegistry, shell_with_progress},
+    tools::{
+        SHELL_IDLE, ShellRegistry,
+        profiles::{Launch, SetupRefused},
+        shell_with_progress,
+    },
 };
 use anyhow::{Context, Result, ensure};
 use kuru_core::{BackgroundAccess, ModeVersion, WorkPolicy};
@@ -14,7 +18,6 @@ use serde::Serialize;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, VecDeque},
-    path::PathBuf,
     pin::Pin,
     sync::{
         Arc, Mutex, Weak,
@@ -47,6 +50,29 @@ pub struct JobScope {
     pub worker: Option<String>,
     pub shell_denied: bool,
     pub owner_loss: Pin<Box<dyn Future<Output = ()> + Send + Sync>>,
+}
+
+impl JobScope {
+    /// A refused native setup consumes the first owner's wait. An attended
+    /// exception must still observe loss of the very same session.
+    pub(crate) fn with_retry(self) -> (Self, Self) {
+        use futures::FutureExt;
+        let loss = self.owner_loss.shared();
+        let first = Self {
+            version: self.version.clone(),
+            policy: self.policy,
+            worker: self.worker.clone(),
+            shell_denied: self.shell_denied,
+            owner_loss: Box::pin(loss.clone()),
+        };
+        (
+            first,
+            Self {
+                owner_loss: Box::pin(loss),
+                ..self
+            },
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -84,6 +110,7 @@ pub struct JobOutput {
 #[derive(Default)]
 struct State {
     launched: bool,
+    refused: Option<SetupRefused>,
     stopping: bool,
     stalled: bool,
     outcome: Option<JobStatus>,
@@ -118,7 +145,10 @@ impl Job {
     }
 
     fn status(&self) -> JobStatus {
-        let state = self.state.borrow();
+        self.status_at(&self.state.borrow())
+    }
+
+    fn status_at(&self, state: &State) -> JobStatus {
         match state.outcome {
             Some(_) if self.owner.has_owners() => JobStatus::CleanupUnconfirmed,
             Some(outcome) => outcome,
@@ -129,10 +159,11 @@ impl Job {
     }
 
     fn info(&self) -> JobInfo {
+        let state = self.state.borrow();
         JobInfo {
             handle: self.handle.clone(),
-            kuru_shell: self.note,
-            status: self.status(),
+            kuru_shell: self.note.filter(|_| state.launched),
+            status: self.status_at(&state),
         }
     }
 
@@ -196,6 +227,11 @@ impl Job {
     }
 
     fn settle(&self, result: Result<String>) {
+        let refused = result
+            .as_ref()
+            .err()
+            .and_then(|error| error.downcast_ref::<SetupRefused>())
+            .copied();
         let exit = result.ok().and_then(|raw| {
             let data: Value = serde_json::from_str(&raw).ok()?;
             Some(JobStatus::Exited {
@@ -204,6 +240,7 @@ impl Job {
             })
         });
         self.state.send_modify(|state| {
+            state.refused = refused.filter(|_| !state.stopping && !state.launched);
             state.outcome = Some(exit.unwrap_or(if state.stopping {
                 JobStatus::Stopped
             } else {
@@ -347,9 +384,8 @@ impl Jobs {
         context: &ToolInvocationContext,
         scope: JobScope,
         command: String,
-        note: Option<&'static str>,
+        launch: Launch,
         directory: Arc<Directory>,
-        root: PathBuf,
         hold: InvocationHold,
         effect: Option<&AtomicBool>,
     ) -> Result<JobInfo> {
@@ -364,7 +400,7 @@ impl Jobs {
                 .try_acquire()
                 .context("shell owner capacity exhausted")?,
         ));
-        let job = self.reserve(context, &scope, note)?;
+        let job = self.reserve(context, &scope, launch.note())?;
         if let Some(flag) = effect {
             flag.store(true, Ordering::Release);
         }
@@ -376,7 +412,7 @@ impl Jobs {
             let run = shell_with_progress(
                 &runner.owner,
                 directory,
-                root,
+                launch,
                 &command,
                 Limit::Idle(SHELL_IDLE),
                 Some(&progress),
@@ -394,12 +430,22 @@ impl Jobs {
             runner.settle(result);
         });
         let mut notices = job.state.subscribe();
-        let launched = notices
-            .wait_for(|state| state.launched || state.outcome.is_some())
-            .await?
-            .launched;
+        let (launched, refused) = {
+            let state = notices
+                .wait_for(|state| state.launched || state.outcome.is_some())
+                .await?;
+            (state.launched, state.refused)
+        };
         if let Some(flag) = effect {
             flag.store(!launched && job.owner.has_owners(), Ordering::Release);
+        }
+        if let Some(reason) = refused
+            && !job.owner.has_owners()
+        {
+            self.table()
+                .jobs
+                .retain(|existing| !Arc::ptr_eq(&job, existing));
+            return Err(reason.into());
         }
         ensure!(launched, "shell job failed to start");
         pending.0 = None;

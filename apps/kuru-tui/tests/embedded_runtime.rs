@@ -971,6 +971,37 @@ impl Installation {
     async fn run(&self, args: &[&str]) -> Result<Value> {
         Ok(self.run_with_stderr(args).await?.0)
     }
+
+    #[cfg(target_os = "macos")]
+    async fn installed_profiles(&self) -> Result<()> {
+        // The installed process inherits the fixture's empty PATH. Only
+        // the embedded program and stock system components are available.
+        let name = format!("verified-{}", self.label);
+        let inside = self.project.join(&name);
+        let outside = self.project.join("..").join(&name);
+        for profile in ["read-only", "workspace-write"] {
+            let source = format!("printf local > {name}; printf escaped > ../{name}");
+            let result = self
+                .run(&[
+                    "--allow-shell",
+                    "--shell-profile",
+                    profile,
+                    "tool",
+                    "shell",
+                    "--args",
+                    &serde_json::json!({"command":source}).to_string(),
+                ])
+                .await?;
+            ensure!(
+                result["kuru_shell"] == profile && result["success"] == false,
+                "installed {} profile {profile} returned {result}",
+                self.label
+            );
+            ensure!(!outside.exists() && inside.exists() == (profile == "workspace-write"));
+        }
+        ensure!(fs::read_to_string(inside)? == "local");
+        Ok(())
+    }
     /// [`Self::run`], returning its standard error beside its JSON.
     async fn run_with_stderr(&self, args: &[&str]) -> Result<(Value, String)> {
         let output = execute(self.command().args(["--provider", "demo"]).args(args))
@@ -2066,6 +2097,8 @@ async fn packaged_roundtrip(root: &Path) -> Result<()> {
         .await
         .with_context(|| format!("verify the direct installation's {}", mode.memory()))?;
     first.api_key_access().await?;
+    #[cfg(target_os = "macos")]
+    first.installed_profiles().await?;
     first
         .retire_memory()
         .await
@@ -2138,6 +2171,8 @@ async fn packaged_roundtrip(root: &Path) -> Result<()> {
         .await
         .with_context(|| format!("verify the updated installation's {}", mode.memory()))?;
     second.api_key_access().await?;
+    #[cfg(target_os = "macos")]
+    second.installed_profiles().await?;
     second
         .retire_memory()
         .await

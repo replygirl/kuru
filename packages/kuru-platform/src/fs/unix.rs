@@ -210,8 +210,7 @@ const MAX_TREE_DEPTH: usize = 128;
 
 pub(super) fn remove_tree(
     parent: &File,
-    _: &[(&Path, FileIdentity)],
-    _: &Path,
+    scratch: bool,
     name: &std::ffi::OsStr,
     held: File,
     expected: FileIdentity,
@@ -232,7 +231,7 @@ pub(super) fn remove_tree(
         }
         Err(failure) => return Err(failure),
     }
-    remove_children(&held, &mut removed, 0, at)?;
+    remove_children(&held, &mut removed, 0, at, scratch)?;
     verify_named(parent, name, expected, &mut removed)?;
     unlinkat(parent, name, AtFlags::REMOVEDIR).map_err(|error| (phase(removed), error.into()))?;
     drop(held);
@@ -299,6 +298,7 @@ fn remove_children(
     removed: &mut bool,
     depth: usize,
     at: &mut PathBuf,
+    scratch: bool,
 ) -> Result<(), (PublicationPhase, io::Error)> {
     if depth >= MAX_TREE_DEPTH {
         return Err((
@@ -320,6 +320,25 @@ fn remove_children(
         *at = base.join(name);
         #[cfg(test)]
         super::enumeration_seam::observe();
+        if scratch {
+            // A command can leave a symlink, socket or unreadable file.
+            // Opening such an object for reading is neither safe nor needed.
+            let stat = match rustix::fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) => stat,
+                Err(rustix::io::Errno::NOENT) => continue,
+                Err(error) => return Err((phase(*removed), error.into())),
+            };
+            if stat.st_ino != entry.ino() {
+                return Err((phase(*removed), denied("scratch entry changed")));
+            }
+            if rustix::fs::FileType::from_raw_mode(stat.st_mode) != rustix::fs::FileType::Directory
+            {
+                unlinkat(directory, name, AtFlags::empty())
+                    .map_err(|error| (phase(*removed), error.into()))?;
+                *removed = true;
+                continue;
+            }
+        }
         let child = openat(
             directory,
             name,
@@ -333,7 +352,7 @@ fn remove_children(
                 if !info.directory {
                     return Err((phase(*removed), denied("expected a regular directory")));
                 }
-                remove_children(&child, removed, depth + 1, at)?;
+                remove_children(&child, removed, depth + 1, at, scratch)?;
                 verify_named(directory, name, info.file.identity, removed)?;
                 unlinkat(directory, name, AtFlags::REMOVEDIR)
                     .map_err(|error| (phase(*removed), error.into()))?;
@@ -426,15 +445,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scratch_unlinks_special_entries_without_touching_the_target() {
+        use std::os::unix::{
+            fs::{PermissionsExt, symlink},
+            net::UnixListener,
+        };
+        let temporary = tempfile::tempdir_in("/tmp").unwrap();
+        let outside = temporary.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("keep"), b"outside").unwrap();
+        let path = temporary.path().join("scratch");
+        let root = Directory::ensure_private(&path).unwrap();
+        let nested = path.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        symlink(&outside, nested.join("link")).unwrap();
+        let _listener = UnixListener::bind(nested.join("socket")).unwrap();
+        let unreadable = nested.join("unreadable");
+        std::fs::write(&unreadable, "discard").unwrap();
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+        root.remove_scratch_tree().unwrap();
+        assert!(!path.try_exists().unwrap());
+        assert_eq!(std::fs::read(outside.join("keep")).unwrap(), b"outside");
+    }
+
+    #[test]
     fn removal_depth_admission_preserves_private_directory_and_descendant() {
         let temporary = tempfile::tempdir().unwrap();
         let root = Directory::ensure_private(&temporary.path().join("root")).unwrap();
         std::fs::write(root.path().join("sentinel"), b"private retained evidence").unwrap();
         let mut removed = false;
         let mut at = PathBuf::from("already/at/bound");
-        let (phase, error) =
-            remove_children(&root.anchor().file, &mut removed, MAX_TREE_DEPTH, &mut at)
-                .unwrap_err();
+        let (phase, error) = remove_children(
+            &root.anchor().file,
+            &mut removed,
+            MAX_TREE_DEPTH,
+            &mut at,
+            false,
+        )
+        .unwrap_err();
         assert_eq!(phase, PublicationPhase::Rejected);
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(at, Path::new("already/at/bound"));
@@ -520,8 +568,7 @@ mod native_refusal_contracts {
         let mut at = PathBuf::new();
         remove_tree(
             &parent.anchor().file,
-            &[],
-            root.path(),
+            false,
             OsStr::new("root"),
             held,
             identity,
