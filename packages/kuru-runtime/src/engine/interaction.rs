@@ -3,7 +3,6 @@
 use super::*;
 use crate::{Consent, InteractionNotice};
 use kuru_core::{
-    Handoffs,
     condition::Ability,
     interaction::{Refusal, Step},
 };
@@ -26,7 +25,14 @@ impl Harness {
         !self.withheld(Ability::Message)
             && match step {
                 Step::Contact => true,
-                Step::Work => self.profile.work.handoffs == Handoffs::Parts,
+                Step::Work => {
+                    self.profile
+                        .work
+                        .handoffs
+                        .ceilings(self.config.max_tool_calls)
+                        .0
+                        > 0
+                }
                 Step::Join => {
                     !self.profile.peering.edges().0.is_empty() && !self.withheld(Ability::Relate)
                 }

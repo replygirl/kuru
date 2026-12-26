@@ -11,9 +11,8 @@ use kuru_core::{
 /// rules as a new offer, without storing arguments or replaying the call.
 pub(crate) fn tool_abilities(name: &str) -> &'static [Ability] {
     match name {
-        "peer_send" | "peer_work" | "exchange" | "ask_consent" | "withdraw_consent" => {
-            &[Ability::Message]
-        }
+        "peer_send" | "peer_work" | "delegate" | "exchange" | "ask_consent"
+        | "withdraw_consent" => &[Ability::Message],
         "pass_carried" => &[Ability::Message, Ability::Remember],
         "release_carried" => &[Ability::Remember],
         "joint_bid" | "end_conflict" => &[Ability::Relate, Ability::Message],

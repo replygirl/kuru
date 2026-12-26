@@ -469,6 +469,7 @@
                 "shell_kill",
                 "web_fetch",
                 "web_search",
+                "delegate",
                 "ask_user"
               ]
             }

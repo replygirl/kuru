@@ -23,6 +23,18 @@ use tokio::sync::{mpsc, oneshot};
 const MAX_GRANTS: usize = 128;
 const MAX_DISPLAY_BYTES: usize = 512;
 
+/// The authorization preview must cover the same brief the worker receives.
+pub(crate) fn worker_brief(arguments: &Value) -> Option<&str> {
+    let fields = arguments.as_object()?;
+    let brief = fields.get("brief")?.as_str()?;
+    (fields.len() == 1
+        && brief.len() <= 4096
+        && !brief.trim().is_empty()
+        && brief.split('\n').all(crate::questions::safe_text)
+        && crate::project_text(brief).is_ok_and(|projected| projected == brief))
+    .then_some(brief)
+}
+
 /// Immutable facts used to authorize one dispatch. Its arguments are private
 /// and borrowed: the exact value remains held through the request-specific
 /// approval reply and is then passed to the tool transport.
@@ -72,6 +84,10 @@ impl<'a> PermissionInvocation<'a> {
             .unwrap_or_else(|| bounded_redacted(&exact_scope));
         let preview = if self.selector == PermissionSelector::native(NativeTool::WebSearch) {
             crate::WebSearch::public_query(self.arguments)
+                .unwrap_or("[withheld]")
+                .to_owned()
+        } else if self.selector == PermissionSelector::native(NativeTool::Delegate) {
+            worker_brief(self.arguments)
                 .unwrap_or("[withheld]")
                 .to_owned()
         } else {
@@ -729,6 +745,7 @@ const fn native_label(name: NativeTool) -> &'static str {
         NativeTool::ShellKill => "shell_kill",
         NativeTool::WebFetch => "web fetch",
         NativeTool::WebSearch => "send query to ChatGPT web search",
+        NativeTool::Delegate => "delegate to a worker",
         NativeTool::AskUser => "question for the person",
     }
 }
@@ -870,6 +887,27 @@ mod tests {
             "sk-proj-1234567890abcdef",
         ] {
             assert_eq!(preview(unsafe_query), "[withheld]");
+        }
+    }
+
+    #[test]
+    fn delegation_shows_one_complete_checked_brief_or_withholds_it() {
+        let preview = |args: &Value| {
+            PermissionInvocation::new(PermissionSelector::native(NativeTool::Delegate), None, args)
+                .unwrap()
+                .display()
+                .preview
+        };
+        let brief = format!("{}\nfinish", "one ".repeat(1022));
+        assert_eq!(preview(&serde_json::json!({"brief":brief})), brief);
+        for invalid in [
+            serde_json::json!({"brief":"x".repeat(4097)}),
+            serde_json::json!({"brief":"  \n  "}),
+            serde_json::json!({"brief":"first\nsk-proj-1234567890abcdef"}),
+            serde_json::json!({"brief":"ok","actor":"another"}),
+            serde_json::json!({"brief":"\u{202e}spoofed"}),
+        ] {
+            assert_eq!(preview(&invalid), "[withheld]");
         }
     }
 
@@ -1050,6 +1088,56 @@ mod tests {
             service.authorize(&invocation, None).await.unwrap(),
             PermissionOutcome::Denied
         );
+    }
+
+    #[tokio::test]
+    async fn delegation_permission_is_distinct_and_denial_wins() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let config = Config {
+            allow_shell: true,
+            allow_write: true,
+            ..Config::default()
+        };
+        let host = crate::ToolHost::new(root.path(), &config)?;
+        let args = serde_json::json!({"brief":"check the example"});
+        assert!(crate::is_permission_required(
+            &host.prepare_worker(&args, None).await.unwrap_err()
+        ));
+        let (sender, mut receiver) = mpsc::channel::<ApprovalRequest>(1);
+        let ask = ApprovalSender::new(sender);
+        let answer = async {
+            let checked = tokio::time::timeout(std::time::Duration::from_secs(10), receiver.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(checked.display.preview, "check the example");
+            assert!(checked.scope.target().is_none());
+            checked.reply.send(ApprovalAnswer::Session).unwrap();
+        };
+        let (approved, ()) = tokio::join!(host.prepare_worker(&args, Some(&ask)), answer);
+        assert_eq!(approved?, "check the example");
+        assert_eq!(host.prepare_worker(&args, None).await?, "check the example");
+        host.permission_service().reset_session()?;
+        assert!(crate::is_permission_required(
+            &host.prepare_worker(&args, None).await.unwrap_err()
+        ));
+        let denied = Config {
+            permissions: [PermissionAction::Allow, PermissionAction::Deny]
+                .into_iter()
+                .map(|action| PermissionRule {
+                    action,
+                    selector: PermissionSelector::native(NativeTool::Delegate),
+                    path: None,
+                })
+                .collect(),
+            ..config
+        };
+        let host = crate::ToolHost::new(root.path(), &denied)?;
+        assert!(crate::is_permission_denied(
+            &host.prepare_worker(&args, Some(&ask)).await.unwrap_err()
+        ));
+        assert!(receiver.try_recv().is_err());
+        Ok(())
     }
 
     #[tokio::test]

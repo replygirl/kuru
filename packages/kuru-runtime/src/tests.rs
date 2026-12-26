@@ -65,6 +65,7 @@ mod timeline;
 mod tool_results;
 mod units;
 mod work;
+mod workers;
 
 /// Releases every caller when a gated fixture unwinds. A failed assertion must
 /// not strand a checked read's spawn_blocking worker inside the gate, because

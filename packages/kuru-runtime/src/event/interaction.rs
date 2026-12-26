@@ -29,12 +29,29 @@ pub enum TransferStatus {
     Released,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerState {
+    Started,
+    Returned,
+    Limited,
+    Failed,
+    Cancelled,
+    PermissionRequired,
+    Denied,
+}
+
 /// The event actor is respectively the speaking relationship, the party
 /// recording an action, the requester, or the true author of the idea.
 /// Never include a contribution, proposed task or member's private text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum InteractionNotice {
+    Worker {
+        ordinal: u16,
+        state: WorkerState,
+        requests: u8,
+    },
     Member {
         kind: RelationshipKind,
         member: String,
@@ -73,6 +90,15 @@ impl InteractionNotice {
         }
         let other = |peer: &str| actor != peer && valid_identity(peer);
         match self {
+            Self::Worker {
+                ordinal,
+                state,
+                requests,
+            } => {
+                (1..=1024).contains(ordinal)
+                    && *requests <= crate::actor::WorkerAttempts::MAX
+                    && (*state != WorkerState::Started || *requests == 0)
+            }
             Self::Member {
                 member,
                 side,

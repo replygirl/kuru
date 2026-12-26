@@ -67,6 +67,12 @@ impl SubscriptionSession {
 
 #[async_trait]
 impl Provider for SubscriptionSession {
+    async fn release_worker(&self, actor: &str) {
+        if let Ok(provider) = self.active().await {
+            provider.release_worker(actor).await;
+        }
+    }
+
     fn web_search_destination(&self, model: &str) -> Option<ContextDestination> {
         self.0
             .try_read()
@@ -149,4 +155,19 @@ impl Provider for SubscriptionSession {
     async fn stream(&self, request: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()> {
         self.active().await?.stream(request, sink).await
     }
+}
+
+#[tokio::test]
+async fn a_bound_session_releases_only_the_finished_worker() -> Result<()> {
+    // Exercise the actual per-actor transport map without a login or request.
+    let provider = ResponsesProvider::new("https://example.invalid", "UNUSED")?;
+    let _part = provider.actor("part").await?;
+    let _worker = provider.actor("workers/one").await?;
+    let session = SubscriptionSession(RwLock::new(Some(provider)));
+    session.release_worker("workers/one").await;
+    let active = session.active().await?;
+    let actors = active.actors.lock().await;
+    assert!(actors.contains_key("part"));
+    assert!(!actors.contains_key("workers/one"));
+    Ok(())
 }

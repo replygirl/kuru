@@ -44,6 +44,7 @@ pub enum NativeTool {
     ShellKill,
     WebFetch,
     WebSearch,
+    Delegate,
     AskUser,
 }
 
@@ -56,6 +57,7 @@ impl NativeTool {
             | Self::ShellKill
             | Self::WebFetch
             | Self::WebSearch
+            | Self::Delegate
             | Self::AskUser => false,
             Self::FileRead
             | Self::ImageRead
@@ -437,7 +439,7 @@ pub fn decide(
             }
         }
         PermissionSelector::Native {
-            name: NativeTool::WebFetch | NativeTool::WebSearch,
+            name: NativeTool::WebFetch | NativeTool::WebSearch | NativeTool::Delegate,
         }
         | PermissionSelector::McpServer { .. } => PermissionAction::Ask,
         PermissionSelector::Native {

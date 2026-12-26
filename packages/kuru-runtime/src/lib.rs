@@ -44,7 +44,7 @@ pub use event::{
     ActorAction, ActorLoss, ActorNotice, CompactionNotice, Consent, ConversationNotice, Event,
     HookObservation, InteractionNotice, JoinCause, ParticipationNotice, StateReport,
     ToolObservation, ToolOutcome, TransferStatus, TurnLimitReason, UnitDegree, WorkMovement,
-    WorkRoute,
+    WorkRoute, WorkerState,
 };
 pub use metrics::{OperationMetric, OperationMetrics};
 pub use parents::{

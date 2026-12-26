@@ -34,6 +34,8 @@ mod questions;
 mod storage;
 #[path = "accounts/web_search.rs"]
 mod web_search;
+#[path = "accounts/workers.rs"]
+mod workers;
 
 const FIRST: &str = "account-alpha-private";
 const SECOND: &str = "account-beta-private";
@@ -51,6 +53,7 @@ struct Provider {
     job_call: AtomicBool,
     question_call: AtomicUsize,
     search_call: AtomicUsize,
+    worker_call: AtomicBool,
     release: Notify,
     entered: Notify,
     revoke: AtomicU16,
@@ -126,7 +129,9 @@ async fn complete(
     if let Some(response) = web_search::hosted(&request) {
         return response;
     }
-    let output = if let Some(output) = web_search::proposal(&provider, &request) {
+    let output = if let Some(output) = workers::reply(&provider, &request) {
+        output
+    } else if let Some(output) = web_search::proposal(&provider, &request) {
         output
     } else if let Some(output) = questions::request(&provider, &request) {
         output
@@ -167,6 +172,7 @@ async fn complete(
 }
 
 struct Issuer {
+    mode: &'static str,
     address: String,
     callback: String,
     storage: &'static str,
@@ -214,6 +220,7 @@ impl Issuer {
         let address = listener.local_addr()?.to_string();
         let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         Ok(Self {
+            mode: "freudian",
             address,
             provider,
             task,
@@ -240,7 +247,7 @@ impl Issuer {
         args: &[&str],
         ready: &[&str],
     ) -> Result<Terminal> {
-        let mut extra = vec!["--mode", "freudian", "-c", "max_rounds=1"];
+        let mut extra = vec!["--mode", self.mode, "-c", "max_rounds=1"];
         extra.extend(args);
         #[cfg(unix)]
         {
@@ -280,7 +287,7 @@ impl Issuer {
         };
         Ok(command
             .envs(self.env())
-            .args(["--mode", "freudian", "-c", "max_rounds=1"])
+            .args(["--mode", self.mode, "-c", "max_rounds=1"])
             .args(args)
             .output()?)
     }

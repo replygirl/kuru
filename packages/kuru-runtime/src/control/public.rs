@@ -36,6 +36,13 @@ pub fn public_interaction(actor: &str, notice: &crate::InteractionNotice) -> Val
     use crate::InteractionNotice;
     let actor = public_actor(actor);
     match notice {
+        InteractionNotice::Worker {
+            ordinal,
+            state,
+            requests,
+        } => {
+            json!({"phase":"worker","actor":actor,"worker":ordinal,"state":state,"requests":requests})
+        }
         InteractionNotice::Member {
             member,
             direction,
