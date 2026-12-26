@@ -2,15 +2,37 @@
 
 Kuru's local data directory holds project memory and the private state that identifies its ChatGPT sign-in. On macOS and Linux, the default is `~/.local/share/kuru` unless `XDG_DATA_HOME` is set. On Windows it is `%LOCALAPPDATA%\kuru`, falling back to `%USERPROFILE%\AppData\Local\kuru` when needed. `--data-dir` or `KURU_DATA_DIR` selects another location. Keep this directory private. Built-in file tools and automatic configuration and prompt discovery exclude it.
 
-Each canonical project has its own managed memory beneath `memory/<project-hash>/`. The bundled Dolt runtime cache is under `tools/dolt` by default. Kuru keeps [ChatGPT tokens](/guide/authentication#where-your-sign-in-is-kept) in the operating system credential store. The private `auth/openai` directory holds a nonsecret binding, or the tokens themselves when the host lacks a credential service. Earlier file copies may also contain tokens. Kuru never imports other applications' logins. The Responses route reads an API key from its configured environment variable and does not copy the key into this report.
+Each canonical project has its own managed memory beneath `memory/<project-hash>/`. The bundled Dolt runtime cache is under `tools/dolt` by default.
+
+Kuru keeps [ChatGPT tokens](/guide/authentication#where-your-sign-in-is-kept) in the operating system credential store. The private `auth/openai` directory holds a nonsecret binding, or the tokens themselves when the host lacks a credential service. Earlier file copies may also contain tokens. Kuru never imports other applications' logins. API connections that require keys read them from the configured environment variables. Store only the variable names in configuration.
 
 Chat and notes do not expire automatically. `kuru memory forget` removes one selected active note while retaining older revisions. `kuru memory purge --yes` removes the selected project's managed current memory and revisions after confirmation. It retains original/shared legacy input, exports, backups, other projects, and the engine cache. Neither operation promises secure erasure from physical storage or copies outside Kuru's managed project store.
 
-The doctor never prints credentials, account identifiers, configuration values, private paths, or memory rows. Plain `kuru doctor` checks local evidence, including whether a selected Responses variable is populated. Explicit `--online` may send credentials to the selected provider to list models and separately requests the public release manifest without credentials. Neither operation refreshes sign-in or sends a prompt. A memory result from a live owner is a bounded read-only status check; cold SQL health may remain unverified.
+The doctor never prints credentials, account identifiers, configuration values, private paths, or memory rows. Plain `kuru doctor` checks local evidence, including whether the first configured key is present or the selected connection is set up without a key. Explicit `--online` may send credentials to the selected provider to list models and separately requests the public release manifest without credentials. Neither operation refreshes sign-in or sends a prompt. A memory result from a live owner is a bounded read-only status check. Cold SQL health may remain unverified.
 
-Per-project [sealing](./memory#seal-project-memory) is optional. It encrypts memory text and derived content in the selected project and subsequent native backups. IDs, times, sizes, kinds and revision relationships stay readable. The directory recovery key can reopen those backups. Keep it separate from your data. Exports, preceding backups, legacy SQLite input, personal memory, diagnostics, sign-in state and tool caches remain outside this protection. Use operating system account and storage controls for the whole directory. When a provider request is made, the request content selected for that interaction is sent to the configured provider under its service terms; local diagnostic commands do not make such a request.
+Per-project [sealing](./memory#seal-project-memory) is optional. It encrypts memory text and derived content in the selected project and subsequent native backups. IDs, times, sizes, kinds and revision relationships stay readable. The directory recovery key can reopen those backups. Keep it separate from your data. Exports, preceding backups, legacy SQLite input, personal memory, diagnostics, sign-in state and tool caches remain outside this protection. Use operating system account and storage controls for the whole directory.
+
+In [plain mode](../reference/commands#read-chat-in-scrollback), your terminal
+can retain private reviews and sign-in prompts alongside chat. A project
+purge leaves terminal scrollback and logs untouched.
 
 See [Parts, relationships & memory](./memory) for project histories, exports, and deletion controls, and [Configuration](../reference/configuration) for precedence and route settings.
+
+## Where a request goes
+
+- A model request can include instructions, your prompt, selected memories,
+  images and tool results. [Part assignments and fallbacks](../guide/authentication#can-a-request-go-to-another-provider)
+  can send context to more than one service in a turn. Check the recipient
+  before [approving a destination](../guide/authentication#review-a-destination).
+- [Local dictation](../reference/commands#dictate-a-draft-or-hear-an-answer)
+  transcribes on your machine. ChatGPT dictation uploads the recording.
+  In either case you can edit the resulting draft before you send it.
+- With [messaging accounts](../reference/commands#messaging-accounts), the
+  platform can see messages, attachments and replies. [Voice messages](../reference/commands#voice-messages)
+  already pass through that platform. When enabled, Kuru transcribes them
+  locally and submits the words immediately.
+- [Tools](../reference/tools), external agents, configured servers and
+  update checks can also contact other systems.
 
 ## Local user profiles
 
