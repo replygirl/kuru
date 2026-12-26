@@ -76,6 +76,8 @@ and [Apple API keys](https://developer.apple.com/documentation/AppStoreConnectAP
 | `APPLE_NOTARY_KEY_ID` | Variable | Notarization Key ID |
 | `APPLE_NOTARY_ISSUER_ID` | Variable | Notarization Issuer ID |
 
+The macOS command embeds the [microphone purpose](https://developer.apple.com/documentation/bundleresources/information-property-list/nsmicrophoneusagedescription) for explicit dictation. The hardened runtime signature includes only the [audio input entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.device.audio-input). The person still controls operating system access. Native fixtures check the embedded description and the entitlements on a private ad hoc signature without opening a microphone.
+
 The macOS job adds its temporary keychain to the runner's search list so
 codesign can build the certificate chain. It requires exactly one valid identity
 matching `MACOS_SIGNING_IDENTITY` in that keychain and signs by the matching

@@ -71,6 +71,15 @@ fn embed_speech() -> Result<()> {
 fn main() -> Result<()> {
     embed_speech().context("prepare local speech with `mise run //packages/kuru-connectors:speech:prepare` or import the pinned model with --archive")?;
     println!("cargo::rerun-if-changed=build.rs");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        // Embed the usage description in the standalone executable. Forward
+        // the path separately so spaces and commas do not split the argument.
+        let plist = Path::new(env!("CARGO_MANIFEST_DIR")).join("support/Info.plist");
+        println!("cargo::rerun-if-changed=support/Info.plist");
+        println!("cargo::rustc-link-arg-bin=kuru=-Wl,-sectcreate,__TEXT,__info_plist");
+        println!("cargo::rustc-link-arg-bin=kuru=-Xlinker");
+        println!("cargo::rustc-link-arg-bin=kuru={}", plist.display());
+    }
     // The CLI has no dynamic plugin ABI. On macOS the debug linker otherwise
     // keeps a large export trie of Rust names even after stripping a private
     // packaging copy. Keep local debug symbols and LLVM coverage data intact.
