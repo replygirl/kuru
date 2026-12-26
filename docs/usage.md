@@ -1240,6 +1240,11 @@ the required senders, then exits. A busy session stays with its existing
 driver. After sleep or downtime, missed intervals become at most one late
 attempt per plan.
 
+After a Discord outage, the running gateway processes replayed messages,
+including stop requests, before checking for due plans. Once Discord confirms
+the session has resumed, you don't need to send a new message to restart
+check-ins.
+
 Each profile runs at most one receiver. For example,
 `kuru gateway run --token-stdin discord` serves only that Discord bot.
 Check-ins on all other accounts wait while this receiver holds the
