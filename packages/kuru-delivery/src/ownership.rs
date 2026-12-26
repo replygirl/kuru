@@ -11,6 +11,7 @@ use kuru_platform::fs::{Directory, NameRetention, Privacy};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Manager {
+    Npm,
     Mise,
     Homebrew,
 }
@@ -18,6 +19,7 @@ pub enum Manager {
 impl Manager {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Npm => "npm",
             Self::Mise => "mise",
             Self::Homebrew => "Homebrew",
         }
@@ -25,6 +27,7 @@ impl Manager {
 
     pub fn update_hint(self) -> &'static str {
         match self {
+            Self::Npm => crate::npm::UPDATE,
             Self::Mise => "mise upgrade github:replygirl/kuru",
             Self::Homebrew => "brew upgrade kuru",
         }
@@ -97,10 +100,15 @@ pub fn classify(resolved: &Path, environment: &OwnershipEnv) -> Option<Manager> 
 
 /// Read-only resolved ownership for advisory hints; grants no replacement authority.
 pub fn resolved_manager(invoked: &Path, environment: &OwnershipEnv) -> Result<Option<Manager>> {
-    Ok(classify_filesystem_roots(
-        &invoked.canonicalize()?,
-        environment.roots(),
-    ))
+    checked_manager(&invoked.canonicalize()?, environment)
+}
+
+fn checked_manager(resolved: &Path, environment: &OwnershipEnv) -> Result<Option<Manager>> {
+    // An npm prefix can itself live underneath a mise-owned Node installation.
+    if crate::npm::owns(resolved)? {
+        return Ok(Some(Manager::Npm));
+    }
+    Ok(classify_filesystem_roots(resolved, environment.roots()))
 }
 
 /// Held non-manager installation facts. Revalidation is a fresh preflight,
@@ -134,7 +142,7 @@ pub fn installed(invoked: &Path, environment: &OwnershipEnv) -> Result<Installat
         .context("installed executable could not be resolved")?;
     // Resolve the complete root set, including default Cellars which may be
     // links to another volume. Pure classification needs no filesystem.
-    if let Some(manager) = classify_filesystem_roots(&resolved, environment.roots()) {
+    if let Some(manager) = checked_manager(&resolved, environment)? {
         bail!(
             "This Kuru is managed by {} ({resolved:?}); update it with '{}'. 'kuru update' does not replace package-manager files.",
             manager.label(),
@@ -174,6 +182,39 @@ fn classify_filesystem_roots(resolved: &Path, roots: Vec<(Manager, PathBuf)>) ->
 mod tests {
     use super::*;
     use std::{ffi::OsStr, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn npm_survives_a_global_alias_below_a_managed_node_prefix() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path();
+        let package = root.join("installs/node/26/lib/node_modules/@replygirl/kuru-linux-x64");
+        let bin = package.join("kuru-native");
+        std::fs::create_dir_all(&bin)?;
+        let native = bin.join("kuru");
+        std::fs::write(&native, "program")?;
+        let alias = root.join("global-wrapper");
+        std::os::unix::fs::symlink(&native, &alias)?;
+        let environment = OwnershipEnv {
+            mise_data_dir: Some(root.to_owned()),
+            ..OwnershipEnv::default()
+        };
+        assert_eq!(resolved_manager(&alias, &environment)?, Some(Manager::Mise));
+        std::fs::write(
+            package.join("package.json"),
+            r#"{"name":"@replygirl/kuru","kuruTarget":"x86_64-unknown-linux-gnu"}"#,
+        )?;
+        let owner = resolved_manager(&alias, &environment)?.unwrap();
+        assert_eq!(owner, Manager::Npm);
+        assert_eq!(owner.update_hint(), "npm install -g @replygirl/kuru@latest");
+        assert!(
+            installed(&alias, &environment)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains(owner.update_hint())
+        );
+        Ok(())
+    }
 
     #[test]
     fn resolved_manager_components_and_overrides_do_not_claim_near_misses() {

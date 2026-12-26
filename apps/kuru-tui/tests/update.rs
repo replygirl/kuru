@@ -129,10 +129,25 @@ async fn manager_owned_update_refuses_release_source_and_alias_without_effects()
                 "mise upgrade github:replygirl/kuru",
             ),
             ("Homebrew", "cellar", "kuru/v/bin", "brew upgrade kuru"),
+            (
+                "npm",
+                "project prefix",
+                "node_modules/@replygirl/kuru-native-host/kuru-native",
+                "npm install -g @replygirl/kuru@latest",
+            ),
         ] {
             let manager_root = root.path().join(base);
             let bin = manager_root.join(suffix);
             std::fs::create_dir_all(&bin)?;
+            if manager == "npm" {
+                std::fs::write(
+                    bin.parent().unwrap().join("package.json"),
+                    serde_json::to_vec(&serde_json::json!({
+                        "name": "@replygirl/kuru",
+                        "kuruTarget": kuru_delivery::archive::host_target()?
+                    }))?,
+                )?;
+            }
             let executable = bin.join("kuru");
             let mut copy = Command::new(std::env::current_exe()?);
             copy.args([
