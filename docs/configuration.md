@@ -431,8 +431,8 @@ api_key_env = "OPENAI_API_KEY"
 ```
 
 `mode` accepts `ifs`, `polyvagal`, `freudian`, `jungian`, `transactional`,
-`dialogical` or an available `@ID`. `provider` is `codex`,
-`responses` or `demo`. The optional `effort` field is a provider-advertised
+`dialogical` or an available `@ID`. `provider` accepts `codex`, `responses`,
+`demo` or a [configured name](#named-providers). The optional `effort` field is a provider-advertised
 string, such as `effort = "high"`. Models and effort levels vary by account and
 provider; consult `kuru models` instead of relying on a hardcoded list.
 `model = "auto"` uses provider selection. Kuru preserves newly advertised effort
@@ -466,9 +466,10 @@ estimate.
 Sizing makes no extra provider request and does not imply a cache hit. The
 status display names the estimate method.
 
-Model windows come from validated route metadata or the pinned catalog. When
-neither provides a window, Kuru assumes 128,000 tokens and labels that assumption.
-For an unfamiliar model you can configure the fallback window and output reserve:
+Kuru uses a validated advertised window, a verified window for the same
+route or a [per-model assumption](#model-assumptions), in that order.
+Otherwise the window defaults to a labelled 128,000-token assumption. You
+can configure that general fallback and the output reserve.
 
 ```toml
 assumed_context_window_tokens = 128000
@@ -1111,6 +1112,85 @@ ChatGPT login or request does not switch to API-key access.
 The former `codex_command` option has been removed. Delete it from existing
 configuration and run `kuru login` to establish Kuru's own session. Existing
 `provider = "codex"` selections remain valid.
+
+## Named providers
+
+Keep several Responses connections in one file. Choose one with the top-level
+`provider`, a typed override such as `-c 'provider="studio"'`, or
+`--provider studio`. To see the available models, run
+`kuru --provider studio models`. To start a conversation, use
+`kuru --provider studio --model MODEL_ID`. Each name has its own remembered
+model and effort.
+
+```toml
+provider = "studio"
+model = "team-model"
+
+[providers.studio]
+protocol = "responses"
+api_base = "https://models.example.org/v1"
+api_key_env = "STUDIO_KEY"
+
+[providers.lab]
+protocol = "responses"
+api_base = "https://lab.example.org/v1"
+api_key_env = "LAB_KEY"
+```
+
+Up to 64 sections can coexist. Names use 1–64 ASCII letters, digits, hyphens
+or underscores. `codex`, `demo` and `anthropic` are reserved. The built-in
+`responses` accepts a section and keeps its default protocol, base URL and
+key variable. Its `api_base` and `api_key_env` can also be written at the top
+level. Choose one spelling of each field per layer. All `-c` arguments form
+one layer.
+
+A new name requires all three fields after layering. Keep the model and
+effort at the top level. Store only a variable name in `api_key_env`. Kuru
+checks all sections, including syntax of references in unused endpoints,
+but uses only the selected connection. Unused keys are never read.
+`kuru --provider NAME auth` and `kuru --provider NAME doctor` check that
+selection and report other configured providers as unchecked.
+
+Repository changes to any part of the selected connection require workspace
+review, even if a different layer supplied the rest. Automatic repository
+endpoints must be literal. A managed constraint such as
+`constraints.providers.studio.api_key_env = "STUDIO_KEY"` applies after
+overrides. `kuru config` and `/config` redact sensitive query values. Keep
+secrets out of URLs.
+
+### Model assumptions
+
+You can supply facts missing from a provider's catalog. Quote the exact model
+ID when it contains punctuation. For the `studio` example above, add this
+section to the same file.
+
+```toml
+[providers.studio.models."team-model"]
+context_window_tokens = 65536
+max_output_tokens = 8192
+efforts = ["low", "high"]
+tools = true
+
+[providers.studio.models."team-model".prices]
+input_per_million_usd = "1.25"
+cached_input_per_million_usd = "0.10"
+output_per_million_usd = "4"
+```
+
+The examples are assumptions. Kuru checks each fact against the selected
+provider and exact model ID. A valid server report takes priority, followed
+by a verified record for the same route, then the configured assumption.
+A price schedule comes from one source. Omit `prices` to leave unresolved
+rates unknown. `/cost` distinguishes configured and advertised estimates.
+
+A section supports up to 256 model IDs of 1–256 bytes. Token limits are
+1–2,000,000 and maximum output must fit the window. The optional effort list
+can suggest 1–64 distinct names of up to 128 bytes each.
+`tools = false` suppresses offers where tool support is unknown.
+`tools = true` grants no permissions. A price table needs input and output
+rates after merging. The cached input rate is optional. Use quoted
+nonnegative decimals up to 32 characters in USD per million tokens. These
+fields take literal values. Keep the active model and effort at the top level.
 
 ## Language servers
 

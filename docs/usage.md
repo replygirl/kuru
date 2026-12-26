@@ -619,6 +619,11 @@ deliberation and the project model for the reply. Each invocation uses its
 own recorded price. A separate model or effort also separates cache keys,
 so check the cached input and total estimates together.
 
+A provider can advertise rates directly. You can also set
+[assumed rates](configuration.md#model-assumptions) per model and provider.
+`/cost` shows separate subtotals for these sources. The status row labels
+assumed and advertised rates, and shows `mixed · /cost` for multiple known sources.
+
 Missing reports and prices are shown as unknown or incomplete. An incomplete
 estimate names the priced terms it left out, such as a long-context tier or a
 cache-write rate, and a term that cannot be decided is never applied in part.

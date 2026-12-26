@@ -1,6 +1,8 @@
 use super::*;
 use std::cell::RefCell;
 
+mod providers;
+
 fn snapshot(
     user: &str,
     repo: &str,

@@ -10,6 +10,7 @@ use anyhow::{Context, Result};
 use diagnostics::Operation;
 use kuru_core::{ModelInfo, ResponsesRouteConfig};
 use reqwest::{RequestBuilder, StatusCode, Url};
+use serde::Deserialize;
 use serde_json::Value;
 
 pub(super) fn url(base: &str, operation: Operation) -> Result<Url> {
@@ -29,17 +30,41 @@ pub(super) fn decode(value: &Value, operation: Operation) -> Result<Vec<ModelInf
     let data = value["data"]
         .as_array()
         .context("models response lacks data array")?;
+    let mut ids = std::collections::BTreeSet::new();
     data.iter()
         .map(|model| {
             let id = model["id"].as_str().context("model lacks ID")?;
-            // The public /models API does not advertise reasoning effort. Never
-            // infer a static effort catalog or filter away future model names.
+            // Do not multiply one declaration across repeated, ambiguous rows.
+            anyhow::ensure!(ids.insert(id), "ambiguous model ID");
+            let mut metadata = advertised_model_metadata(model);
+            metadata.prices = model
+                .get("prices")
+                .and_then(|prices| kuru_core::ModelRates::deserialize(prices).ok())
+                .and_then(|rates| rates.advertised());
+            // The public /models API has no effort field, but compatible
+            // servers may advertise an explicit list. Never infer one by ID.
+            let efforts = model["efforts"]
+                .as_array()
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .map(|value| {
+                            value
+                                .as_str()
+                                .filter(|name| {
+                                    !name.trim().is_empty() && !name.chars().any(char::is_control)
+                                })
+                                .map(str::to_owned)
+                        })
+                        .collect::<Option<Vec<_>>>()
+                })
+                .unwrap_or_default();
             Ok(ModelInfo {
                 id: id.into(),
                 name: id.into(),
-                efforts: vec![],
+                efforts,
                 default_effort: None,
-                metadata: advertised_model_metadata(model),
+                metadata,
             })
         })
         .collect::<Result<Vec<_>>>()

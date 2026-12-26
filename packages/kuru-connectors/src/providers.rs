@@ -8,12 +8,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
 use kuru_core::{
     Completion, CompletionRequest, Config, ContentBlock, ContextBudget, ContextEstimate,
     ContextSizing, ContextSourceKind, ContextSourceSize, Message, ModelInfo, ModelMetadata,
-    ModelRoute, TokenizerEncoding, Usage, advertised_metadata, enrich_model,
+    ModelRoute, ProviderModels, ProviderRoute, TokenizerEncoding, Usage, advertised_metadata,
     estimated_tokens_for_bytes, tokenizer_for_model,
 };
 use serde_json::{Value, json};
@@ -626,18 +626,21 @@ async fn provider_with_auth(
     config: &Config,
     auth: impl FnOnce() -> Result<AuthManager>,
 ) -> Result<Arc<dyn Provider>> {
-    match config.provider.as_str() {
-        "demo" => Ok(Arc::new(DemoProvider)),
-        "codex" => {
+    match config.provider_route()? {
+        ProviderRoute::Demo => Ok(Arc::new(DemoProvider)),
+        ProviderRoute::Codex => {
             let manager = auth()?;
             let initial = manager.credentials_snapshot().await?;
             Ok(Arc::new(ResponsesProvider::subscription(manager, initial)?))
         }
-        "responses" => Ok(Arc::new(ResponsesProvider::new(
-            &config.api_base,
-            &config.api_key_env,
-        )?)),
-        other => bail!("unknown provider: {other}"),
+        ProviderRoute::Responses {
+            api_base,
+            api_key_env,
+        } => {
+            let mut provider = ResponsesProvider::new(api_base, api_key_env)?;
+            provider.models = config.provider_models().clone();
+            Ok(Arc::new(provider))
+        }
     }
 }
 
@@ -796,6 +799,7 @@ struct Pending {
 /// runtime can separately provide eligible historical groups on dispatch.
 pub struct ResponsesProvider {
     base: String,
+    models: ProviderModels,
     auth: Authentication,
     client: reqwest::Client,
     start_timeout: Duration,
@@ -817,6 +821,7 @@ impl ResponsesProvider {
         Ok(Self {
             base: base.trim_end_matches('/').into(),
             auth: Authentication::Environment(key_env.into()),
+            models: ProviderModels::default(),
             client: provider_client()?,
             start_timeout: COMPLETION_TIMEOUT,
             actors: Mutex::new(BTreeMap::new()),
@@ -835,6 +840,7 @@ impl ResponsesProvider {
         Ok(Self {
             base,
             auth: Authentication::Subscription { manager, initial },
+            models: ProviderModels::default(),
             client: provider_client()?,
             start_timeout: COMPLETION_TIMEOUT,
             actors: Mutex::new(BTreeMap::new()),
@@ -849,10 +855,8 @@ impl ResponsesProvider {
     fn model_route(&self) -> ModelRoute {
         if self.is_subscription() {
             ModelRoute::CodexSubscription
-        } else if self.base == "https://api.openai.com/v1" {
-            ModelRoute::OpenAiResponses
         } else {
-            ModelRoute::CustomResponses
+            ModelRoute::responses(&self.base)
         }
     }
 
@@ -876,7 +880,7 @@ impl ResponsesProvider {
     fn enrich_models(&self, models: Vec<ModelInfo>) -> Result<Vec<ModelInfo>> {
         models
             .into_iter()
-            .map(|model| enrich_model(self.model_route(), model))
+            .map(|model| self.models.resolve(self.model_route(), model))
             .collect()
     }
 
@@ -2002,6 +2006,7 @@ mod tests {
     use super::*;
     use crate::test_support::{HttpFixture, Reply, request};
     use crate::{CompatibilityCode, incompatibility};
+    use anyhow::bail;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
@@ -3091,6 +3096,42 @@ mod tests {
         assert_eq!(models[0].id, "future-2099");
         assert!(models[0].efforts.is_empty());
         assert!(models[0].metadata.prices.is_none());
+    }
+
+    #[tokio::test]
+    async fn advertised_model_rates_and_efforts_cannot_forge_a_verified_basis() {
+        use kuru_core::{FactProvenance, PriceBasis};
+        let peer = HttpFixture::new(vec![
+            Reply::json(json!({"data":[
+                {"id":"fresh","efforts":["unfamiliar"],"prices":{"input_per_million_usd":"0","output_per_million_usd":"2"}},
+                {"id":"bad","prices":{"input_per_million_usd":"-1","output_per_million_usd":"1"}},
+                {"id":"forged","prices":{"input_per_million_usd":"5","output_per_million_usd":"6","basis":"api-standard"}}
+            ]})),
+            Reply::json(json!({"data":[{"id":"fresh"},{"id":"fresh"}]}))
+        ]).await;
+        let mut provider = ResponsesProvider::new(&peer.url, "").unwrap();
+        provider.models = serde_json::from_value(json!({
+            "fresh": {"efforts":["configured"]},
+            "bad":{"prices":{"input_per_million_usd":"1","output_per_million_usd":"2"}},
+            "absent":{"context_window_tokens":15000}
+        }))
+        .unwrap();
+        let models = provider.models().await.unwrap();
+        assert_eq!(models.len(), 3);
+        assert_eq!(models[0].efforts, ["unfamiliar"]);
+        assert_eq!(
+            models[0].metadata.efforts_provenance,
+            Some(FactProvenance::RouteAdvertisement)
+        );
+        let price = models[0].metadata.prices.as_ref().unwrap();
+        assert_eq!(price.input_per_million_usd, "0");
+        assert_eq!(price.basis, PriceBasis::RouteAdvertisement);
+        assert_eq!(
+            models[1].metadata.prices.as_ref().unwrap().basis,
+            PriceBasis::ConfiguredAssumption
+        );
+        assert!(models[2].metadata.prices.is_none());
+        assert!(provider.models().await.is_err());
     }
 
     #[test]
