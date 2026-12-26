@@ -1,6 +1,9 @@
 //! Managed companion candidates. No caller receives a general personal
 //! view or a means to publish that candidate on its own.
 use super::*;
+mod companion;
+use companion::Companion;
+pub(crate) use companion::{forget_companion, reject_selected};
 #[cfg(test)]
 mod tests;
 use crate::{
@@ -20,6 +23,8 @@ pub struct PersonalDream {
 pub struct PersonalCandidate {
     candidate: Candidate,
     project_branch: String,
+    access: Box<PersonalAccess>,
+    link: Box<Companion>,
 }
 
 const CHANGED: &str = "the selected personal dream changed";
@@ -59,9 +64,19 @@ impl PersonalAccess {
                 .await?
                 .ok_or(error)?,
         };
+        let original = PersonalDream {
+            project_branch: project.branch().to_owned(),
+            side: candidate.publication_side(candidate.base())?,
+            generation: candidate.owner_generation().map(str::to_owned),
+        };
+        // The cross-store identity must survive loss of the writer before
+        // any private material can be appended to this candidate.
+        let link = Companion::start(project, original).await?;
         Ok(PersonalCandidate {
             candidate,
             project_branch: project.branch().to_owned(),
+            access: Box::new(self.clone()),
+            link: Box::new(link),
         })
     }
 }
@@ -146,11 +161,15 @@ impl PersonalCandidate {
             let head = self.candidate.view().revision().await?;
             let live = personal.revision().await?;
             if live == self.candidate.base() {
-                return Ok(PersonalDream {
+                let proof = PersonalDream {
                     project_branch: self.project_branch.clone(),
                     side: self.candidate.publication_side(&head)?,
                     generation: self.candidate.owner_generation().map(str::to_owned),
-                });
+                };
+                self.link
+                    .seal(project.view().checked_data_root()?, &proof)
+                    .await?;
+                return Ok(proof);
             }
             let outcome = self.candidate.reconcile_with_live(&head, &live).await?;
             match outcome.result {
@@ -165,6 +184,14 @@ impl PersonalCandidate {
         bail!(crate::CandidateConflict)
     }
 
+    /// Terminal teardown after ordinary settlement has failed. Release the
+    /// checked writer and any successor handle without resolving the draft.
+    /// A later inspection must use the retained exact creation identities.
+    pub async fn detach(&self) -> Result<()> {
+        let draft = self.candidate.view().close().await;
+        draft.and(self.access.close().await)
+    }
+
     pub async fn abandon(&mut self) -> Result<()> {
         // A dropped summary or rebase future may have left the candidate
         // handle stale. Query its original receipt before attempting cleanup.
@@ -174,13 +201,17 @@ impl PersonalCandidate {
         };
         if remote.session.uncertain_write.load(Ordering::Acquire) {
             if let Some(proved) = view.recover_candidate_transition().await? {
-                ensure!(
-                    matches!(proved.resolution, CandidateTransitionResolution::Abandoned),
-                    CHANGED
-                );
-                return Ok(());
-            }
-            if let Some(proved) = view.recover_candidate_unit().await? {
+                match proved.resolution {
+                    CandidateTransitionResolution::Abandoned => return Ok(()),
+                    CandidateTransitionResolution::OpenUnchanged
+                    | CandidateTransitionResolution::OpenConflict => {
+                        let fresh = proved.candidate.context(CHANGED)?;
+                        ensure!(fresh.branch() == self.candidate.branch(), CHANGED);
+                        self.candidate = fresh;
+                    }
+                    _ => bail!(CHANGED),
+                }
+            } else if let Some(proved) = view.recover_candidate_unit().await? {
                 ensure!(
                     proved.candidate.branch() == self.candidate.branch(),
                     CHANGED
@@ -202,8 +233,9 @@ impl PersonalCandidate {
                 self.candidate = proof.candidate;
             }
         }
-        let head = self.candidate.view().revision().await?;
-        self.candidate.abandon_exact(&head).await
+        // A pinned view cannot reconnect after its service goes away. Use
+        // the creation identity on a fresh checked attachment instead.
+        Box::pin(self.link.reject_writing(&self.access, &self.candidate)).await
     }
 }
 
@@ -212,44 +244,22 @@ impl PersonalDream {
         &self,
         access: &'a PersonalAccess,
         project: &Candidate,
-    ) -> Result<(&'a PersonalStore, crate::CandidateRefStatus)> {
-        ensure!(self.project_branch == project.branch(), CHANGED);
+    ) -> Result<(&'a PersonalStore, Companion)> {
         let personal = access.checked_view(&project.view())?;
         access.check().await?;
         ensure!(
             self.side.scope == personal.scope() && self.side.instance == personal.instance()?,
             CHANGED
         );
-        let status = personal
-            .store
-            .candidate_ref_status(&self.side.branch())
-            .await?;
-        ensure!(
-            status.base.as_ref() == Some(&self.side.base)
-                && status.head.as_ref() == Some(&self.side.head),
-            CHANGED
-        );
-        Ok((personal, status))
+        Ok((
+            personal,
+            Companion::for_review(project, self, personal).await?,
+        ))
     }
 
     pub async fn reject(&self, access: &PersonalAccess, project: &Candidate) -> Result<()> {
-        let (personal, status) = self.checked(access, project).await?;
-        let candidate = personal
-            .store
-            .reattach_dream(self.side.creation, self.generation.as_deref(), &status)
-            .await?;
-        if let Err(error) = candidate.abandon_exact(&self.side.head).await {
-            let outcome = personal
-                .store
-                .recover_candidate_transition()
-                .await?
-                .context(error)?;
-            ensure!(
-                matches!(outcome.resolution, CandidateTransitionResolution::Abandoned),
-                CHANGED
-            );
-        }
-        Ok(())
+        let (personal, link) = self.checked(access, project).await?;
+        Box::pin(link.reject(access, personal)).await
     }
 
     /// The final check runs after both admissions and before the only
@@ -264,7 +274,13 @@ impl PersonalDream {
         cancelled: impl std::future::Future<Output = anyhow::Error> + Send,
         before_commit: impl std::future::Future<Output = Result<()>> + Send,
     ) -> Result<String> {
-        let (personal, _) = self.checked(access, project).await?;
+        let (personal, link) = self.checked(access, project).await?;
+        tokio::pin!(cancelled);
+        let (side, owner) = tokio::select! {
+            biased;
+            error = &mut cancelled => return Err(error),
+            side = Box::pin(link.refresh(access, personal)) => side?,
+        };
         let CandidateBackend::Remote(project_branch) = &project.backend else {
             bail!(MANAGED)
         };
@@ -283,14 +299,14 @@ impl PersonalDream {
             id: Uuid::new_v4(),
             workspace: root.origin(),
             project: project.publication_side(target)?,
-            personal: self.side.clone(),
+            personal: side,
         };
         let _mutation = session.mutations.lock().await;
         project_branch.view.ensure_writable()?;
         personal_main.ensure_writable()?;
         let mut owners = Owners {
             project: session.factory.connect().await?,
-            personal: Some(personal_main.session.factory.connect().await?),
+            personal: Some(owner),
         };
         let control = Coordinator::acquire(data, selection.clone()).await?;
         session.retain_publication(Some(selection.clone()))?;
@@ -310,11 +326,15 @@ impl PersonalDream {
             // Clear both admissions now when possible, retaining the exact
             // selection for settlement on cancellation or lost acknowledgement.
             let settled = async {
-                owners.reconnect(session, &personal_main.session).await?;
+                owners.reconnect().await?;
                 owners.finish(&control, Phase::Preparing).await
             };
             if settled.await.is_ok() {
                 session.retain_publication(None)?;
+            } else if error.is::<crate::CandidateConflict>() {
+                // A race is retryable only after both owners have released
+                // the original selection. Keep its recovery fence otherwise.
+                bail!("the previous mixed dream decision still needs recovery");
             }
             return Err(error);
         }
@@ -339,14 +359,18 @@ struct Owners {
 impl Owners {
     /// Replace a connection that an unfinished step closed. The owner has
     /// dropped that step if it was still waiting, and finishes it otherwise.
-    async fn reconnect(&mut self, project: &RemoteSession, personal: &RemoteSession) -> Result<()> {
+    async fn reconnect(&mut self) -> Result<()> {
         if !self.project.is_connected() {
-            self.project = project.factory.connect().await?;
+            // Capture the locator first. A Windows pipe cannot be shared
+            // across the reconnect await.
+            let factory = self.project.factory()?;
+            self.project = factory.connect().await?;
         }
         if let Some(held) = &mut self.personal
             && !held.is_connected()
         {
-            *held = personal.factory.connect().await?;
+            let factory = held.factory()?;
+            *held = factory.connect().await?;
         }
         Ok(())
     }

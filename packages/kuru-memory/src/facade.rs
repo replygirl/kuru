@@ -32,6 +32,7 @@ mod publication;
 mod workers;
 pub use personal::PersonalStore;
 pub use publication::{PersonalCandidate, PersonalDream};
+pub(crate) use publication::{forget_companion, reject_selected};
 pub use workers::{
     WorkerInfo, WorkerOrigin, WorkerOutcome, WorkerPage, WorkerTranscript, WorkerWriter, Workers,
 };
