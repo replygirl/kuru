@@ -3,9 +3,14 @@
 //! own the project or a running call. The async owner awaits each flush.
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::thread;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
-pub type Output = mpsc::Sender<(Vec<u8>, oneshot::Sender<std::io::Result<()>>)>;
+/// A complete frame, its final flush acknowledgement and optional byte progress.
+pub type Output = mpsc::Sender<(
+    Vec<u8>,
+    oneshot::Sender<io::Result<()>>,
+    Option<watch::Sender<usize>>,
+)>;
 
 fn frame(reader: &mut impl BufRead, limit: usize) -> io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
@@ -43,13 +48,42 @@ pub fn read(
     Ok(rx)
 }
 
+fn write_frame(
+    output: &mut impl Write,
+    bytes: &[u8],
+    progress: Option<watch::Sender<usize>>,
+) -> io::Result<()> {
+    if let Some(progress) = progress {
+        // A pipe can block inside one large write. Do not count bytes until
+        // the OS accepts them, or reset a silence window on Interrupted.
+        let mut sent = 0;
+        for mut remaining in bytes.chunks(4096) {
+            while !remaining.is_empty() {
+                match output.write(remaining) {
+                    Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                    Ok(count) => {
+                        remaining = &remaining[count..];
+                        sent += count;
+                        progress.send_replace(sent);
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    } else {
+        output.write_all(bytes)?;
+    }
+    output.flush()
+}
+
 pub fn write(mut output: impl Write + Send + 'static) -> io::Result<Output> {
     let (tx, mut rx): (Output, _) = mpsc::channel(1);
     thread::Builder::new()
         .name("kuru-line-write".into())
         .spawn(move || {
-            while let Some((bytes, done)) = rx.blocking_recv() {
-                let result = output.write_all(&bytes).and_then(|()| output.flush());
+            while let Some((bytes, done, progress)) = rx.blocking_recv() {
+                let result = write_frame(&mut output, &bytes, progress);
                 if done.send(result).is_err() {
                     break;
                 }
@@ -90,6 +124,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn progress_only_counts_accepted_bytes_and_still_requires_a_flush() {
+        #[derive(Default)]
+        struct Partial(Vec<u8>, bool);
+        impl Write for Partial {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                assert!(bytes.len() <= 4096);
+                if !self.1 {
+                    self.1 = true;
+                    return Err(ErrorKind::Interrupted.into());
+                }
+                let accepted = bytes.len().min(1023);
+                self.0.extend_from_slice(&bytes[..accepted]);
+                Ok(accepted)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Err(ErrorKind::BrokenPipe.into())
+            }
+        }
+        let frame = b"bounded-frame".repeat(1024);
+        let mut partial = Partial::default();
+        let (progress, count) = watch::channel(0);
+        let error = write_frame(&mut partial, &frame, Some(progress)).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::BrokenPipe);
+        assert_eq!(partial.0, frame);
+        assert_eq!(*count.borrow(), frame.len());
+        let mut full = &mut [][..];
+        let (progress, count) = watch::channel(0);
+        assert_eq!(
+            write_frame(&mut full, &frame, Some(progress))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::WriteZero
+        );
+        assert_eq!(*count.borrow(), 0);
+    }
+
     /// Reports each write, and fails the one that contains `refuse`.
     struct Sink(std::sync::mpsc::Sender<Vec<u8>>);
 
@@ -112,7 +183,10 @@ mod tests {
         let output = write(Sink(written)).unwrap();
         let send = async |text: &str| {
             let (done, result) = oneshot::channel();
-            output.send((text.as_bytes().to_vec(), done)).await.unwrap();
+            output
+                .send((text.as_bytes().to_vec(), done, None))
+                .await
+                .unwrap();
             result.await.unwrap().map_err(|error| error.kind())
         };
         assert_eq!(send("first\n").await, Ok(()));
@@ -121,7 +195,10 @@ mod tests {
         // The caller gave up, so no later line may follow this one out.
         let (abandoned, result) = oneshot::channel();
         drop(result);
-        output.send((b"third\n".to_vec(), abandoned)).await.unwrap();
+        output
+            .send((b"third\n".to_vec(), abandoned, None))
+            .await
+            .unwrap();
         output.closed().await;
         let lines: Vec<_> = seen.iter().collect();
         assert_eq!(lines, [&b"first\n"[..], b"second\n", b"third\n"]);
