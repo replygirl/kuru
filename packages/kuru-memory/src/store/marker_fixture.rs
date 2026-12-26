@@ -32,13 +32,9 @@ pub(super) async fn reach(
     stage: &Path,
     activation: &Activation,
 ) -> Result<()> {
-    if !pause
-        .as_ref()
-        .is_some_and(|pause| pause.boundary == boundary)
-    {
+    let Some(pause) = pause.take_if(|pause| pause.boundary == boundary) else {
         return Ok(());
-    }
-    let pause = pause.take().expect("selected marker observation");
+    };
     let observation = ReadyMarkerObservation {
         after_marker: boundary == Boundary::After,
         stage: stage.to_owned(),

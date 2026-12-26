@@ -1462,6 +1462,7 @@ async fn post_reap_pool_drain_reports_a_connection_that_never_returns() -> Resul
     let pool = store.pool.clone();
     let held = pool.acquire().await?;
     let reaped = store.shared.server.observe_next_owner_reap().await?;
+    let retained = store.clone();
     let close = tokio::spawn(async move { store.close().await });
 
     tokio::time::timeout(Duration::from_secs(30), reaped)
@@ -1477,6 +1478,9 @@ async fn post_reap_pool_drain_reports_a_connection_that_never_returns() -> Resul
             .contains("post-reap memory pool close deadline exceeded"),
         "persistent pool connection did not retain an actionable error: {error:#}"
     );
+    let retry = tokio::time::timeout(crate::server::close_budget(), retained.clone().close())
+        .await
+        .context("repeated close did not settle after the failed drain")?;
     let lease = crate::server::Server::quiescence(&directory, Duration::from_secs(5)).await?;
     drop(lease);
     drop(held);
@@ -1484,6 +1488,11 @@ async fn post_reap_pool_drain_reports_a_connection_that_never_returns() -> Resul
         .await
         .context("held pool connection did not drain after fixture release")?;
     ensure!(pool.size() == 0, "fixture pool retained a connection");
+    ensure!(
+        retry.is_err(),
+        "a failed drain became a confirmed close while a checkout was still outstanding"
+    );
+    crate::joint::tests::assert_publication_blocked(root.path(), &retained.shared.project_scope);
     Ok(())
 }
 

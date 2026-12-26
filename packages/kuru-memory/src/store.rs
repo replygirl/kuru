@@ -408,6 +408,29 @@ struct Shared {
     _permit: Option<OwnedSemaphorePermit>,
 }
 
+impl Shared {
+    // These slots are complete replacements. In particular the pending
+    // receipt stays installed over every await until its original connection
+    // and outcome have been checked. Poison never discards that evidence.
+    fn receipt_slot(&self) -> std::sync::MutexGuard<'_, Option<Pending>> {
+        self.uncertain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn ledger_pool(&self) -> std::sync::MutexGuard<'_, Option<Arc<MemoryPool>>> {
+        self.usage_pool
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn validated_usage(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.usage_validated
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 #[cfg(test)]
 #[derive(Debug)]
 struct CandidateRecoveryPause {
@@ -977,6 +1000,17 @@ impl PublicTurnFormat {
     }
 }
 
+impl PublicTurnKind {
+    fn database_name(self) -> &'static str {
+        match self {
+            Self::Primary => "primary",
+            Self::ShellEvidence => "shell_evidence",
+            Self::Continuation => "continuation",
+            Self::LegacyContinuation => "legacy",
+        }
+    }
+}
+
 /// One pending or settled node in the immutable public predecessor chain.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -1256,7 +1290,12 @@ impl Candidate {
     }
 
     async fn promote_checked(&self, expected_target: Option<&str>) -> Result<String> {
-        if let Some(target) = self.promoted.lock().expect("candidate result lock").clone() {
+        if let Some(target) = self
+            .promoted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
             ensure!(
                 expected_target.is_none_or(|expected| expected == target),
                 CandidateConflict
@@ -1266,7 +1305,12 @@ impl Candidate {
         self.live.writable()?;
         let guard = self.live.shared.write.clone().lock_owned().await;
         self.live.resolve_uncertain().await?;
-        if let Some(target) = self.promoted.lock().expect("candidate result lock").clone() {
+        if let Some(target) = self
+            .promoted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+        {
             ensure!(
                 expected_target.is_none_or(|expected| expected == target),
                 CandidateConflict
@@ -1326,14 +1370,16 @@ impl Candidate {
                 cleanup_promoted_candidate(&live, &names, &target)
                     .await
                     .context(CandidateFailureStage::Cleanup)?;
-                *promoted.lock().expect("candidate result lock") = Some(target.clone());
+                *promoted
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(target.clone());
                 return Ok(target);
             }
             if current != base {
                 return Err(CandidateConflict.into());
             }
             let (mut connection, id) = owned_connection(&live.pool).await?;
-            *live.shared.uncertain.lock().expect("uncertain lock") = Some(Pending {
+            *live.shared.receipt_slot() = Some(Pending {
                 pool: live.pool.clone(),
                 connection: id,
                 receipt: Receipt::Promotion {
@@ -1371,7 +1417,9 @@ impl Candidate {
             cleanup_promoted_candidate(&live, &names, &target)
                 .await
                 .context(CandidateFailureStage::Cleanup)?;
-            *promoted.lock().expect("candidate result lock") = Some(target.clone());
+            *promoted
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(target.clone());
             Ok(target)
         })
         .await
@@ -1390,7 +1438,7 @@ impl Candidate {
         if self
             .promoted
             .lock()
-            .expect("candidate result lock")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_some()
         {
             return Ok(());
@@ -1406,7 +1454,11 @@ impl Candidate {
             live.resolve_uncertain()
                 .await
                 .context(CandidateFailureStage::OutcomeReconciliation)?;
-            if promoted.lock().expect("candidate result lock").is_some() {
+            if promoted
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some()
+            {
                 return Ok(());
             }
             if let Some(expected) = &expected_target {
@@ -1562,13 +1614,7 @@ async fn preserve_resolved_cleanup(
     expected: &str,
     error: anyhow::Error,
 ) -> Result<()> {
-    if store
-        .shared
-        .uncertain
-        .lock()
-        .expect("uncertain lock")
-        .is_some()
-    {
+    if store.shared.receipt_slot().is_some() {
         return Err(error);
     }
     let heads = candidate_heads(&store.pool, names).await?;
@@ -1629,7 +1675,7 @@ async fn transition_candidate_with_retirement_deadline(
         .context(CandidateFailureStage::PoolRetirement)?;
     let sessions = retire_branch_sessions(store, &source_admission, retirement_deadline).await?;
     let (mut connection, id) = owned_connection(&store.pool).await?;
-    *store.shared.uncertain.lock().expect("uncertain lock") = Some(Pending {
+    *store.shared.receipt_slot() = Some(Pending {
         pool: store.pool.clone(),
         connection: id,
         receipt: Receipt::CandidateTransition {
@@ -1720,7 +1766,7 @@ async fn delete_candidate_ref(
         confirm_no_live_candidate_session(store, &sessions, expected).await?;
     }
     let (mut connection, id) = owned_connection(&store.pool).await?;
-    *store.shared.uncertain.lock().expect("uncertain lock") = Some(Pending {
+    *store.shared.receipt_slot() = Some(Pending {
         pool: store.pool.clone(),
         connection: id,
         receipt: Receipt::CandidateDeletion {
@@ -1754,7 +1800,7 @@ async fn confirm_no_live_candidate_session(
 ) -> Result<()> {
     let branch = sessions.branch();
     let (mut connection, id) = owned_connection(&store.pool).await?;
-    *store.shared.uncertain.lock().expect("uncertain lock") = Some(Pending {
+    *store.shared.receipt_slot() = Some(Pending {
         pool: store.pool.clone(),
         connection: id,
         receipt: Receipt::CandidateExclusion {
@@ -2057,9 +2103,7 @@ impl MemoryStore {
         self.writable()?;
         let pool = self
             .shared
-            .usage_pool
-            .lock()
-            .expect("usage pool lock")
+            .ledger_pool()
             .clone()
             .context("usage ledger is unavailable in this read-only or pre-ledger store")?;
         sqlx::query("CALL DOLT_COMMIT('--allow-empty', '--message', ?, '--author', ?)")
@@ -2421,7 +2465,7 @@ impl MemoryStore {
         let name = directory.file_name().context("project store has no name")?;
         // blocking-review: Keep the lock name and directory identity together. Waiting for ownership yields.
         let lock = lock_directory.lock_file(name)?;
-        let mut lock = Some(if options.skip_busy {
+        let lock = if options.skip_busy {
             match lock.try_lock() {
                 Ok(()) => lock,
                 Err(std::fs::TryLockError::WouldBlock) => {
@@ -2436,8 +2480,9 @@ impl MemoryStore {
                 progress,
             )
             .await?
-        });
-        lock_directory.verify(name, lock.as_ref().expect("startup lock"))?;
+        };
+        lock_directory.verify(name, &lock)?;
+        let mut lock = Some(lock);
         let publication = crate::joint::Gate::open(&options).await?;
         if let Some(personal) = &personal {
             personal.revalidate_async().await?;
@@ -2567,8 +2612,11 @@ impl MemoryStore {
                     project_scope: options.project_scope.clone(),
                     marker_pause: marker_pause.take(),
                 };
-                let (returned_lock, created) =
-                    creation_worker::run(job, lock.take().expect("startup lock")).await?;
+                let (returned_lock, created) = creation_worker::run(
+                    job,
+                    lock.take().context("memory startup lock is unavailable")?,
+                )
+                .await?;
                 lock = Some(returned_lock);
                 match created {
                     creation_worker::Outcome::Ready => {
@@ -2623,7 +2671,7 @@ impl MemoryStore {
         progress.report(MemoryOpenStage::OpeningDatabase);
         let server = Server::open_authorized(
             make_options(directory.clone(), options.read_only),
-            Some(lock.take().expect("startup lock")),
+            Some(lock.take().context("memory startup lock is unavailable")?),
             &options.sealing,
         )
         .await
@@ -2760,8 +2808,7 @@ impl MemoryStore {
                 return Err(with_close_failure(error, closed));
             }
         } else if options.read_only {
-            let lock: File = store.shared.server.take_reap_guard();
-            drop(lock);
+            release_startup_lock(&store).await?;
         }
         // The private native copy owner keeps its startup lock on the
         // server through reap, including when its caller goes away.
@@ -2826,7 +2873,7 @@ impl MemoryStore {
         *lock = Some(
             worker
                 .build_cold(
-                    lock.take().expect("startup lock"),
+                    lock.take().context("memory startup lock is unavailable")?,
                     &options.sealing,
                     marker_pause,
                     progress,
@@ -2928,9 +2975,7 @@ impl MemoryStore {
         self.readable()?;
         let pool = self
             .shared
-            .usage_pool
-            .lock()
-            .expect("usage pool lock")
+            .ledger_pool()
             .clone()
             .context("usage ledger is unavailable in this read-only or pre-ledger store")?;
         Ok(UsageLedger::new(MemoryStore {
@@ -3540,7 +3585,7 @@ impl MemoryStore {
             );
             let session_id = mutation.session_id().to_owned();
             let (mut connection, id) = write_session(&store.pool).await?;
-            *store.shared.uncertain.lock().expect("uncertain lock") = Some(Pending {
+            *store.shared.receipt_slot() = Some(Pending {
                 pool: store.pool.clone(),
                 connection: id,
                 receipt: Receipt::Operation(operation.clone()),
@@ -3559,7 +3604,7 @@ impl MemoryStore {
             )
             .await;
             if let Ok(Ok(outcome)) = result {
-                *store.shared.uncertain.lock().expect("uncertain lock") = None;
+                *store.shared.receipt_slot() = None;
                 connection.settle_receipted(QUERY_TIMEOUT).await;
                 store.note_session_catalog_outcome(&outcome)?;
                 return Ok(outcome);
@@ -4264,7 +4309,7 @@ impl MemoryStore {
                 |receipt| receipt.physical_id.clone(),
             );
             let (mut connection, id) = write_session(&store.pool).await?;
-            *store.shared.uncertain.lock().expect("uncertain lock") = Some(Pending {
+            *store.shared.receipt_slot() = Some(Pending {
                 pool: store.pool.clone(),
                 connection: id,
                 receipt: Receipt::Operation(operation.clone()),
@@ -4291,7 +4336,7 @@ impl MemoryStore {
             )
             .await;
             if matches!(result, Ok(Ok(()))) {
-                *store.shared.uncertain.lock().expect("uncertain lock") = None;
+                *store.shared.receipt_slot() = None;
                 connection.settle_receipted(QUERY_TIMEOUT).await;
                 return Ok(());
             }
@@ -4307,12 +4352,7 @@ impl MemoryStore {
         .context("memory write worker failed")?
     }
     async fn resolve_uncertain(&self) -> Result<Option<bool>> {
-        let pending = self
-            .shared
-            .uncertain
-            .lock()
-            .expect("uncertain lock")
-            .clone();
+        let pending = self.shared.receipt_slot().clone();
         if let Some(pending) = pending {
             await_session_end(&pending.pool, pending.connection, QUERY_TIMEOUT)
                 .await
@@ -4416,7 +4456,7 @@ impl MemoryStore {
                 // never leaves the ledger refusing writes.
                 usage_ledger::rederive_validated(&self.shared, &pending.pool).await?;
             }
-            *self.shared.uncertain.lock().expect("uncertain lock") = None;
+            *self.shared.receipt_slot() = None;
             return Ok(Some(committed));
         }
         Ok(None)
@@ -4456,7 +4496,7 @@ impl MemoryStore {
         crate::service::rpc::progress::spawn_write(async move {
             let _guard = guard;
             let (mut connection, connection_id) = owned_connection(&worker.pool).await?;
-            *worker.shared.uncertain.lock().expect("uncertain lock") = Some(Pending {
+            *worker.shared.receipt_slot() = Some(Pending {
                 pool: worker.pool.clone(),
                 connection: connection_id,
                 receipt: Receipt::CandidateCreation {
@@ -4976,14 +5016,26 @@ impl MemoryStore {
     }
 
     /// Explicitly shut down this shared server handle and every view that
-    /// clones it. Dropping a view only releases that view.
+    /// clones it. Dropping a view only releases that view. Once admitted,
+    /// close continues if its caller stops waiting. A later close observes
+    /// the same shutdown and cannot turn a failed teardown into success.
     pub async fn close(self) -> Result<()> {
-        let _guard = self.shared.write.lock().await;
+        let write = self.shared.write.clone().lock_owned().await;
+        // Once admitted, the worker keeps the view, publication gate and
+        // writer lease even if the caller stops waiting. Another clone must
+        // wait for this teardown before consulting its result.
+        tokio::spawn(self.finish_close(write))
+            .await
+            .context("memory close worker stopped")?
+    }
+
+    async fn finish_close(self, _write: OwnedMutexGuard<()>) -> Result<()> {
         self.shared.server.close().await?;
         self.shared.publication.release();
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn fixture_commit_malformed_state(&self, key: &str) -> Result<()> {
         self.writable()?;
         identifier("state key", key, 1024)?;
@@ -5017,12 +5069,7 @@ impl MemoryStore {
                 .bind(&record.node_id)
                 .bind(record.origin_session_id.as_bytes())
                 .bind(record.turn_id.as_bytes())
-                .bind(match record.kind {
-                    PublicTurnKind::Primary => "primary",
-                    PublicTurnKind::ShellEvidence => "shell_evidence",
-                    PublicTurnKind::Continuation => "continuation",
-                    PublicTurnKind::LegacyContinuation => "legacy",
-                })
+                .bind(record.kind.database_name())
                 .bind(record.continuation_of_node_id.as_deref())
                 .bind(record.predecessor_node_id.as_deref())
                 .bind(match record.settlement {
@@ -5178,8 +5225,16 @@ async fn run_candidate_recovery_worker(store: &MemoryStore) -> Result<()> {
     accepted
         .send(())
         .map_err(|_| anyhow::anyhow!("candidate recovery worker stopped before handoff"))?;
-    let lock: File = store.shared.server.take_reap_guard();
-    drop(lock);
+    release_startup_lock(store).await
+}
+
+async fn release_startup_lock(store: &MemoryStore) -> Result<()> {
+    // The success path takes and drops the guard without suspending.
+    if let Err(error) = store.shared.server.take_reap_guard() {
+        store.shared.server.mark_open_failing(&error);
+        let closed = store.shared.server.close().await;
+        return Err(with_close_failure(error, closed));
+    }
     Ok(())
 }
 
@@ -6532,11 +6587,7 @@ async fn apply_session_turn_checkpoint(
                         .bind(&continuation.node_id)
                         .bind(continuation.origin_session_id.as_bytes())
                         .bind(continuation.turn_id.as_bytes())
-                        .bind(match kind {
-                            PublicTurnKind::Continuation => "continuation",
-                            PublicTurnKind::LegacyContinuation => "legacy",
-                            PublicTurnKind::Primary | PublicTurnKind::ShellEvidence => unreachable!("user entries cannot be admitted as a continuation"),
-                        })
+                        .bind(continuation.kind.database_name())
                         .bind(continuation.continuation_of_node_id.as_deref())
                         .bind(continuation.predecessor_node_id.as_deref())
                         .bind(continuation.record_format.tag())
@@ -8642,17 +8693,23 @@ impl std::ops::Deref for WriteSession {
     type Target = MySqlConnection;
 
     fn deref(&self) -> &MySqlConnection {
-        self.0
-            .as_deref()
-            .expect("write session is open until settled")
+        #[expect(
+            clippy::expect_used,
+            reason = "A borrowed write session keeps its acquired connection until settlement consumes the wrapper"
+        )]
+        let connection = self.0.as_ref().expect("open write session");
+        connection
     }
 }
 
 impl std::ops::DerefMut for WriteSession {
     fn deref_mut(&mut self) -> &mut MySqlConnection {
-        self.0
-            .as_deref_mut()
-            .expect("write session is open until settled")
+        #[expect(
+            clippy::expect_used,
+            reason = "A borrowed write session keeps its acquired connection until settlement consumes the wrapper"
+        )]
+        let connection = self.0.as_mut().expect("open write session");
+        connection
     }
 }
 
@@ -8976,7 +9033,11 @@ async fn recover_staging(
             progress.report(MemoryOpenStage::OpeningDatabase);
             let server = Server::open_authorized(
                 options(stage.clone(), inspection),
-                Some(startup_lock.take().expect("startup lock")),
+                Some(
+                    startup_lock
+                        .take()
+                        .context("memory startup lock is unavailable")?,
+                ),
                 access,
             )
             .await?;
@@ -14792,17 +14853,22 @@ mod tests {
         );
         // Simulate the caller losing the commit reply: the durable operation is
         // authoritative and reconciliation drains it without replaying its write.
-        *store.shared.uncertain.lock().unwrap() = Some(Pending {
+        *store.shared.receipt_slot() = Some(Pending {
             pool: store.pool.clone(),
             connection: id,
             receipt: Receipt::Operation(operation),
         });
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _pending = store.shared.receipt_slot();
+            panic!("interrupt before reading the receipt");
+        }));
+        assert!(interrupted.is_err() && store.shared.uncertain.is_poisoned());
         assert_eq!(store.reconcile().await.unwrap(), Some(true));
-        assert!(store.shared.uncertain.lock().unwrap().is_none());
+        assert!(store.shared.receipt_slot().is_none());
         assert_eq!(store.get("two").await.unwrap(), Some(json!(2)));
         assert_eq!(store.revision().await.unwrap(), before);
         assert_eq!(store.reconcile().await.unwrap(), None);
-        *store.shared.uncertain.lock().unwrap() = Some(Pending {
+        *store.shared.receipt_slot() = Some(Pending {
             pool: store.pool.clone(),
             connection: id,
             receipt: Receipt::Operation(Uuid::new_v4().to_string()),

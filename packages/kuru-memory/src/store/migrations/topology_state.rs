@@ -37,13 +37,15 @@ pub(super) async fn materialize(codec: &Values, connection: &mut MySqlConnection
                 .fetch_all(&mut *connection),
         )
         .await?;
-        if keys.is_empty() {
+        let Some(last) = keys.last() else {
             break;
-        }
-        after = keys.last().expect("nonempty key page").clone();
+        };
+        after.clone_from(last);
         for key in keys {
             let key = String::from_utf8(key).context("legacy topology key is not UTF-8")?;
-            let base = key.strip_suffix("/topology").expect("selected suffix");
+            let base = key
+                .strip_suffix("/topology")
+                .context("legacy topology key lacks the selected suffix")?;
             let Some((scope, mode)) = base.rsplit_once('/') else {
                 continue;
             };

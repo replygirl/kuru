@@ -568,6 +568,14 @@ impl Step<'_> {
 pub(crate) mod tests {
     use super::*;
 
+    pub(crate) fn assert_publication_blocked(data: &Path, scope: &str) {
+        let admitted = Locks::default().hold(data, scope, true);
+        assert_eq!(
+            admitted.expect_err("publication must wait").to_string(),
+            BUSY
+        );
+    }
+
     /// A closed store can outlive its close in a clone or a candidate. That
     /// handle must not keep later publications out, nor keep a file open below
     /// the data directory, which Windows then refuses to rename.
@@ -579,13 +587,59 @@ pub(crate) mod tests {
         let options = crate::test_support::warmed_open_options(data.clone(), scope.clone()).await?;
         let store = store::MemoryStore::open(options).await?;
         let retained = store.clone();
-        let admitted = Locks::default().hold(&data, &scope, true);
-        assert_eq!(admitted.expect_err("open store").to_string(), BUSY);
+        assert_publication_blocked(&data, &scope);
         store.close().await?;
         Locks::default().hold(&data, &scope, true)?;
         std::fs::rename(&data, root.path().join("moved"))?;
         assert!(retained.revision().await.is_err());
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancelled_close_keeps_publication_until_the_held_pool_drains() -> Result<()> {
+        crate::test_support::closing(async {
+            use tokio::time::timeout;
+
+            let root = crate::test_support::tempdir()?;
+            let scope = format!("project/{}", "8".repeat(64));
+            let data = root.path().join("private");
+            let options = crate::test_support::warmed_open_options(data.clone(), scope.clone()).await?;
+            let store = crate::test_support::spawn_gated_open(options).await?;
+            let pool = store.server_for_teardown().pool("main").await?;
+            let held = pool.acquire().await?;
+            let mut first = Box::pin(store.clone().close());
+            // The checkout keeps this drain pending. Wait for actual admission
+            // closure before dropping the waiter, regardless of task scheduling.
+            tokio::select! {
+                result = &mut first => anyhow::bail!("close ended with a held checkout: {result:?}"),
+                result = timeout(server::close_budget(), async {
+                    while !pool.is_closed() {
+                        tokio::task::yield_now().await;
+                    }
+                }) => result.context("the first close never fenced SQL admission")?,
+            }
+            drop(first);
+            let mut second = Box::pin(store.clone().close());
+            let early = futures::poll!(&mut second);
+            let exclusive = Locks::default().hold(&data, &scope, true);
+            drop(held);
+            if early.is_ready() {
+                // If a regression handed a live child to the reaper, observe
+                // its exit before diagnosing the premature return.
+                let _ = crate::test_support::await_dropped_owners(&root.path().canonicalize()?).await;
+            }
+            assert!(
+                early.is_pending() && exclusive.is_err(),
+                "cancelled drain lost publication proof: close={early:?}, exclusive={exclusive:?}"
+            );
+            assert_eq!(exclusive.unwrap_err().to_string(), BUSY);
+            timeout(server::close_budget(), second)
+                .await
+                .context("the second close did not finish after returning the checkout")??;
+            assert_eq!(pool.size(), 0);
+            Locks::default().hold(&data, &scope, true)?;
+            store.close().await
+        }).await
     }
 
     #[tokio::test]
