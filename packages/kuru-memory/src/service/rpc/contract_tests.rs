@@ -1761,6 +1761,7 @@ fn session_turn_checkpoint_samples() -> Vec<crate::SessionTurnCheckpoint> {
             channel_source: Some(Box::new(crate::ChannelSource {
                 channel: "service".into(),
                 conversation: "conversation".into(),
+                scheduled: true,
             })),
             expected_transcript_rows: Some(0),
         },
@@ -2488,6 +2489,7 @@ fn wire_surface() -> Result<String> {
             channel_source: Some(Box::new(crate::ChannelSource {
                 channel: "service".into(),
                 conversation: "conversation".into(),
+                scheduled: true,
             })),
             user_entry: Some(message()),
             speaker_id: None,
