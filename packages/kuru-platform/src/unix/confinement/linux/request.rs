@@ -137,6 +137,26 @@ impl Request<'_> {
         self.check()?;
         Ok(socket)
     }
+
+    // Only the isolated, single-threaded broker calls this. Let the kernel
+    // apply the task's mask and any directory default ACL on the actual create.
+    pub fn create<T>(&self, operation: impl FnOnce() -> rustix::io::Result<T>) -> io::Result<T> {
+        let status = File::from(openat(
+            &self.task,
+            "status",
+            OFlags::RDONLY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+        self.check()?;
+        let mut prefix = Vec::new();
+        status.take(512).read_to_end(&mut prefix)?;
+        let mask = super::mask::parse(&prefix).ok_or_else(denied)?;
+        self.check()?;
+        let previous = rustix::process::umask(Mode::from_bits_truncate(mask));
+        let result = operation();
+        rustix::process::umask(previous);
+        Ok(result?)
+    }
 }
 
 pub(super) fn serve(
@@ -144,6 +164,7 @@ pub(super) fn serve(
     event: SeccompNotif,
     rules: &Rules,
     network: bool,
+    pending: &mut Vec<(OwnedFd, SeccompNotif)>,
 ) -> super::Result<()> {
     let req = Request {
         listener,
@@ -173,10 +194,27 @@ pub(super) fn serve(
         #[cfg(target_arch = "x86_64")]
         libc::SYS_readlink => image(0),
         libc::SYS_readlinkat => image(1),
-        libc::SYS_socket | libc::SYS_connect if network => network::handle(&req, op, args),
+        libc::SYS_socket if network => network::socket(args),
+        libc::SYS_connect if network => match network::connect(&req, args, pending.len()) {
+            Ok(Some(socket)) => {
+                pending.push((socket, event));
+                return Ok(());
+            }
+            Ok(None) => Ok(None),
+            Err(error) => Err(error),
+        },
         libc::SYS_socket | libc::SYS_connect => Err(denied()),
         _ => rules.handle(&req, op, args),
     };
+    answer(listener, event, returned, result)
+}
+
+pub(super) fn answer(
+    listener: RawFd,
+    event: SeccompNotif,
+    returned: i64,
+    result: Reply,
+) -> super::Result<()> {
     let response = match result {
         Ok(Some((file, close))) => {
             let options = AddDescriptorOptions {

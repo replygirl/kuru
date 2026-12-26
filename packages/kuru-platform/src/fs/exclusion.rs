@@ -68,6 +68,29 @@ impl DirectoryExclusion {
         Ok(path)
     }
 
+    /// Observe the exclusion and private leaf together. Capture how much of
+    /// the path existed too, in case the same directory moves along the path.
+    #[cfg(any(
+        all(test, target_os = "macos"),
+        all(
+            target_os = "linux",
+            feature = "linux-shell",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )
+    ))]
+    pub(crate) fn reserved_prefixes(
+        &self,
+    ) -> io::Result<(&Path, FileIdentity, FileIdentity, usize)> {
+        let held = self.current()?;
+        let (tree, anchor) = self.boundary(&held);
+        Ok((
+            tree,
+            anchor.identity,
+            held.identity(),
+            held.path().components().count(),
+        ))
+    }
+
     /// Check the actual retained directory, including the exclusion root itself.
     pub fn excludes_directory(&self, directory: &Directory) -> io::Result<bool> {
         let retained = self.current()?;

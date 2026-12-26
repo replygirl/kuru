@@ -856,8 +856,8 @@ fn worker(registry: Weak<RegistryInner>, id: u64, control: Arc<Control>, request
         spawned: AtomicBool::new(false),
         admission: Mutex::new(Some(admission)),
         hold: Mutex::new(hold),
-        #[cfg(target_os = "macos")]
-        scratch: Mutex::new(None),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        reservation: Mutex::new(None),
     };
     #[cfg(test)]
     test_hooks.await_start();
@@ -929,10 +929,10 @@ fn worker(registry: Weak<RegistryInner>, id: u64, control: Arc<Control>, request
 
     let confined = launch.confined();
     let process = match launch {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         Launch::Restricted(boundary) => match boundary.command(&root_guard, &command) {
             Ok((process, held)) => {
-                *finish.scratch.lock().unwrap_or_else(|p| p.into_inner()) = Some(held);
+                *finish.reservation.lock().unwrap_or_else(|p| p.into_inner()) = Some(held);
                 process
             }
             Err(error) => {
@@ -1008,7 +1008,7 @@ fn worker(registry: Weak<RegistryInner>, id: u64, control: Arc<Control>, request
             .context("missing shell stderr")?;
         #[cfg(test)]
         test_hooks.panic_if_armed(TestPoint::PostSpawnPanic);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if confined && let Err(reason) = runtime.block_on(await_enforcement(&mut stdout, &control))
         {
             return Ok((ShellRead::failed(reason), Some(stdout), Some(stderr)));
@@ -1088,8 +1088,8 @@ struct WorkerFinish {
     spawned: AtomicBool,
     admission: Mutex<Option<ShellAdmissionPermit>>,
     hold: Mutex<Option<crate::InvocationHold>>,
-    #[cfg(target_os = "macos")]
-    scratch: Mutex<Option<crate::tools::profiles::Reservation>>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    reservation: Mutex<Option<crate::tools::profiles::Reservation>>,
 }
 
 impl WorkerFinish {
@@ -1115,15 +1115,16 @@ impl WorkerFinish {
 
     fn confirm(&self) {
         // A completed command can be the last work before the caller exits.
-        // Finish scratch cleanup before releasing the hold or waking it.
-        #[cfg(target_os = "macos")]
+        // Keep the exclusions through retirement and clean scratch before
+        // releasing the invocation hold or waking the caller.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            let scratch = self
-                .scratch
+            let reservation = self
+                .reservation
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .take();
-            drop(scratch);
+            drop(reservation);
         }
         let hold = self
             .hold
@@ -1175,7 +1176,7 @@ impl ShellRead {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn await_enforcement(
     stdout: &mut tokio::process::ChildStdout,
     control: &Control,
@@ -1333,9 +1334,13 @@ fn finish_with_cleanup(
         Ok(status) => {
             let result = if let Some(category) = primary.category {
                 match category {
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     ShellFailureCategory::SetupRefused => {
-                        Err(SetupRefused("OS enforcement unavailable").into())
+                        Err(SetupRefused(if cfg!(target_os = "linux") {
+                            "Linux host could not establish the required file and process restrictions"
+                        } else {
+                            "OS enforcement unavailable"
+                        }).into())
                     }
                     _ => Err(shell_failure(category, &primary.stderr)),
                 }
@@ -1839,8 +1844,8 @@ mod tests {
             spawned: AtomicBool::new(true),
             admission: Mutex::new(registry.inner.admission.try_acquire()),
             hold: Mutex::new(Some(Arc::new(Hold(released)))),
-            #[cfg(target_os = "macos")]
-            scratch: Mutex::new(None),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            reservation: Mutex::new(None),
         };
         finish.complete(Ok("completed".into()));
 

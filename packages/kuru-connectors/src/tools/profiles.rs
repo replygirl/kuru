@@ -9,9 +9,9 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod native;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use native::Reservation;
 
 /// Owned by one foreground dispatch. Cancellation may collect a completed
@@ -54,7 +54,7 @@ pub(crate) enum Launch {
     Unrestricted,
     Once,
     Retry,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Restricted(Box<native::Boundary>),
 }
 
@@ -64,7 +64,7 @@ impl Launch {
             Self::Unrestricted => None,
             Self::Once => Some("unrestricted once"),
             Self::Retry => Some("unrestricted once after possible effects"),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::Restricted(boundary) => Some(boundary.selected.profile.name()),
         }
     }
@@ -72,7 +72,7 @@ impl Launch {
     pub(crate) fn confined(&self) -> bool {
         match self {
             Self::Unrestricted | Self::Once | Self::Retry => false,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::Restricted(_) => true,
         }
     }
@@ -118,13 +118,17 @@ impl ToolHost {
         if !selected.profile.restricted() {
             return Ok(Launch::Unrestricted);
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             native::Boundary::checked(self, selected)
                 .map(Box::new)
                 .map(Launch::Restricted)
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        {
+            Err(SetupRefused(crate::permissions::WINDOWS_SHELL_REFUSAL).into())
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         Err(SetupRefused("OS enforcement unavailable").into())
     }
 
@@ -171,7 +175,7 @@ impl ToolHost {
                 PermissionInvocation::new(PermissionSelector::native(tool), None, args)?;
             if !self
                 .permissions
-                .unrestricted_once(&invocation, selected, approval, reason.is_none())
+                .unrestricted_once(&invocation, selected, approval, reason.map(|cause| cause.0))
                 .await?
             {
                 return Ok::<_, anyhow::Error>(false);
