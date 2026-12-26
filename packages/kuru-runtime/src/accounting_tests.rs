@@ -68,6 +68,7 @@ impl Provider for MeteredProvider {
             input_tokens: Some(9),
             output_tokens: Some(2),
             cached_input_tokens: None,
+            cache_write_input_tokens: None,
             reasoning_output_tokens: None,
         }))
         .await?;
@@ -82,6 +83,7 @@ impl Provider for MeteredProvider {
                 input_tokens: Some(10),
                 output_tokens: Some(3),
                 cached_input_tokens: Some(0),
+                cache_write_input_tokens: None,
                 reasoning_output_tokens: None,
             },
             stop_reason: None,
@@ -613,6 +615,7 @@ impl Provider for CompactAccountingProvider {
             input_tokens: Some(7),
             output_tokens: Some(2),
             cached_input_tokens: Some(0),
+            cache_write_input_tokens: None,
             reasoning_output_tokens: Some(0),
         }))
         .await?;
@@ -631,6 +634,7 @@ impl Provider for CompactAccountingProvider {
                         input_tokens: Some(7),
                         output_tokens: Some(3),
                         cached_input_tokens: Some(0),
+                        cache_write_input_tokens: None,
                         reasoning_output_tokens: Some(0),
                     },
                     stop_reason: None,

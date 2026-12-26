@@ -1,0 +1,197 @@
+//! Production CLI with two fake Messages destinations. Only a reviewed
+//! configuration may select either key, including in catalog requests.
+use super::*;
+
+pub(super) fn reply() -> Response {
+    let mut frames = String::new();
+    for item in [
+        json!({"type":"message_start","message":{"id":"m","role":"assistant","content":[],
+             "usage":{"input_tokens":9,"cache_read_input_tokens":1,"cache_creation_input_tokens":2,"output_tokens":0}}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"MESSAGES_REPLY"}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}),
+        json!({"type":"message_stop"}),
+    ] {
+        frames.push_str(&format!(
+            "event: {}\ndata: {item}\n\n",
+            item["type"].as_str().unwrap()
+        ));
+    }
+    ([(CONTENT_TYPE, "text/event-stream")], frames).into_response()
+}
+
+fn check(peer: &Peer, key: &str, model: Option<&str>) {
+    let calls = std::mem::take(&mut *peer.observed.0.lock().unwrap());
+    assert!(!calls.is_empty());
+    let mut inferred = false;
+    for call in calls {
+        assert!(call.auth.is_empty());
+        assert_eq!(call.key, key);
+        assert_eq!(call.version, "2026-10-21");
+        if call.path == "/v1/messages" {
+            assert_eq!(call.model, model.unwrap());
+            inferred = true;
+        } else {
+            assert_eq!(call.path, "/v1/models");
+        }
+    }
+    assert_eq!(inferred, model.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn messages_uses_the_reviewed_connection_and_remembered_model_before_network() {
+    kuru_memory::test_support::closing(async {
+        let built = Peer::start().await;
+        let lab = Peer::start().await;
+        let sandbox = Sandbox::new("providers.lab.api_key_env='PROJECT_KEY'");
+        let path = memory::configuration_warmed(sandbox.root.path())
+            .await
+            .unwrap()
+            .join("kuru/config.toml");
+        let cache = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            format!(
+                r#"
+provider="lab"
+model="auto"
+max_rounds=1
+[providers.anthropic]
+api_base="{}"
+[providers.lab]
+protocol="messages"
+api_base="{}"
+{cache}
+"#,
+                built.base, lab.base
+            ),
+        )
+        .unwrap();
+        let call = |args: &[&str]| tokio::task::block_in_place(|| invoke(&sandbox, args));
+        let blocked = call(&["models"]);
+        assert!(!blocked.status.success());
+        assert!(
+            text(&blocked.stderr).contains("provider connection"),
+            "{}",
+            text(&blocked.stderr)
+        );
+        built.assert_idle();
+        lab.assert_idle();
+        assert!(call(&["trust", "approve", "--yes"]).status.success());
+        let auth = call(&["auth"]);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&auth.stdout).unwrap()["api_key_available"],
+            true
+        );
+        let doctor = call(&["doctor", "--json"]);
+        let report: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+        assert!(
+            report["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["id"] == "provider_connection"
+                    && entry["condition"] == "route_variable_present")
+        );
+        assert!(!text(&doctor.stdout).contains("PROJECT_KEY"));
+        for route in ["lab", "anthropic"] {
+            let automatic = call(&["--provider", route, "run", "hello"]);
+            assert!(!automatic.status.success());
+            assert!(
+                text(&automatic.stderr).contains(&format!("--provider {route} models")),
+                "{}",
+                text(&automatic.stderr)
+            );
+        }
+        let missing = call(&[
+            "-c",
+            "providers.lab.api_key_env='KURU_MISSING_DORMANT_TARGET'",
+            "models",
+        ]);
+        assert!(!missing.status.success());
+        built.assert_idle();
+        lab.assert_idle();
+        let catalog = call(&["--provider", "anthropic", "models"]);
+        assert!(
+            catalog.status.success() && text(&catalog.stdout).contains("east-model"),
+            "{}",
+            text(&catalog.stderr)
+        );
+        check(&built, "MESSAGES_FAKE_TOKEN", None);
+        lab.assert_idle();
+        let scope = kuru_runtime::project_scope(&sandbox.project).unwrap();
+        let options =
+            kuru_memory::test_support::warmed_open_options(sandbox.data.clone(), scope.clone())
+                .await
+                .unwrap();
+        let memory = MemoryStore::open_managed_observed(
+            options,
+            sandbox.project.canonicalize().unwrap(),
+            PathBuf::from(env!("CARGO_BIN_EXE_kuru")),
+        )
+        .1
+        .await
+        .unwrap();
+        let mut choices = ProjectPreferences::default();
+        choices.providers.insert(
+            "lab".into(),
+            kuru_core::ModelPreference {
+                model: "west-model".into(),
+                effort: None,
+            },
+        );
+        memory
+            .put(&format!("{scope}/preferences"), &json!(choices))
+            .await
+            .unwrap();
+        for (args, peer, key, model) in [
+            (
+                &["run", "remember", "--json"][..],
+                &lab,
+                "PROJECT_FAKE_TOKEN",
+                "west-model",
+            ),
+            (
+                &[
+                    "--provider",
+                    "anthropic",
+                    "--model",
+                    "east-model",
+                    "run",
+                    "explicit",
+                    "--json",
+                ][..],
+                &built,
+                "MESSAGES_FAKE_TOKEN",
+                "east-model",
+            ),
+        ] {
+            let run = call(args);
+            assert!(
+                run.status.success() && text(&run.stdout).contains("MESSAGES_REPLY"),
+                "{} {}",
+                text(&run.stdout),
+                text(&run.stderr)
+            );
+            check(peer, key, Some(model));
+            built.assert_idle();
+            lab.assert_idle();
+            let response: Value = serde_json::from_slice(&run.stdout).unwrap();
+            let usage = memory
+                .usage_ledger()
+                .unwrap()
+                .session(response["session"].as_str().unwrap())
+                .await
+                .unwrap();
+            let totals = usage.known_usage;
+            let reads = totals.cached_input_tokens.unwrap();
+            assert!(reads > 0);
+            assert_eq!(totals.input_tokens, Some(12 * reads));
+            assert_eq!(totals.cache_write_input_tokens, Some(2 * reads));
+            assert_eq!(totals.output_tokens, Some(4 * reads));
+        }
+        memory.close().await.unwrap();
+    })
+    .await;
+}

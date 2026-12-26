@@ -1779,10 +1779,20 @@ fn provider_sections_match_layer_schema_and_require_independent_final_connection
         "api_base='https://one.example'\nproviders.responses.api_key_env='_KEY'",
         true,
     );
+    check("provider='anthropic'\n[providers.anthropic]", true);
+    check(
+        "[providers.anthropic]\nprotocol='messages'\napi_key_env='PRIVATE_ACCESS'",
+        true,
+    );
+    check(
+        "provider='second'\n[providers.second]\nprotocol='messages'\napi_key_env='SECOND_KEY'\napi_base='https://other.example/v1'",
+        true,
+    );
     for invalid in [
         "[providers.codex]",
         "[providers.demo]",
-        "[providers.anthropic]",
+        "[providers.anthropic]\nprotocol='responses'",
+        "[providers.responses]\nprotocol='messages'",
         "[providers.'bad.name']",
         "[providers.responses]\nprotocol='other'",
         "[providers.responses]\nmodel='bad'",

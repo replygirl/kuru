@@ -2511,6 +2511,13 @@ fn format_session_usage(usage: &SessionUsage) -> String {
             &usage.api_equivalent,
         ),
     ];
+    if usage.known_usage.cache_write_input_tokens.is_some() {
+        lines.push(component(
+            "Cache writes (input subset)",
+            usage.known_usage.cache_write_input_tokens,
+            usage.component_complete.cache_write_input_tokens,
+        ));
+    }
     lines.extend(provider_estimates(usage).map(|(label, estimate)| money(label, estimate)));
     if !usage.historical_complete {
         lines.push(
@@ -5988,12 +5995,14 @@ mod tests {
                 input_tokens: Some(0),
                 output_tokens: Some(12),
                 cached_input_tokens: None,
+                cache_write_input_tokens: None,
                 reasoning_output_tokens: None,
             },
             component_complete: UsageCompleteness {
                 input_tokens: false,
                 output_tokens: true,
                 cached_input_tokens: false,
+                cache_write_input_tokens: false,
                 reasoning_output_tokens: false,
             },
             api_standard: MoneyEstimate {
@@ -6015,6 +6024,13 @@ mod tests {
         let text = format_session_usage(&usage);
         assert!(text.contains("Input: 0 known tokens (incomplete)"));
         assert!(text.contains("Cached input (subset): unknown"));
+        assert!(!text.contains("Cache writes"));
+        let mut reported = usage.clone();
+        reported.known_usage.cache_write_input_tokens = Some(4);
+        assert!(
+            format_session_usage(&reported)
+                .contains("Cache writes (input subset): 4 known tokens (incomplete)")
+        );
         // An incomplete subtotal names the priced terms it left out.
         assert!(text.contains(
             "$0.000012 known subtotal (incomplete; not applied: long-context tier, cache-write rate)"
@@ -8080,6 +8096,7 @@ mod tests {
                 input_tokens: true,
                 output_tokens: false,
                 cached_input_tokens: false,
+                cache_write_input_tokens: false,
                 reasoning_output_tokens: false,
             },
             api_standard: kuru_core::MoneyEstimate {

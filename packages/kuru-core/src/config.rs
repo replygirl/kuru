@@ -2567,7 +2567,7 @@ impl ConfigSnapshot {
 
 impl Config {
     /// Built-in provider names. Other choices require a configured section.
-    pub const PROVIDERS: [&'static str; 3] = ["codex", "responses", "demo"];
+    pub const PROVIDERS: [&'static str; 4] = ["codex", "responses", "anthropic", "demo"];
 
     /// Decide a checked invocation. The caller must have validated the physical
     /// workspace root, protected paths and file target before using this result.
