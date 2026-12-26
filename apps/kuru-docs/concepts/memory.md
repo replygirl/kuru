@@ -238,6 +238,14 @@ reverses the project's membership or stage changes and keeps personal
 summaries. After an interruption, reopen the original project with the
 same data directory so Kuru can verify both stores.
 
+Acceptance keeps independent personal notes added since review began.
+A conflicting edit leaves the candidate open. If a rejection stopped
+after the personal draft was discarded, check the outcome in `/dreams`
+and choose **Reject** again for the same open project candidate.
+For an incomplete dream, `kuru memory candidate-abandon` also discards
+its linked personal draft. Keep the original personal store enabled
+until Kuru confirms the result.
+
 Kuru checks your choices again before sending more personal context,
 including retries. Turning personal memory off leaves earlier replies
 in the conversation. Kuru keeps personal dream summaries out of project

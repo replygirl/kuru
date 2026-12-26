@@ -24,6 +24,31 @@ async fn open(project: &Project, options: &OpenOptions) -> Result<MemoryStore> {
     .await
 }
 
+tokio::task_local! {
+    static PAUSE: test_support::ReplyBarrier;
+}
+
+tokio::task_local! {
+    static UNSENT: Arc<tokio::sync::Notify>;
+}
+
+pub(super) async fn pause_companion_step(owner: &mut ServiceAttachment) {
+    if UNSENT.try_with(|ready| ready.notify_one()).is_ok() {
+        std::future::pending::<()>().await;
+    }
+    let _ = PAUSE.try_with(|pause| owner.pause_after_next_send(pause.inner.clone()));
+}
+
+async fn lose_companion_reply<T: std::fmt::Debug>(
+    call: impl std::future::Future<Output = Result<T>>,
+) -> Result<()> {
+    let barrier = test_support::ReplyBarrier::default();
+    tokio::select! {
+        () = barrier.wait_replied() => Ok(()),
+        early = PAUSE.scope(barrier.clone(), call) => bail!("companion escaped reply barrier: {early:?}"),
+    }
+}
+
 fn never() -> impl std::future::Future<Output = anyhow::Error> {
     std::future::pending()
 }
@@ -344,6 +369,14 @@ async fn mixed(
     actor.remember_personal(&access, None, "concurrent").await?;
     let proof = companion.seal(&access, &candidate).await?;
     assert_eq!(proof.side.base, private.revision().await?);
+    actor
+        .remember_personal(&access, None, "late independent note")
+        .await?;
+    let late = private.revision().await?;
+    lose_companion_reply(proof.publish(&access, &candidate, &head, never(), async { Ok(()) }))
+        .await?;
+    assert_eq!(private.revision().await?, late);
+    assert_eq!(store.revision().await?, original.0);
     assert_eq!(
         proof
             .publish(&access, &candidate, &head, never(), async { Ok(()) })
@@ -351,9 +384,17 @@ async fn mixed(
         head
     );
     assert_eq!(store.revision().await?, head);
-    assert_eq!(private.revision().await?, proof.side.head);
+    assert_ne!(private.revision().await?, proof.side.head);
     let notes = actor.personal_window(&access, None, 10).await?;
-    assert_eq!(notes.total_rows, 2);
+    assert_eq!(notes.total_rows, 3);
+    for expected in ["concurrent", "late independent note", "private accepted"] {
+        assert!(
+            notes
+                .messages
+                .iter()
+                .any(|note| note.plain_text() == Some(expected))
+        );
+    }
     drop((candidate, companion, actor));
     let (project_revision, personal_revision) =
         lose_reply(project, options, &store, &driver, &access, true).await?;
@@ -395,7 +436,7 @@ async fn mixed(
     let notes = self::actor(&store, &scope, "session", ActorPhase::Speak)?
         .personal_window(&access, None, 10)
         .await?;
-    assert_eq!(notes.total_rows, 4);
+    assert_eq!(notes.total_rows, 5);
     assert_eq!(
         notes
             .messages
@@ -545,6 +586,23 @@ async fn waiting(
     store.put("after", &serde_json::json!(2)).await?;
     assert_eq!(access.checked_for(&store)?.revision().await?, personal);
     drop(running);
+    // A contradictory project edit after sealing must leave both mains
+    // unchanged and retain the exact pair for a checked rejection.
+    store
+        .put("dream-evidence", &serde_json::json!("competing"))
+        .await?;
+    let live = store.revision().await?;
+    let refused = proof
+        .publish(&access, &candidate, &head, never(), async { Ok(()) })
+        .await
+        .expect_err("a conflicting dream was accepted");
+    ensure!(refused.is::<crate::CandidateConflict>(), "{refused:#}");
+    ensure!(matches!(
+        candidate.reconcile_with_live(&head, &live).await?.result,
+        CandidateReconciliationResult::Conflict { .. }
+    ));
+    assert_eq!(store.revision().await?, live);
+    assert_eq!(access.checked_for(&store)?.revision().await?, personal);
     proof.reject(&access, &candidate).await?;
     candidate.abandon_exact(&head).await?;
     driver.close().await?;
@@ -623,6 +681,272 @@ async fn a_pending_decision_refuses_other_work_definitely_and_lets_an_idle_owner
     kuru_memory::test_support::closing(with_two_stores(
         "ordinary work beside a pending decision",
         |project, tree, options, personal| Box::pin(bystander(project, tree, options, personal)),
+    ))
+    .await
+}
+
+async fn abandoned(
+    project: &Project,
+    tree: &ParentDirectories,
+    options: &OpenOptions,
+    personal: &OpenOptions,
+) -> Result<()> {
+    let selected = tree.prepare_personal(None).await?;
+    let on = PersonalChoice::On(selected.clone());
+    tree.set_personal(None, on.clone()).await?;
+    let scope = project.scope();
+    let access = tree.open_personal(&selected).await?;
+    let base = open(project, options).await?;
+    let (store, driver) = base.bind_project_driver(project.workspace()).await?;
+    base.close().await?;
+    let private = &access.checked_for(&store)?.store;
+    let before = private.revision().await?;
+
+    // Interrupt rejection after the acknowledged private step. The project
+    // still names the old seal, including after all active clients disappear.
+    let (candidate, mut companion, head) =
+        stage(&store, &driver, &access, &scope, "reject-again").await?;
+    let sealed = companion.seal(&access, &candidate).await?;
+    let project_seal = candidate.publication_side(&head)?;
+    lose_companion_reply(sealed.reject(&access, &candidate)).await?;
+    drop((companion, candidate));
+
+    // Model an older completion with no tracking file. Only the reviewed
+    // seal can identify its personal branch. Bare discard must refuse it.
+    let (candidate, mut companion, _) = stage(&store, &driver, &access, &scope, "old").await?;
+    let legacy = companion.seal(&access, &candidate).await?;
+    let view = candidate.view();
+    let entry = serde_json::json!({"completion": {"personal": &legacy}});
+    view.append(
+        &format!("{scope}/{}/dream-log", Mode::Ifs),
+        "dream",
+        &entry.to_string(),
+    )
+    .await?;
+    let old = candidate.publication_side(&view.revision().await?)?;
+    let dir = crate::files::directory(&options.data_dir)?;
+    let name = format!("mixed-{}.json", old.branch());
+    let name = std::ffi::OsStr::new(&name);
+    dir.remove_file(name, dir.read(name)?)?;
+    drop((candidate, companion, view, dir));
+
+    // Losing the branch without an abandonment receipt is ambiguous.
+    let (candidate, mut companion, _) = stage(&store, &driver, &access, &scope, "unproved").await?;
+    let unproved = companion.seal(&access, &candidate).await?;
+    companion
+        .candidate
+        .abandon_exact(&unproved.side.head)
+        .await?;
+    ensure!(unproved.reject(&access, &candidate).await.is_err());
+    ensure!(
+        store
+            .candidate_ref_status(candidate.branch())
+            .await?
+            .head
+            .is_some()
+    );
+    drop((candidate, companion));
+
+    let mut drafts = Vec::new();
+    for title in ["draft", "ready"] {
+        let (candidate, mut companion, head) =
+            stage(&store, &driver, &access, &scope, title).await?;
+        if title == "ready" {
+            companion.seal(&access, &candidate).await?;
+        }
+        drafts.push((
+            candidate.publication_side(&head)?,
+            companion.candidate.branch().to_owned(),
+        ));
+    }
+    driver.close().await?;
+    store.close().await?;
+    access.close().await?;
+    test_support::await_managed_quiescence(options).await?;
+    test_support::await_managed_quiescence(personal).await?;
+    let store = open(project, options).await?;
+    let access = tree.open_personal(&selected).await?;
+    let private = &access.checked_for(&store)?.store;
+    let branch = project_seal.branch();
+    let status = store.candidate_ref_status(&branch).await?;
+    let retained = store
+        .reattach_dream(project_seal.creation, None, &status)
+        .await?;
+    ensure!(
+        sealed
+            .publish(&access, &retained, &project_seal.head, never(), async {
+                Ok(())
+            })
+            .await
+            .is_err()
+    );
+    sealed.reject(&access, &retained).await?;
+    retained.abandon_exact(&project_seal.head).await?;
+    drop(retained);
+
+    let branch = old.branch();
+    ensure!(
+        store
+            .abandon_candidate_ref(&branch, &old.base, &old.head)
+            .await
+            .is_err()
+    );
+    let status = store.candidate_ref_status(&branch).await?;
+    let retained = store.reattach_dream(old.creation, None, &status).await?;
+    legacy.reject(&access, &retained).await?;
+    retained.abandon_exact(&old.head).await?;
+    drop(retained);
+
+    for (project, peer) in drafts {
+        let branch = project.branch();
+        ensure!(
+            store
+                .abandon_candidate_ref(&branch, &project.base, &project.base)
+                .await
+                .is_err()
+        );
+        tree.set_personal(Some(on.clone()), PersonalChoice::Off)
+            .await?;
+        ensure!(
+            store
+                .abandon_candidate_ref(&branch, &project.base, &project.head)
+                .await
+                .is_err()
+        );
+        if let Some(outcome) = store.recover_selected_candidate_abandon().await? {
+            ensure!(matches!(
+                outcome,
+                SelectedAbandonResolution::OpenUnchanged | SelectedAbandonResolution::OpenConflict
+            ));
+        }
+        tree.set_personal(Some(PersonalChoice::Off), on.clone())
+            .await?;
+        ensure!(store.candidate_ref_status(&branch).await?.head.as_ref() == Some(&project.head));
+        ensure!(private.candidate_ref_status(&peer).await?.head.is_some());
+        store
+            .abandon_candidate_ref(&branch, &project.base, &project.head)
+            .await?;
+        ensure!(
+            store.candidate_ref_status(&branch).await?.state == crate::CandidateRefState::Missing
+        );
+        ensure!(
+            private.candidate_ref_status(&peer).await?.state == crate::CandidateRefState::Missing
+        );
+    }
+    ensure!(private.revision().await? == before);
+    access.close().await?;
+    store.close().await
+}
+
+#[tokio::test]
+async fn selected_abandon_retires_mixed_drafts_and_proved_rejection_survives_restart() -> Result<()>
+{
+    kuru_memory::test_support::closing(with_two_stores(
+        "abandon unsealed and sealed mixed candidates",
+        |project, tree, options, personal| Box::pin(abandoned(project, tree, options, personal)),
+    ))
+    .await
+}
+
+async fn disconnected(
+    project: &Project,
+    tree: &ParentDirectories,
+    options: &OpenOptions,
+    personal: &OpenOptions,
+) -> Result<()> {
+    let selected = tree.prepare_personal(None).await?;
+    tree.set_personal(None, PersonalChoice::On(selected.clone()))
+        .await?;
+    let access = tree.open_personal(&selected).await?;
+    let base = open(project, options).await?;
+    let (store, driver) = base.bind_project_driver(project.workspace()).await?;
+    base.close().await?;
+    let private = &access.checked_for(&store)?.store;
+    let original = private.revision().await?;
+    let (candidate, mut companion, head) =
+        stage(&store, &driver, &access, &project.scope(), "disconnected").await?;
+    let peer = companion.candidate.branch().to_owned();
+
+    // A second draft has an exact abandonment request retained, but that
+    // request never reached its owner. Only a successor can prove it idle.
+    let (other, mut unsent, other_head) =
+        stage(&store, &driver, &access, &project.scope(), "unsent").await?;
+    let other_peer = unsent.candidate.branch().to_owned();
+    let ready = Arc::new(tokio::sync::Notify::new());
+    tokio::select! {
+        () = ready.notified() => {},
+        early = UNSENT.scope(ready.clone(), unsent.abandon()) =>
+            bail!("abandonment escaped send barrier: {early:?}"),
+    }
+    ensure!(unsent.abandon().await.is_err());
+    ensure!(
+        private
+            .candidate_ref_status(&other_peer)
+            .await?
+            .head
+            .is_some()
+    );
+    let (ready, mut reviewed, target) =
+        stage(&store, &driver, &access, &project.scope(), "sealed").await?;
+    let proof = reviewed.seal(&access, &ready).await?;
+    let Backend::Remote(main) = &private.backend else {
+        bail!(MANAGED)
+    };
+    let generation = main.session.factory.generation().to_owned();
+    // Lose every stream without closing the calling facade. No accepted
+    // write is in doubt. The held candidate view cannot reconnect itself.
+    let attachments = main.session.attachments.lock().unwrap().clone();
+    for connection in attachments.iter().filter_map(Weak::upgrade) {
+        connection.lock().await.close();
+    }
+    test_support::await_managed_quiescence(personal).await?;
+    ensure!(companion.candidate.view().revision().await.is_err());
+    ensure!(!main.session.uncertain_write.load(Ordering::Acquire));
+    companion.abandon().await?;
+    candidate.abandon_exact(&head).await?;
+    unsent.abandon().await?;
+    other.abandon_exact(&other_head).await?;
+    let reopened = tree.open_personal(&selected).await?;
+    let private = &reopened.checked_for(&store)?.store;
+    let Backend::Remote(next) = &private.backend else {
+        bail!(MANAGED)
+    };
+    assert_ne!(generation, next.session.factory.generation());
+    for branch in [peer, other_peer] {
+        assert_eq!(
+            private.candidate_ref_status(&branch).await?.state,
+            crate::CandidateRefState::Missing
+        );
+    }
+    assert_eq!(private.revision().await?, original);
+    reopened.close().await?;
+    test_support::await_managed_quiescence(personal).await?;
+
+    // The proposal and its authorizing access still name the original
+    // generation. Publication must carry the checked replacement through.
+    assert_eq!(
+        proof
+            .publish(&access, &ready, &target, never(), async { Ok(()) })
+            .await?,
+        target
+    );
+    assert_eq!(store.revision().await?, target);
+    let check = tree.open_personal(&selected).await?;
+    assert_eq!(
+        check.checked_for(&store)?.revision().await?,
+        proof.side.head
+    );
+    check.close().await?;
+    access.close().await?;
+    driver.close().await?;
+    store.close().await
+}
+
+#[tokio::test]
+async fn private_draft_cleanup_recovers_after_personal_owner_retirement() -> Result<()> {
+    kuru_memory::test_support::closing(with_two_stores(
+        "private cleanup under a successor owner",
+        |project, tree, options, personal| Box::pin(disconnected(project, tree, options, personal)),
     ))
     .await
 }

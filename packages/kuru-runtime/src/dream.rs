@@ -621,6 +621,9 @@ impl Harness {
             if reconcile_first {
                 if *reconciliation_attempts >= kuru_memory::MAX_CANDIDATE_RECONCILIATIONS {
                     self.mark_dream_open(true)?;
+                    if self.companion.is_some() {
+                        return Err(CandidateConflict.into());
+                    }
                     return Err(CandidateResolutionRequired(
                         "live memory kept moving; dream candidate remains open for explicit resolution",
                     ).into());
@@ -721,7 +724,9 @@ impl Harness {
                     }
                     return Ok(());
                 }
-                Err(error) if error.is::<CandidateConflict>() && self.companion.is_none() => {
+                Err(error) if error.is::<CandidateConflict>() => {
+                    // A preparing owner can observe later main work on either
+                    // side. Both halves share the existing retry budget.
                     reconcile_first = true
                 }
                 Err(error) => return Err(error),
