@@ -68,6 +68,14 @@ impl PersonalAccess {
     pub async fn close(&self) -> Result<()> {
         self.store.clone().close().await
     }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn fixture_pause_next_service_reply(
+        &self,
+        barrier: &crate::test_support::ReplyBarrier,
+    ) -> Result<()> {
+        self.store.fixture_pause_next_service_reply(barrier).await
+    }
 }
 
 impl PersonalSelection {

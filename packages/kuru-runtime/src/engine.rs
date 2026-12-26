@@ -6834,7 +6834,15 @@ impl Harness {
             if calls.is_empty() {
                 break;
             }
-            let withheld = response.is_none() && calls.iter().any(crate::actor::is_private_note);
+            // The open batch keeps the grant that this answer was given under.
+            let personal_storage = self
+                .tool_batches
+                .grant(&speaker)
+                .is_some_and(|grant| grant.uses_personal_storage());
+            let withheld = response.is_none()
+                && calls
+                    .iter()
+                    .any(|call| crate::actor::is_private_note(call, personal_storage));
             inputs = self
                 .dispatch_calls(
                     &mut actions,

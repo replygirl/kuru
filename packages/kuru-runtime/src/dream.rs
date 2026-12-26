@@ -132,7 +132,13 @@ impl Harness {
         self.step_timings.mark("reconcile finished");
         self.profile.validate(self.config.max_parts)?;
         if trigger != DreamTrigger::DuringTurn {
-            Box::pin(self.prepare_personal()).await?;
+            // Dreams never read the preference profile. A mode with only
+            // project notes and stores still needs to settle prior writes.
+            if self.profile.memory.personal().is_some() {
+                Box::pin(self.prepare_personal()).await?;
+            } else {
+                Box::pin(self.release_personal()).await?;
+            }
         }
         cancellation.check()?;
         let _dream_lease = cancellation.wait(self.memory.acquire_dream_lease()).await?;

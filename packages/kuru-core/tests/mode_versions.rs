@@ -72,7 +72,11 @@ fn same_label_cannot_mask_changed_wording_or_selection() -> Result<()> {
         ("memory.personal", json!({"parts":[ids[0]]})),
         (
             "memory.profile",
-            json!({"readers":"active","writers":[],"proposals":true,"confirmed_only":true}),
+            json!({"readers":"active","writers":[],"proposals":false,"confirmed_only":true}),
+        ),
+        (
+            "memory.profile",
+            json!({"readers":"active","writers":[],"proposals":true,"confirmed_only":false}),
         ),
         ("memory.timeline", json!([ids[0]])),
         (

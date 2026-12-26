@@ -2,10 +2,12 @@
 //! defaults and compiled revisions belong to the complete running version.
 use anyhow::Result;
 use kuru_core::{
-    ActivationSource, DirectionPriority, Mode, ModeProfile, RelationshipKind, SpeakerPassing,
+    ActivationSource, ActorPhase, DirectionPriority, Mode, ModeProfile, ProfileAccess, ProfileRead,
+    RelationshipKind, SpeakerPassing,
     declaration::ModeDeclaration,
     edges::{Direction, PublicVoice},
     interaction::TermsKind,
+    visibility::Request,
 };
 use sha2::{Digest, Sha256};
 
@@ -40,6 +42,42 @@ fn approved(mode: Mode, pin: &str) -> Result<()> {
     );
     assert_eq!(profile.activation.passing, SpeakerPassing::BeforeText);
     assert_eq!(profile.activation.history, None);
+    assert!(profile.memory.personal().is_none());
+    assert_eq!(
+        serde_json::to_value(profile.memory.profile())?,
+        serde_json::json!({"readers":"active","writers":[],"proposals":true,"confirmed_only":true})
+    );
+    for part in &roster {
+        for phase in [
+            ActorPhase::Speak,
+            ActorPhase::Deliberate,
+            ActorPhase::Consult,
+            ActorPhase::Compact,
+            ActorPhase::Dream,
+        ] {
+            let grant = profile.grant(Request {
+                actor: &part.id,
+                phase,
+                scope: "project",
+                session: "one",
+                completed_turns: 0,
+                view: "main",
+            })?;
+            assert!(!grant.uses_personal_storage());
+            let read = !matches!(phase, ActorPhase::Compact | ActorPhase::Dream);
+            assert_eq!(grant.uses_personal(), read);
+            assert_eq!(
+                grant.profile(),
+                ProfileAccess {
+                    read: read.then_some(ProfileRead::Confirmed),
+                    suggest: matches!(phase, ActorPhase::Speak | ActorPhase::Deliberate),
+                    write: false,
+                },
+                "{} {phase:?}",
+                part.name
+            );
+        }
+    }
     assert_eq!(
         serde_json::to_value(profile.memory.digests())?,
         serde_json::json!({
@@ -67,7 +105,7 @@ fn approved(mode: Mode, pin: &str) -> Result<()> {
 fn ifs_has_seven_registers_and_three_distinct_relationships() -> Result<()> {
     approved(
         Mode::Ifs,
-        "c38cb9e2a28e9a18e520fb747967bc6a43c1770d8f3295a9cf72d4d2c0711594",
+        "0d4c7c93082abe92af43ebe13596472b18c9bb81a17b7800611d114717809ff8",
     )?;
     let profile = ModeProfile::builtin(Mode::Ifs);
     let ids = profile.roles.authored_order();

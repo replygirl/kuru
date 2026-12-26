@@ -51,7 +51,7 @@ impl ProfileReview {
 }
 
 impl Harness {
-    async fn profile_binding(
+    pub(crate) async fn profile_binding(
         &mut self,
         reviewed: Option<&ProfileReview>,
     ) -> Result<(ParentDirectories, Arc<Active>)> {

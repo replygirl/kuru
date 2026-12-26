@@ -154,6 +154,14 @@ impl PersonalStore {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) async fn fixture_pause_next_service_reply(
+        &self,
+        barrier: &crate::test_support::ReplyBarrier,
+    ) -> Result<()> {
+        self.store.fixture_pause_next_service_reply(barrier).await
+    }
+
     pub(crate) async fn reconcile_append(&self) -> Result<Option<bool>> {
         let Backend::Remote(remote) = &self.store.backend else {
             bail!("personal memory requires an owner attachment");

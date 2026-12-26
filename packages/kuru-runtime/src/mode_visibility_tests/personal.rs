@@ -13,10 +13,11 @@ use kuru_memory::{
 use kuru_platform::fs::Directory;
 use std::{
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 mod shared_profile;
+mod unscoped;
 
 enum Action {
     Write,
@@ -31,6 +32,7 @@ struct Recorder {
     target: ContextDestination,
     changed: ContextDestination,
     approved: AtomicBool,
+    approval_checks: AtomicUsize,
     replace: AtomicBool,
     approve_both: AtomicBool,
     reroute_digest: AtomicBool,
@@ -38,6 +40,8 @@ struct Recorder {
     digest_entered: tokio::sync::Notify,
     digest_released: tokio::sync::Notify,
     action: Mutex<Option<Action>>,
+    /// Runs when the next dream asks its first part.
+    dream: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     captured: Mutex<Vec<CompletionRequest>>,
 }
 
@@ -52,6 +56,7 @@ impl Recorder {
             target: recipient("https://first.test/")?,
             changed: recipient("https://changed.test/")?,
             approved: AtomicBool::new(true),
+            approval_checks: AtomicUsize::new(0),
             replace: AtomicBool::new(false),
             approve_both: AtomicBool::new(false),
             reroute_digest: AtomicBool::new(false),
@@ -59,6 +64,7 @@ impl Recorder {
             digest_entered: Default::default(),
             digest_released: Default::default(),
             action: Mutex::default(),
+            dream: Mutex::default(),
             captured: Mutex::default(),
         })
     }
@@ -81,6 +87,7 @@ impl PersonalApprovals for Recorder {
             assert!(store.scope().starts_with("personal/"));
             assert!(!store.instance().is_empty());
             assert!(matches!(decision, DestinationDecision::Check));
+            self.approval_checks.fetch_add(1, Ordering::Relaxed);
             Ok(self.approved.load(Ordering::Acquire)
                 && (*target == self.target
                     || self.approve_both.load(Ordering::Acquire) && *target == self.changed))
@@ -110,6 +117,9 @@ impl Provider for Recorder {
             .tools
             .iter()
             .any(|tool| tool.name == "dream_suggest");
+        if dreaming && let Some(observe) = self.dream.lock().unwrap().take() {
+            observe();
+        }
         let personal = dreaming && request.instructions.contains("PERSONAL-OWNER");
         // Undo archives the first addition. The second change must use a
         // different name to remain independently reversible.
@@ -186,6 +196,8 @@ impl Provider for Recorder {
                 "PERSONAL-DIGEST"
             } else if personal {
                 "PERSONAL-DREAM"
+            } else if matches!(&calls[..], [call] if call.id=="local-note") {
+                "LOCAL-COMPANION"
             } else if !dreaming && !calls.is_empty() {
                 "PERSONAL-COMPANION"
             } else if dreaming {

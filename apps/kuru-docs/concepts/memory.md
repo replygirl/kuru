@@ -164,12 +164,13 @@ With none recorded, they leave personal memory off and the next interactive
 launch asks. An outside client sending an A2A request cannot use a local
 session's permission.
 
-The mode decides which durable notes and named stores follow you. The
-four built-in modes currently keep their notes and stores in each project.
+The mode decides which durable notes and named stores follow you.
+Built-in modes keep their notes and stores in each project.
 Enabling personal memory leaves existing records where they are. A part
 can read up to 16 recent personal records per location it has permission
 to use. Each personal write must explicitly select personal memory. Kuru
-omits note arguments from tool calls in that actor’s project history.
+omits personal arguments and accompanying text from tool calls in that
+actor’s project history, including any note arguments in the same reply.
 
 A part with personal notes keeps its dream summaries there too. When
 personal memory is off, Kuru skips those summaries. A dream that changes
@@ -212,12 +213,15 @@ the original author and names you as editor. Forget removes a current
 entry or discards a suggestion. Earlier versions can survive in history,
 exports and backups.
 
-The mode chooses which parts can read your profile and which can add
-entries directly. By default no part has either permission. A reader
-can receive up to 16 recent eligible entries. A writer can add without
-asking. Parts cannot replace an entry themselves. A mode can show only
-confirmed entries and let parts suggest changes. Pending suggestions stay
-out of requests.
+In [IFS](./frameworks#ifs), each active part can use entries you've
+confirmed and suggest additions or corrections. Each project needs its
+own sharing choice and an approved recipient. No IFS part can publish a
+change by itself. Pending suggestions stay out of requests.
+
+Each mode chooses its readers and writers. Omit `memory.profile` in
+a custom mode to grant neither permission. A reader can receive up to
+16 recent eligible entries. A direct writer can add without asking.
+Parts cannot replace an entry themselves.
 
 To review a suggestion or confirm a direct addition, open
 `/personal profile` in the enabled project where it originated. Use ↑

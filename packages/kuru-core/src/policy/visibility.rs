@@ -594,10 +594,12 @@ impl NamespaceGrant {
             .iter()
             .any(|entry| entry.name == name && entry.personal)
     }
+    /// Ordinary note operations never target the separate preference profile.
+    pub fn uses_personal_storage(&self) -> bool {
+        self.personal_notes || self.stores.iter().any(|entry| entry.personal)
+    }
     pub fn uses_personal(&self) -> bool {
-        self.personal_notes
-            || self.profile != ProfileAccess::default()
-            || self.stores.iter().any(|entry| entry.personal)
+        self.uses_personal_storage() || self.profile != ProfileAccess::default()
     }
     pub fn profile(&self) -> ProfileAccess {
         self.profile

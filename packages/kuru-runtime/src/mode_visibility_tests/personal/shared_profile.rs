@@ -7,23 +7,14 @@ const ORIGINAL: &str = "PERSONAL-ORIGINAL";
 const WRITTEN: &str = "PERSONAL-REWRITTEN";
 const PROPOSAL: &str = "PERSONAL-PROPOSED";
 
-fn declared(confirmed: bool) -> ModeProfile {
+fn writer_profile() -> ModeProfile {
     let mut mode = ModeProfile::builtin(Mode::Ifs);
     let parts = mode.roles.seeds();
-    let profile = if confirmed {
-        ProfilePolicy {
-            readers: ProfileReaders::Active,
-            writers: BTreeSet::new(),
-            confirmed_only: true,
-            proposals: true,
-        }
-    } else {
-        ProfilePolicy {
-            readers: ProfileReaders::Named([parts[1].id.clone()].into()),
-            writers: [parts[0].id.clone()].into(),
-            confirmed_only: false,
-            proposals: false,
-        }
+    let profile = ProfilePolicy {
+        readers: ProfileReaders::Named([parts[1].id.clone()].into()),
+        writers: [parts[0].id.clone()].into(),
+        confirmed_only: false,
+        proposals: false,
     };
     mode.memory = Arc::new(DeclaredMemory {
         profile: Some(profile),
@@ -168,6 +159,117 @@ async fn writer(
     Ok(entry.sequence)
 }
 
+fn local_note(id: &str, text: &str) -> ToolCall {
+    ToolCall {
+        id: id.into(),
+        name: "remember".into(),
+        arguments: json!({"text":text}),
+    }
+}
+
+fn receipt<'a>(messages: &'a [Message], call: &str) -> &'a Message {
+    messages
+        .iter()
+        .find(|message| {
+            message
+                .blocks
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolUse{id,..} if id==call))
+        })
+        .unwrap_or_else(|| panic!("missing {call} receipt"))
+}
+
+async fn history(harness: &Harness, reader: &str) -> Result<Vec<Message>> {
+    let actor = harness
+        .actor_memory(&harness.memory, reader, ActorPhase::Speak)
+        .await?;
+    Ok(harness
+        .memory
+        .history_window(actor.grant().namespace(), 32)
+        .await?
+        .messages)
+}
+
+async fn project_only(harness: &mut Harness, provider: &Recorder, reader: &str) -> Result<()> {
+    *provider.action.lock().unwrap() = Some(Action::Profile(vec![local_note(
+        "local-note",
+        "PROJECT-ONLY",
+    )]));
+    let sent = asks(harness, provider, reader, "keep a project note").await?;
+    assert!(!offered(first(&sent)));
+    assert!(!first(&sent).instructions.contains(WRITTEN));
+    let stored = history(harness, reader).await?;
+    let current = receipt(&stored, "local-note").text_projection();
+    assert!(current.contains("PROJECT-ONLY") && current.contains("LOCAL-COMPANION"));
+    assert!(harness.inspect_profile(None).await.is_err());
+
+    let replay = asks(harness, provider, reader, "review local notes").await?;
+    withheld(&replay);
+    let request = first(&replay);
+    assert!(!offered(request));
+    assert!(request.instructions.contains("PROJECT-ONLY"));
+    assert!(
+        matches!(&receipt(&request.messages,"local-note").blocks[..],
+        [ContentBlock::ToolUse{arguments,..}] if arguments==&json!({}))
+    );
+    Ok(())
+}
+
+/// A review can lose its reply after the store accepted it. The harness keeps
+/// that attachment, and a dream which never opens the profile still has to
+/// settle it before it asks any part.
+async fn settles_before_dreaming(harness: &mut Harness, provider: &Recorder) -> Result<()> {
+    let reader = &harness.profile.roles.seeds()[1].id;
+    say(provider, arguments("PERSONAL-UNSETTLED"));
+    asks(harness, provider, reader, "suggest once more").await?;
+    let review = harness.inspect_profile(None).await?;
+    let sequence = review.page().entries[0].sequence;
+    assert_eq!(
+        review.page().entries[0].record.value.text,
+        "PERSONAL-UNSETTLED"
+    );
+    assert!(review.can_confirm(sequence));
+    let (tree, active) = Box::pin(harness.profile_binding(Some(&review))).await?;
+    let barrier = test_support::ReplyBarrier::default();
+    active
+        .access
+        .fixture_pause_next_service_reply(&barrier)
+        .await?;
+    let revision = review.page().revision.clone();
+    tokio::select! {
+        () = barrier.wait_replied() => {},
+        early = tree.confirm_profile(&active.access, sequence, revision) =>
+            anyhow::bail!("confirmation escaped the reply barrier: {early:?}"),
+    }
+    barrier.release();
+    let held = Arc::downgrade(&active);
+    drop(active);
+    assert!(held.upgrade().is_some(), "an unsettled write was given up");
+    let checks = provider.approval_checks.load(Ordering::Relaxed);
+    let released = Arc::new(AtomicBool::new(false));
+    *provider.dream.lock().unwrap() = Some(Box::new({
+        let released = released.clone();
+        move || released.store(held.upgrade().is_none(), Ordering::Release)
+    }));
+    provider.take();
+    Box::pin(harness.dream()).await?;
+    assert!(
+        released.load(Ordering::Acquire),
+        "a part was asked while a personal write was unsettled"
+    );
+    assert_eq!(provider.approval_checks.load(Ordering::Relaxed), checks);
+    withheld(&provider.take());
+    let settled = harness.inspect_profile(None).await?;
+    let entry = &settled.page().entries[0];
+    assert_eq!(entry.sequence, sequence);
+    assert!(!matches!(
+        entry.record.status,
+        ProfileStatus::Pending { .. }
+    ));
+    assert_eq!(settled.page().total, review.page().total);
+    Ok(())
+}
+
 async fn proposals(harness: &mut Harness, provider: &Recorder, foreign: i64) -> Result<()> {
     let parts = harness.profile.roles.seeds();
     let reader = &parts[1].id;
@@ -176,12 +278,27 @@ async fn proposals(harness: &mut Harness, provider: &Recorder, foreign: i64) -> 
     assert_eq!(entry.sequence, foreign);
     let mut args = arguments(PROPOSAL);
     args["corrects"] = json!(entry.reference);
-    say(provider, args);
+    *provider.action.lock().unwrap() = Some(Action::Profile(vec![
+        call(0, args),
+        local_note("mixed-note", "MIXED-LOCAL"),
+    ]));
     let read = asks(harness, provider, reader, "propose correction").await?;
     assert!(first(&read).instructions.contains(WRITTEN));
     assert!(first(&read).instructions.contains(&entry.reference));
     assert!(offered(first(&read)));
-    assert!(!serde_json::to_string(&read)?.contains(PROPOSAL));
+    let captured = serde_json::to_string(&read)?;
+    assert!(!captured.contains(PROPOSAL) && !captured.contains("PERSONAL-COMPANION"));
+    let stored = history(harness, reader).await?;
+    let mixed = receipt(&stored, "mixed-note");
+    assert!(matches!(&mixed.blocks[..],[
+        ContentBlock::ToolUse{id,name,arguments,..}, ContentBlock::ToolUse{name:second,arguments:note,..}
+    ] if id=="profile-0" && name=="remember_profile" && arguments==&json!({}) &&
+         second=="remember" && note==&json!({})));
+    let replay = asks(harness, provider, reader, "before review").await?;
+    let again = first(&replay);
+    assert_eq!(receipt(&again.messages, "mixed-note"), mixed);
+    assert!(again.instructions.contains("MIXED-LOCAL"));
+    assert!(!serde_json::to_string(&replay)?.contains(PROPOSAL));
     let review = harness.inspect_profile(None).await?;
     let proposed = &review.page().entries[0];
     let sequence = proposed.sequence;
@@ -269,6 +386,12 @@ async fn proposals(harness: &mut Harness, provider: &Recorder, foreign: i64) -> 
     provider.replace.store(false, Ordering::Release);
     let stable = harness.inspect_profile(None).await?;
     assert_eq!(stable.page().revision, current.page().revision);
+    Ok(())
+}
+
+/// Revoking the reader's access is the last step for this harness.
+async fn withdrawn(harness: &mut Harness, provider: &Recorder) -> Result<()> {
+    let reader = &harness.profile.roles.seeds()[1].id;
     harness.withhold_personal_context();
     assert!(harness.inspect_profile(None).await.is_err());
     withheld(&asks(harness, provider, reader, "untrusted client").await?);
@@ -289,7 +412,7 @@ async fn profile_uses_independent_project_consent_mode_grants_and_human_review()
         let first_options = options(crate::project_scope(a.path())?).await?;
         let second = options(crate::project_scope(b.path())?).await?;
         let body = tokio::time::timeout(
-            test_support::fixture_deadline(3, 12),
+            test_support::fixture_deadline(3, 16),
             Box::pin(async {
                 let provider = Arc::new(Recorder::new()?);
                 let (mut active, memory, tree) = open_with(
@@ -298,7 +421,7 @@ async fn profile_uses_independent_project_consent_mode_grants_and_human_review()
                     first_options.clone(),
                     provider.clone(),
                     hooked(),
-                    declared(false),
+                    writer_profile(),
                     true,
                 )
                 .await?;
@@ -312,13 +435,17 @@ async fn profile_uses_independent_project_consent_mode_grants_and_human_review()
                     second.clone(),
                     provider.clone(),
                     config(),
-                    declared(true),
+                    ModeProfile::builtin(Mode::Ifs),
                     true,
                 )
                 .await?;
-                let reader = &declared(true).roles.seeds()[1].id;
+                let reader = &other.profile.roles.seeds()[1].id;
                 withheld(&asks(&mut other, &provider, reader, "first use").await?);
-                choice.set_personal(None, on.clone()).await?;
+                choice.set_personal(None, PersonalChoice::Off).await?;
+                Box::pin(project_only(&mut other, &provider, reader)).await?;
+                choice
+                    .set_personal(Some(PersonalChoice::Off), on.clone())
+                    .await?;
                 let hidden = asks(&mut other, &provider, reader, "confirmed only").await?;
                 assert!(!first(&hidden).instructions.contains(WRITTEN));
                 let foreign = other.inspect_profile(None).await?;
@@ -335,7 +462,19 @@ async fn profile_uses_independent_project_consent_mode_grants_and_human_review()
                     .await?;
                 active.shutdown(false).await?;
                 memory.close().await?;
+                // A standalone dream only has project locations to consolidate.
+                // An enabled ordinary profile must never open a personal store here.
+                let checks = provider.approval_checks.load(Ordering::Relaxed);
+                assert!(checks > 0);
+                Box::pin(other.dream()).await?;
+                assert_eq!(provider.approval_checks.load(Ordering::Relaxed), checks);
+                let dreams = provider.take();
+                assert!(!dreams.is_empty());
+                withheld(&dreams);
+                assert!(dreams.iter().all(|request| !offered(request)));
                 Box::pin(proposals(&mut other, &provider, seq)).await?;
+                Box::pin(settles_before_dreaming(&mut other, &provider)).await?;
+                Box::pin(withdrawn(&mut other, &provider)).await?;
                 other.shutdown(false).await?;
                 project.close().await?;
                 Ok::<_, anyhow::Error>(())

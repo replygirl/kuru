@@ -300,6 +300,12 @@ originals remain available. A dream may suggest a roster change while
 keeping each role represented. A shared decision never opens another
 part's history.
 
+If you enable the [personal profile](./memory#personal-profile) for
+this project and approve the recipient, each active IFS part can use
+entries you've confirmed. Any part can suggest a correction. Check the
+source and wording in `/personal profile` before confirming a change.
+Private notes stay in the project.
+
 The [IFS Institute's outline](https://ifs-institute.com/resources/articles/internal-family-systems-model-outline)
 informs these roles and relationships. The literal existence of inner parts
 and their universality are disputed. Here Self brings curiosity to a

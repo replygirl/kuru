@@ -359,7 +359,7 @@ fn profile_rights_follow_the_active_principal_and_the_declared_audience() -> any
         declaration::{ModeDeclaration, Statement},
     };
     use serde_json::json;
-    let mut mode = ModeDeclaration::builtin(Mode::Ifs);
+    let mut mode = ModeDeclaration::reference(Mode::Ifs);
     let mut parts = mode.resolve(16)?.roles.seeds();
     let (writer, reader, other) = (&parts[0].id, &parts[1].id, &parts[2].id);
     let key = "memory.profile";

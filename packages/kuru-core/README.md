@@ -57,7 +57,7 @@ and omission accounting. A `visibility.withhold` rule with source
 summaries also withholds this cross-session source.
 
 `memory.profile` grants access to the [personal profile](../../docs/memory.md#personal-profile).
-For example, `{"readers":"active","writers":[],"proposals":true,"confirmed_only":true}`
+The IFS setting `{"readers":"active","writers":[],"proposals":true,"confirmed_only":true}`
 gives active enduring parts equal access to confirmed entries. They can
 suggest additions or corrections for human review. Alternatively, list
 exact seed IDs in `readers`. The separate `writers` list grants named

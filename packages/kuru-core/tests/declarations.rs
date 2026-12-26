@@ -366,7 +366,7 @@ fn scoped_choices_keep_their_effects_and_report_independent_faults() -> Result<(
 #[test]
 fn personal_locations_name_exact_owners_without_widening_visibility() -> Result<()> {
     use kuru_core::{Relationship, RelationshipKind, visibility::Request};
-    let mut mode = ModeDeclaration::builtin(Mode::Ifs);
+    let mut mode = ModeDeclaration::reference(Mode::Ifs);
     assert_eq!(mode.statements["memory.personal"], Statement::None);
     let seeds = mode.resolve(32)?.roles.seeds();
     let id = |index: usize| seeds[index].id.clone();
