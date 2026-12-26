@@ -2,6 +2,60 @@ use super::*;
 use std::cell::Cell;
 
 #[test]
+fn passages_are_nonempty_bounded_and_lossless_across_character_boundaries() {
+    let text = format!(
+        "Alice.  Hello 👋\n{} 世界",
+        "🎙".repeat(2 * MAX_PASSAGE_BYTES)
+    );
+    let pieces: Vec<_> = passages(&text).collect();
+    assert!(
+        pieces
+            .iter()
+            .all(|p| (1..=MAX_PASSAGE_BYTES).contains(&p.len()))
+    );
+    let compact = |s: &str| s.split_whitespace().collect::<String>();
+    assert_eq!(compact(&pieces.concat()), compact(&text));
+    assert_eq!(passages("  \n ").count(), 0);
+}
+
+#[test]
+fn one_complete_recording_covers_every_passage_or_returns_an_error() -> Result<()> {
+    let mut synth = Synthesizer::load()?;
+    let text = format!(
+        "The first sentence.{}The last sentence.",
+        " ".repeat(MAX_PASSAGE_BYTES)
+    );
+    let bytes = synth.attachment(Voice::Slt, &text, &|| false)?;
+    let first = synth.speak(Voice::Slt, "The first sentence.", &|| false)?;
+    let last = synth.speak(Voice::Slt, "The last sentence.", &|| false)?;
+    let actual = decode(&bytes, Some("audio/wav"))?;
+    assert_eq!(actual.len(), first.len() + last.len());
+    assert!(actual.starts_with(&first));
+    assert!(actual.ends_with(&last));
+    for invalid in ["  ", &"z".repeat(MAX_TRANSCRIPT_BYTES + 1)] {
+        assert!(synth.attachment(Voice::Slt, invalid, &|| false).is_err());
+    }
+    let calls = Cell::new(0);
+    let stop = || {
+        calls.set(calls.get() + 1);
+        calls.get() == 5
+    };
+    let error = synth.attachment(Voice::Slt, &text, &stop).unwrap_err();
+    assert_eq!(error.to_string(), "speech cancelled");
+    Ok(())
+}
+
+#[test]
+fn attachment_limit_includes_the_wave_header_and_every_chunk() -> Result<()> {
+    let capacity = (MAX_ATTACHMENT_BYTES - WAV_HEADER_BYTES) / size_of::<i16>();
+    let chunks = |extra| [Ok(vec![1; capacity - 1]), Ok(vec![2; extra])].into_iter();
+    assert_eq!(attachment_audio(chunks(1))?.len(), MAX_ATTACHMENT_BYTES);
+    assert!(attachment_audio(chunks(2)).is_err());
+    assert!(attachment_audio([Ok(vec![0; 20])].into_iter()).is_err());
+    Ok(())
+}
+
+#[test]
 fn two_voices_speak_the_same_public_passage_and_observe_cancellation() -> Result<()> {
     let mut synth = Synthesizer::load()?;
     let text = "The local test is ready.";
