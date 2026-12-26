@@ -230,7 +230,12 @@ pub(super) fn turn_key(session: &str, turn: &str, view: &str) -> String {
 }
 
 fn channel_label(source: &kuru_memory::ChannelSource) -> String {
-    format!("via {} · {}", source.channel, source.conversation)
+    let origin = if source.scheduled {
+        "check-in via"
+    } else {
+        "via"
+    };
+    format!("{origin} {} · {}", source.channel, source.conversation)
 }
 
 impl Transcript {
@@ -1475,6 +1480,7 @@ mod tests {
         record.channel_source = Some(Box::new(kuru_memory::ChannelSource {
             channel: "fixture".into(),
             conversation: "room-5".into(),
+            scheduled: false,
         }));
         let mut transcript = Transcript::from_page(source, &|_| "user".into());
         let id = transcript.items[0].id.clone();

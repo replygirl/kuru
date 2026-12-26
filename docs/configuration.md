@@ -721,6 +721,20 @@ action = "ask"
 selector = { kind = "a2a", alias = "research_peer" }
 ```
 
+Use this rule to block scheduled check-ins in a workspace, including a
+conversation you previously opted in.
+
+```toml
+[[permissions]]
+action = "deny"
+selector = { kind = "checkin" }
+```
+
+Only the person's separate opt-in authorizes contact. It answers the
+default `ask` for that destination. An `allow` rule cannot opt anyone in,
+choose a destination or raise a cap. A scheduled turn cannot ask for
+additional approvals, even if a terminal is attached.
+
 Find an enabled server's `resources` and `prompts` under its alias in
 `kuru tools` or `/tools`. Inspecting the listing never requests the bodies.
 A resource rule compares the full URI as written. Only `*` is a wildcard,

@@ -942,6 +942,7 @@ fn selector_label(selector: &PermissionSelector) -> String {
         PermissionSelector::McpResource { alias, uri } => format!("MCP resource {alias}/{uri}"),
         PermissionSelector::McpPrompt { alias, prompt } => format!("MCP prompt {alias}/{prompt}"),
         PermissionSelector::McpServer { name } => format!("served MCP {}", name.name()),
+        PermissionSelector::Checkin {} => "scheduled check-in".into(),
         PermissionSelector::A2a { alias } => format!("external agent {alias}"),
     }
 }
