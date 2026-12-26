@@ -43,14 +43,7 @@ use std::{
 
 mod attached;
 pub use attached::run_attached;
-#[cfg(all(
-    feature = "linux-proof",
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
-pub mod linux_proof;
-
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(feature = "linux-shell", target_os = "linux")))]
 pub mod confinement;
 pub mod snapshot;
 

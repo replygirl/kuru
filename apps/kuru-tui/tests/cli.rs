@@ -3088,7 +3088,77 @@ fn shell_profile_override_rejects_unknown_or_unenforceable_authority() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[test]
+fn shell_profile_does_not_give_the_application_the_probe_executable_rule() {
+    let env = Sandbox::new();
+    let host = Path::new(env!("CARGO_BIN_EXE_kuru"))
+        .canonicalize()
+        .unwrap();
+    assert!(
+        !host.starts_with("/usr"),
+        "this check needs a non-system image"
+    );
+    // The incomplete reserved invocation returns 125 before starting any
+    // runtime. A shell denied permission to execute the image returns 126.
+    let quoted = host.to_str().unwrap().replace('\'', "'\\''");
+    let command = format!("exec '{quoted}' --internal-linux-shell");
+    let args = serde_json::json!({"command":command}).to_string();
+    for (profile, code) in [
+        ("unrestricted", 125),
+        ("read-only", 126),
+        ("workspace-write", 126),
+    ] {
+        let result = env.success(&[
+            "--allow-shell",
+            "--shell-profile",
+            profile,
+            "tool",
+            "shell",
+            "--args",
+            &args,
+        ]);
+        let output: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(output["exit_code"], code, "{profile}: {result}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_shell_profiles_explain_the_unavailable_boundary_before_execution() {
+    let env = Sandbox::new();
+    let marker = env.project.join("started");
+    let args =
+        serde_json::json!({"command":"[IO.File]::WriteAllText((Join-Path $PWD 'started'), 'RUN')"})
+            .to_string();
+    for profile in ["read-only", "workspace-write"] {
+        for network in ["shell.network=false", "shell.network=true"] {
+            let result = env.run(&[
+                "--allow-shell",
+                "--shell-profile",
+                profile,
+                "-c",
+                network,
+                "tool",
+                "shell",
+                "--args",
+                &args,
+            ]);
+            let diagnostic = String::from_utf8_lossy(&result.stderr);
+            assert!(!result.status.success() && !marker.exists());
+            for phrase in [profile, "Windows", "hard links", "command never started"] {
+                assert!(diagnostic.contains(phrase), "{diagnostic}");
+            }
+        }
+    }
+    env.success(&["--allow-shell", "tool", "shell", "--args", &args]);
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "RUN");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn shell_profile_excludes_the_selected_account_directory_inside_the_workspace() {
     let mut env = Sandbox::new();
@@ -3144,7 +3214,13 @@ fn shell_profile_excludes_the_selected_account_directory_inside_the_workspace() 
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+))]
 #[test]
 fn shell_profile_excludes_the_whole_base_when_a_named_user_is_active() {
     let mut env = Sandbox::new();

@@ -50,7 +50,7 @@ struct Provider {
     fail_catalog: AtomicBool,
     hold_turn: AtomicBool,
     image_call: AtomicBool,
-    job_call: AtomicBool,
+    job_call: Mutex<Option<&'static str>>,
     question_call: AtomicUsize,
     search_call: AtomicUsize,
     worker_call: AtomicBool,

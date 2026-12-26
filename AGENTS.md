@@ -372,6 +372,8 @@ authority and must not be described as sandboxed. Keep the [shell profile
 gate](docs/configuration.md#shell-profiles) after permission and hook checks,
 including for composer and background commands. Refuse unsupported
 restrictions and require native enforcement before reporting a restricted
-launch. Keep the owned process group or Job through cleanup. State directories
+launch. Keep the owned process group or Job through cleanup. Linux restricted
+launches use the registered executable before runtime startup. Preserve early
+dispatch in the CLI and Rust host example. State directories
 are never tool roots. Avoid external messages, releases or remote publication
 unless explicitly requested.
