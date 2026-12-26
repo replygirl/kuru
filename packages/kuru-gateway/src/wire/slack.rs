@@ -84,9 +84,9 @@ pub(super) fn inbound(adapter: &Adapter, envelope: &Value) -> Result<Option<Inco
     let media = match files {
         // Non-editable files can have only the authenticated content URL.
         [asset] if asset.get("url_private_download").is_none() => {
-            file(asset, "url_private", "mimetype", None)
+            file(adapter, asset, "url_private", "mimetype", None)
         }
-        [asset] => file(asset, "url_private_download", "mimetype", None),
+        [asset] => file(adapter, asset, "url_private_download", "mimetype", None),
         _ => None,
     };
     let text = text

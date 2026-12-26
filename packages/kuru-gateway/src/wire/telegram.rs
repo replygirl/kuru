@@ -55,17 +55,31 @@ pub(super) fn inbound(adapter: &Adapter, update: &Value) -> Result<Option<Incomi
     };
     // Telegram also numbers ordinary reply chains, but only a topic can be
     // the destination of a reply. A chain belongs to its whole room.
-    let thread = (message["is_topic_message"] == true)
-        .then(|| positive(message, "message_thread_id").map(|id| id.to_string()))
-        .transpose()?;
+    let thread = match message.get("is_topic_message") {
+        Some(Value::Bool(true)) => Some(positive(message, "message_thread_id")?.to_string()),
+        None | Some(Value::Bool(false)) => None,
+        Some(_) => anyhow::bail!("invalid Telegram topic indicator"),
+    };
     let photo = message["photo"].as_array().and_then(|sizes| sizes.last());
     let media = if let Some(photo) = photo {
-        file(photo, "file_id", "mime_type", Some(MediaKind::Image))
+        file(
+            adapter,
+            photo,
+            "file_id",
+            "mime_type",
+            Some(MediaKind::Image),
+        )
     } else if let Some(voice) = message.get("voice") {
-        file(voice, "file_id", "mime_type", Some(MediaKind::Voice))
+        file(
+            adapter,
+            voice,
+            "file_id",
+            "mime_type",
+            Some(MediaKind::Voice),
+        )
     } else {
         let document = message.get("audio").unwrap_or(&message["document"]);
-        file(document, "file_id", "mime_type", None)
+        file(adapter, document, "file_id", "mime_type", None)
     };
     let body = text_or_file(text, media, message.get("text").is_none());
     Ok(Some(adapter.message(

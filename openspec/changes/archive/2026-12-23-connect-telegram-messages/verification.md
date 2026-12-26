@@ -1,0 +1,16 @@
+# Verification
+
+## 1. Fixed-identity access [critical]
+
+- [x] 1.1 @integration (agent) Connect with fixture identities and inspect bounded requests, errors, response bodies and redirects -> No credentials, remote errors, raw payloads or redirected requests escape. On macOS the loopback Bot API fixture exercised mismatched identity, invalid token syntax, 401, 403, 409, 429, 503, a stalled response, oversized replies and a redirect. No request followed the redirect. Display and Debug omitted both bot and remote sentinels.
+- [x] 1.2 @integration (agent) Poll an isolated platform twice with malformed records, unrelated updates, repeated messages and a chosen offset -> Identity and event time stay stable and progress belongs to the caller. Poll calls used offsets 0, 0, 10 and 0. A repeated update retained identity, a bad message retained its next offset and an unrelated one was ignored. A new lower ID was accepted after the empty page. Malformed sequences and a ninth update failed closed.
+
+## 2. Exact delivery and transfer [critical]
+
+- [x] 2.1 @integration (agent) Inspect ordered outbound messages, explicit rejection, rate limits and a lost acknowledgement in the fixture -> Only the expected topic is acknowledged and no ambiguous send is repeated. A long Unicode message split over two text sends to room -90 and topic 7. A four-second rate limit retried only the selected part on explicit request. Changed acknowledgement, refusal, invalid JSON, excessive response and redirect made five attempts without automatic repetition.
+- [x] 2.2 @integration (agent) Offer valid and invalid references, redirects, overlong and chunked downloads -> Only verified requested bytes within the supplied ceiling reach the caller. The first foreign-bot input named a different group addressee and the parser correctly ignored it. Using direct file messages exercised cross-installation refusal before HTTP. The fixture accepted exact chunked bytes and rejected changed IDs, traversal, partial 200 responses with Content-Range, redirects, truncated or excessive bodies and zero limits.
+- [x] 2.3 @integration (agent) Capture a multipart transfer and reject mismatched room, invalid size and uncertain results -> The upload has the exact synthetic bytes, a neutral filename and a checked destination. The server inspected a multipart request with inert arbitrary bytes, two room coordinates and the exact reply.wav name. Empty, over-limit and invalid targets made no call. A different acknowledged room and a 500 returned uncertain. A matching acknowledgement alone returned sent.
+
+## 3. Packaging
+
+- [x] 3.1 @regression (agent) Run scoped tests and lint, inspect the lockfile and verify documented boundaries -> Existing adapters and grants remain intact. No real bot or voice service is needed. On macOS all 24 gateway tests passed, including the five loopback transport cases. Package lint and typecheck, format:code, lint:tooling and docs:check passed with the site build, artifacts, anchors and local links. Enabling multipart on the existing pinned reqwest client added only mime_guess 2.0.5 (MIT, registry checksum verified by locked Cargo). No live bot, real credentials or voice service. Other native hosts and coverage remain with CI.

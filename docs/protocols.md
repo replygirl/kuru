@@ -835,6 +835,40 @@ A different file kind must produce an unsupported outcome. A response can acknow
 for the expected room and thread. An explicit rate limit can carry a retry interval.
 Treat an ambiguous send as uncertain and report it instead of repeating it.
 
+### Telegram transport
+
+Telegram places the bot token in the request path. The transport connects
+only to the [Telegram Bot API](https://core.telegram.org/bots/api), without
+a proxy, redirect or automatic retry. Never log a URL, token, request body
+or server error. The adapter returns short local failure categories.
+
+[Long polling](https://core.telegram.org/bots/api#getupdates) asks for up
+to eight message updates with a 20-second wait. Each update carries the
+offset that acknowledges it on the next poll. Advance only after handling
+that update. Return to zero at startup, after an empty page confirms the
+last batch or when pending updates are a day old. Telegram expires old
+updates and can restart the sequence at a lower ID after inactivity.
+A malformed message with a valid sequence can be skipped. An invalid
+batch, conflicting receiver or outage leaves the cursor with the caller.
+A connection gets ten seconds to open and each response can
+go silent for 35 seconds. Poll envelopes have a 1 MiB limit and other
+JSON responses have a 128 KiB limit.
+
+For a long reply, send the parts in order and check each acknowledgement.
+A rate limit applies to the current part. Wait before trying that part
+again. Stop on an uncertain send and report it locally. Replaying an
+earlier part can produce duplicate messages.
+
+After authorization, [getFile](https://core.telegram.org/bots/api#getfile)
+checks the bot, stable [file identity](https://core.telegram.org/bots/api#file),
+download path and byte count. Telegram can rotate the download handle.
+A partial response is refused even on a successful HTTP status. The
+caller can lower the 20 MiB transport ceiling. An explicit audio response accepts
+up to 8 MiB and uses [sendDocument](https://core.telegram.org/bots/api#senddocument)
+with the fixed filename `reply.wav`. A transfer can take more than 35 seconds
+while progress continues. A pause of 35 seconds ends the wait. Speech
+processing and the choice to send audio belong to the caller.
+
 ## Session control
 
 Start `kuru control host` with the project and provider you would use for a
