@@ -126,6 +126,28 @@ fn compiler_metadata_is_allowed_only_in_a_bounded_exact_snapshot() -> Result<()>
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn macos_application_declares_why_it_records() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let path = std::env::var_os("KURU_EMBEDDED_TEST_BINARY")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_kuru").into());
+        let output = execute(Command::new("/usr/bin/otool").args(["-X", "-P"]).arg(path)).await?;
+        ensure!(
+            output.status.success(),
+            "could not inspect macOS application metadata"
+        );
+        let info = String::from_utf8(output.stdout)?;
+        ensure!(
+            info.contains("NSMicrophoneUsageDescription")
+                && info.contains("when you start dictation"),
+            "missing dictation purpose in executable"
+        );
+        Ok(())
+    })
+    .await
+}
+
 #[cfg(unix)]
 async fn strip_private_copy(staged: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]

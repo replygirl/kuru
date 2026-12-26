@@ -213,7 +213,9 @@ async fn actual_ad_hoc_macos_signature_is_structurally_valid_but_not_a_publisher
         "--options",
         "runtime",
         "--timestamp=none",
+        "--entitlements",
     ])
+    .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("support/macos.entitlements"))
     .arg(&signed);
     let result = run(sign).await;
     assert!(result.status.success(), "{result:?}");
@@ -221,6 +223,18 @@ async fn actual_ad_hoc_macos_signature_is_structurally_valid_but_not_a_publisher
     check.args(["--verify", "--strict"]).arg(&signed);
     let result = run(check).await;
     assert!(result.status.success(), "{result:?}");
+    let mut inspect = Command::new("/usr/bin/codesign");
+    inspect
+        .args(["--display", "--entitlements", "-", "--xml"])
+        .arg(&signed);
+    let result = run(inspect).await;
+    assert!(result.status.success(), "{result:?}");
+    let xml = String::from_utf8(result.stdout).unwrap();
+    assert_eq!(xml.matches("<key>").count(), 1, "{xml}");
+    assert!(
+        xml.contains("<key>com.apple.security.device.audio-input</key>") && xml.contains("<true/>"),
+        "{xml}"
+    );
     let error = signing::verify(&signed, "aarch64-apple-darwin", "ABCDEFGHIJ")
         .await
         .unwrap_err();
@@ -320,6 +334,10 @@ case "$1" in
     test "$6" = "$(cat "$KURU_FAKE_KEYCHAIN_PATH")"
     test "$7" = '--sign'
     test "$8" = '0123456789ABCDEF0123456789ABCDEF01234567'
+    test "$9" = '--entitlements'
+    test -f "${10}"
+    grep -qF '<key>com.apple.security.device.audio-input</key>' "${10}"
+    test "$#" -eq 11
     test "${!#}" = "$KURU_SIGNING_BINARY"
     printf '%s' 'fake signed executable' > "$KURU_SIGNING_BINARY"
     ;;
