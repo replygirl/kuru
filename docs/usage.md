@@ -906,6 +906,14 @@ terminal. Direct `kuru tool` calls lack a session owner and cannot start,
 read or stop a job. An unresolved permission ask or denial exits with
 status 3, empty stdout and a JSON error on stderr.
 
+For a [hosted search](protocols.md#hosted-web-search), ask a part to
+look something up on the public web using the ChatGPT subscription route.
+Review the entire query before choosing **1 once**. Any text you approve
+may become public. Direct `kuru tool web_search` calls without permission
+exit with status 3 and empty stdout. JSON on stderr distinguishes
+`permission_required` from `permission_denied`. Even with a grant,
+search needs an active turn to charge its provider use.
+
 `ask_user` takes one field, for example `{"question":"Which release should I check?"}`.
 Only the person working in the originating interactive terminal can
 [answer or dismiss it](interface.md#public-questions). Direct commands,

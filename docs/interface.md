@@ -217,7 +217,12 @@ enabled. Unknown terminals and multiplexers show the destination beside the
 label unless the two match. Links with embedded credentials, misleading
 address labels or unsupported schemes stay inert.
 
-Help, settings, status messages, errors, notices and tool data remain literal.
+Expand a [web search](protocols.md#hosted-web-search) card with F6 and
+F7 to inspect the source addresses. Only a checked address can become
+a link. Its visible text matches the destination. Kuru renders titles
+and answers literally, including any embedded Markdown.
+
+Help, settings, status messages, errors and notices remain literal.
 HTML, mathematical notation, diagrams, images and footnotes keep their source
 text. Session exports and headless output retain the original messages.
 

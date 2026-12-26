@@ -33,6 +33,8 @@ mod destination;
 pub use destination::ContextDestination;
 mod diagnostics;
 pub(crate) use diagnostics::TransportKind;
+mod search;
+pub use search::{WebSearch, WebSearchFailure};
 mod sse;
 mod subscription;
 mod vision;
@@ -138,6 +140,19 @@ fn estimate_native_input(
 
 #[async_trait]
 pub trait Provider: Send + Sync {
+    /// The exact recipient of a separate, authorized hosted search.
+    fn web_search_destination(&self, _model: &str) -> Option<ContextDestination> {
+        None
+    }
+
+    async fn web_search(
+        &self,
+        _request: WebSearch,
+        _sink: &mut dyn ProviderSink,
+    ) -> Result<Completion> {
+        Err(WebSearchFailure::Unavailable.into())
+    }
+
     /// Whether this exact route and model can take pixels in a tool result.
     /// The connector still checks the actual continuation against its limits.
     fn supports_image_tools(&self, _model: &str) -> bool {
@@ -1532,6 +1547,22 @@ fn usage(value: &Value) -> Usage {
 
 #[async_trait]
 impl Provider for ResponsesProvider {
+    fn web_search_destination(&self, model: &str) -> Option<ContextDestination> {
+        if self.is_subscription() && !model.is_empty() {
+            self.destination()
+        } else {
+            None
+        }
+    }
+
+    async fn web_search(
+        &self,
+        request: WebSearch,
+        sink: &mut dyn ProviderSink,
+    ) -> Result<Completion> {
+        self.hosted_search(request, sink).await
+    }
+
     fn supports_image_tools(&self, model: &str) -> bool {
         self.is_subscription() && self.vision.limits(model).supports_input()
     }
@@ -1706,6 +1737,32 @@ fn advertised_model_metadata(model: &Value) -> ModelMetadata {
 }
 
 impl ResponsesProvider {
+    async fn response_stream(
+        &self,
+        payload: Vec<u8>,
+        budget: &OperationBudget,
+        sink: &mut dyn ProviderSink,
+    ) -> Result<sse::SettledResponse> {
+        let mut builder = self
+            .client
+            .post(format!("{}/responses", self.base))
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(payload);
+        builder = builder.header(reqwest::header::ACCEPT, "text/event-stream");
+        let operation = self.operation(false);
+        let response = self.send(builder, operation, budget, Some(sink)).await?;
+        let response = sse::response(
+            response,
+            crate::STREAM_IDLE_TIMEOUT,
+            operation,
+            self.is_subscription(),
+            sink,
+        )
+        .await;
+        sink.attempt_finished();
+        response
+    }
+
     async fn complete_request(
         &self,
         request: CompletionRequest,
@@ -1762,24 +1819,8 @@ impl ResponsesProvider {
         } else {
             payload
         };
-        let mut builder = self
-            .client
-            .post(format!("{}/responses", self.base))
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(payload);
-        builder = builder.header(reqwest::header::ACCEPT, "text/event-stream");
         let operation = self.operation(false);
-        let response = self.send(builder, operation, &budget, Some(sink)).await?;
-        let response = sse::response(
-            response,
-            crate::STREAM_IDLE_TIMEOUT,
-            operation,
-            self.is_subscription(),
-            sink,
-        )
-        .await;
-        sink.attempt_finished();
-        let response = response?;
+        let response = self.response_stream(payload, &budget, sink).await?;
         let result = completion(&response.value, operation)?;
         if let Some(input_tokens) = result.usage.input_tokens {
             tracing::debug!(

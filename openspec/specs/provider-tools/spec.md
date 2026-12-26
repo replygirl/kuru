@@ -69,7 +69,7 @@ The application SHALL own peer context and tool execution independently of the p
 
 ### Requirement: Explicit bounded tools
 
-Filesystem tools MUST enforce canonical workspace containment and protect instruction/configuration paths. Mutations and shell execution MUST require explicit opt-ins and matching workspace approval when automatic ancestor configuration contributes their effective grant. Shell execution MUST have independent stdout and stderr retention bounds, bounded inactivity or an explicit timeout, and checked native settlement.
+Filesystem tools MUST enforce canonical workspace containment and protect instruction/configuration paths. Mutations and shell execution MUST require explicit opt-ins and matching workspace approval when automatic ancestor configuration contributes their effective grant. Shell execution MUST have independent stdout and stderr retention bounds and checked native settlement. Foreground commands MUST have bounded inactivity or an explicit timeout.
 
 #### Scenario: Built-in shell authority
 - **WHEN** the shell is enabled
@@ -86,7 +86,7 @@ Filesystem tools MUST enforce canonical workspace containment and protect instru
 - **THEN** The built-in Unix shell MUST reserve one fixed process-wide retained-owner admission slot before it creates an OS worker or process; no registry, dropped registry, caller, or parent runtime may bypass that shared bound. Capacity exhaustion MUST fail immediately with fixed Kuru-authored text, without a queued waiter, worker, or process. That slot MUST follow the independent owner through its root child, stdout/stderr readers, exact workspace `Directory`, and every unconfirmed cleanup retry; it MUST release exactly once only after a worker terminates before spawning a child or confirmed root reap and group absence.
 
 #### Scenario: Shell progress and time limits
-- **WHEN** a shell invocation is accepted
+- **WHEN** a foreground shell invocation is accepted
 - **THEN** the default MUST detect 30 seconds without progress from acceptance, renewable only on bounded per-stream output and lifecycle milestones
 - **AND** an explicit caller timeout MUST remain fixed from acceptance even as output arrives
 - **AND** excess output, polling or UI redraws MUST NOT extend either bound
@@ -1557,3 +1557,30 @@ Built-in file mutation tools SHALL refuse changes in the selected Kuru user conf
 #### Scenario: Generated project settings
 - **WHEN** a file tool requests creation or modification inside an overlapping user configuration directory
 - **THEN** Kuru rejects the operation before mutation and retains ordinary file access outside the protected directory subject to existing policy.
+
+### Requirement: Permission before hosted web search
+
+Kuru SHALL offer `web_search` as a native function only on a search-capable ChatGPT subscription. The effective query MUST pass normal hooks, tool budgets and permission rules before leaving Kuru. The default SHALL be ask. A separate authorized request MUST require hosted web search and include only the query and fixed search instructions. No ordinary part request SHALL carry a hosted search tool.
+
+#### Scenario: Search proposed or rewritten
+
+- **WHEN** a part proposes a query or a pre-tool hook changes it
+- **THEN** the effective query is subject to the search permission and explicit deny wins
+- **AND** a missing approval produces a structured refusal without dispatch, including headless calls
+
+#### Scenario: Route or credentials change
+
+- **WHEN** an API-key or demo route is active, or the subscription destination differs from the one that received the tool
+- **THEN** no hosted search is sent through the unavailable or substituted route
+- **AND** `web_fetch` remains subject to its existing transport and address policies
+
+#### Scenario: Results and evidence
+
+- **WHEN** a separate subscription reply proves a completed search with usable source addresses
+- **THEN** the actor receives bounded, redacted, explicitly untrusted evidence and its sources with omissions visible
+- **AND** the search request and reply do not replace pending private actor continuation data
+
+#### Scenario: Refusal or malformed evidence
+
+- **WHEN** the request fails, the service refuses, or the reply lacks trustworthy search evidence
+- **THEN** the tool returns a bounded Kuru-authored error without remote diagnostic text, credentials or an invented source

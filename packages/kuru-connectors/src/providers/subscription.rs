@@ -67,6 +67,22 @@ impl SubscriptionSession {
 
 #[async_trait]
 impl Provider for SubscriptionSession {
+    fn web_search_destination(&self, model: &str) -> Option<ContextDestination> {
+        self.0
+            .try_read()
+            .ok()?
+            .as_ref()?
+            .web_search_destination(model)
+    }
+
+    async fn web_search(
+        &self,
+        request: super::WebSearch,
+        sink: &mut dyn ProviderSink,
+    ) -> Result<super::Completion> {
+        self.active().await?.web_search(request, sink).await
+    }
+
     fn supports_image_tools(&self, model: &str) -> bool {
         self.0.try_read().ok().is_some_and(|active| {
             active

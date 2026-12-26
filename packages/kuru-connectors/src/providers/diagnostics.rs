@@ -132,6 +132,18 @@ pub(super) async fn successful(response: Response, operation: Operation) -> Resu
     }
 }
 
+/// An explicit refusal of this request, before a response stream was accepted.
+#[derive(Debug)]
+pub(super) struct RequestRejected(String);
+
+impl fmt::Display for RequestRejected {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RequestRejected {}
+
 pub(super) struct Rejected {
     pub error: Error,
     pub retryable: bool,
@@ -151,10 +163,15 @@ pub(super) async fn rejected(
         }
         _ => false,
     };
-    Rejected {
-        error: Error::msg(status_message(operation, status, body.as_ref())),
-        retryable,
-    }
+    let message = status_message(operation, status, body.as_ref());
+    let error = match status {
+        StatusCode::BAD_REQUEST
+        | StatusCode::FORBIDDEN
+        | StatusCode::NOT_FOUND
+        | StatusCode::UNPROCESSABLE_ENTITY => Error::new(RequestRejected(message)),
+        _ => Error::msg(message),
+    };
+    Rejected { error, retryable }
 }
 
 pub(super) async fn json(response: Response, operation: Operation) -> Result<Value> {

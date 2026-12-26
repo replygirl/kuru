@@ -82,6 +82,7 @@ impl ToolResultBudget {
                         | "shell_poll"
                         | "shell_kill"
                         | "web_fetch"
+                        | "web_search"
                         | "ask_user"
                         | "grep"
                         | "glob"
@@ -405,6 +406,29 @@ fn structured_cut(
     if let Some(id) = id {
         out["result_id"] = json!(id);
     }
+    if name == "web_search" {
+        // Only whole, checked addresses remain useful evidence. Drop
+        // the answer when its sources cannot fit the receipt together.
+        out["untrusted"] = json!(true);
+        out["truncated"] = json!(true);
+        let mut urls = Vec::new();
+        out["sources"] = json!([]);
+        let mut left = limit.saturating_sub(wire_bytes(&out.to_string(), false));
+        if let Some(rows) = fields.get("sources").and_then(Value::as_array) {
+            for url in rows.iter().filter_map(|source| source["url"].as_str()) {
+                let row = json!({"url":url});
+                let size = wire_bytes(&row.to_string(), false) + usize::from(!urls.is_empty());
+                if size <= left {
+                    left -= size;
+                    urls.push(row);
+                }
+            }
+        }
+        let retained = urls.iter().map(|row| row.to_string().len()).sum::<usize>();
+        out["sources"] = Value::Array(urls);
+        out["omitted_bytes"] = json!(bytes.saturating_sub(retained));
+        return out.to_string();
+    }
     let listing = name == "file_list";
     if listing {
         out["entries"] = json!({});
@@ -492,6 +516,28 @@ mod tests {
     use super::*;
 
     const ID: Uuid = Uuid::nil();
+
+    #[test]
+    fn web_search_truncation_preserves_only_whole_source_urls() {
+        let long = format!("https://example.test/{}", "abc".repeat(1500));
+        let source = json!({"untrusted":true,"truncated":false, "answer":"large".repeat(1234),
+            "sources":[{"url":long},{"url":"https://example.test/guide","title":"guide"}]})
+        .to_string();
+        let budget = ToolResultBudget(256);
+        let projected = budget.project(&call("web_search"), &Ok(source), true, Some(ID));
+        let reply: Value = serde_json::from_str(&projected.output).unwrap();
+        assert!(budget.fits(&projected.output));
+        assert!(
+            reply["untrusted"] == true
+                && reply["truncated"] == true
+                && reply.get("answer").is_none()
+        );
+        assert_eq!(
+            reply["sources"],
+            json!([{"url":"https://example.test/guide"}])
+        );
+        assert!(projected.retained.is_some());
+    }
 
     #[test]
     fn shell_poll_clips_with_status_and_never_creates_a_second_handle() {

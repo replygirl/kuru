@@ -170,7 +170,7 @@ fn simple_link<'a>(raw: &'a str, parsed: &str) -> Option<(&'a str, &'a str)> {
     (!label.trim().is_empty() && !destination.is_empty()).then_some((label, destination))
 }
 
-fn safe_link(label: &str, destination: &str) -> bool {
+pub(super) fn safe_link(label: &str, destination: &str) -> bool {
     // Restrict clickable labels to plain words or the exact target. An
     // alternate domain, path, scheme or hidden direction mark stays inert.
     if label != destination

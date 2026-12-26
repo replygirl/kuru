@@ -2144,6 +2144,7 @@ fn grant_scope_label(scope: &GrantScope) -> String {
             NativeTool::ShellPoll => "native shell_poll (whole tool)".to_owned(),
             NativeTool::ShellKill => "native shell_kill (whole tool)".to_owned(),
             NativeTool::WebFetch => "native web fetch (whole tool)".to_owned(),
+            NativeTool::WebSearch => "ChatGPT web search (whole tool)".to_owned(),
             NativeTool::AskUser => "native question (whole tool)".to_owned(),
         },
         PermissionSelector::Mcp { alias, tool } => format!("MCP {alias}/{tool} (whole tool)"),

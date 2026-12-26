@@ -14,6 +14,7 @@ use std::{future::Future, pin::Pin};
 use tokio::sync::{mpsc, oneshot};
 
 mod vision_input;
+mod web_search;
 
 #[derive(Default)]
 struct DiscardSink(usize);
