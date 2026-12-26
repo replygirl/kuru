@@ -415,6 +415,26 @@ A later dream can condense its older notes, linking the sources and
 leaving their access and ordinary recall intact.
 No relationship can be selected by direct address in IFS.
 
+The approved Polyvagal mapping keeps three overlapping tendencies. The
+first ordinary discussion starts with Connection and Mobilization. A
+literal request to slow down, a stated blocker or a request for detail can
+change that pair. The first matching cue wins. An exact current-directory
+listing request can bypass drafts. A peer due after one missed discussion
+can take one of the two places. A checked result, addressed contribution
+or active tie can add another participant under the same limits.
+
+A task cue selects three temporary influences on fresh bids. Requests to
+reduce load, reported blockers and requests for detail halve respectively
+the action, coordination or restraint contribution. A blocked check
+halves action and coordination. A successful check restores full weight.
+The final choice uses these scores until new evidence arrives or the
+answer starts. A previous request, personal baseline or inferred health
+signal supplies no score. The turn retains a checked cause and the actor
+behind it. The private result stays with the caller. An alliance earns a
+joint voice by the same current support rule as IFS. For a fresh directed
+request address a member. Existing completed relationship answers still
+replay under their original IDs.
+
 The remaining ties and turns without reports use authored order.
 The first eligible authored identity is Self for IFS, Connection for polyvagal,
 Desire for Freudian and Continuity for Jungian, with missing or ineligible

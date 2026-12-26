@@ -28,7 +28,7 @@ fn reference_profiles_keep_all_identifiers_and_choices() -> Result<()> {
             assert!(reference.roles.registers().is_empty());
             assert!(reference.flow.opening().is_none());
         }
-        if mode == Mode::Ifs {
+        if matches!(mode, Mode::Ifs | Mode::Polyvagal) {
             assert_ne!(explicit.version([5; 32]), current.version([5; 32]));
         } else {
             assert_eq!(explicit.version([5; 32]), current.version([5; 32]));

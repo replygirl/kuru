@@ -9,11 +9,11 @@ is scoped to the project in v1.
 
 `ModeDeclaration::builtin` resolves the shipped choices on all axes.
 `ModeDeclaration::reference` keeps the explicit original choices for
-compatibility checks. The [IFS mapping](../../apps/kuru-docs/concepts/frameworks.md#ifs)
-keeps the seed bytes intact. Its registers, invitations and interactions
-join the running version. A separate golden pins the approved seeds, claims
-and differences from reference choices. It can detect a change to the
-mapping without depending on unrelated new defaults.
+compatibility checks. The [IFS](../../apps/kuru-docs/concepts/frameworks.md#ifs)
+and [Polyvagal](../../apps/kuru-docs/concepts/frameworks.md#polyvagal)
+mappings preserve their seed bytes. Registers, invitations and interactions
+join the running version. A golden for each pins its approved seeds, claims
+and differences from reference choices independently of unrelated defaults.
 
 IFS shares the ordinary peer tool and handoff rules because none of its
 roles has exclusive authority. It shares existing project namespaces,
@@ -24,6 +24,17 @@ from either side. The current roster takes part in consolidation.
 The `decision_settled` and `evidence_changed` findings can trigger
 a private digest with `substitute` set to false. The mode needs no
 additional identity, external worker, personal store or guided exercise.
+
+Polyvagal uses the same tool, disclosure and memory rules. Coordination,
+action and load reduction can help each other without borrowing authority
+or disclosing a private result. Start with two for a discussion and admit
+a third only on a permitted route. Task cues can halve a fresh bid or
+restore its full value for this turn. They never change an original report.
+A part can use its own notes on similar work. Each part may suggest a
+correction to a confirmed preference. The person retains the decision.
+The overlap between coordination and action leaves no fixed ladder or
+standing speaker. Protection and polarization keep individual voices.
+An alliance needs matching proposals in the current turn.
 
 Part UUIDs are deterministic from versioned mode, role, and name seeds.
 Relationship UUIDs include the relationship kind and a sorted, length-prefixed
@@ -57,7 +68,7 @@ and omission accounting. A `visibility.withhold` rule with source
 summaries also withholds this cross-session source.
 
 `memory.profile` grants access to the [personal profile](../../docs/memory.md#personal-profile).
-The IFS setting `{"readers":"active","writers":[],"proposals":true,"confirmed_only":true}`
+The IFS and Polyvagal setting `{"readers":"active","writers":[],"proposals":true,"confirmed_only":true}`
 gives active enduring parts equal access to confirmed entries. They can
 suggest additions or corrections for human review. Alternatively, list
 exact seed IDs in `readers`. The separate `writers` list grants named
