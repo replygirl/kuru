@@ -145,6 +145,7 @@ fn polyvagal_uses_current_task_signals_across_three_equal_tendencies() -> Result
     let [coordinate, act, pause] = ids.as_slice() else {
         panic!("expected three tendencies")
     };
+    assert_eq!(profile.units.roster.set, kuru_core::units::Set::Closed);
     assert_eq!(profile.roles.required_roles().len(), 3);
     assert_eq!(profile.roles.registers().len(), 3);
     for (id, tone) in [(coordinate, "warm"), (act, "terse"), (pause, "low-demand")] {
@@ -210,7 +211,7 @@ fn polyvagal_uses_current_task_signals_across_three_equal_tendencies() -> Result
     );
     approved(
         Mode::Polyvagal,
-        "ce8db23984062c15989cf35b393d3ee582b799aac17b200fa7976184496bda12",
+        "5a38cc85a264149962abca87fda9d6cd381ddc4720bbc10700e69a8fd984902d",
     )
 }
 

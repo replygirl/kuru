@@ -48,6 +48,11 @@ fn set(profile: &mut ModeDeclaration, name: &str, value: Value) {
         .insert(name.into(), Statement::Value(value));
 }
 
+fn fixed_roster(profile: &mut ModeDeclaration) {
+    set(profile, "units.roster", json!({"set":"closed"}));
+    set(profile, "memory.proposals", json!(0));
+}
+
 fn ifs(profile: &mut ModeDeclaration, ids: &BTreeMap<&str, &str>) {
     profile.claims.insert("roles.seeds".into(), Claim {
         sources: vec!["https://ifs-institute.com/resources/articles/internal-family-systems-model-outline".into()],
@@ -115,6 +120,7 @@ fn ifs(profile: &mut ModeDeclaration, ids: &BTreeMap<&str, &str>) {
 }
 
 fn polyvagal(profile: &mut ModeDeclaration, ids: &BTreeMap<&str, &str>) {
+    fixed_roster(profile);
     let coordinate = ids["Connection"];
     let act = ids["Mobilization"];
     let pause = ids["Conservation"];
@@ -294,6 +300,7 @@ fn jungian(profile: &mut ModeDeclaration, ids: &BTreeMap<&str, &str>) {
 }
 
 fn transactional(profile: &mut ModeDeclaration, ids: &BTreeMap<&str, &str>) {
+    fixed_roster(profile);
     profile.claims.insert("roles.seeds".into(), Claim {
         sources: vec!["https://ericberne.com/transactional-analysis/".into()],
         disputed_because: Some("Ego states are an interpretive model. A change of stance can leave a question unanswered. It cannot reveal a hidden motive.".into()),
@@ -302,8 +309,6 @@ fn transactional(profile: &mut ModeDeclaration, ids: &BTreeMap<&str, &str>) {
             reason: "Parent, Adult and Child describe the kinds of response a peer can request. The names imply no age, competence, personal relationship or rank.".into(),
         }),
     });
-    set(profile, "units.roster", json!({"set":"closed"}));
-    set(profile, "memory.proposals", json!(0));
     let exchange = "Use exchange to ask one peer for evidence, precedent or an alternative. Name your stance. Answer the asker on the receipt. If the answer crosses the question, allow one repair. Report what it establishes and what remains open. Never invent a message or classify the person.";
     set(
         profile,
