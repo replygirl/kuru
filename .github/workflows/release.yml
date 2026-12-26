@@ -599,7 +599,7 @@ jobs:
           overwrite: true
 
   assemble-candidate:
-    needs: [plan, bump, build, sign-windows, notes]
+    needs: [plan, bump, build, sign-windows, notes, dolt-windows-arm64]
     runs-on: ubuntu-latest
     outputs:
       artifact_name: ${{ steps.artifact.outputs.name }}
@@ -627,6 +627,15 @@ jobs:
         env:
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
         run: mise run release:tool -- assemble --version "$RELEASE_VERSION" --directory dist --notes RELEASE_NOTES.md
+      - name: Measure the signed candidate and its embedded engines
+        env:
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          COMPILED_SHA: ${{ needs.bump.outputs.sha }}
+          ENGINE_ORIGIN: ${{ needs.dolt-windows-arm64.outputs.origin }}
+        run: |
+          mise run release:tool -- provenance --version "$RELEASE_VERSION" \
+            --dispatch "$GITHUB_SHA" --sha "$COMPILED_SHA" --engine-origin "$ENGINE_ORIGIN" \
+            prepare release-predicate.json
       - name: Select this candidate's artifact
         id: artifact
         env:
@@ -638,12 +647,102 @@ jobs:
           path: |
             dist/*
             RELEASE_NOTES.md
+            release-predicate.json
           if-no-files-found: error
+
+  # No checkout, build, or candidate executable runs with these grants.
+  attest-candidate:
+    needs: assemble-candidate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      github_bundle: ${{ steps.upload-github.outputs.artifact-id }}
+      kuru_bundle: ${{ steps.upload-kuru.outputs.artifact-id }}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ needs.assemble-candidate.outputs.artifact_name }}
+      - name: Attest the final archives and manifest
+        id: github-proof
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/SHA256SUMS
+          create-storage-record: false
+      - name: Attest the compiled source and engine observations
+        id: kuru-proof
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/SHA256SUMS
+          predicate-type: https://github.com/replygirl/kuru/attestations/release/v1
+          predicate-path: release-predicate.json
+          create-storage-record: false
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        id: upload-github
+        with:
+          name: github-proof-${{ github.run_attempt }}
+          path: ${{ steps.github-proof.outputs.bundle-path }}
+          if-no-files-found: error
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        id: upload-kuru
+        with:
+          name: kuru-proof-${{ github.run_attempt }}
+          path: ${{ steps.kuru-proof.outputs.bundle-path }}
+          if-no-files-found: error
+
+  verify-provenance:
+    needs: [plan, bump, assemble-candidate, dolt-windows-arm64, attest-candidate]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.bump.outputs.sha }}
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          experimental: true
+          version: 2026.9.18
+          install_args: rust aqua:jdx/hk
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ needs.assemble-candidate.outputs.artifact_name }}
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ needs.attest-candidate.outputs.github_bundle }}
+          merge-multiple: true
+          path: proofs/github
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ needs.attest-candidate.outputs.kuru_bundle }}
+          merge-multiple: true
+          path: proofs/kuru
+      - name: Verify both signatures and remeasure the complete release
+        env:
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          COMPILED_SHA: ${{ needs.bump.outputs.sha }}
+          ENGINE_ORIGIN: ${{ needs.dolt-windows-arm64.outputs.origin }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mise run release:tool -- provenance --version "$RELEASE_VERSION" \
+            --dispatch "$GITHUB_SHA" --sha "$COMPILED_SHA" --engine-origin "$ENGINE_ORIGIN" \
+            verify proofs
 
   verify-staged:
     # Every leg must pass: jobs that need this matrix wait for all of its legs.
     name: Verify staged release (${{ matrix.target }})
-    needs: [plan, bump, assemble-candidate, dolt-windows-arm64]
+    needs: [plan, bump, assemble-candidate, dolt-windows-arm64, verify-provenance]
     strategy:
       fail-fast: false
       matrix:

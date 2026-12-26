@@ -209,6 +209,9 @@ Use current available dependency and tool releases, verify compatibility, and
 commit exact pins with the affected Cargo, npm and mise lockfiles. Pin workflow
 actions by commit SHA. Do not loosen pins or remove verification to cure drift.
 Follow the lockfile and provenance refresh procedure in [development](docs/development.md).
+Before accepting proposed upstream Dolt archive pins, follow the
+[engine evidence check](docs/development.md#check-an-upstream-engine-pin-refresh)
+and record its receipt with the change.
 
 ## Development
 
@@ -321,7 +324,9 @@ runs through automatic reuse of their exact version commit and release; keep
 reruns anchored to the original dispatch SHA and published assets immutable.
 Follow [release operations](docs/release.md) for the
 conventional version calculation, signed app commit, exact-SHA checks, verified
-archives and Communiqué notes. Preserve the scoped credential names documented
+archives and Communiqué notes. Keep [artifact signing](docs/release.md#signed-candidate-evidence)
+separate from compilation and verify both final statements before staging.
+Preserve the scoped credential names documented
 there; no credentials belong in source or generated artifacts.
 
 Build and publish docs only through the `build-docs` and `deploy-docs` jobs inside

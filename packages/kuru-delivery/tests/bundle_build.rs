@@ -238,6 +238,7 @@ const UNKEYED_MODULES: &[&str] = &[
     "published_windows",
     "repo",
     "shell_support",
+    "upstream",
 ];
 /// In-repository crates a keyed file may use unkeyed, backed by the pin check
 /// like `UNKEYED_MODULES`: checked directory and file handles.
@@ -443,7 +444,7 @@ fn key_findings(root: &Path, help: &str, tracked: &BTreeSet<String>) -> Vec<Stri
     // The key is exactly the target, the pin, one file hash and the crate
     // digest: a second hashFiles or another expression goes unchecked.
     let shape = format!(
-        "bundle-input-${{{{ env.BUILT_TARGET }}}}-${{{{ steps.pin.outputs.sha256 }}}}-${{{{ hashFiles({files_argument}) }}}}-${{{{ steps.{digest_id}.outputs.sha256 }}}}"
+        "bundle-input-v2-${{{{ env.BUILT_TARGET }}}}-${{{{ steps.pin.outputs.sha256 }}}}-${{{{ hashFiles({files_argument}) }}}}-${{{{ steps.{digest_id}.outputs.sha256 }}}}"
     );
     if key != shape {
         findings.push(format!(
