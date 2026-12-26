@@ -82,8 +82,10 @@ impl View {
                     .items
                     .iter()
                     .find(|item| {
-                        item.origin == super::transcript::Origin::Person
-                            && item.turn_key.as_deref() == Some(card.turn_key.as_str())
+                        matches!(
+                            item.origin,
+                            super::transcript::Origin::Person | super::transcript::Origin::Channel
+                        ) && item.turn_key.as_deref() == Some(card.turn_key.as_str())
                     })
                     .map(|item| item.id.clone());
                 if let Some(old) = self.tool_cards.iter().find(|old| old.card.id == card.id) {

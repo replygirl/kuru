@@ -60,7 +60,7 @@ impl Admitted {
             .await
     }
 
-    /// Pixels stay local to the terminal until its own draft is admitted.
+    /// Images travel only on an admitted local draft or checked channel delivery.
     pub async fn run_with_attachments(
         self,
         harness: &mut Harness,
@@ -83,8 +83,8 @@ impl Admitted {
         questions: Option<kuru_connectors::questions::Sender>,
     ) -> Result<ControlledTurnOutput> {
         ensure!(
-            self.local || images.is_none(),
-            "only a local submission can carry images"
+            self.local || self.active.inbox.is_channel() || images.is_none(),
+            "only a local submission or channel delivery can carry images"
         );
         ensure!(
             harness.session.id == self.host.session(),

@@ -1,6 +1,7 @@
 //! An attached surface observes a single session driver. No transport holds a
 //! harness lock or a memory handle. The driver always owns admitted work.
 pub mod catalog;
+pub mod channel;
 mod driver;
 pub use driver::Admitted;
 pub use queue::{Composer, Disposition, PendingInput, Receipt};

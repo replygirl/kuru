@@ -35,8 +35,8 @@ pub use rpc::{ServiceCall, ServiceReply, ServiceRequest, ServiceResponse, Servic
 // Version 1 clients echoed any newer owner's minor in their hello. A
 // distinct major makes those binaries stop at their own discovery check.
 pub const PROTOCOL_MAJOR: u16 = 2;
-// Includes search selections and the offered MCP identity on tool calls.
-pub const PROTOCOL_MINOR: u16 = 34;
+// Channel admission and public records retain their original conversation.
+pub const PROTOCOL_MINOR: u16 = 35;
 pub const HANDSHAKE_LIMIT: usize = 16 * 1024;
 /// Silence establishing a connection or providing a complete private proof.
 /// Partial unauthenticated bytes cannot extend the replacement handshake

@@ -176,7 +176,7 @@ impl Feed {
                 Origin::Answer => "Your answer",
                 Origin::Shell => "Shell",
                 Origin::Reply => &format!("Speaker {role}"),
-                Origin::Notice => role,
+                Origin::Channel | Origin::Notice => role,
             };
             line(lines, label, body);
             if let Some(metadata) = view.completion_metadata.get(&item.id) {

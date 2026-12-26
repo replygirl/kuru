@@ -485,6 +485,12 @@ perform no tool effect. Workspace trust remains a separate prerequisite for
 configured authority, including MCP startup. See
 [tool permissions](configuration.md#tool-permissions).
 
+The connector's guest service keeps the reviewed workspace, routes, defaults
+and explicit rules. It skips the person's session and persistent grants.
+An ask accepts only an exact once response. A missing reviewer or an attempt
+to remember a decision leaves that guest request unauthorized. The ordinary
+service retains its own grants.
+
 The default [shell profile](configuration.md#shell-profiles) uses your process
 authority. A restrictive request is checked on the final arguments after
 hooks and permission review. Unavailable enforcement fails before dispatch.
