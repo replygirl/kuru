@@ -1332,6 +1332,10 @@ same project, data directory and provider settings to review sharing.
 Signing in and listing models neither send a conversation nor grant consent.
 
 `/auth` shows local authentication, account, expiry, sign-in storage and API-key availability.
+The local key check uses the selected connection's first variable. Blank
+or invalid text cannot establish availability. For a missing or unusable
+key, `kuru doctor` reports `route_key_absent`. See
+[sign-in and models](../apps/kuru-docs/guide/troubleshooting.md#sign-in-and-models).
 `kuru auth` and the doctor's subscription check use `credential_location` to
 indicate `native` or `private_file` where selected. See [authentication](configuration.md#authentication).
 `/logout` takes effect without a confirmation. It leaves Kuru open, reports

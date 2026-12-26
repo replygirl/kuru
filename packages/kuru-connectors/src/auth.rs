@@ -196,15 +196,31 @@ impl AuthManager {
         (self.inner.issuer != ISSUER).then(|| format!("{}/backend-api/codex", self.inner.issuer))
     }
 
-    fn with_store(store: store::Store, api_key: Option<String>) -> Result<Self> {
-        let api_key = api_key.filter(|key| !key.is_empty());
+    /// Inspect only an already authorized variable, without returning the
+    /// secret to the status display or making a provider request.
+    pub fn api_key_available(name: &str) -> Result<bool> {
+        match std::env::var(name) {
+            Ok(key) => Ok(Self::checked_api_key(Some(key))?.is_some()),
+            Err(std::env::VarError::NotPresent) => Ok(false),
+            Err(std::env::VarError::NotUnicode(_)) => {
+                bail!("configured API-key environment variable must contain valid text")
+            }
+        }
+    }
+
+    fn checked_api_key(api_key: Option<String>) -> Result<Option<String>> {
+        let api_key = api_key.filter(|key| !key.trim().is_empty());
         if let Some(key) = &api_key {
             validate_secret(key)?;
         }
+        Ok(api_key)
+    }
+
+    fn with_store(store: store::Store, api_key: Option<String>) -> Result<Self> {
         Ok(Self {
             inner: Arc::new(Settings {
                 store,
-                api_key,
+                api_key: Self::checked_api_key(api_key)?,
                 issuer: ISSUER.to_owned(),
                 http_timeout: crate::IO_TIMEOUT,
                 login_timeout: LOGIN_TIMEOUT,
