@@ -758,7 +758,14 @@ async fn all_modes_keep_builtin_dream_requests_and_own_memory_isolation() {
                 "{mode}: every active part dreams exactly once"
             );
             let plan = harness.profile.consolidation_plan(&ids);
-            if ORIGINAL.contains(&mode) {
+            let fixed = matches!(mode, Mode::Polyvagal | Mode::Transactional);
+            if fixed {
+                assert_eq!(plan.phase, "dream: consolidate your own memory");
+                assert!(
+                    plan.prompt
+                        .ends_with("No membership suggestions or other tools are available.")
+                );
+            } else if ORIGINAL.contains(&mode) {
                 assert_eq!(plan.phase, BUILTIN_DREAM_PHASE);
                 assert_eq!(plan.prompt, BUILTIN_DREAM_PROMPT);
             }
@@ -800,11 +807,7 @@ async fn all_modes_keep_builtin_dream_requests_and_own_memory_isolation() {
                         .iter()
                         .map(|tool| tool.name.as_str())
                         .collect::<Vec<_>>(),
-                    if mode == Mode::Transactional {
-                        vec![]
-                    } else {
-                        vec!["dream_suggest"]
-                    }
+                    if fixed { vec![] } else { vec!["dream_suggest"] }
                 );
                 let serialized = serde_json::to_string(request).unwrap();
                 for other in &ids {
