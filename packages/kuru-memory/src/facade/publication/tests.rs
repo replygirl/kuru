@@ -61,6 +61,7 @@ fn actor_in(
         .for_actor(Arc::new(grant))?
         .authored(&Writer::Part {
             id,
+            member: None,
             instruction_sha256: "c".repeat(64),
         })
 }

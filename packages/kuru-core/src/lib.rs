@@ -53,7 +53,6 @@ pub use permissions::{
     NativeTool, PermissionAction, PermissionRule, PermissionSelector, ProjectRelativeTarget,
     ServedTool,
 };
-pub use policy::declaration;
 pub use policy::facing::{
     Designation, FacingDynamic, FallbackCause, SelectionEvidence, SpeakerEligibility, Voice,
 };
@@ -71,6 +70,7 @@ pub use policy::{
     arrangement, attention, condition, development, edges, expression, interaction, items, opening,
     participation, units, visibility,
 };
+pub use policy::{composition, declaration};
 pub use prompt_sources::{CustomCommand, PromptCatalog, SkillMetadata};
 pub use types::{
     CacheWriteTerms, Completion, CompletionRequest, ContentBlock, FactProvenance, LongContextTier,

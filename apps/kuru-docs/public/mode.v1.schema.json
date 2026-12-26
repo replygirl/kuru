@@ -1,10 +1,56 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Kuru standalone mode v1",
+  "title": "Kuru mode v1",
   "description": "Validate a parsed TOML document. Kuru checks byte limits, statement types, policy rules and identity references on load.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "partial": {
+      "type": "boolean",
+      "description": "Set true on a policy contributor that cannot be selected on its own. No omitted statement in a contributed axis receives a default."
+    },
+    "composition": {
+      "type": "object",
+      "description": "A flat, ordered set. Name every overlapping axis in governs. Each contributor of roles chooses its own or existing membership.",
+      "additionalProperties": false,
+      "properties": {
+        "members": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "mode": { "$ref": "#/$defs/member" },
+              "axes": {
+                "type": "array",
+                "uniqueItems": true,
+                "minItems": 1,
+                "maxItems": 6,
+                "items": { "$ref": "#/$defs/axis" }
+              },
+              "parts": { "enum": ["existing", "own"] }
+            },
+            "required": ["mode", "axes"],
+            "if": { "properties": { "axes": { "contains": { "const": "roles" } } } },
+            "then": { "required": ["parts"] },
+            "else": { "not": { "required": ["parts"] } }
+          }
+        },
+        "governs": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/axis" },
+          "additionalProperties": { "$ref": "#/$defs/member" }
+        },
+        "visibility": {
+          "type": "object",
+          "description": "An actor ID can select one declared visibility source.",
+          "additionalProperties": { "$ref": "#/$defs/member" }
+        }
+      },
+      "required": ["members"]
+    },
     "version": {
       "const": 1
     },
@@ -150,5 +196,37 @@
       }
     }
   },
-  "required": ["version", "id", "title", "parts"]
+  "required": ["version", "id", "title"],
+  "$defs": {
+    "axis": { "enum": ["roles", "peering", "flow", "facing", "visibility", "memory"] },
+    "member": {
+      "type": "string",
+      "pattern": "^(?:ifs|polyvagal|freudian|jungian|transactional|dialogical|@[a-z][a-z0-9-]{0,14})$"
+    }
+  },
+  "oneOf": [
+    {
+      "required": ["composition"],
+      "properties": {
+        "partial": { "const": false },
+        "parts": false,
+        "statements": false,
+        "claims": false,
+        "version_label": false
+      }
+    },
+    {
+      "required": ["parts"],
+      "properties": { "partial": { "const": false }, "composition": false }
+    },
+    {
+      "required": ["partial"],
+      "properties": {
+        "partial": { "const": true },
+        "composition": false,
+        "statements": { "minProperties": 1 }
+      },
+      "anyOf": [{ "required": ["parts"] }, { "required": ["statements"] }]
+    }
+  ]
 }

@@ -30,7 +30,7 @@ fn themed(theme: &Theme, role: Role) -> Color {
 
 pub(super) struct Identity<'a> {
     pub title: &'a str,
-    pub description: &'static str,
+    pub description: &'a str,
     pub symbol: &'static str,
     pub accent: Role,
     contour: Option<fn(&Theme, &mut Canvas, f64, Color)>,
@@ -84,7 +84,10 @@ pub(super) fn identity<'a>(view: &'a View, mode: &'a str) -> Identity<'a> {
             let title = view.modes.title(id);
             Identity {
                 title: if title.is_empty() { mode } else { title },
-                description: "Authored mode",
+                description: view
+                    .modes
+                    .composition_summary(id)
+                    .unwrap_or("Authored mode"),
                 symbol: "◇",
                 accent: BLUE,
                 // File-backed modes show their actual members and links alone.

@@ -94,6 +94,64 @@ async fn authored_mode_picker_searches_by_title_and_displays_the_file_identity()
     .await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn composed_picker_shows_members_and_policy_before_and_after_switch() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = SERIAL.lock().await;
+        let sandbox = Sandbox::warmed().await?;
+        let modes = config_path(&sandbox)
+            .with_file_name("config")
+            .join("kuru/modes");
+        std::fs::create_dir_all(&modes)?;
+        for (name, body) in [
+            (
+                "team.toml",
+                include_str!("../../../kuru-docs/public/workshop.toml"),
+            ),
+            ("limits.toml", include_str!("limits.toml")),
+            ("combined.toml", include_str!("combined.toml")),
+        ] {
+            std::fs::write(modes.join(name), body)?;
+        }
+        let (mut terminal, requests, _server) = launch(&sandbox).await?;
+        terminal.send(b"/mode\r")?;
+        #[cfg(unix)]
+        terminal.wait_text(&["Modes", "Joint workshop", "↵ selects"], &[])?;
+        #[cfg(windows)]
+        terminal.text(&["Modes", "Joint workshop", "↵ selects"], READY)?;
+        terminal.send(b"Joint")?;
+        let preview = [
+            "Joint workshop",
+            "@workshop + @limits",
+            "@combined",
+            "↵ selects",
+        ];
+        #[cfg(unix)]
+        terminal.wait_text(&preview, &[])?;
+        #[cfg(windows)]
+        terminal.text(&preview, READY)?;
+        capture_mode(&terminal, "composition-picker")?;
+        press(&mut terminal, KeyCode::Enter)?;
+        frame(
+            &mut terminal,
+            &[
+                "Mode: @combined",
+                "@workshop + @limits",
+                "visibility by @limits",
+                "↵ send",
+            ],
+        )?;
+        capture_mode(&terminal, "composition-active")?;
+        terminal.send(b"/mode ifs\r")?;
+        frame(&mut terminal, &["Mode: ifs", "↵ send"])?;
+        quit(&mut terminal)?;
+        ensure!(requests.is_empty());
+        Ok(())
+    })
+    .await
+}
+
 fn capture_mode(terminal: &Terminal, label: &str) -> Result<()> {
     if let Some(path) = std::env::var_os("KURU_VISUAL_ARTIFACTS") {
         std::fs::create_dir_all(&path)?;

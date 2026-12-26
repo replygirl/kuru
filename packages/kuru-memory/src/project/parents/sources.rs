@@ -1,7 +1,7 @@
 //! A parent produces only grant-scoped data rows. All reading happens while
 //! its private inspection handle is alive. No handle reaches an actor.
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     sync::Arc,
 };
 
@@ -146,17 +146,31 @@ impl ParentDirectory {
         if let Some(first) = admitted.first() {
             let mode = first.mode();
             let scope = store.history_scope(&self.scope)?;
-            let descriptor = store.get(&PublishedLayout::key(scope, mode)).await?;
-            let published = PublishedLayout::decode(descriptor)?;
+            // A part keeps its own member's home. Only declared shared stores
+            // belong to the selected mode.
+            let owners = admitted
+                .iter()
+                .map(|grant| (grant.request().actor, grant.storage_mode()))
+                .collect::<BTreeMap<_, _>>();
+            let mut layouts = BTreeMap::new();
+            for owner in owners.values().copied().chain([mode]) {
+                if let Entry::Vacant(slot) = layouts.entry(owner) {
+                    let row = store.get(&PublishedLayout::key(scope, owner)).await?;
+                    slot.insert(PublishedLayout::decode(row)?);
+                }
+            }
+            let home = |actor: &str| {
+                let owner = owners[actor];
+                layouts[&owner].layout.resolve(scope, owner, actor)
+            };
             for source in admitted.iter().flat_map(sources).collect::<BTreeSet<_>>() {
                 let window = match &source {
                     Source::Notes(actor, substitute) => {
-                        let locations = published.layout.resolve(scope, mode, actor)?;
-                        self.notes(store, &locations.notes, "your note", *substitute)
+                        self.notes(store, &home(actor)?.notes, "your note", *substitute)
                             .await?
                     }
                     Source::Shared(name) => {
-                        if !published.stores.contains(name) {
+                        if !layouts[&mode].stores.contains(name) {
                             continue;
                         }
                         let namespace = format!("{scope}/{mode}/stores/{name}");
@@ -164,8 +178,8 @@ impl ParentDirectory {
                             .await?
                     }
                     Source::Summaries(actor) => {
-                        let locations = published.layout.resolve(scope, mode, actor)?;
-                        self.summaries(store, &locations.history, &revision).await?
+                        self.summaries(store, &home(actor)?.history, &revision)
+                            .await?
                     }
                 };
                 windows.insert(source, window);

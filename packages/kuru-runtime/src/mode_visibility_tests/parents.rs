@@ -170,6 +170,7 @@ async fn child_requests_refresh_parent_rows_and_trim_the_farthest_before_local_c
                 .await?
                 .authored(&kuru_memory::Writer::Part {
                     id: actor.clone(),
+                    member: None,
                     instruction_sha256: "b".repeat(64),
                 })?;
             let draft = holder

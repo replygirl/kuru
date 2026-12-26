@@ -222,7 +222,7 @@ impl MemoryStore {
         let turn = writes.turn_id.as_deref()?;
         let (history, mode, owner) = layout::private_owner(namespace)?;
         if self.branch != "main"
-            || writes.version.mode != mode
+            || !writes.matches_private_mode(mode)
             || writes.session_id.as_deref() != Some(session)
             || self
                 .ensure_project_scope(writes.project.as_deref()?)
@@ -247,7 +247,7 @@ impl MemoryStore {
         let (mode, owner) = source(history)?;
         ensure!(
             self.branch != "main"
-                && writes.version.mode == mode
+                && writes.matches_private_mode(mode)
                 && writes.session_id.as_deref() == Some(session)
                 && matches!(&writes.writer, Writer::Part { id, .. } | Writer::Relationship { id, .. } if id == owner),
             "episode requires its own candidate, session and writer"

@@ -11,6 +11,7 @@ use std::{
 pub mod arrangement;
 pub mod attention;
 mod builtins;
+pub mod composition;
 pub mod condition;
 pub mod declaration;
 pub mod edges;
@@ -198,6 +199,9 @@ pub trait VisibilityPolicy: Send + Sync {
     fn rules(&self) -> &[VisibilityRule] {
         &[]
     }
+    fn rules_for(&self, _actor: &str) -> &[VisibilityRule] {
+        self.rules()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -337,6 +341,7 @@ pub trait MemoryPolicy: Send + Sync {
 #[derive(Clone)]
 pub struct ModeProfile {
     pub mode: Mode,
+    pub ownership: composition::Ownership,
     pub inspection: Arc<declaration::ModeInspection>,
     pub roles: Arc<dyn RolesPolicy>,
     pub units: units::Units,

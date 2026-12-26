@@ -621,6 +621,7 @@ async fn reviewed_dreams(
         .await?
         .authored(&kuru_memory::Writer::Part {
             id: actor.into(),
+            member: None,
             instruction_sha256: "f".repeat(64),
         })?;
     provider.hold_digest.store(true, Ordering::Release);

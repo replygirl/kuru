@@ -7,7 +7,7 @@ use kuru_core::{
 };
 use store::items::{
     Write,
-    transfer::{Action, Slot, Step, key},
+    transfer::{Action, Route, Slot, Step, key},
 };
 
 /// Opaque proof of a particular active row and holder generation.
@@ -72,6 +72,13 @@ impl ActorMemory {
         Ok(&self.grant)
     }
 
+    fn route(&self, peer: &Self) -> Route {
+        Route {
+            mode: self.grant.mode(),
+            peer: peer.grant.storage_mode(),
+        }
+    }
+
     fn check_recipient(&self, to: &Self) -> Result<()> {
         let from = self.author()?.request();
         let dest = to.author()?.request();
@@ -116,7 +123,10 @@ impl ActorMemory {
             namespace: to.grant.notes_namespace().into(),
             session: sender.session.into(),
             origin,
-            action: Action::Offer { text: text.into() },
+            action: Action::Offer {
+                text: text.into(),
+                route: self.route(self),
+            },
         })
         .await
     }
@@ -151,7 +161,10 @@ impl ActorMemory {
             namespace: self.grant.notes_namespace().into(),
             session: sender.session.into(),
             origin,
-            action: Action::Offer { text: text.into() },
+            action: Action::Offer {
+                text: text.into(),
+                route: self.route(to),
+            },
         })
         .await
     }
@@ -237,6 +250,7 @@ impl ActorMemory {
                 sequence,
                 version,
                 step,
+                route: self.route(to.unwrap_or(self)),
             },
         })
         .await

@@ -38,6 +38,7 @@ pub async fn seed(store: &MemoryStore, scope: &str, session: &str) -> Result<(St
         )?
         .authored(&Writer::Part {
             id: actor.clone(),
+            member: None,
             instruction_sha256: "a".repeat(64),
         })?;
     owner.note("note", "first source").await?;

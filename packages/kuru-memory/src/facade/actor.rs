@@ -244,7 +244,7 @@ impl ActorMemory {
         let actor = self.grant.request();
         ensure!(
             matches!(writer, crate::Writer::Part { id, .. } | crate::Writer::Relationship { id, .. }
-                if id == actor.actor),
+                if id == actor.actor && writer.member() == self.grant.member_mode()),
             "writer and granted actor differ"
         );
         let mut writes = self
@@ -393,7 +393,7 @@ impl ActorMemory {
     pub async fn own_reports(&self) -> Result<(Vec<crate::TimedReport>, u64)> {
         ensure!(self.grant.timeline(), "state timeline withheld");
         let request = self.grant.request();
-        let mode = self.grant.mode();
+        let mode = self.grant.storage_mode();
         let namespace =
             kuru_core::StateKeys::for_mode(request.scope, mode).report_timeline(request.actor);
         let page = self
@@ -455,7 +455,12 @@ impl ActorMemory {
                     .notes
                     .iter()
                     .map(|note| {
-                        correction_key(actor.scope, self.grant.mode(), actor.actor, note.sequence)
+                        correction_key(
+                            actor.scope,
+                            self.grant.storage_mode(),
+                            actor.actor,
+                            note.sequence,
+                        )
                     })
                     .collect::<Vec<_>>();
                 for batch in keys.chunks(crate::MAX_STATE_BATCH_KEYS) {
@@ -527,6 +532,14 @@ impl ActorMemory {
         })
     }
 
+    fn personal_mode(&self, store: Option<&str>) -> kuru_core::Mode {
+        if store.is_some() {
+            self.grant.mode()
+        } else {
+            self.grant.storage_mode()
+        }
+    }
+
     pub async fn personal_window(
         &self,
         access: &PersonalAccess,
@@ -538,14 +551,18 @@ impl ActorMemory {
         access.check().await?;
         if store.is_none() && self.grant.digests().is_some_and(|policy| policy.substitute) {
             ensure!((1..=16).contains(&limit), crate::MessageRefusal::Limit);
-            let namespace = personal.namespace(self.grant.mode(), location).await?;
+            let namespace = personal
+                .namespace(self.grant.storage_mode(), location)
+                .await?;
             return Ok(personal
                 .store
                 .recall_notes(&namespace, None, limit, true)
                 .await?
                 .into());
         }
-        personal.window(self.grant.mode(), location, limit).await
+        personal
+            .window(self.personal_mode(store), location, limit)
+            .await
     }
 
     pub fn check_personal_write(&self, store: Option<&str>) -> Result<()> {
@@ -570,7 +587,7 @@ impl ActorMemory {
         let history = crate::MessageNamespace {
             history_scope: grant.scope.into(),
             stream: crate::MessageStream::History {
-                mode: self.grant.mode(),
+                mode: self.grant.storage_mode(),
                 owner: grant.actor.into(),
             },
         };
@@ -677,7 +694,7 @@ impl ActorMemory {
             "personal reflection belongs to another project candidate or writer"
         );
         let name = kuru_core::MemoryScope::parse(personal.scope())?
-            .namespace(self.grant.mode(), location)?;
+            .namespace(self.grant.storage_mode(), location)?;
         access.check().await?;
         candidate
             .append(
@@ -704,7 +721,7 @@ impl ActorMemory {
         personal
             .attributed(writes.clone())
             .append(
-                self.grant.mode(),
+                self.personal_mode(store),
                 location,
                 self.grant.request().session,
                 text,
@@ -726,7 +743,7 @@ impl ActorMemory {
         )?;
         ensure!(
             matches!(&writes.writer, crate::Writer::Part { id, .. } | crate::Writer::Relationship { id, .. }
-                if id == actor.actor)
+                if id == actor.actor && writes.writer.member() == self.grant.member_mode())
                 && writes.version.mode == self.grant.mode()
                 && writes.session_id.as_deref() == Some(actor.session),
             "personal memory writer does not match this actor"
@@ -742,7 +759,7 @@ impl ActorMemory {
         let actor = self.grant.request();
         let request = RevisionRequest {
             scope: actor.scope.into(),
-            mode: self.grant.mode(),
+            mode: self.grant.storage_mode(),
             actor: actor.actor.into(),
             namespace: self.grant.notes_namespace().into(),
             editor: Editor::Part {

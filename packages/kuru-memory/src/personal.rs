@@ -55,9 +55,19 @@ pub(crate) fn check_append(
             writes.session_id.as_deref() == Some(session),
             "personal write session mismatch"
         );
-        let location = namespace
-            .strip_prefix(&format!("{scope}/{}/", writes.version.mode))
+        let (mode, location) = namespace
+            .strip_prefix(&format!("{scope}/"))
+            .and_then(|path| path.split_once('/'))
             .context("personal write mode mismatch")?;
+        let mode = mode.parse()?;
+        ensure!(
+            if location.starts_with("notes/") {
+                writes.matches_private_mode(mode)
+            } else {
+                writes.version.mode == mode
+            },
+            "personal write mode mismatch"
+        );
         if let Some(owner) = location.strip_prefix("notes/")
             && let crate::Writer::Part { id, .. } | crate::Writer::Relationship { id, .. } =
                 &writes.writer

@@ -70,15 +70,12 @@ impl OlderActivity {
 }
 
 impl Harness {
-    fn relationship_key(&self, id: &str) -> String {
-        format!(
-            "{}/{}/relationship-review/{id}",
-            self.scope, self.profile.mode
-        )
+    fn relationship_key(&self, mode: Mode, id: &str) -> String {
+        format!("{}/{mode}/relationship-review/{id}", self.scope)
     }
 
     async fn check_relationship(&self, id: &str) -> Result<()> {
-        let key = checked_state_keys(&self.scope, &self.profile)?.membership;
+        let key = StateKeys::for_mode(&self.scope, self.profile.storage_mode(id)).membership;
         let stored = self
             .memory
             .get(&key)
@@ -101,7 +98,10 @@ impl Harness {
         self.check_relationship(id).await?;
         OlderActivity {
             cut: self.memory.begin_state_read_cut().await?,
-            prefix: format!("{}/activity/", self.relationship_key(id)),
+            prefix: format!(
+                "{}/activity/",
+                self.relationship_key(self.profile.storage_mode(id), id)
+            ),
             cursor: None,
             saw_formation: false,
         }
@@ -114,6 +114,7 @@ impl Harness {
     /// including those issued within a single tick of the system clock.
     pub(super) fn engagement(
         &self,
+        mode: Mode,
         id: &str,
         formed: bool,
         proposer: RelationshipProposer,
@@ -125,7 +126,7 @@ impl Harness {
                 .as_nanos();
         let key = format!(
             "{}/activity/{reverse:039}-{}",
-            self.relationship_key(id),
+            self.relationship_key(mode, id),
             Uuid::new_v4()
         );
         let row = RelationshipActivity {
@@ -213,11 +214,16 @@ pub async fn public_pool(
     let record = if let Some(memory) = memory {
         let scope = project.scope();
         let keys = checked_state_keys(memory.history_scope(&scope)?, &profile)?;
-        memory
-            .get(&keys.membership)
-            .await?
-            .map(|value| MembershipRecord::decode(value, false))
-            .transpose()?
+        if !profile.has_existing_members() {
+            memory
+                .get(&keys.membership)
+                .await?
+                .map(|value| MembershipRecord::decode(value, false))
+                .transpose()?
+        } else {
+            let snapshot = topology_state::load(memory, &keys, &profile, None, None).await?;
+            Some(MembershipRecord::from_topology(&snapshot.topology))
+        }
     } else {
         None
     };
@@ -361,7 +367,10 @@ impl Harness {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        format!("{}/public/{key}", self.relationship_key(id))
+        format!(
+            "{}/public/{key}",
+            self.relationship_key(self.profile.storage_mode(id), id)
+        )
     }
 
     pub async fn state_timeline(
@@ -378,7 +387,13 @@ impl Harness {
         );
         let mut page = self
             .memory
-            .report_page(&self.scope, pool.mode, id, cursor, limit)
+            .report_page(
+                &self.scope,
+                self.profile.storage_mode(id),
+                id,
+                cursor,
+                limit,
+            )
             .await?;
         for entry in &mut page.rows {
             entry.record.report = visible_report(&entry.record.report);
@@ -394,7 +409,7 @@ impl Harness {
         limit: usize,
     ) -> Result<RelationshipPage> {
         self.check_relationship(id).await?;
-        let mode = self.profile.mode;
+        let mode = self.profile.storage_mode(id);
         let owner = id.to_owned();
         let namespace = MessageNamespace {
             history_scope: self.scope.clone(),

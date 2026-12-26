@@ -5,6 +5,23 @@ use super::*;
 use crate::topology_state::{PausedLink, TopologySnapshot};
 use std::borrow::Cow;
 
+impl Session {
+    pub(crate) fn bind_composition(&mut self, profile: &ModeProfile, retained: bool) -> Result<()> {
+        let current = profile
+            .inspection
+            .composition
+            .as_ref()
+            .map(|resolved| resolved.binding());
+        ensure!(
+            !retained || self.composition == current,
+            "{} [composition.changed] the member declarations or precedence differ from this session. Restore the reviewed files or start a new session",
+            self.mode
+        );
+        self.composition = current;
+        Ok(())
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct WordingComparison {
     pub version: kuru_core::ModeVersion,
@@ -31,6 +48,30 @@ async fn compare(
     scope: &str,
     profile: &ModeProfile,
 ) -> Result<WordingComparison> {
+    if profile.has_existing_members() {
+        return memory
+            .with_state_read_cut(async |cut| {
+                let mut comparison = WordingComparison {
+                    version: crate::mode_version(profile),
+                    stored_pool: false,
+                    changed_parts: Vec::new(),
+                };
+                for source in std::iter::once(profile)
+                    .chain(profile.existing_members().map(|(member, _)| member))
+                {
+                    let key = checked_state_keys(scope, source)?.membership;
+                    if let Some(row) = cut.get_versioned(&key).await? {
+                        let mut record = MembershipRecord::decode(row.value, false)?;
+                        comparison.stored_pool = true;
+                        comparison
+                            .changed_parts
+                            .extend(reconcile(source, &mut record.parts));
+                    }
+                }
+                Ok(comparison)
+            })
+            .await;
+    }
     let key = checked_state_keys(scope, profile)?.membership;
     let stored = memory
         .get(&key)
@@ -80,9 +121,38 @@ pub(crate) fn apply_file(
         .modes
         .generation(profile.mode)
         .context("mode has no reviewed file")?;
+    apply_generation(topology, profile, generation)
+}
+
+pub(crate) fn prepare_member(
+    topology: &mut Topology,
+    profile: &ModeProfile,
+    generation: Option<&str>,
+) -> Result<bool> {
+    let adopted = if let Some(generation) = generation {
+        apply_generation(topology, profile, generation)?
+    } else {
+        ensure!(
+            topology.file.is_none(),
+            "unexpected file on existing built-in {}",
+            profile.mode
+        );
+        false
+    };
+    let changed = !reconcile(profile, &mut topology.parts).is_empty();
+    Ok(adopted || changed)
+}
+
+fn apply_generation(
+    topology: &mut Topology,
+    profile: &ModeProfile,
+    generation: &str,
+) -> Result<bool> {
+    let borrowed = topology_state::borrowed(topology);
     let file = topology.file.get_or_insert_with(Default::default);
+    let pending = std::mem::take(&mut file.pending);
     if file.generation == generation {
-        return Ok(false);
+        return Ok(pending);
     }
     let seeds = profile.roles.seeds();
     let mut remaining = seeds
@@ -91,6 +161,12 @@ pub(crate) fn apply_file(
         .collect::<BTreeMap<_, _>>();
     file.supplied.extend(seeds.iter().map(|p| p.id.clone()));
     for part in &mut topology.parts {
+        // Its own member already judged this part by its own rules. Pausing it
+        // here would also pause it wherever that member is used alone.
+        if borrowed.contains_key(&part.id) {
+            remaining.remove(part.id.as_str());
+            continue;
+        }
         let available = if let Some(seed) = remaining.remove(part.id.as_str()) {
             part.name.clone_from(&seed.name);
             part.role.clone_from(&seed.role);
@@ -194,7 +270,7 @@ pub(super) fn require_current(
             .file
             .as_deref()
             .context("authored mode has no stored definition")?;
-        if config.modes.generation(profile.mode) != Some(file.generation.as_str()) {
+        if file.pending || config.modes.generation(profile.mode) != Some(file.generation.as_str()) {
             return Err(SupersededDefinition(profile.mode).into());
         }
         let ids = profile.roles.authored_order();

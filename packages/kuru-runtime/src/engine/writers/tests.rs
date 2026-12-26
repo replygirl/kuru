@@ -175,6 +175,7 @@ async fn notes_and_dreams_keep_the_dispatched_identity_and_distinguish_runtime_m
                 .await?;
             let wrong = Writer::Part {
                 id: added.clone(),
+                member: None,
                 instruction_sha256: digest("unrelated"),
             };
             ensure!(access.authored(&wrong).is_err());
@@ -229,6 +230,7 @@ async fn notes_and_dreams_keep_the_dispatched_identity_and_distinguish_runtime_m
                     Writer::Part {
                         id,
                         instruction_sha256,
+                        ..
                     } => {
                         let members = MembershipRecord::decode(
                             record.membership.context("missing membership")?,
@@ -245,6 +247,7 @@ async fn notes_and_dreams_keep_the_dispatched_identity_and_distinguish_runtime_m
                     Writer::Relationship {
                         id,
                         instruction_sha256,
+                        ..
                     } => {
                         assert_eq!(*id, relation.id);
                         assert_eq!(*instruction_sha256, expected_relationship_digest);
