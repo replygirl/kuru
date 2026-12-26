@@ -30,6 +30,8 @@ use uuid::Uuid;
 struct Request {
     binding: Uuid,
     event: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    scheduled: bool,
     sent: u64,
     fresh: bool,
     permission: PermissionBinding,
@@ -131,8 +133,14 @@ impl Runner<'_> {
         target: &Target,
         work: Work<'_>,
         (permission, images): (PermissionBinding, Attachments),
-        inbox: &mut Inbox,
+        inbox: Option<&mut Inbox>,
     ) -> Result<Reply> {
+        let scheduled = work.delivery.source.scheduled;
+        ensure!(
+            scheduled == inbox.is_none()
+                && (!scheduled || (work.fresh && images.items().is_empty())),
+            "invalid scheduled handoff"
+        );
         let selected = target.clone();
         let (data, approver) = self
             .service
@@ -140,7 +148,11 @@ impl Runner<'_> {
             .access(move |store| {
                 let approver = store.inspect(|book| {
                     ensure!(book.current(&selected), "gateway binding changed");
-                    Ok(book.approver(&selected))
+                    Ok(if scheduled {
+                        None
+                    } else {
+                        book.approver(&selected)
+                    })
                 })?;
                 Ok((store.data_path(), approver))
             })
@@ -155,6 +167,7 @@ impl Runner<'_> {
         let request = Request {
             binding: target.binding_id(),
             event: work.delivery.event.to_owned(),
+            scheduled,
             sent: work.sent,
             fresh: work.fresh,
             permission,
