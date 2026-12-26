@@ -922,6 +922,7 @@ fn permission_schema_and_parser_agree_on_documented_and_invalid_rules() {
         "[[permissions]]\naction='ask'\nselector={kind='native',name='file_write'}\npath='src/**'\n",
         "[[permissions]]\naction='ask'\nselector={kind='native',name='image_read'}\npath='diagrams/**'\n",
         "[[permissions]]\naction='ask'\nselector={kind='native',name='ask_user'}\n",
+        "[[permissions]]\naction='ask'\nselector={kind='native',name='web_search'}\n",
         "[[permissions]]\naction='ask'\nselector={kind='native',name='shell_start'}\n",
         "[[permissions]]\naction='deny'\nselector={kind='native',name='shell_poll'}\n",
         "[[permissions]]\naction='allow'\nselector={kind='native',name='shell_kill'}\n",
@@ -937,11 +938,12 @@ fn permission_schema_and_parser_agree_on_documented_and_invalid_rules() {
         "[external_agents]\nresearch_peer='https://example.test/a2a'\n"
     );
     assert!(validator.is_valid(&json_from_toml(documented)));
-    assert_eq!(parse_config(documented).unwrap().permissions.len(), 14);
+    assert_eq!(parse_config(documented).unwrap().permissions.len(), 15);
 
     for rule in [
         "action='permit'\nselector={kind='native',name='file_write'}",
         "action='allow'\nselector={kind='native',name='ask_user'}\npath='src/**'",
+        "action='allow'\nselector={kind='native',name='web_search'}\npath='src/**'",
         "action='allow'\nselector={kind='native',name='shell_start'}\npath='src/**'",
         "action='allow'\nselector={kind='native',name='shell_poll'}\npath='src/**'",
         "action='allow'\nselector={kind='native',name='shell_kill'}\npath='src/**'",

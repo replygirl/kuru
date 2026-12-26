@@ -28,7 +28,7 @@ async fn run(
     name: &str,
     arguments: Value,
 ) -> (bool, String) {
-    *provider.job.lock().unwrap() = Some(ToolCall {
+    *provider.proposal.lock().unwrap() = Some(ToolCall {
         id: id.into(),
         name: name.into(),
         arguments,
@@ -83,7 +83,7 @@ async fn shell_job_handoff_requires_the_current_mode_and_survives_a_replayed_tur
         for allow in [false, true] {
             let project = tempfile::tempdir().unwrap();
             let memory = MemoryStore::temporary().await.unwrap();
-            let provider = Arc::new(ScriptedProvider::new(Script::SessionJob, String::new()));
+            let provider = Arc::new(ScriptedProvider::new(Script::ProposeTool, String::new()));
             let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
             profile.work.order = TurnOrder::Direct;
             if allow {
@@ -210,7 +210,7 @@ async fn shell_job_pre_tool_rewrite_never_supersedes_shell_denial() {
         crate::hook_platform_tests::warm_hook_launch().await;
         let project = tempfile::tempdir().unwrap();
         let memory = MemoryStore::temporary().await.unwrap();
-        let provider = Arc::new(ScriptedProvider::new(Script::SessionJob, String::new()));
+        let provider = Arc::new(ScriptedProvider::new(Script::ProposeTool, String::new()));
         let mut settings = config();
         settings.allow_shell = true;
         settings.max_tool_calls = 1;

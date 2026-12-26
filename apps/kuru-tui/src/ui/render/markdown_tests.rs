@@ -15,7 +15,7 @@ fn conversation(speaker: &str, body: &str) -> View {
     view
 }
 
-fn frame(view: &View, width: u16, height: u16) -> Buffer {
+pub(super) fn frame(view: &View, width: u16, height: u16) -> Buffer {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal
         .draw(|frame| draw(frame, view))
@@ -24,7 +24,7 @@ fn frame(view: &View, width: u16, height: u16) -> Buffer {
         .clone()
 }
 
-fn screen(buffer: &Buffer) -> String {
+pub(super) fn screen(buffer: &Buffer) -> String {
     buffer
         .content
         .chunks(usize::from(buffer.area.width))

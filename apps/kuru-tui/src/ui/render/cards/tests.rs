@@ -131,6 +131,17 @@ fn tool_cards_show_data_by_shape_with_no_unsafe_controls_or_recovery_handles() {
             &["2 matches", "a/b/c", "d/e"],
         ),
         (
+            "web_search",
+            json!({"untrusted":true,"sources":[{"title":"**Guide**\u{1b}[2J","url":"https://guide.test/page"}],"answer":"[inert](file:///no)","truncated":true}),
+            &[
+                "web sources · untrusted",
+                "Some search details omitted",
+                "**Guide**",
+                "https://guide.test/page",
+                "[inert](file:///no)",
+            ],
+        ),
+        (
             "web_fetch",
             json!({"untrusted":true,"body_bytes":1024,"truncated":true,"content":"body\n\tsecond"}),
             &[
@@ -191,6 +202,37 @@ fn tool_cards_show_data_by_shape_with_no_unsafe_controls_or_recovery_handles() {
     assert!(text.contains("{\"key\":123}"));
     assert!(screen(&expanded("mcp", "\tplain text")).contains("        plain text"));
     assert!(screen(&expanded("mcp", "")).contains("(empty result)"));
+}
+
+#[test]
+fn web_search_cards_only_link_the_exact_visible_source_address() {
+    use super::super::markdown_tests::{frame, screen};
+    let body = json!({"untrusted":true,"answer":"[false](https://other.test)",
+         "sources":[{"url":"https://guide.test/doc","title":"[title](https://other.test)"},
+         {"url":"https://guide.test/%1Bencoded"}]});
+    let mut view = expanded("web_search", &body.to_string());
+    view.show_scene = false;
+    for width in [52, 100] {
+        view.hyperlinks = false;
+        let plain = screen(&frame(&view, width, 40));
+        assert!(
+            plain.contains("https://guide.test/doc") && !plain.contains("\x1b]8;;"),
+            "{plain}"
+        );
+        view.hyperlinks = true;
+        let linked = screen(&frame(&view, width, 40));
+        assert!(
+            linked.contains(
+                "\x1b]8;;https://guide.test/doc\x1b\\https://guide.test/doc\x1b]8;;\x1b\\"
+            ),
+            "{linked}"
+        );
+        assert_eq!(linked.matches("\x1b]8;;").count(), 2);
+        assert!(
+            linked.contains("[title](https://other.test)")
+                && linked.contains("[false](https://other.test)")
+        );
+    }
 }
 
 #[test]

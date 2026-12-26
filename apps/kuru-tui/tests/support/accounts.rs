@@ -30,6 +30,8 @@ mod images;
 mod jobs;
 #[path = "accounts/questions.rs"]
 mod questions;
+#[path = "accounts/web_search.rs"]
+mod web_search;
 
 const FIRST: &str = "account-alpha-private";
 const SECOND: &str = "account-beta-private";
@@ -46,6 +48,7 @@ struct Provider {
     image_call: AtomicBool,
     job_call: AtomicBool,
     question_call: AtomicUsize,
+    search_call: AtomicUsize,
     release: Notify,
     entered: Notify,
     revoke: AtomicU16,
@@ -111,7 +114,12 @@ async fn complete(
     } else {
         "REPLY_API"
     };
-    let output = if let Some(output) = questions::request(&provider, &request) {
+    if let Some(response) = web_search::hosted(&request) {
+        return response;
+    }
+    let output = if let Some(output) = web_search::proposal(&provider, &request) {
+        output
+    } else if let Some(output) = questions::request(&provider, &request) {
         output
     } else if let Some(output) = jobs::request(&provider, &request) {
         output

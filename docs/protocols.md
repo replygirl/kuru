@@ -437,6 +437,82 @@ initializes the shipped `Microsoft.PowerShell.Management` and
 autoloading remains available. Configured stdio MCP servers keep their own
 inherited environment and explicit configuration overrides.
 
+### Hosted web search
+
+On a search-capable ChatGPT subscription a part can propose
+`web_search` with `{"query":"public release notes"}`. Kuru applies
+hooks, the turn's tool budget and the [native permission rules](configuration.md#tool-permissions).
+The effective query must fit in 2,048 UTF-8 bytes and contain no control
+characters or recognized secrets. Check for private details before
+approving the query.
+
+A separate [Responses search request](https://developers.openai.com/api/docs/guides/tools-web-search?api-mode=responses)
+uses the same account and model. It includes only the approved query,
+fixed instructions and a required hosted search tool. Ordinary requests
+never enable hosted tools. The part's usage ledger records this separate
+invocation. A refusal, unsupported route or missing search evidence gives
+a tool failure without switching routes. A rejected request has a known
+failure. If the connection drops after sending, its outcome can be unknown.
+
+One Kuru `web_search` call can involve several actions by ChatGPT,
+including query expansion and page reads. Kuru's turn allowance counts
+the approved request. It cannot bound those internal actions.
+The [ChatGPT plan preview](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
+excludes the public API's `max_tool_calls` field. Kuru omits it and keeps
+the configured subscription transport.
+
+The result includes `untrusted: true`, up to eight source addresses and
+an optional answer from cited text. The whole result fits in 8 KiB
+before the part's allowance. Repeated addresses count once. At least one
+search must finish. Failed or incomplete actions supply no sources and set
+`truncated`, which also records omissions. Kuru drops
+addresses that do not fit. Source links grant no authority and Kuru
+never follows them automatically. `web_fetch` retains its independent
+permissions and network checks.
+
+### Background commands
+
+`shell_start` takes a single string `command`. It uses foreground shell
+authority and native ownership. The launched command can stay silent
+across turns. A successful response includes a session-local `handle`
+and `status`. Pass only `{"handle":"…"}` to `shell_poll` or `shell_kill`.
+The handle grants no access by itself. Each operation uses normal
+tool hooks, permissions, budgets and receipts.
+
+States are `starting`, `running`, `exited` (with `exit_code` and `success`),
+`stopped`, `failed` and `cleanup_unconfirmed`. The last retains the slot
+and native owner while cleanup remains unresolved. Polls include new
+`stdout`, `stderr` and a combined `skipped_bytes` count. A slow reader can
+miss output outside the two redacted 2 KiB windows. Ordinary receipt
+limits may further clip these previews. The person and each permitted
+part have independent read positions.
+
+On Unix a job can keep receiving output after its shell exits while a
+process in its group is still running. When no live member remains,
+Kuru finishes draining the pipes after five idle seconds and reports the
+shell's exit status. A detached process can outlive the job. Its later
+output may be lost.
+
+The live host tracks eight commands and can evict a confirmed terminal
+entry to admit another. Session change, loss of ownership and shutdown
+stop the owned trees. No saved handle can recover process control after
+reopening. Replaying a completed start reuses its receipt.
+
+### Public questions from parts
+
+The native `ask_user` tool accepts a single nonempty `question` of at most
+2,048 UTF-8 bytes. A tool hook may revise it before it is displayed. The
+terminal accepts one nonempty answer up to 4,096 bytes. Both fields reject
+control characters and detected secrets. The tool returns
+`{"status":"answered","answer":"…"}`, `{"status":"dismissed"}` or
+`{"status":"unavailable"}`. A missing respondent or insufficient room for
+an exchange on the active turn makes the question unavailable.
+
+The public turn records the displayed question under the asking part's
+name. Only an actual answer creates a user message. Dismissal stays on the
+question. Neither an unavailable question nor an interruption while
+waiting invents a response. This interaction grants no permission.
+
 ### Result sizing and private recovery
 
 Producer bounds apply before the part's result allowance. Plain file reads and
@@ -1180,49 +1256,6 @@ admitted turn shows the attributed text. Server roles, shell prefixes and
 commands inside the response confer no authority. References in Markdown
 code, escaped markers, command expansions and relay submissions stay
 literal. Kuru reads up to eight distinct resources per message.
-
-### Background commands
-
-`shell_start` takes a single string `command`. It uses foreground shell
-authority and native ownership. The launched command can stay silent
-across turns. A successful response includes a session-local `handle`
-and `status`. Pass only `{"handle":"…"}` to `shell_poll` or `shell_kill`.
-The handle grants no access by itself. Each operation uses normal
-tool hooks, permissions, budgets and receipts.
-
-States are `starting`, `running`, `exited` (with `exit_code` and `success`),
-`stopped`, `failed` and `cleanup_unconfirmed`. The last retains the slot
-and native owner while cleanup remains unresolved. Polls include new
-`stdout`, `stderr` and a combined `skipped_bytes` count. A slow reader can
-miss output outside the two redacted 2 KiB windows. Ordinary receipt
-limits may further clip these previews. The person and each permitted
-part have independent read positions.
-
-On Unix a job can keep receiving output after its shell exits while a
-process in its group is still running. When no live member remains,
-Kuru finishes draining the pipes after five idle seconds and reports the
-shell's exit status. A detached process can outlive the job. Its later
-output may be lost.
-
-The live host tracks eight commands and can evict a confirmed terminal
-entry to admit another. Session change, loss of ownership and shutdown
-stop the owned trees. No saved handle can recover process control after
-reopening. Replaying a completed start reuses its receipt.
-
-### Public questions from parts
-
-The native `ask_user` tool accepts a single nonempty `question` of at most
-2,048 UTF-8 bytes. A tool hook may revise it before it is displayed. The
-terminal accepts one nonempty answer up to 4,096 bytes. Both fields reject
-control characters and detected secrets. The tool returns
-`{"status":"answered","answer":"…"}`, `{"status":"dismissed"}` or
-`{"status":"unavailable"}`. A missing respondent or insufficient room for
-an exchange on the active turn makes the question unavailable.
-
-The public turn records the displayed question under the asking part's
-name. Only an actual answer creates a user message. Dismissal stays on the
-question. Neither an unavailable question nor an interruption while
-waiting invents a response. This interaction grants no permission.
 
 ### MCP questions
 

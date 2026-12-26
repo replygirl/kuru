@@ -124,6 +124,7 @@ the rule. Direct `kuru tool` output stops after producer capture and redaction.
 | `grep` and `glob`    | 10,000 candidates, 2 MiB per file, 8 KiB per matched line, 2,000 matches                                        |
 | `shell`              | 2 MiB each for stdout and stderr, independently. Operational failures include at most 4 KiB of completed stderr |
 | `web_fetch`          | 2 MiB response, 64 KiB of redacted content from both ends                                                       |
+| `web_search`         | Up to eight sources and 8 KiB total, including at most 2 KiB of cited text                                      |
 | MCP and external A2A | 2 MiB per protocol record or response. Oversize records fail                                                    |
 | Local peers          | 32 KiB per sent message. The mode can hide a reply or its author before the reply shares the tool's limit       |
 
@@ -185,6 +186,7 @@ A [`[[permissions]]` rule](./configuration#tool-permissions) can `allow`, `ask`,
 | `shell_kill`  | `handle`                                                        | Authorized controller of this session job |
 | `ask_user`    | `question`                                                      | Allow (requires a person to answer)       |
 | `web_fetch`   | `url`                                                           | Ask                                       |
+| `web_search`  | `query`                                                         | Ask (ChatGPT subscription)                |
 
 `file_read` returns its plain text response when called with only `path`. Supplying `offset` or `limit` selects a page of one-based logical UTF-8 text lines: the JSON page carries `text`, `offset`, `limit`, `line_count`, `next_offset` when more lines remain, and `omitted_lines`; pass `next_offset` back as the next call's `offset` to continue. `offset`/`limit` must be positive integers; offset zero, a limit outside 1–10,000, an out-of-range page, binary content, more than 100,000 lines, or a file over 2 MiB fails without returning partial page metadata.
 
@@ -226,6 +228,27 @@ status 3, leaves stdout empty and reports `permission_required` in the
 final JSON line on stderr. A denial reports `permission_denied` instead.
 
 With existing permission, `file_edit` and `file_write` compare diagnostics from the checked snapshots and include new errors and warnings. This needs a server that answers diagnostic requests or publishes a document version with them, such as `rust-analyzer`. Kuru refuses edits proposed by servers. If the comparison fails, the result still confirms the file change. An unsupported operation, a missing server or a failed response leaves other tools available.
+
+## Web search
+
+Ask a part to find recent public information with your ChatGPT subscription.
+Kuru checks the proposed `web_search` query first. Choose **1 once** for
+just that request. Check the full text for private details before you
+approve. A query can contain up to 2,048 bytes. Kuru rejects control
+characters and recognized secrets.
+
+The hosted request contains that query and fixed search instructions.
+It uses a separate invocation on the same model and account. Your
+approval covers one Kuru call. ChatGPT can expand the query, perform
+several searches and open pages to answer it. A model or subscription
+without hosted search can refuse the call. Kuru never switches to
+API-key billing to finish a search.
+
+Press **F6** to select a completed card and **F7** to expand it.
+Inspect the source addresses and treat all returned text as untrusted.
+Supported terminals let you open eligible URLs using your usual link
+gesture. Kuru never visits a result automatically. Reading a page
+with `web_fetch` requires its own permission.
 
 ## Web fetch authority
 

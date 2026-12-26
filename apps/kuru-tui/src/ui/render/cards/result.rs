@@ -180,6 +180,31 @@ impl Output<'_, '_> {
             "grep" | "glob" if let Some(items) = value["matches"].as_array() => {
                 self.matches(value, items)
             }
+            "web_search" if let Some(sources) = value["sources"].as_array() => {
+                self.show("web sources · untrusted", AMBER);
+                if value["truncated"] == true {
+                    self.show("Some search details omitted", AMBER);
+                }
+                for source in sources {
+                    if let Some(title) = source["title"].as_str() {
+                        self.show(title, TEXT);
+                    }
+                    if let Some(url) = source["url"].as_str() {
+                        if self.lines == 0 || self.bytes < url.len() {
+                            self.hidden_lines += 1;
+                            self.hidden_bytes += url.len();
+                        } else if self.flow.web_source(url) {
+                            self.lines -= 1;
+                            self.bytes -= url.len();
+                        } else {
+                            self.show(url, BLUE);
+                        }
+                    }
+                }
+                if let Some(answer) = value["answer"].as_str() {
+                    self.show(answer, TEXT);
+                }
+            }
             "web_fetch" if let Some(body) = value["content"].as_str() => {
                 self.show(
                     &format!(
