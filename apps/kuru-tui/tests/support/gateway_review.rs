@@ -201,3 +201,36 @@ async fn native_gateway_redirect_binds_a_session_only_after_local_audience_revie
     })
     .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn checkin_caps_require_a_local_decision_and_are_kept_for_the_selected_user() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = SERIAL.lock().await;
+        let env = Sandbox::warmed().await?;
+        super::checkin_fixture::seed(&env.data, &env.project).await?;
+        let args = ["checkins", "limits", "--per-channel", "2", "--total", "4"];
+        for (label, reply, expected, success) in [
+            ("unchanged", b"n\r", "check-in limits unchanged", false),
+            ("changed", b"y\r", "2 per conversation, 4 total", true),
+        ] {
+            let mut terminal = start(&env, label, &args)?;
+            wait(
+                &mut terminal,
+                &[
+                    "default 1 per conversation, 3 total",
+                    "Apply to every project for this local user? [y/N]",
+                ],
+            )?;
+            ensure!(!terminal.screen().contains("FAKE_PRIVATE"));
+            terminal.send(reply)?;
+            wait(&mut terminal, &[expected])?;
+            finish(&mut terminal, success)?;
+            let after = super::checkin_fixture::policy(&env.data)?;
+            ensure!(after.limits().total == if success { 4 } else { 3 });
+            ensure!(after.plans().len() == 1);
+        }
+        Ok(())
+    })
+    .await
+}
