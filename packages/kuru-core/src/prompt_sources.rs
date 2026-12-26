@@ -32,6 +32,8 @@ pub(crate) struct PromptSource {
     pub directory_identity: [u8; 24],
     pub file_identity: [u8; 24],
     pub project: bool,
+    // Installed material has a logical name within the checked inventory.
+    pub container: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -40,6 +42,7 @@ pub struct SkillMetadata {
     pub description: String,
     pub(crate) source: PromptSource,
     pub(crate) frontmatter: Vec<u8>,
+    package: Option<std::sync::Arc<crate::extensions::Skill>>,
 }
 
 #[derive(Clone, Debug)]
@@ -70,6 +73,7 @@ pub(crate) struct PromptMaterial {
 
 #[derive(Clone, Debug, Default)]
 pub struct PromptCatalog {
+    pub(crate) packages: BTreeMap<String, String>,
     skills: BTreeMap<String, SkillMetadata>,
     commands: BTreeMap<String, CustomCommand>,
     profiles: BTreeMap<String, PromptDocument>,
@@ -82,6 +86,9 @@ struct Frontmatter {
     name: String,
     description: String,
 }
+
+mod packages;
+pub(crate) use packages::validate_package;
 
 impl PromptCatalog {
     pub(crate) fn discover(
@@ -128,6 +135,7 @@ impl PromptCatalog {
                         description: parsed.description,
                         source,
                         frontmatter,
+                        package: None,
                     })
                 })();
                 match attempt {
@@ -294,7 +302,7 @@ impl PromptCatalog {
         self.commands.values().filter(|entry| entry.source.project)
     }
 
-    fn notice(&mut self, message: &str) {
+    pub(crate) fn notice(&mut self, message: &str) {
         if self.notices.len() < MAX_NOTICES {
             self.notices.push(message.to_owned());
         } else if self.notices.len() == MAX_NOTICES {
@@ -412,6 +420,32 @@ pub(crate) fn select_material(
     user_config_root: Option<&Path>,
     exclusion: Option<&DirectoryExclusion>,
 ) -> Result<Vec<PromptMaterial>> {
+    if let Some(embedded) = &skill.package {
+        // The approved body and references belong to this launch snapshot.
+        let mut selected = vec![PromptMaterial {
+            kind: MaterialKind::SkillBody,
+            name: skill.name.clone(),
+            source: skill.source.clone(),
+            content: embedded.document[skill.frontmatter.len()..].to_owned(),
+        }];
+        if let Some(reference) = reference {
+            let path = reference_path(&skill.source.path, reference)?;
+            let text = embedded
+                .references
+                .get(reference)
+                .context("unknown package reference")?;
+            selected.push(PromptMaterial {
+                kind: MaterialKind::SkillReference,
+                name: skill.name.clone(),
+                source: PromptSource {
+                    path,
+                    ..skill.source.clone()
+                },
+                content: text.to_owned(),
+            });
+        }
+        return Ok(selected);
+    }
     let base = if skill.source.project {
         project
     } else {
@@ -474,18 +508,25 @@ pub(crate) fn revalidate_material(
     user: Option<&Path>,
     exclusion: Option<&DirectoryExclusion>,
 ) -> Result<()> {
+    // Packaged text is digest-checked and captured at launch. Any
+    // package update replaces the entire inventory, including unrelated
+    // entries. No path in that replacement supplies selected content.
+    if source.container.is_some() {
+        return Ok(());
+    }
     let base = if source.project {
         project
     } else {
         user.context("user skill root is unavailable")?
     };
-    let (file, current) = open_checked(&source.path, base, source.project, exclusion)?;
+    let path = &source.path;
+    let (file, current) = open_checked(path, base, source.project, exclusion)?;
     ensure!(
         current.directory_identity == source.directory_identity
             && current.file_identity == source.file_identity,
         "selected prompt source changed after capture"
     );
-    verify(&source.path, &file, &current, exclusion)?;
+    verify(path, &file, &current, exclusion)?;
     Ok(())
 }
 
@@ -567,6 +608,7 @@ fn open_checked(
             directory_identity: directory.identity().to_bytes(),
             file_identity: info.identity.to_bytes(),
             project,
+            container: None,
         },
     ))
 }
@@ -632,7 +674,7 @@ fn read_document(
     })
 }
 
-fn read_frontmatter(file: &mut File) -> Result<Vec<u8>> {
+fn read_frontmatter(file: &mut (impl Read + Seek)) -> Result<Vec<u8>> {
     file.seek(SeekFrom::Start(0))?;
     let mut bytes = Vec::new();
     let mut lines = 0usize;

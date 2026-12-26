@@ -875,6 +875,12 @@ These settings persist across profile switches in the same invocation.
 
 ## Workspace trust
 
+Automatic `[packages]` declarations name up to 32 expected packages, each
+pinned by a lowercase SHA-256 digest. `kuru trust status` identifies missing
+content. A change to an expected digest requires new review. The declaration
+has no installation or activation effect. See the [package guide](../apps/kuru-docs/reference/packages.md)
+for the separate personal review, program authority and override rules.
+
 Kuru reviews effective process, mutation, endpoint and prompt authority supplied
 by automatically discovered ancestor `.kuru/config.toml`, `AGENTS.md`,
 `CLAUDE.md` and their checked imports

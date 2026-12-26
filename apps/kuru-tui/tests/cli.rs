@@ -26,6 +26,8 @@ mod held_note;
 mod memory;
 #[path = "support/modes.rs"]
 mod modes;
+#[path = "support/packages.rs"]
+mod packages;
 #[path = "support/personal_memory.rs"]
 mod personal_memory;
 #[path = "support/rpc.rs"]

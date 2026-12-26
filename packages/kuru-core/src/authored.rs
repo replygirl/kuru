@@ -19,6 +19,17 @@ pub use catalog::{Catalog, Handoff};
 
 pub const MAX_MODE_BYTES: usize = 256 * 1024;
 
+/// Validate the declaration at the largest supported part limit. Composition
+/// lookup and the user's actual limit still belong to catalog resolution.
+pub(crate) fn validate_package(name: &str, text: &str) -> Result<()> {
+    let id = Mode::authored(name)?;
+    ensure!(
+        Parsed::parse(name, text.as_bytes(), 128)?.mode() == id,
+        "package mode ID must match its declaration"
+    );
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {

@@ -491,6 +491,7 @@ pub enum AuthorityClaimCategory {
     ProjectModes,
     LanguageServer,
     ModelEnvironment,
+    ProjectPackages,
 }
 
 impl AuthorityClaimCategory {
@@ -514,6 +515,7 @@ impl AuthorityClaimCategory {
             Self::ProjectModes => "project mode definitions",
             Self::LifecycleHooks => "lifecycle hooks",
             Self::ModelEnvironment => "model environment",
+            Self::ProjectPackages => "project packages",
         }
     }
 }
@@ -904,6 +906,9 @@ pub struct Config {
     pub api_base: String,
     pub api_key_env: String,
     pub mcp: BTreeMap<String, McpConfig>,
+    /// Inert expectations. Only the personal package store can supply content.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub packages: BTreeMap<String, String>,
     pub lsp: BTreeMap<String, LanguageServerConfig>,
     pub external_agents: BTreeMap<String, String>,
     /// Per-alias HTTP field names mapped to environment references. Values
@@ -945,6 +950,7 @@ impl Default for Config {
             api_base: "https://api.openai.com/v1".into(),
             api_key_env: "OPENAI_API_KEY".into(),
             mcp: BTreeMap::new(),
+            packages: BTreeMap::new(),
             lsp: BTreeMap::new(),
             external_agents: BTreeMap::new(),
             external_agent_headers: BTreeMap::new(),
@@ -989,6 +995,7 @@ pub struct ConfigSnapshot {
     instruction_body: String,
     guidance: user::Guidance,
     prompt_catalog: PromptCatalog,
+    inactive_package_servers: BTreeSet<String>,
     themes: ThemeCatalog,
     selected_material: Vec<PromptMaterial>,
     user_prompt_root: Option<PathBuf>,
@@ -1377,7 +1384,8 @@ impl ConfigSnapshot {
         let user_prompt_root = prompts.map(|p| p.path.as_path());
         let mut guidance = user::Guidance::default();
         let mut instruction_cache = BTreeMap::new();
-        let (capture, prompt_catalog, ancestors, directory_exclusion) = match sources {
+        let mut installed = None;
+        let (capture, mut prompt_catalog, ancestors, directory_exclusion) = match sources {
             WorkspaceSources::UserMemoryOnly => (
                 InstructionCapture::new(),
                 PromptCatalog::default(),
@@ -1389,6 +1397,16 @@ impl ConfigSnapshot {
                     .map(|p| p.checked(&workspace, exclusion.as_deref()))
                     .unwrap_or_default();
                 guidance = captured;
+                if let Some(root) = prompt_root.as_deref() {
+                    let private = exclusion.as_deref().is_some_and(|boundary| {
+                        boundary
+                            .excludes_path(&root.join(crate::extensions::DIRECTORY))
+                            .unwrap_or(true)
+                    });
+                    if !private {
+                        installed = Some(crate::extensions::Inventory::read(root));
+                    }
+                }
                 (
                     capture_instruction_sources(
                         &workspace,
@@ -1420,7 +1438,6 @@ impl ConfigSnapshot {
             .collect();
         let base_instruction_cache_paths = instruction_cache.keys().cloned().collect();
         let instructions = guidance.prepend(instructions, &mut instruction_notices);
-        let rendered_instructions = render_prompt_instructions(&instructions, &prompt_catalog, &[]);
         let mut merged =
             toml::Value::try_from(Config::default()).expect("default config serializes");
         let mut origins = BTreeMap::new();
@@ -1567,6 +1584,23 @@ impl ConfigSnapshot {
         };
         let mut themes =
             ThemeCatalog::capture(user_prompt_root, &workspace, directory_exclusion.as_deref());
+        let mut inactive_package_servers = BTreeSet::new();
+        let programs = match installed {
+            Some(Ok(extensions)) => extensions.activate(
+                &mut prompt_catalog,
+                &mut themes,
+                built_in_commands,
+                &mut inactive_package_servers,
+            ),
+            Some(Err(_)) => {
+                prompt_catalog.notice(
+                    "Installed packages were omitted because the inventory could not be verified.",
+                );
+                None
+            }
+            None => None,
+        };
+        let rendered_instructions = render_prompt_instructions(&instructions, &prompt_catalog, &[]);
         themes.locked = constraints.iter().any(|(key, _)| key == &["ui", "theme"]);
         if let Some(patch) = &discovered_local {
             references.capture(
@@ -1590,7 +1624,7 @@ impl ConfigSnapshot {
         references.capture(&flags, &command_line_origin().source, false, false)?;
         references.check_credentials()?;
         model_settings.lock(&constraints)?;
-        let provisional = Self {
+        let mut provisional = Self {
             references,
             literal_memory: None,
             scope: None,
@@ -1624,18 +1658,40 @@ impl ConfigSnapshot {
             instruction_body: instructions,
             guidance,
             prompt_catalog,
+            inactive_package_servers,
             selected_material: Vec::new(),
             user_prompt_root: user_prompt_root.map(Path::to_path_buf),
             directory_exclusion,
         };
+        if let Some((path, mut programs)) = programs {
+            // A configured alias or event wins as a unit, including local and
+            // invocation overrides. Never supply a server command to a table
+            // containing credentials or arguments chosen for another process.
+            let (explicit, origins) =
+                provisional.value_with_preferences(&ProjectPreferences::default())?;
+            programs
+                .mcp
+                .retain(|name, _| explicit.get("mcp").and_then(|m| m.get(name)).is_none());
+            programs
+                .hooks
+                .retain(|name, _| !origins.contains_key(&format!("hooks.{name}")));
+            merge_with_origins(
+                &mut provisional.merged,
+                &mut provisional.origins,
+                toml::Value::try_from(programs)?,
+                layer_origin(&path, false),
+            );
+        }
         let (value, value_origins) =
             provisional.value_with_preferences(&ProjectPreferences::default())?;
         let mut config: Config = value
             .clone()
             .try_into()
             .map_err(|error| config_type_error(provisional.workspace(), &value, &error))?;
+        provisional.retain_inactive_package_servers(&mut config);
         config.ui.themes = provisional.themes.clone();
         config.ui.validate_theme()?;
+        crate::extensions::validate_expectations(&config.packages)?;
         references::validate_written_memory(&config.memory)
             .map_err(|_| config_error("validation", provisional.workspace()))?;
         permissions::validate_rules(&config.permissions)
@@ -2188,6 +2244,14 @@ impl ConfigSnapshot {
         self.finalize_using(preferences, &|name| std::env::var(name))
     }
 
+    fn retain_inactive_package_servers(&self, config: &mut Config) {
+        for alias in &self.inactive_package_servers {
+            if !config.mcp.contains_key(alias) {
+                config.unavailable.mcp.entry(alias.clone()).or_default();
+            }
+        }
+    }
+
     fn finalize_using(
         &self,
         preferences: &ProjectPreferences,
@@ -2204,6 +2268,7 @@ impl ConfigSnapshot {
             .try_into()
             .map_err(|_| config_error("type", self.workspace()))?;
         config.unavailable = unavailable;
+        self.retain_inactive_package_servers(&mut config);
         for (alias, server) in &mut config.lsp {
             server.command_source = self.lsp_commands.get(alias).cloned();
         }
@@ -2212,9 +2277,14 @@ impl ConfigSnapshot {
             .constraints
             .iter()
             .any(|(key, _)| key == &["shell", "profile"]);
-        config
-            .validate()
-            .map_err(|_| config_error("validation", self.workspace()))?;
+        if config.validate().is_err() {
+            // Keep secret-bearing validation failures opaque. Only a validated
+            // permission selector may supply an alias in the diagnostic.
+            if permissions::validate_rules(&config.permissions).is_ok() {
+                config.check_permission_aliases()?;
+            }
+            return Err(config_error("validation", self.workspace()));
+        }
         self.check_constraints(&config, true, &inactive)?;
         self.model_settings.check_tier(&config)?;
         config.model_settings.clone_from(&self.model_settings);
@@ -2458,12 +2528,7 @@ impl Config {
         )
     }
 
-    pub fn validate(&self) -> Result<()> {
-        self.memory.validate()?;
-        self.ui.validate()?;
-        self.shell.validate()?;
-        permissions::validate_rules(&self.permissions)?;
-        self.hooks.validate(&self.mcp, &self.unavailable)?;
+    fn check_permission_aliases(&self) -> Result<()> {
         for rule in &self.permissions {
             match &rule.selector {
                 PermissionSelector::Mcp { alias, .. }
@@ -2471,7 +2536,7 @@ impl Config {
                 | PermissionSelector::McpPrompt { alias, .. } => {
                     ensure!(
                         self.mcp.contains_key(alias) || self.unavailable.mcp.contains_key(alias),
-                        "permission MCP alias is not configured"
+                        "permission MCP alias is not configured: {alias}"
                     );
                 }
                 PermissionSelector::A2a { alias } => {
@@ -2484,6 +2549,17 @@ impl Config {
                 PermissionSelector::Native { .. } | PermissionSelector::McpServer { .. } => {}
             }
         }
+        Ok(())
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        self.memory.validate()?;
+        self.ui.validate()?;
+        self.shell.validate()?;
+        permissions::validate_rules(&self.permissions)?;
+        crate::extensions::validate_expectations(&self.packages)?;
+        self.hooks.validate(&self.mcp, &self.unavailable)?;
+        self.check_permission_aliases()?;
         ensure!(
             Self::PROVIDERS.contains(&self.provider.as_str()),
             "provider must be codex, responses, or demo"
@@ -2553,7 +2629,7 @@ impl Config {
             }
         }
         ensure!(
-            self.mcp.len() <= 64,
+            self.mcp.len() <= MAX_MCP_SERVERS,
             "at most 64 MCP servers may be configured"
         );
         for (name, mcp) in &self.mcp {
@@ -2702,6 +2778,8 @@ fn nonempty(name: &str, value: &str, max: usize) -> Result<()> {
     );
     Ok(())
 }
+
+pub(crate) const MAX_MCP_SERVERS: usize = 64;
 
 fn alias(kind: &str, value: &str) -> Result<()> {
     ensure!(
@@ -3331,6 +3409,23 @@ fn derive_manifest(
 ) -> Result<AuthorityManifest> {
     let mut claims = Vec::new();
     references::review_models(config, origins, &mut claims)?;
+    for (name, digest) in &config.packages {
+        let sources = automatic_origins(origins, &format!("packages.{name}"));
+        if !sources.is_empty() {
+            let status = if prompt_catalog.packages.get(name) == Some(digest) {
+                "enabled"
+            } else {
+                "missing"
+            };
+            push_claim(
+                &mut claims,
+                AuthorityClaimCategory::ProjectPackages,
+                (name, digest),
+                &sources,
+                format!("package {name} SHA-256 {digest} ({status})"),
+            )?;
+        }
+    }
     let write_origins = automatic_origins(origins, "allow_write");
     if config.allow_write && !write_origins.is_empty() {
         push_claim(

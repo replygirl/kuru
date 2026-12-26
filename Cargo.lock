@@ -2623,6 +2623,7 @@ dependencies = [
  "anyhow",
  "crc32fast",
  "flate2",
+ "tar",
  "zip",
 ]
 
