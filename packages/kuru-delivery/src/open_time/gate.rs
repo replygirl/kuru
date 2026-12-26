@@ -148,11 +148,7 @@ impl Settings {
         if missing.len() == given.len() {
             return Ok(None);
         }
-        ensure!(
-            missing.is_empty(),
-            "the open-time gate needs every gate variable; missing {}",
-            missing.join(", ")
-        );
+
         let (
             Some(first_launch_starts),
             Some(cold_existing_starts),
@@ -169,7 +165,10 @@ impl Settings {
             self.cold_existing_budget_ms,
         )
         else {
-            unreachable!("every gate setting was checked present")
+            anyhow::bail!(
+                "the open-time gate needs every gate variable; missing {}",
+                missing.join(", ")
+            )
         };
         Ok(Some(Gate {
             first_launch_starts,
@@ -543,7 +542,10 @@ pub fn evaluate(runs: &[Run], gate: &Gate) -> Verdict {
         let samples: Vec<f64> = cases.iter().filter_map(|run| run.ready_ms).collect();
         // Every run opened and the case has runs: checked above.
         let Some(stats) = stats(&samples) else {
-            unreachable!("a gated case has opened runs")
+            return Verdict {
+                violations: vec![Violation::MissingCase { case }],
+                medians: None,
+            };
         };
         let median = Median {
             case,

@@ -660,7 +660,7 @@ fn list_until_with_readers(
     if stdout_bytes.len() as u64 > OUTPUT_LIMIT {
         return Err(io::Error::other("ps output exceeds limit"));
     }
-    let status = status.expect("status is observed before readers are joined");
+    let status = status.ok_or_else(|| io::Error::other("ps inspection exit status unavailable"))?;
     if !status.success() {
         return Err(io::Error::other(format!(
             "{program:?} failed with {status}: {}",

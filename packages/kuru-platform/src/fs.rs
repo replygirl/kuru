@@ -558,7 +558,12 @@ impl Directory {
     }
 
     fn anchor(&self) -> &Anchor {
-        self.anchors.last().expect("an absolute path has a root")
+        #[expect(
+            clippy::expect_used,
+            reason = "Every checked absolute directory retains at least its opened root. Missing paths may stop only after opening a parent. Only consuming removal takes an anchor."
+        )]
+        let root = self.anchors.last().expect("an absolute path has a root");
+        root
     }
 
     pub fn path(&self) -> &Path {
@@ -765,7 +770,7 @@ impl Directory {
     fn remove_owned_tree(self, #[cfg(unix)] scratch: bool) -> Result<(), RemovalError> {
         let identity = self.identity();
         let path = self.path().to_path_buf();
-        if self.anchors.len() < 2 {
+        let [.., parent, _] = self.anchors.as_slice() else {
             return Err(RemovalError {
                 phase: PublicationPhase::Rejected,
                 identity: Some(identity),
@@ -773,7 +778,7 @@ impl Directory {
                 descendant: None,
                 error: invalid("cannot remove a filesystem root"),
             });
-        }
+        };
         let name = path.file_name().ok_or_else(|| RemovalError {
             phase: PublicationPhase::Rejected,
             identity: Some(identity),
@@ -814,20 +819,18 @@ impl Directory {
             error,
         })?;
         let retention = self.retention;
+        let rejected = |error| RemovalError {
+            phase: PublicationPhase::Rejected,
+            identity: Some(identity),
+            path: path.clone(),
+            descendant: None,
+            error,
+        };
+        let parent = parent.file.try_clone().map_err(rejected)?;
         let mut anchors = self.anchors;
-        let root = anchors.pop().expect("root count checked");
-        let parent = anchors
-            .last()
-            .expect("root count checked")
-            .file
-            .try_clone()
-            .map_err(|error| RemovalError {
-                phase: PublicationPhase::Rejected,
-                identity: Some(identity),
-                path: path.clone(),
-                descendant: None,
-                error,
-            })?;
+        let root = anchors
+            .pop()
+            .ok_or_else(|| rejected(invalid("missing retained root")))?;
         #[cfg(windows)]
         let ancestor_paths: Vec<_> = anchors
             .iter()
@@ -1061,7 +1064,7 @@ impl Directory {
             operation,
             error,
         };
-        let preflight = || -> io::Result<()> {
+        let preflight = || -> io::Result<&File> {
             component(destination)?;
             if source.privacy != self.privacy {
                 return Err(invalid(
@@ -1075,20 +1078,20 @@ impl Directory {
                     "directory publication must stay on the same volume",
                 ));
             }
-            if source.anchors.len() < 2 {
+            let [.., parent, _] = source.anchors.as_slice() else {
                 return Err(invalid("cannot publish a filesystem root"));
-            }
+            };
             match std::fs::symlink_metadata(&target) {
                 Ok(_) => Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     "directory publication target exists",
                 )),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(&parent.file),
                 Err(error) => Err(error),
             }
         };
-        preflight().map_err(|error| failure(PublicationPhase::Rejected, "preflight", error))?;
-        let parent = &source.anchors[source.anchors.len() - 2].file;
+        let parent =
+            preflight().map_err(|error| failure(PublicationPhase::Rejected, "preflight", error))?;
         native::publish(
             parent,
             source.path(),

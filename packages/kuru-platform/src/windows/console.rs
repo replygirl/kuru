@@ -121,12 +121,27 @@ fn console_title(capacity: u32) -> io::Result<Vec<u16>> {
 
 fn set_console_title(raw: &[u16]) -> io::Result<()> {
     use windows_sys::Win32::System::Console::SetConsoleTitleW;
-    assert_eq!(raw.last(), Some(&0));
+    if raw.last() != Some(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "unterminated console title",
+        ));
+    }
     // SAFETY: raw ends with a NUL and remains alive for the native call.
     if unsafe { SetConsoleTitleW(raw.as_ptr()) } == 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+#[test]
+fn rejects_unterminated_console_titles_before_any_native_call() {
+    for raw in [&[][..], &[97][..]] {
+        assert_eq!(
+            set_console_title(raw).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
 }
 
 /// Compare with a fixture sentinel without disclosing the previous title.

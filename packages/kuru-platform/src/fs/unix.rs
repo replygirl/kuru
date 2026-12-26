@@ -189,17 +189,22 @@ pub(super) fn make_executable(file: &File) -> io::Result<()> {
     Ok(())
 }
 
+fn child_name(path: &Path) -> Result<&OsStr, (PublicationPhase, io::Error)> {
+    path.file_name().ok_or_else(|| {
+        (
+            PublicationPhase::Rejected,
+            invalid("expected a child entry"),
+        )
+    })
+}
+
 pub(super) fn remove(
     parent: &File,
     path: &Path,
     held: File,
 ) -> Result<(), (PublicationPhase, io::Error)> {
-    rustix::fs::unlinkat(
-        parent,
-        path.file_name().unwrap(),
-        rustix::fs::AtFlags::empty(),
-    )
-    .map_err(|error| (PublicationPhase::Rejected, error.into()))?;
+    rustix::fs::unlinkat(parent, child_name(path)?, rustix::fs::AtFlags::empty())
+        .map_err(|error| (PublicationPhase::Rejected, error.into()))?;
     drop(held);
     parent
         .sync_all()
@@ -403,20 +408,19 @@ pub(super) fn publish(
     destination: &Path,
     policy: Publication,
 ) -> Result<(), (PublicationPhase, io::Error)> {
+    let source = child_name(source)?;
+    let destination = child_name(destination)?;
     let moved = match policy {
         Publication::New => renameat_with(
             source_parent,
-            source.file_name().unwrap(),
+            source,
             destination_parent,
-            destination.file_name().unwrap(),
+            destination,
             RenameFlags::NOREPLACE,
         ),
-        Publication::ReplaceRegular => renameat(
-            source_parent,
-            source.file_name().unwrap(),
-            destination_parent,
-            destination.file_name().unwrap(),
-        ),
+        Publication::ReplaceRegular => {
+            renameat(source_parent, source, destination_parent, destination)
+        }
     };
     moved.map_err(|error| (PublicationPhase::Rejected, error.into()))?;
     source_parent
@@ -498,6 +502,33 @@ mod tests {
 #[cfg(test)]
 mod native_refusal_contracts {
     use super::*;
+
+    #[test]
+    fn missing_component_refuses_before_publishing_or_unlinking() -> io::Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let parent = Directory::ensure_private(&temporary.path().join("owner"))?;
+        let directory = &parent.anchor().file;
+        let source = parent.create_new(OsStr::new("entry"))?;
+        let before = checked_file(&source)?.identity;
+        let path = parent.path().join("entry");
+        let missing = Path::new("");
+        for policy in [Publication::New, Publication::ReplaceRegular] {
+            for (from, to) in [(missing, path.as_path()), (path.as_path(), missing)] {
+                let (phase, error) =
+                    publish(directory, from, &source, None, directory, to, policy).unwrap_err();
+                assert_eq!(phase, PublicationPhase::Rejected);
+                assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            }
+        }
+        let (phase, error) = remove(directory, missing, source).unwrap_err();
+        assert_eq!(phase, PublicationPhase::Rejected);
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(
+            checked_file(&parent.read(OsStr::new("entry"))?)?.identity,
+            before
+        );
+        Ok(())
+    }
 
     #[test]
     fn native_unlink_refusal_preserves_exact_private_file_and_adjacent_state() {

@@ -17,9 +17,15 @@ impl Stage {
     }
 
     pub(crate) fn directory(&self) -> &Directory {
-        self.directory
+        #[expect(
+            clippy::expect_used,
+            reason = "Stage::create retains the directory and only consuming finish, keep or Drop can remove it"
+        )]
+        let directory = self
+            .directory
             .as_ref()
-            .expect("owned stage has not finished")
+            .expect("live stage owns its directory");
+        directory
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -32,8 +38,9 @@ impl Stage {
 
     #[cfg(windows)]
     pub(crate) fn keep(mut self) -> std::path::PathBuf {
-        let directory = self.directory.take().expect("owned stage has not finished");
-        directory.path().to_owned()
+        let path = self.path().to_owned();
+        drop(self.directory.take());
+        path
     }
 
     fn remove(&mut self) -> Result<()> {

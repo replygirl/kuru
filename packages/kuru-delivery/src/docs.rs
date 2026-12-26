@@ -27,11 +27,13 @@ struct Page {
 }
 
 impl Page {
-    fn parse(content: &str) -> Self {
+    fn parse(content: &str) -> Result<Self> {
         let document = Html::parse_document(content);
         let mut anchors = BTreeSet::new();
         let mut links = Vec::new();
-        for element in document.select(&Selector::parse("*").expect("fixed selector")) {
+        let selector = Selector::parse("*")
+            .map_err(|error| anyhow::anyhow!("parse documentation selector: {error:?}"))?;
+        for element in document.select(&selector) {
             if let Some(id) = element.attr("id") {
                 anchors.insert(id.to_owned());
             }
@@ -46,7 +48,7 @@ impl Page {
                 }
             }
         }
-        Self { anchors, links }
+        Ok(Self { anchors, links })
     }
 }
 
@@ -279,7 +281,7 @@ pub fn check(root: &Path, base: &str) -> Result<Vec<String>> {
         {
             match fs::read_to_string(&path) {
                 Ok(content) => {
-                    pages.insert(path.canonicalize()?, Page::parse(&content));
+                    pages.insert(path.canonicalize()?, Page::parse(&content)?);
                 }
                 Err(error) => {
                     errors.insert(format!("{}: cannot read HTML: {error}", relative.display()));

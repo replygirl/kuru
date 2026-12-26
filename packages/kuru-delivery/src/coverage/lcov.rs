@@ -72,7 +72,7 @@ impl Lcov {
                 bail!("{}: record outside a source file", context());
             };
             if line == "end_of_record" {
-                let (path, file, summaries) = current.take().expect("open record");
+                let (path, file, summaries) = current.take().with_context(context)?;
                 file.check_summaries(&summaries)
                     .with_context(|| format!("LCOV source {path}"))?;
                 ensure!(

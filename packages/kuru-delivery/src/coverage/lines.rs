@@ -455,6 +455,9 @@ impl SegmentBuilder<'_> {
     fn complete_until(&mut self, location: Option<Location>, first_completed: usize) {
         let mut completed = self.active.split_off(first_completed);
         completed.sort_by_key(|index| self.regions[*index].end);
+        let Some(&last) = completed.last() else {
+            return;
+        };
         self.active.extend(completed);
         for position in first_completed + 1..self.active.len() {
             let mut region = self.active[position];
@@ -472,7 +475,6 @@ impl SegmentBuilder<'_> {
             }
             self.start_segment(region, segment_location, false, false);
         }
-        let last = *self.active.last().expect("active regions");
         let last_end = self.end(last);
         if first_completed != 0 && location != Some(last_end) {
             self.start_segment(self.active[first_completed - 1], last_end, false, false);
@@ -777,7 +779,7 @@ impl LineExport {
             figures
                 .files
                 .get_mut(file)
-                .expect("validated file")
+                .with_context(|| format!("coverage export omitted file {file}"))?
                 .add(lines)?;
             figures.total.add(lines)?;
         }

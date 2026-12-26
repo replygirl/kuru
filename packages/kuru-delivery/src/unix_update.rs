@@ -923,7 +923,10 @@ fn transact_observed(
     let candidate = verified(
         &state.ordinary,
         &receipt.candidate,
-        receipt.replacement.as_ref().expect("prepared replacement"),
+        receipt
+            .replacement
+            .as_ref()
+            .context("staged replacement proof is missing")?,
     )?;
     if let Err(error) = parent.publish_file(
         &state.ordinary,

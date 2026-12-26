@@ -318,7 +318,7 @@ impl Pipe {
                 let result = resources
                     .connect
                     .as_mut()
-                    .expect("owned connect")
+                    .ok_or_else(closed)?
                     .completion(handle, false);
                 match result {
                     Some(result) => {
@@ -339,7 +339,7 @@ impl Pipe {
             let Some(result) = operation.completion(handle, false) else {
                 return self.pending(cx, Kind::Write);
             };
-            let mut operation = resources.write.take().expect("completed write");
+            let mut operation = resources.write.take().ok_or_else(closed)?;
             let bytes = result.map_err(io::Error::from_raw_os_error)?;
             operation.offset += bytes;
             if operation.offset < operation.buffer.len() {
@@ -387,12 +387,12 @@ impl AsyncRead for Pipe {
             let Some(result) = resources
                 .read
                 .as_mut()
-                .expect("owned read")
+                .ok_or_else(closed)?
                 .completion(handle, false)
             else {
                 return self.pending(cx, Kind::Read);
             };
-            let mut operation = resources.read.take().expect("completed read");
+            let mut operation = resources.read.take().ok_or_else(closed)?;
             match result {
                 Ok(bytes) => {
                     operation.buffer.truncate(bytes);
@@ -584,10 +584,10 @@ impl PrivateServiceListener {
         }
         self.next
             .as_mut()
-            .expect("private service pipe instance")
+            .ok_or_else(closed)?
             .accept_connection(timeout)
             .await?;
-        let connected = self.next.take().expect("connected service pipe instance");
+        let connected = self.next.take().ok_or_else(closed)?;
         // A failure to create the next instance does not discard the accepted
         // client. The following accept retries creation with the same address.
         self.next = server_with_instances(&self.address, true, true, false, 255).ok();

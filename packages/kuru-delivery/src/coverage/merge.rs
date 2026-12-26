@@ -220,10 +220,10 @@ fn latest_attempts(
     }
     let mut latest = BTreeMap::new();
     for index in 1..=count {
-        let mut attempts = found
+        let (attempt, path) = found
             .remove(&index)
+            .and_then(|mut attempts| attempts.pop_last())
             .with_context(|| format!("coverage partition {index} of {count} has no evidence"))?;
-        let (attempt, path) = attempts.pop_last().expect("nonempty attempts");
         ensure!(
             attempt <= max_attempt,
             "coverage partition {index} attempt {attempt} is newer than run attempt {max_attempt}"
@@ -650,22 +650,31 @@ pub fn merge(options: &MergeOptions<'_>) -> Result<MergeSummary> {
     let merged = match options.mode {
         Mode::Instrumented => {
             let mut lcovs = accepted.iter().map(|partition| {
-                (
-                    partition.index,
-                    partition.lcov.as_ref().expect("instrumented LCOV"),
-                )
+                let lcov = partition
+                    .lcov
+                    .as_ref()
+                    .context("missing instrumented LCOV")?;
+                Ok::<_, anyhow::Error>((partition.index, lcov))
             });
-            let (_, first) = lcovs.next().expect("one partition");
+            let (_, first) = lcovs.next().context("no coverage partitions")??;
             let mut merged = first.clone();
-            for (index, lcov) in lcovs {
+            for partition in lcovs {
+                let (index, lcov) = partition?;
                 merged.absorb(lcov, &format!("coverage partition {index}"))?;
             }
-            let lines = lines::union(accepted.iter().map(|partition| {
-                (
-                    format!("coverage partition {}", partition.index),
-                    partition.lines.as_ref().expect("instrumented line export"),
-                )
-            }))?;
+            let exports = accepted
+                .iter()
+                .map(|partition| {
+                    Ok((
+                        format!("coverage partition {}", partition.index),
+                        partition
+                            .lines
+                            .as_ref()
+                            .context("missing instrumented line export")?,
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let lines = lines::union(exports)?;
             let figures = lines.figures()?;
             ensure!(
                 lines::passes_gate(&figures.total),
@@ -717,7 +726,9 @@ pub fn merge(options: &MergeOptions<'_>) -> Result<MergeSummary> {
         coverage: merged.as_ref().map(|(_, figures)| figures.clone()),
     };
     // Written through a private name and renamed only after every check passed.
-    let parent = summary_path.parent().expect("summary parent");
+    let parent = summary_path
+        .parent()
+        .context("coverage summary path has no parent")?;
     fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     let mut written = Vec::new();
     let result = (|| {
