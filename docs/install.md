@@ -453,6 +453,12 @@ retained for recovery and occupies approximately one executable per updated
 current-version digest, under `$XDG_CACHE_HOME\kuru\update-helpers` when that
 variable is set, otherwise `%LOCALAPPDATA%\kuru\update-helpers`.
 
+An older release installed over a Windows development build larger than
+128 MiB may reject the previous helper on its next update. Close old Kuru
+processes and run the current PowerShell installer with `-Recover` and the
+same `-InstallDir`. It verifies the installed image and clears the completed
+receipt for the oversized helper. Then retry the update.
+
 For a source installation, select the desired revision and install it again, or
 run `kuru update --source /path/to/kuru`.
 

@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result, ensure};
 use kuru_delivery::{
-    archive::{digest, host_target},
+    archive::{MAX_ARCHIVE_BYTES, digest, host_target},
     command::BlockingCommand as Command,
 };
 use kuru_platform::{
@@ -1042,6 +1042,80 @@ async fn loaded_image_acknowledges_exact_new_bytes_while_old_process_is_still_al
         .unwrap();
     assert!(result.status.success());
     assert!(fixture.marker.is_file());
+}
+
+#[tokio::test]
+async fn large_local_helper_cannot_block_the_installed_releases_next_update() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    for block_cleanup in [false, true] {
+        let fixture = Fixture::new();
+        // Extend only the local PE overlay. The replacement must still fit
+        // in a release, as must any helper an older updater has to re-open.
+        let local_size = MAX_ARCHIVE_BYTES as u64 + 1;
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&fixture.current)?
+            .set_len(local_size)?;
+        let mut child = fixture.spawn().spawn().await?;
+        let mut input = child.take_stdin().context("fixture stdin")?;
+        let mut output = child.take_stdout().context("fixture stdout")?;
+        let errors = tokio::spawn(error_output(child.take_stderr().context("fixture stderr")?));
+        let result = async {
+            let ack = record(&mut output).await?;
+            ensure!(
+                ack["cleanup_pending"] == true,
+                "expected publication: {ack}"
+            );
+            let published = read_receipt(&fixture)?;
+            let old = fixture
+                .directory
+                .join(published["displaced"].as_str().context("old name")?);
+            let blocker = block_cleanup
+                .then(|| fs::OpenOptions::new().read(true).share_mode(3).open(&old))
+                .transpose()?;
+            input.write_all(b"x").await?;
+            input.flush().await?;
+            ensure!(child.wait(TIMEOUT).await?.success(), "old parent failed");
+
+            let state = fixture.directory.join(".kuru-update");
+            let backup = state.join(published["backup"].as_str().context("backup name")?);
+            ensure!(published["phase"] == "published");
+            ensure!(published["helper_image"]["bytes"] == local_size);
+            if let Some(blocker) = blocker {
+                let pending = read_receipt(&fixture)?;
+                ensure!(pending["phase"] == "cleanup_pending");
+                ensure!(pending["operation"] == published["operation"]);
+                ensure!(file_identity(&old)? == receipt_image(&published, "original")?);
+                ensure!(file_identity(&backup)? == receipt_image(&published, "rollback")?);
+                drop(blocker);
+                recover(&fixture)?;
+            }
+            ensure!(
+                !state.join("receipt.json").try_exists()?,
+                "older updater would reopen the oversized helper"
+            );
+            ensure!(!old.try_exists()? && !backup.try_exists()?);
+            ensure!(file_identity(&fixture.current)? == receipt_image(&published, "replacement")?);
+            ensure!(fs::read(&fixture.current)? == fixture.replacement);
+            let helper = Path::new(published["helper"].as_str().context("helper path")?);
+            ensure!(file_identity(helper)? == receipt_image(&published, "helper_image")?);
+            ensure!(!fixture.marker.try_exists()?, "the candidate executed");
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        let cleanup = stop(&mut child, &mut input, &mut output).await;
+        let errors = tokio::time::timeout(TIMEOUT, errors).await;
+        if let Err(failure) = result.and(cleanup) {
+            let retained = fixture._root.keep();
+            anyhow::bail!(
+                "large local update, blocked={block_cleanup}: {failure:#}; stderr={errors:?}; retained {}",
+                retained.display()
+            );
+        }
+        trace_records(&errors.context("timed out reading helper stderr")???)?;
+    }
+    Ok(())
 }
 
 #[tokio::test]
