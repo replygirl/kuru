@@ -61,6 +61,8 @@ pub enum JobStatus {
 #[derive(Debug, Serialize)]
 pub struct JobInfo {
     pub handle: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kuru_shell: Option<&'static str>,
     #[serde(flatten)]
     pub status: JobStatus,
 }
@@ -84,6 +86,7 @@ struct State {
 
 pub(crate) struct Job {
     handle: String,
+    note: Option<&'static str>,
     session: String,
     actor: String,
     version: ModeVersion,
@@ -122,6 +125,7 @@ impl Job {
     fn info(&self) -> JobInfo {
         JobInfo {
             handle: self.handle.clone(),
+            kuru_shell: self.note,
             status: self.status(),
         }
     }
@@ -293,7 +297,12 @@ impl Jobs {
             .context("shell job unavailable in this session")
     }
 
-    fn reserve(&self, context: &ToolInvocationContext, version: ModeVersion) -> Result<Arc<Job>> {
+    fn reserve(
+        &self,
+        context: &ToolInvocationContext,
+        version: ModeVersion,
+        note: Option<&'static str>,
+    ) -> Result<Arc<Job>> {
         let mut table = self.table();
         ensure!(!table.closed, "shell host is shutting down");
         if table.jobs.len() == JOBS {
@@ -306,6 +315,7 @@ impl Jobs {
         }
         let job = Arc::new(Job {
             handle: uuid::Uuid::new_v4().to_string(),
+            note,
             session: context.session_id.clone(),
             actor: context.actor_id.clone(),
             version,
@@ -328,6 +338,7 @@ impl Jobs {
         context: &ToolInvocationContext,
         scope: JobScope,
         command: String,
+        note: Option<&'static str>,
         directory: Arc<Directory>,
         root: PathBuf,
         hold: InvocationHold,
@@ -344,7 +355,7 @@ impl Jobs {
                 .try_acquire()
                 .context("shell owner capacity exhausted")?,
         ));
-        let job = self.reserve(context, scope.version)?;
+        let job = self.reserve(context, scope.version, note)?;
         if let Some(flag) = effect {
             flag.store(true, Ordering::Release);
         }

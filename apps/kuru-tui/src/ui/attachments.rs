@@ -16,7 +16,7 @@ pub(super) struct Draft {
 pub(super) struct Panel {
     pub path: String,
     pub selected: usize,
-    pub hint: Option<&'static str>,
+    pub hint: Option<std::borrow::Cow<'static, str>>,
 }
 
 /// One submitted message with its images, kept until the session records it.
@@ -96,7 +96,7 @@ pub(super) fn size(image: &PreparedImage) -> String {
 impl Panel {
     fn insert(&mut self, value: &str) {
         self.hint = if value.chars().any(char::is_control) || self.path.len() + value.len() > 4096 {
-            Some("Enter one project path up to 4096 bytes")
+            Some("Enter one project path up to 4096 bytes".into())
         } else {
             self.path.push_str(value);
             None
@@ -109,7 +109,7 @@ impl Draft {
         !self.group.items().is_empty()
     }
 
-    fn event(&mut self, event: &TerminalEvent) -> Action {
+    fn event(&mut self, event: &TerminalEvent, keys: &bindings::Keys) -> Action {
         let Some(panel) = self.panel.as_mut() else {
             return Action::Pass;
         };
@@ -118,43 +118,56 @@ impl Draft {
             TerminalEvent::Paste(text) => panel.insert(text),
             TerminalEvent::Mouse(_) => {}
             TerminalEvent::Key(key) if key.kind == KeyEventKind::Release => {}
-            TerminalEvent::Key(key) if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                if matches!(key.code, KeyCode::Char('c' | 'q')) {
+            TerminalEvent::Key(key)
+                if keys.lookup(KeyContext::Global, *key) != KeyAction::Unbound =>
+            {
+                if !keys.matches(KeyAction::Mouse, *key) {
                     self.panel = None;
-                    return Action::Pass;
                 }
+                return Action::Pass;
             }
-            TerminalEvent::Key(key) => match key.code {
-                KeyCode::Esc => self.panel = None,
-                KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::ALT) => {
-                    panel.insert(ch.encode_utf8(&mut [0; 4]));
-                }
-                KeyCode::Backspace => {
+            TerminalEvent::Key(key) => match keys.lookup(KeyContext::Attachments, *key) {
+                KeyAction::ImageClose => self.panel = None,
+                KeyAction::ImageErase => {
                     panel.path.pop();
                     panel.hint = None;
                 }
-                KeyCode::Up => panel.selected = panel.selected.saturating_sub(1),
-                KeyCode::Down => panel.selected = (panel.selected + 1).min(count.saturating_sub(1)),
-                KeyCode::Delete if count > 0 => {
+                KeyAction::ImagePrevious => panel.selected = panel.selected.saturating_sub(1),
+                KeyAction::ImageNext => {
+                    panel.selected = (panel.selected + 1).min(count.saturating_sub(1))
+                }
+                KeyAction::ImageRemove if count > 0 => {
                     self.group.remove(panel.selected);
                     self.labels.remove(panel.selected);
                     panel.selected = panel.selected.min(count.saturating_sub(2));
-                    panel.hint = Some("Image removed");
+                    panel.hint = Some("Image removed".into());
                 }
-                KeyCode::F(2) if key.modifiers.is_empty() && key.kind == KeyEventKind::Press => {
+                KeyAction::Clipboard if key.kind == KeyEventKind::Press => {
                     return Action::Read(Source::Clipboard);
                 }
-                queue::EXPLICIT_SUBMIT
-                    if key.modifiers.is_empty() && key.kind == KeyEventKind::Press =>
-                {
+                KeyAction::AttachFile if key.kind == KeyEventKind::Press => {
                     if panel.path.trim().is_empty() {
-                        panel.hint = Some("Enter an image path or press Esc to return");
+                        panel.hint = Some(
+                            legend!(keys,"Enter an image path or press ",ImageClose => "Esc"," to return"),
+                        );
                     } else {
                         return Action::Read(Source::File(panel.path.clone()));
                     }
                 }
                 #[cfg(windows)]
-                KeyCode::Enter => panel.hint = Some("Press F9 to attach the file"),
+                KeyAction::Unbound if key.code == KeyCode::Enter => {
+                    panel.hint =
+                        Some(legend!(keys,"Press ",AttachFile => "F9"," to attach the file"))
+                }
+                KeyAction::Unbound
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL) =>
+                {
+                    if let KeyCode::Char(ch) = key.code {
+                        panel.insert(ch.encode_utf8(&mut [0; 4]));
+                    }
+                }
                 _ => {}
             },
             _ => return Action::Pass,
@@ -169,15 +182,8 @@ impl View {
     }
 
     pub(super) fn image_event(&mut self, event: &TerminalEvent) -> Action {
-        if matches!(
-            event,
-            TerminalEvent::Key(KeyEvent {
-                code: KeyCode::Char('i'),
-                modifiers: KeyModifiers::ALT,
-                kind: KeyEventKind::Press,
-                ..
-            })
-        ) && self.idle_composer()
+        if self.keys.pressed(KeyAction::Images, event)
+            && self.idle_composer()
             && self.queue.len() == 0
         {
             self.memory_notice = None;
@@ -187,7 +193,7 @@ impl View {
             });
             return Action::Render;
         }
-        self.images.event(event)
+        self.images.event(event, &self.keys)
     }
 
     /// Images cannot be selected while a turn runs, so none are replaced.

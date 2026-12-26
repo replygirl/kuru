@@ -9,6 +9,99 @@ fn finish(mut terminal: Terminal) -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shell_profile_review_binds_post_hook_operation_and_preserves_the_session() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let sandbox = Sandbox::warmed().await?;
+        let server = Router::new()
+            .route("/v1/models", get(|| async { Json(json!({"data":[{"id":"fixture"}]})) }))
+            .route("/v1/responses", post(permission_complete))
+            .with_state(PermissionProvider {
+                tool: "shell".into(),
+                arguments: json!({"command":"touch wrong-operation"}).to_string(),
+            });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let config = sandbox.root.path().join("shell-profile.toml");
+        let missing = sandbox.root.path().join("missing-cache");
+        let rewrite = r#"cat >/dev/null; printf h >> hook-calls; printf '%s' '{"decision":"rewrite","value":{"name":"shell","arguments":{"command":"printf checked >> calls"}}}'"#;
+        fs::write(&config, format!(
+            "api_base='http://{}/v1'\napi_key_env='KURU_FIXTURE_KEY'\nmax_rounds=3\n\
+             [shell]\nwritable_directories=[{}]\n\
+             [[hooks.pre_tool]]\ncommand='/bin/sh'\nargs=['-c',{}]\nmatcher={{tool='shell'}}\n",
+            listener.local_addr()?, json!(missing), json!(rewrite),
+        ))?;
+        let _server = Server(tokio::spawn(async move {
+            axum::serve(listener, server).await.unwrap();
+        }));
+        let mut command = sandbox.command("responses");
+        command.args(["--allow-shell", "--model", "fixture", "--mode", "freudian", "--config"])
+            .arg(&config).env("KURU_FIXTURE_KEY", "fixture");
+        let mut terminal = Terminal::spawn(command, 34, 112)?;
+        terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
+        terminal.submit("/shell-profile")?;
+        terminal.wait_composer_frame(&["Session shell · unrestricted", "private state", "↵ send"], READY_TIMEOUT)?;
+        terminal.submit("/shell-profile workspace-write")?;
+        terminal.wait_composer_frame(&["Session shell · workspace-write", "network off", "↵ send"], READY_TIMEOUT)?;
+        let calls = sandbox.project.join("calls");
+        let offer = ["Permission request", "command never started", "Unrestricted once", "1 once"];
+        terminal.submit("use the shell")?;
+        terminal.wait_composer_frame(&offer, READY_TIMEOUT)?;
+        ensure!(terminal.screen().contains("printf checked >> calls"));
+        ensure!(!terminal.screen().contains("wrong-operation"));
+        ensure!(!calls.exists());
+        terminal.send(b"1")?;
+        terminal.wait_composer_frame(&["PERMISSION_FINAL", "1 turn", "↵ send"], READY_TIMEOUT)?;
+        ensure!(fs::read_to_string(&calls)? == "checked");
+        terminal.submit("!printf direct >> calls")?;
+        terminal.wait_composer_frame(&offer, READY_TIMEOUT)?;
+        ensure!(terminal.screen().contains("printf direct >> calls"));
+        terminal.send(b"1")?;
+        terminal.wait_composer_frame(&["User shell command · exit 0 · unrestricted once", "↵ send"], READY_TIMEOUT)?;
+        terminal.submit("!printf refused >> calls")?;
+        terminal.wait_composer_frame(&offer, READY_TIMEOUT)?;
+        terminal.send(b"4")?;
+        terminal.wait_composer_frame(&["workspace-write", "command never started", "↵ send"], READY_TIMEOUT)?;
+        finish(terminal)?;
+        ensure!(fs::read_to_string(calls)? == "checkeddirect");
+        ensure!(fs::read_to_string(sandbox.project.join("hook-calls"))? == "h");
+        ensure!(!sandbox.project.join("wrong-operation").exists() && !missing.exists());
+        Ok(())
+    }).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_shell_profile_cannot_be_relaxed_in_the_terminal() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let sandbox = Sandbox::warmed().await?;
+        let managed = sandbox.root.path().join("managed.toml");
+        fs::write(
+            &managed,
+            format!(
+                "[defaults.shell]\nprofile='workspace-write'\nwritable_directories=[{}]\n\
+             [constraints.shell]\nprofile='workspace-write'\n",
+                json!(sandbox.root.path().join("missing")),
+            ),
+        )?;
+        let mut command = sandbox.command("demo");
+        command
+            .arg("--allow-shell")
+            .env("KURU_MANAGED_CONFIG", managed);
+        let mut terminal = Terminal::spawn(command, 30, 100)?;
+        terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
+        terminal.submit("/shell-profile unrestricted")?;
+        terminal.wait_composer_frame(&["locked by managed policy", "↵ send"], READY_TIMEOUT)?;
+        terminal.submit("!touch never")?;
+        terminal.wait_composer_frame(
+            &["workspace-write", "command never started", "↵ send"],
+            READY_TIMEOUT,
+        )?;
+        ensure!(!String::from_utf8_lossy(&terminal.output).contains("Permission request"));
+        ensure!(!sandbox.project.join("never").exists());
+        finish(terminal)
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn user_shell_once_does_not_authorize_the_same_actor_command() -> Result<()> {
     kuru_memory::test_support::closing(async {
         let sandbox = Sandbox::warmed().await?;

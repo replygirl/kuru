@@ -9,19 +9,32 @@ use kuru_memory::SessionCatalogRecord;
 #[derive(Clone)]
 pub(super) struct Sources {
     user: Option<PathBuf>,
+    user_directory: Option<PathBuf>,
     user_prompts: Option<kuru_core::UserPrompts>,
     managed: Option<PathBuf>,
 }
 
 impl Sources {
     pub(super) fn new(user: Option<PathBuf>) -> Self {
+        let user_directory = user_config_directory();
         Self {
             user,
             managed: std::env::var_os("KURU_MANAGED_CONFIG").map(PathBuf::from),
-            user_prompts: user_config_directory()
-                .as_deref()
-                .map(kuru_core::UserPrompts::new),
+            user_prompts: user_directory.as_deref().map(kuru_core::UserPrompts::new),
+            user_directory,
         }
+    }
+
+    pub(super) async fn personal_keys(
+        &self,
+        root: &Arc<Directory>,
+        exclusion: &Arc<DirectoryExclusion>,
+    ) -> Result<crate::ui::Keys> {
+        let directory = self.user_directory.clone();
+        let root = root.clone();
+        let exclusion = exclusion.clone();
+        tokio::task::spawn_blocking(move || crate::ui::Keys::load(directory, &root, exclusion))
+            .await?
     }
 
     async fn read(

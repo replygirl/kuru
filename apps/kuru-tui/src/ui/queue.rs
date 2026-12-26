@@ -5,8 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 use uuid::Uuid;
 
 use super::{
-    KeyCode, KeyEvent, KeyEventKind, Picker, SavedDraft, TerminalEvent, View, commands::BusyAction,
-    composer,
+    KeyAction, KeyCode, Picker, SavedDraft, TerminalEvent, View, commands::BusyAction, composer,
 };
 
 // Native Windows console input cannot distinguish a pasted return from
@@ -30,8 +29,6 @@ pub(super) struct WorkspaceDraft {
     unsent: VecDeque<SavedDraft>,
     omitted_images: bool,
 }
-
-const REATTACH: &str = "Text returned to draft · use Alt+I to reattach images";
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct Queue {
@@ -192,12 +189,19 @@ impl Queue {
 }
 
 impl View {
+    fn reattach_notice(&self) -> std::borrow::Cow<'static, str> {
+        legend!(self.keys,"Text returned to draft · use ", Images => "Alt+I"," to reattach images")
+    }
+
     /// This is the only source of direct shell submissions. Neither the
     /// queue nor a later prompt or slash-command expansion passes here.
     pub(super) fn take_shell_draft(&mut self, event: &TerminalEvent) -> Option<String> {
-        if matches!(event, TerminalEvent::Key(KeyEvent {
-            kind: KeyEventKind::Press, code: EXPLICIT_SUBMIT, modifiers, ..
-        }) if modifiers.is_empty())
+        let submit = if cfg!(windows) {
+            KeyAction::Queue
+        } else {
+            KeyAction::Send
+        };
+        if self.keys.pressed(submit, event)
             && self.input.starts_with('!')
             && !self.images.selected()
             && self.idle_composer()
@@ -227,7 +231,7 @@ impl View {
                 || self.input.starts_with(['!', '/'])
                 || super::mcp_input::selected(&self.input)
             {
-                self.notify("Images need an idle plain prompt · Alt+I to remove");
+                self.notify(legend!(self.keys,"Images need an idle plain prompt · ", Images => "Alt+I"," to remove"));
                 return None;
             }
         }
@@ -274,9 +278,9 @@ impl View {
         let id = if let Some(composer) = &self.queue.composer {
             let Ok(id) = composer.queue(self.input.clone(), during) else {
                 self.notify(if during.is_some() {
-                    "Turn input limit reached · F9 queues a separate turn"
+                    legend!(self.keys,"Turn input limit reached · ", Queue => "F9"," queues a separate turn")
                 } else {
-                    "Queue unavailable · draft kept"
+                    "Queue unavailable · draft kept".into()
                 });
                 return;
             };
@@ -371,9 +375,9 @@ impl View {
             self.restore_entries(
                 refused,
                 if omitted_images {
-                    REATTACH
+                    self.reattach_notice()
                 } else {
-                    "Declined text returned to draft"
+                    "Declined text returned to draft".into()
                 },
             );
         }
@@ -390,26 +394,28 @@ impl View {
         )
     }
 
-    pub(super) fn queue_control(&mut self, key: char) {
+    pub(super) fn queue_control(&mut self, key: KeyAction) {
         let Some((index, text)) = self.queue.selected() else {
             return;
         };
         match key {
-            'j' => self.queue.selected = (index + 1) % self.queue.len(),
-            'k' => self.queue.selected = (index + self.queue.len() - 1) % self.queue.len(),
-            'd' | 'e' if !self.queue.withdraw(index) => {
+            KeyAction::QueueNext => self.queue.selected = (index + 1) % self.queue.len(),
+            KeyAction::QueuePrevious => {
+                self.queue.selected = (index + self.queue.len() - 1) % self.queue.len()
+            }
+            KeyAction::QueueDiscard | KeyAction::QueueEdit if !self.queue.withdraw(index) => {
                 self.notify("Message already being recorded");
             }
-            'd' => {
+            KeyAction::QueueDiscard => {
                 self.queue.remove(index);
                 self.notify("Discarded queued input");
             }
-            'e' if text.starts_with('/') && !self.input.is_empty() => {
+            KeyAction::QueueEdit if text.starts_with('/') && !self.input.is_empty() => {
                 self.notify("Empty the draft before taking back a command");
             }
-            'e' => {
+            KeyAction::QueueEdit => {
                 if self.queue.has_images(index) {
-                    self.notify(REATTACH);
+                    self.notify(self.reattach_notice());
                 }
                 if let Some(draft) = self.queue.remove(index) {
                     self.prepend_draft(draft);
@@ -472,9 +478,9 @@ impl View {
             }
             let queue = std::mem::take(&mut self.queue);
             let notice = if queue.any_images() {
-                REATTACH
+                self.reattach_notice()
             } else {
-                "Queue stopped · unsent messages returned to draft"
+                "Queue stopped · unsent messages returned to draft".into()
             };
             self.restore_entries(queue.entries, notice);
         }
@@ -496,13 +502,13 @@ impl View {
             "Queue stopped · unsent messages returned to draft",
         );
         if saved.omitted_images {
-            self.notify(REATTACH);
+            self.notify(self.reattach_notice());
         }
     }
 
     /// Build the prefix in one pass. Repeatedly inserting at the front of
     /// the live draft would copy the whole queue for each short message.
-    fn restore_entries(&mut self, entries: VecDeque<SavedDraft>, notice: &str) {
+    fn restore_entries(&mut self, entries: VecDeque<SavedDraft>, notice: impl Into<String>) {
         let mut messages = String::new();
         let mut chips = composer::PasteChips::default();
         let mut commands = String::new();
@@ -571,7 +577,7 @@ mod tests {
                 let mut view = super::super::tests::fixture();
                 view.queue = queue.clone();
                 match action {
-                    "take back" => view.queue_control('e'),
+                    "take back" => view.queue_control(KeyAction::QueueEdit),
                     "queue stopped" => view.withdraw_queue(),
                     _ => {
                         let carry = view.take_workspace_draft();
@@ -579,7 +585,10 @@ mod tests {
                     }
                 }
                 assert_eq!(view.input, "prompt");
-                assert_eq!(view.notice.as_deref(), Some(REATTACH));
+                assert_eq!(
+                    view.notice.as_deref(),
+                    Some(view.reattach_notice().as_ref())
+                );
                 assert!(!view.queue.any_images());
             }
             let mut withdrawn = queue.clone();

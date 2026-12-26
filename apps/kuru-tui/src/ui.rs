@@ -51,11 +51,15 @@ use crate::{
     memory_notice::MemoryNotice,
 };
 
+#[macro_use]
+mod bindings;
 mod accounts;
 mod ansi16;
 mod arrangement;
 mod attachments;
 mod background;
+use bindings::Context as KeyContext;
+pub(crate) use bindings::{Action as KeyAction, Keys};
 mod composer;
 mod config;
 mod conversation;
@@ -125,14 +129,16 @@ type SavedDraft = (String, usize, composer::PasteChips);
 /// terminal. Only unsent user input follows the session across that boundary.
 pub(crate) struct WorkspaceSwitch {
     launcher: Arc<crate::cli::session::Launcher>,
+    keys: Keys,
     pub(crate) next: Option<Box<crate::cli::session::Ready>>,
     carry: Option<queue::WorkspaceDraft>,
 }
 
 impl WorkspaceSwitch {
-    pub(crate) fn new(launcher: crate::cli::session::Launcher) -> Self {
+    pub(crate) fn new(launcher: crate::cli::session::Launcher, keys: Keys) -> Self {
         Self {
             launcher: Arc::new(launcher),
+            keys,
             next: None,
             carry: None,
         }
@@ -375,6 +381,7 @@ pub struct InitialViewData {
 
 #[derive(Debug, Clone)]
 pub struct View {
+    keys: Keys,
     profile: String,
     exercise: Option<kuru_runtime::ExerciseProgress>,
     procedure: Option<kuru_runtime::ExerciseProgress>,
@@ -512,6 +519,7 @@ impl View {
         } = initial;
         let show_scene = transcript.is_empty();
         Self {
+            keys: Keys::default(),
             completion_metadata: BTreeMap::new(),
             compaction_notices_seen: BTreeSet::new(),
             tool_cards: Vec::new(),
@@ -1389,17 +1397,22 @@ impl View {
         self.completion_locked = true;
     }
 
+    fn modal_input(&self) -> bool {
+        self.images.panel.is_some()
+            || self.account.reviewing
+            || self.review.is_some()
+            || self.notes.is_some()
+            || self.question.is_some()
+            || self.instruction_prompt.is_some()
+            || self.permission_prompt.is_some()
+            || self.permission_rows.is_some()
+            || self.picker.is_some()
+    }
+
     fn idle_composer(&self) -> bool {
         !self.busy
-            && self.images.panel.is_none()
+            && !self.modal_input()
             && self.images.loading.is_none()
-            && !self.account.reviewing
-            && self.review.is_none()
-            && self.notes.is_none()
-            && self.instruction_prompt.is_none()
-            && self.permission_prompt.is_none()
-            && self.permission_rows.is_none()
-            && self.picker.is_none()
             && self.saved_input.is_none()
             && self.recall.is_none()
             && self.transcript_search.is_none()
@@ -1408,12 +1421,45 @@ impl View {
             && self.palette().is_none()
     }
 
+    fn confirmation(&self) -> Option<KeyAction> {
+        if let Some(panel) = &self.notes {
+            return (!matches!(panel.action, notes::Action::Read))
+                .then_some(KeyAction::NoteConfirm);
+        }
+        self.review.as_ref()?.confirmation()
+    }
+
     pub fn terminal_event(&mut self, event: TerminalEvent) -> (bool, Option<String>) {
         let command = match event {
             TerminalEvent::Key(key) if key.kind == KeyEventKind::Release => return (false, None),
             TerminalEvent::Key(key) => {
                 self.memory_notice = None;
-                self.key(key)
+                let pending = if self.instruction_prompt.is_some() {
+                    Some(KeyContext::Instruction)
+                } else {
+                    self.permission_prompt
+                        .as_ref()
+                        .map(|_| KeyContext::Approval)
+                };
+                if let Some(context) = pending
+                    && self.targets.decision != pending
+                    && self.keys.lookup(context, key) != KeyAction::Unbound
+                {
+                    // Neither a queued key before first paint nor a resize
+                    // between frames can accept an unseen choice.
+                    return (true, None);
+                }
+                if let Some(action) = self.confirmation()
+                    && self.keys.matches(action, key)
+                    && self.targets.confirmation != Some(action)
+                {
+                    return (true, None);
+                }
+                let command = self.key(key);
+                if self.targets.confirmation != self.confirmation() {
+                    self.targets.confirmation = None;
+                }
+                command
             }
             TerminalEvent::Paste(_) if self.review.is_some() || self.account.reviewing => {
                 return (false, None);
@@ -1499,25 +1545,30 @@ impl View {
         if key.kind == KeyEventKind::Release {
             return None;
         }
-        if key.code == KeyCode::Char('q')
-            && key.modifiers == KeyModifiers::CONTROL
+        if self.keys.matches(KeyAction::ExitProgram, key)
             && key.kind == KeyEventKind::Press
             && let Some(program) = self.active_program()
         {
             return Some(program.exit().into());
         }
-        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        if self.keys.matches(KeyAction::Interrupt, key) {
             self.mentions = None;
             return Some(if self.busy { "/cancel" } else { "/quit" }.into());
         }
-        if key.code == KeyCode::F(12) && key.modifiers.is_empty() {
+        if self.keys.matches(KeyAction::Mouse, key) {
             if key.kind == KeyEventKind::Press {
                 self.mouse_released = !self.mouse_released;
             }
             return None;
         }
         if self.account.reviewing {
-            return self.account.review_key(key, self.targets.account_review);
+            if key.kind != KeyEventKind::Press {
+                return None;
+            }
+            return self.account.review_key(
+                self.keys.lookup(KeyContext::Account, key),
+                self.targets.account_review,
+            );
         }
         if self.notes.is_some() {
             return self.note_key(key);
@@ -1529,87 +1580,76 @@ impl View {
             return None;
         }
         if let Some(prompt) = &mut self.instruction_prompt {
-            if key.modifiers.contains(KeyModifiers::ALT) || key.modifiers.is_empty() {
-                match key.code {
-                    KeyCode::Char('1') => return Some("/instruction-once".into()),
-                    KeyCode::Char('2') if prompt.persistent_allowed => {
-                        return Some("/instruction-persist".into());
-                    }
-                    KeyCode::Char('2') => {
-                        self.notify("Persistent approval needs a safe current approval record; choose Once or revoke the old record.");
-                        return None;
-                    }
-                    KeyCode::Char('3') | KeyCode::Esc => return Some("/instruction-deny".into()),
-                    _ => {}
-                }
-            }
-            match key.code {
-                KeyCode::Up => prompt.scroll = prompt.scroll.saturating_sub(1),
-                KeyCode::Down => prompt.scroll = prompt.scroll.saturating_add(1),
+            match self.keys.lookup(KeyContext::Instruction, key) {
+                KeyAction::TrustUp => prompt.scroll = prompt.scroll.saturating_sub(1),
+                KeyAction::TrustDown => prompt.scroll = prompt.scroll.saturating_add(1),
+                _ if key.kind != KeyEventKind::Press => {}
+                KeyAction::TrustOnce => return Some("/instruction-once".into()),
+                KeyAction::TrustPersist if prompt.persistent_allowed => return Some("/instruction-persist".into()),
+                KeyAction::TrustPersist => self.notify("Persistent approval needs a safe current approval record. Choose Once or revoke the old record."),
+                KeyAction::TrustDeny => return Some("/instruction-deny".into()),
                 _ => {}
             }
             return None;
         }
         if let Some(prompt) = &mut self.permission_prompt {
-            // Alt+1-4 and plain 1-4 are exact aliases: terminals that swallow
-            // Alt (tmux/cmux passthrough, some emulators) would otherwise
-            // strand the user with no way to answer the prompt.
-            if key.modifiers.contains(KeyModifiers::ALT) || key.modifiers.is_empty() {
-                let answer = match key.code {
-                    KeyCode::Char('1') => Some("/approval-once"),
-                    KeyCode::Char('2') if prompt.display.rememberable => Some("/approval-session"),
-                    KeyCode::Char('3') if prompt.display.rememberable => Some("/approval-always"),
-                    KeyCode::Char('4') => Some("/approval-deny"),
-                    _ => None,
-                };
-                if answer.is_some() {
-                    return answer.map(str::to_owned);
+            match self.keys.lookup(KeyContext::Approval, key) {
+                KeyAction::ScopeUp => {
+                    prompt.scroll = prompt.scroll.saturating_sub(1);
+                    return None;
                 }
-                if matches!(key.code, KeyCode::Char('2' | '3')) && !prompt.display.rememberable {
+                KeyAction::ScopeDown => {
+                    prompt.scroll = prompt.scroll.saturating_add(1);
+                    return None;
+                }
+                KeyAction::Unbound => {}
+                _ if key.kind != KeyEventKind::Press => return None,
+                KeyAction::ApproveOnce => return Some("/approval-once".into()),
+                KeyAction::ApproveSession if prompt.display.rememberable => {
+                    return Some("/approval-session".into());
+                }
+                KeyAction::ApproveAlways if prompt.display.rememberable => {
+                    return Some("/approval-always".into());
+                }
+                KeyAction::Deny => return Some("/approval-deny".into()),
+                _ => {
                     self.notify("Session and Always require the complete visible scope.");
                     return None;
                 }
             }
-            match key.code {
-                // Review answers and cancellation retain priority. Ordinary
-                // typing is still available, but submission and queue edits
-                // must wait until the pending review has an answer.
-                KeyCode::Enter | KeyCode::F(9) => return None,
-                KeyCode::Char('x') if key.modifiers == KeyModifiers::CONTROL => return None,
-                KeyCode::Char('y') if key.modifiers == KeyModifiers::ALT => return None,
-                KeyCode::Char('j' | 'k' | 'd' | 'e') if key.modifiers == KeyModifiers::ALT => {
-                    return None;
-                }
-                KeyCode::Up => {
-                    prompt.scroll = prompt.scroll.saturating_sub(1);
-                    return None;
-                }
-                KeyCode::Down => {
-                    prompt.scroll = prompt.scroll.saturating_add(1);
-                    return None;
-                }
-                _ => {}
+            // Ordinary drafting is safe. Neither submitting nor editing
+            // the queue can race the answer to the pending review.
+            if matches!(
+                self.keys.lookup(KeyContext::Composer, key),
+                KeyAction::Send
+                    | KeyAction::Newline
+                    | KeyAction::Queue
+                    | KeyAction::Cut
+                    | KeyAction::Copy
+            ) || self.keys.lookup(KeyContext::Queued, key) != KeyAction::Unbound
+            {
+                return None;
             }
         }
         if let Some(rows) = &self.permission_rows {
-            match key.code {
-                KeyCode::Esc | KeyCode::F(5) => self.permission_rows = None,
-                KeyCode::Up => {
+            match self.keys.lookup(KeyContext::Grants, key) {
+                KeyAction::GrantClose => self.permission_rows = None,
+                KeyAction::GrantPrevious => {
                     self.permission_selected = self.permission_selected.saturating_sub(1);
                     self.permission_detail_scroll = 0;
                 }
-                KeyCode::Down => {
+                KeyAction::GrantNext => {
                     self.permission_selected =
                         (self.permission_selected + 1).min(rows.len().saturating_sub(1));
                     self.permission_detail_scroll = 0;
                 }
-                KeyCode::PageUp => {
+                KeyAction::GrantPageUp => {
                     self.permission_detail_scroll = self.permission_detail_scroll.saturating_sub(3)
                 }
-                KeyCode::PageDown => {
+                KeyAction::GrantPageDown => {
                     self.permission_detail_scroll = self.permission_detail_scroll.saturating_add(3)
                 }
-                KeyCode::Delete | KeyCode::Backspace if !rows.is_empty() => {
+                KeyAction::Revoke if !rows.is_empty() => {
                     return Some("/permissions-revoke".into());
                 }
                 _ => {}
@@ -1618,20 +1658,22 @@ impl View {
         }
         if let Some(picker) = self.picker {
             let len = self.options().len();
-            match key.code {
-                KeyCode::Esc => {
+            match self.keys.lookup(KeyContext::Picker, key) {
+                KeyAction::PickerCancel => {
                     self.boundary_cut = None;
                     self.picker = None;
                     self.model_target = None;
                 }
-                KeyCode::Up => self.selected = self.selected.saturating_sub(1),
-                KeyCode::Down => self.selected = (self.selected + 1).min(len.saturating_sub(1)),
-                KeyCode::PageDown if self.picker == Some(Picker::SessionBoundaries) => {
+                KeyAction::PickerPrevious => self.selected = self.selected.saturating_sub(1),
+                KeyAction::PickerNext => {
+                    self.selected = (self.selected + 1).min(len.saturating_sub(1))
+                }
+                KeyAction::PickerOlder if self.picker == Some(Picker::SessionBoundaries) => {
                     let session = self.session_boundaries_session.as_deref()?;
                     let next = self.session_boundaries_next.as_deref()?;
                     return Some(format!("/session-boundaries {session} {next}"));
                 }
-                KeyCode::Enter => {
+                KeyAction::PickerAccept => {
                     let value = self.options().get(self.selected).cloned();
                     value.as_ref()?;
                     let command = match self.picker.take() {
@@ -1653,7 +1695,7 @@ impl View {
                                 .find(|session| session_picker_label(session) == selected)?;
                             if session.catalog.lifecycle_state == SessionLifecycleState::Removed {
                                 self.notify(
-                                    "Session is removed · Ctrl+R restores it before resume.",
+                                    legend!(self.keys,"Session is removed · ", Restore => "Ctrl+R"," restores it before resume."),
                                 );
                                 return None;
                             }
@@ -1692,14 +1734,14 @@ impl View {
                     }
                     return value.map(|v| format!("{command} {}", models::escaped(&v)));
                 }
-                KeyCode::Delete if self.picker == Some(Picker::Sessions) => {
+                KeyAction::Remove if self.picker == Some(Picker::Sessions) => {
                     let selected = self.options().get(self.selected).cloned()?;
                     let session = self
                         .sessions
                         .iter()
                         .find(|session| session_picker_label(session) == selected)?;
                     if session.catalog.lifecycle_state == SessionLifecycleState::Removed {
-                        self.notify("Session is already removed · Ctrl+R restores it.");
+                        self.notify(legend!(self.keys,"Session is already removed · ", Restore => "Ctrl+R"," restores it."));
                         return None;
                     }
                     if session.id == self.session {
@@ -1710,10 +1752,7 @@ impl View {
                     self.picker = None;
                     return Some(format!("/session-remove {id}"));
                 }
-                KeyCode::Char('r')
-                    if self.picker == Some(Picker::Sessions)
-                        && key.modifiers.contains(KeyModifiers::CONTROL) =>
-                {
+                KeyAction::Restore if self.picker == Some(Picker::Sessions) => {
                     let selected = self.options().get(self.selected).cloned()?;
                     let session = self
                         .sessions
@@ -1727,10 +1766,7 @@ impl View {
                     self.picker = None;
                     return Some(format!("/session-restore {id}"));
                 }
-                KeyCode::Char('f')
-                    if self.picker == Some(Picker::Sessions)
-                        && key.modifiers.contains(KeyModifiers::CONTROL) =>
-                {
+                KeyAction::Fork if self.picker == Some(Picker::Sessions) => {
                     let selected = self.options().get(self.selected).cloned()?;
                     let session = self
                         .sessions
@@ -1748,26 +1784,26 @@ impl View {
                     self.picker = None;
                     return Some(command);
                 }
-                KeyCode::Char('l')
-                    if self.picker == Some(Picker::Sessions)
-                        && key.modifiers.contains(KeyModifiers::CONTROL) =>
-                {
+                KeyAction::Rename if self.picker == Some(Picker::Sessions) => {
                     let selected = self.options().get(self.selected).cloned()?;
                     let session = self
                         .sessions
                         .iter()
                         .find(|session| session_picker_label(session) == selected)?;
                     self.begin_naming(format!("/session-rename {} ", session.id));
-                    self.status = "Enter the new session label · Esc cancels".into();
+                    self.status = legend!(self.keys,"Enter the new session label · ",Cancel => "Esc"," cancels").into_owned();
                     return None;
                 }
-                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyAction::Unbound if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    let KeyCode::Char(c) = key.code else {
+                        return None;
+                    };
                     if self.query.len() < 256 {
                         self.query.push(c);
                     }
                     self.selected = 0;
                 }
-                KeyCode::Backspace => {
+                KeyAction::PickerErase => {
                     self.query.pop();
                     self.selected = 0;
                 }
@@ -1778,7 +1814,9 @@ impl View {
             }
             return None;
         }
-        if key.code == KeyCode::Esc
+        let mut composer = self.keys.lookup(KeyContext::Composer, key);
+        let navigation = self.keys.lookup(KeyContext::Navigation, key);
+        if composer == KeyAction::Cancel
             && !self.busy
             && let Some(((input, cursor, chips), edits)) = self.saved_input.take()
         {
@@ -1794,8 +1832,8 @@ impl View {
             return None;
         }
         if self.naming_fork.is_some() {
-            match key.code {
-                KeyCode::Enter => {
+            match composer {
+                KeyAction::Send => {
                     let command = self.naming_fork.take()?;
                     let label = std::mem::take(&mut self.input);
                     self.cursor = 0;
@@ -1806,17 +1844,17 @@ impl View {
                         format!("{command} {}", label.trim())
                     });
                 }
-                KeyCode::Tab | KeyCode::BackTab | KeyCode::F(_) | KeyCode::Up | KeyCode::Down => {
+                KeyAction::Queue => {
                     return None;
                 }
+                _ if navigation != KeyAction::Unbound => return None,
                 _ => {}
             }
         }
         // Preview takes over temporarily without dismissing command or
         // path suggestions underneath it. Other modal input retains priority.
-        if key.code == KeyCode::F(1)
+        if navigation == KeyAction::Theme
             && key.kind == KeyEventKind::Press
-            && key.modifiers.is_empty()
             && self.permission_prompt.is_none()
             && self.saved_input.is_none()
             && self.recall.is_none()
@@ -1828,7 +1866,7 @@ impl View {
         }
         if self.naming_fork.is_none()
             && !self.transcript_navigation.selection.keyboard
-            && (self.mention_key(key) || self.palette_key(key))
+            && (self.mention_key(key) || self.palette_key(key, &mut composer))
         {
             return None;
         }
@@ -1855,11 +1893,7 @@ impl View {
             self.command_completion = None;
             return None;
         }
-        if self.naming_fork.is_none()
-            && self.recall.is_none()
-            && key.code == KeyCode::Char('f')
-            && key.modifiers.contains(KeyModifiers::CONTROL)
-        {
+        if self.naming_fork.is_none() && self.recall.is_none() && navigation == KeyAction::Find {
             self.transcript_navigation.end_selection();
             self.transcript_navigation.epoch = self.transcript_navigation.epoch.wrapping_add(1);
             let cursor = match &self.transcript_navigation.position {
@@ -1874,8 +1908,8 @@ impl View {
             return None;
         }
         if let Some(search) = &mut self.transcript_search {
-            match key.code {
-                KeyCode::Esc => {
+            match self.keys.lookup(KeyContext::Search, key) {
+                KeyAction::CloseSearch => {
                     self.transcript_navigation.position = search.saved_position.clone();
                     let retained = match &search.saved_position {
                         transcript::Position::Reading(anchor) => self
@@ -1892,7 +1926,10 @@ impl View {
                     self.transcript_navigation.epoch =
                         self.transcript_navigation.epoch.wrapping_add(1);
                 }
-                KeyCode::Char(character) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyAction::Unbound if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    let KeyCode::Char(character) = key.code else {
+                        return None;
+                    };
                     if search.query.len() + character.len_utf8() <= composer::DRAFT_BYTE_LIMIT {
                         search.query.push(character);
                         search.changed();
@@ -1900,13 +1937,13 @@ impl View {
                             self.transcript_navigation.epoch.wrapping_add(1);
                     }
                 }
-                KeyCode::Backspace => {
+                KeyAction::SearchErase => {
                     search.query.pop();
                     search.changed();
                     self.transcript_navigation.epoch =
                         self.transcript_navigation.epoch.wrapping_add(1);
                 }
-                KeyCode::Enter => {
+                KeyAction::NextMatch => {
                     if let Some((item, byte)) = self
                         .transcript
                         .next_match(&search.query, search.last_match.as_ref())
@@ -1933,107 +1970,98 @@ impl View {
         self.cursor = composer::grapheme_at_or_after(&self.input, self.cursor);
         let old_cursor = self.cursor;
         let old_len = self.input.len();
-        match key.code {
-            KeyCode::Char('p')
-                if key.modifiers == KeyModifiers::CONTROL && self.idle_composer() =>
+        let queued = self.keys.lookup(KeyContext::Queued, key);
+        match navigation {
+            KeyAction::Permissions if !self.busy => return Some("/permissions".into()),
+            KeyAction::NextTool | KeyAction::PreviousTool
+                if self.permission_prompt.is_none() && self.recall.is_none() =>
             {
-                return Some("/parts".into());
+                self.select_tool_card(navigation == KeyAction::PreviousTool);
             }
-            KeyCode::Char('n')
-                if key.modifiers == KeyModifiers::CONTROL && self.idle_composer() =>
+            KeyAction::ToggleTool | KeyAction::RevealTool
+                if self.permission_prompt.is_none() && self.recall.is_none() =>
             {
-                self.open_picker(Picker::NoteOwners);
-            }
-            KeyCode::F(5) if !self.busy => return Some("/permissions".into()),
-            KeyCode::F(6) if self.permission_prompt.is_none() && self.recall.is_none() => {
-                self.select_tool_card(key.modifiers.contains(KeyModifiers::SHIFT));
-            }
-            KeyCode::F(7) if self.permission_prompt.is_none() && self.recall.is_none() => {
-                if key.modifiers.contains(KeyModifiers::SHIFT) {
+                if navigation == KeyAction::RevealTool {
                     self.reveal_tool_card();
                 } else {
                     self.toggle_tool_card();
                 }
                 self.transcript_navigation.card_focus = true;
             }
-            KeyCode::F(8)
+            KeyAction::CancelRead
                 if self.busy && self.permission_prompt.is_none() && self.recall.is_none() =>
             {
                 return Some("/cancel-read".into());
             }
-            KeyCode::F(2) => {
-                self.open_picker(Picker::Models);
-            }
-            KeyCode::F(3) => {
-                self.open_picker(Picker::Efforts);
-            }
-            KeyCode::F(4) => {
-                self.open_picker(Picker::Modes);
-            }
-            KeyCode::Esc if self.busy => return Some("/cancel".into()),
-            KeyCode::PageUp => self.transcript_navigation.scroll(-10),
-            KeyCode::PageDown => self.transcript_navigation.scroll(10),
-            KeyCode::Enter
-                if key
-                    .modifiers
-                    .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT) =>
-            {
-                self.insert("\n")
-            }
-            #[cfg(windows)]
-            KeyCode::Enter
-                if self.input.starts_with('!')
-                    || mcp_input::selected(&self.input)
-                    || self.images_for_draft() =>
-            {
-                self.insert("\n")
-            }
-            KeyCode::Enter => return self.submit_input(),
-            KeyCode::F(9)
-                if self.busy
-                    || self.input.starts_with('!')
-                    || (cfg!(windows)
-                        && key.modifiers.is_empty()
-                        && (mcp_input::selected(&self.input) || self.images_for_draft())) =>
-            {
-                return self.submit_or_queue(false);
-            }
-            KeyCode::Char(c @ ('j' | 'k' | 'd' | 'e'))
-                if key.modifiers == KeyModifiers::ALT && self.queue.len() > 0 =>
-            {
-                self.queue_control(c);
-            }
-            KeyCode::Char('g') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                if let Some(span) = self.draft_selection()
-                    && let Some(chip) = self.paste_chips.get_at(&self.input, self.cursor)
-                    && chip.expanded
-                    && (span.start > chip.start || span.end < chip.end)
+            KeyAction::Model => self.open_picker(Picker::Models),
+            KeyAction::Effort => self.open_picker(Picker::Efforts),
+            KeyAction::Mode => self.open_picker(Picker::Modes),
+            KeyAction::Older => self.transcript_navigation.scroll(-10),
+            KeyAction::Newer => self.transcript_navigation.scroll(10),
+            _ if queued != KeyAction::Unbound && self.queue.len() > 0 => self.queue_control(queued),
+            _ => match composer {
+                KeyAction::Parts if self.idle_composer() => return Some("/parts".into()),
+                KeyAction::Notes if self.idle_composer() => self.open_picker(Picker::NoteOwners),
+                KeyAction::Cancel if self.busy => return Some("/cancel".into()),
+                KeyAction::Newline => self.insert("\n"),
+                #[cfg(windows)]
+                KeyAction::Send
+                    if self.input.starts_with('!')
+                        || mcp_input::selected(&self.input)
+                        || self.images_for_draft() =>
                 {
-                    self.notify("Partial selection · keeping the paste visible");
-                } else if self.paste_chips.toggle_at(&self.input, self.cursor) {
-                    let expanded = self
-                        .paste_chips
-                        .get_at(&self.input, self.cursor)
-                        .is_some_and(|chip| chip.expanded);
-                    if !expanded {
-                        // Compact spans have no interior caret position.
-                        self.cursor =
-                            self.paste_chips
-                                .motion_target(&self.input, self.cursor, self.cursor);
-                    }
-                    self.notify(if expanded {
-                        "Paste expanded · literal text visible"
-                    } else {
-                        "Paste compacted · literal text retained"
-                    });
+                    self.insert("\n")
                 }
-            }
-            _ if self.edit_key(key) => {}
-            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                let mut utf8 = [0; 4];
-                self.insert(c.encode_utf8(&mut utf8));
-            }
-            _ => {}
+                KeyAction::Send => return self.submit_input(),
+                KeyAction::Queue
+                    if self.busy
+                        || self.input.starts_with('!')
+                        || (cfg!(windows)
+                            && (mcp_input::selected(&self.input) || self.images_for_draft())) =>
+                {
+                    return self.submit_or_queue(false);
+                }
+                KeyAction::TogglePaste => {
+                    if let Some(span) = self.draft_selection()
+                        && let Some(chip) = self.paste_chips.get_at(&self.input, self.cursor)
+                        && chip.expanded
+                        && (span.start > chip.start || span.end < chip.end)
+                    {
+                        self.notify("Partial selection · keeping the paste visible");
+                    } else if self.paste_chips.toggle_at(&self.input, self.cursor) {
+                        let expanded = self
+                            .paste_chips
+                            .get_at(&self.input, self.cursor)
+                            .is_some_and(|chip| chip.expanded);
+                        if !expanded {
+                            // Compact spans have no interior caret position.
+                            self.cursor = self.paste_chips.motion_target(
+                                &self.input,
+                                self.cursor,
+                                self.cursor,
+                            );
+                        }
+                        self.notify(if expanded {
+                            "Paste expanded · literal text visible"
+                        } else {
+                            "Paste compacted · literal text retained"
+                        });
+                    }
+                }
+                _ if self.edit_key(key, composer) => {}
+                _ if composer == KeyAction::Unbound
+                    && navigation == KeyAction::Unbound
+                    && queued == KeyAction::Unbound
+                    && !key.modifiers.contains(KeyModifiers::CONTROL) =>
+                {
+                    let KeyCode::Char(c) = key.code else {
+                        return None;
+                    };
+                    let mut utf8 = [0; 4];
+                    self.insert(c.encode_utf8(&mut utf8));
+                }
+                _ => {}
+            },
         }
         self.cursor = self.paste_chips.snap_cursor(&self.input, self.cursor);
         if old_cursor != self.cursor || old_len != self.input.len() {
@@ -3480,7 +3508,8 @@ async fn apply_completion(
         Ok(DispatchOutcome::Report { text, usage }) => {
             view.show_report(text);
             report_usage = usage;
-            view.status = "Complete · PageDown for details".into();
+            view.status =
+                legend!(view.keys,"Complete · ", Newer => "PageDown"," for details").into_owned();
             view.completion_locked = true;
         }
         Ok(DispatchOutcome::Image(image)) => view.captured_image(image),
@@ -3603,9 +3632,9 @@ async fn apply_completion(
             view.status = format!(
                 "Choose a settled boundary from {session_id}{}",
                 if view.session_boundaries_next.is_some() {
-                    " · PageDown shows older boundaries"
+                    legend!(view.keys," · ", PickerOlder => "PageDown", " shows older boundaries")
                 } else {
-                    ""
+                    "".into()
                 }
             );
             view.completion_locked = true;
@@ -3800,6 +3829,9 @@ where
     let mut detach = false;
     let mut public_source = crate::public_transcript::Source::capture(&harness);
     let mut view = View::from_initial(initial, models).with_command_registry(registry);
+    if let Some(switches) = terminal_signals.switches.as_ref() {
+        view.keys = switches.keys.clone();
+    }
     if let Some(directory) = terminal_signals.directory.take() {
         view.transcript.push(("kuru".into(), directory));
         view.show_scene = false;
@@ -4109,6 +4141,7 @@ where
                         view.notification_pending = !view.focused;
                         view.dismiss_theme_preview();
                         view.close_busy_roster();
+                        view.targets.decision = None;
                         view.permission_prompt = Some(PermissionPrompt {
                             display: request.display.clone(),
                             whole_tool: request.scope.target().is_none(),
@@ -4196,6 +4229,8 @@ where
                 Wake::Terminal(Some(Ok(event))) => {
                     scheduler.served(WakeSource::Terminal);
                     if quit_pending { continue; }
+                    #[cfg(unix)]
+                    if background.capture(&mut view, &event, &mut dirty) { continue; }
                     if view.question.is_some() && questions.input(&mut view, &event, |url| async move {
                         crate::authentication::open_browser(&url).await
                     }) {
@@ -4208,14 +4243,14 @@ where
                         attachments::Action::Read(source)=>{
                             dirty=true;
                             let Ok(guard)=surface.client.local_operation(false) else {
-                                if let Some(panel)=view.images.panel.as_mut() {panel.hint=Some("Wait for the current submission");}
+                                if let Some(panel)=view.images.panel.as_mut() {panel.hint=Some("Wait for the current submission".into());}
                                 continue;
                             };
                             surface.operation=Some(guard);
                             view.images.panel=None;
                             view.images.loading=Some(source.label());
                             view.begin_operation();
-                            view.status="Reading image · Esc cancels".into();
+                            view.status=legend!(view.keys,"Reading image · ", Cancel => "Esc"," cancels").into_owned();
                             generation=generation.wrapping_add(1);
                             view.active_operation_id=None;
                             view.active_source_view=None;
@@ -4243,25 +4278,60 @@ where
                         }
                     }
                     if !view.busy && view.account.ready() && view.idle_composer()
-                        && matches!(event, TerminalEvent::Key(KeyEvent { code, kind: KeyEventKind::Press, modifiers, .. })
-                            if modifiers.is_empty() && (code == KeyCode::Enter ||
-                                (cfg!(windows) && code == KeyCode::F(9) && (mcp_input::selected(&view.input)||view.images_for_draft()))))
+                        && (view.keys.pressed(KeyAction::Send, &event) ||
+                                (cfg!(windows) && view.keys.pressed(KeyAction::Queue, &event) && (mcp_input::selected(&view.input)||view.images_for_draft())))
                         && view.sends_context()
                         && let Some(account) = &account && !account.current().await {
                         view.account_feedback(crate::authentication::session::Feedback::signed_out(
                             "ChatGPT login changed. Use /login to sign in."
                         ));
                     }
-                    if external_editor::requested(&event) {
+                    let edit_draft = view.keys.pressed(KeyAction::Editor, &event) && !view.modal_input();
+                    let direct_press = matches!(&event, TerminalEvent::Key(key) if key.kind == KeyEventKind::Press);
+                    let released = view.mouse_released;
+                    let (redraw, command, direct_shell) = if edit_draft {
+                        (true, None, false)
+                    } else if let Some(draft) = view.take_shell_draft(&event) {
+                        (true, Some(draft), true)
+                    } else {
+                        let (redraw, command) = view.terminal_event(event);
+                        (redraw, command, false)
+                    };
+                    // Only this local press can hand off the terminal. A queued
+                    // command, custom prompt or repeated key cannot launch an editor.
+                    let edit_keys = command.as_deref().and_then(commands::parse)
+                        .filter(|request| !direct_shell && request.id == CommandId::Keybindings);
+                    if edit_draft || edit_keys.is_some() {
+                        dirty = true;
                         view.memory_notice = None;
-                        if view.idle_composer() && let Some(data) = terminal_signals.private_data.clone() {
-                            // Dropping the stream also shuts down its thread.
+                        if !direct_press || edit_keys.is_some_and(|request| !request.args.is_empty()) {
+                            view.notify("Usage: /keybindings");
+                            continue;
+                        }
+                        let directory = if edit_draft {
+                            terminal_signals.private_data.clone()
+                        } else {
+                            terminal_signals.local.as_ref().map(|local| local.root.clone())
+                        };
+                        if view.idle_composer() && let Some(directory) = directory {
+                            // Dropping EventStream also shuts down its polling thread.
                             drop(input);
                             terminal.show_cursor().context("release terminal cursor")?;
-                            let draft = view.input.clone();
                             terminal_signals.suspend()?;
-                            let result = tokio::task::spawn_blocking(move || external_editor::edit(&data, &draft))
-                                .await.unwrap_or(Err("Editor worker failed"));
+                            if edit_draft {
+                                let draft = view.input.clone();
+                                let result = tokio::task::spawn_blocking(move || external_editor::edit(&directory, &draft))
+                                    .await.unwrap_or(Err("Editor worker failed"));
+                                view.finish_editor(result);
+                            } else {
+                                let keys = view.keys.clone();
+                                let result = tokio::task::spawn_blocking(move || external_editor::bindings(&directory, &keys))
+                                    .await.unwrap_or(Err("Editor worker failed"));
+                                view.notify(match result {
+                                    Ok(()) => "Closed keybindings.toml · restart Kuru to apply changes",
+                                    Err(reason) => reason,
+                                });
+                            }
                             terminal_signals.resume(view.mouse_released)?;
                             // Fullscreen resize invalidates the frame and picks up any
                             // resize during editing without querying a terminal cursor.
@@ -4269,20 +4339,11 @@ where
                             terminal.resize(area.into()).context("redraw after editor")?;
                             input = streams.next().context("resume terminal input")?;
                             view.advance_animation(started.elapsed());
-                            view.finish_editor(result);
                         } else {
                             view.notify("Editor needs an idle interactive composer");
                         }
-                        dirty = true;
                         continue;
                     }
-                    let released = view.mouse_released;
-                    let (redraw, command, direct_shell) = if let Some(draft) = view.take_shell_draft(&event) {
-                        (true, Some(draft), true)
-                    } else {
-                        let (redraw, command) = background.input(&mut view, event);
-                        (redraw, command, false)
-                    };
                     view.send_selection(&mut io::stdout(), terminal_signals.clipboard);
                     if released != view.mouse_released && let Some(session) = terminal_signals.session.as_deref() {
                         session.set_mouse_capture(&mut io::stdout(), !view.mouse_released)?;
@@ -4460,7 +4521,7 @@ where
                     if let accounts::Control::Run(account, action, guide) = control {
                         view.begin_operation();
                         view.active_operation_id = None;
-                        view.status = "Updating ChatGPT sign-in · Esc cancels".into();
+                        view.status = legend!(view.keys,"Updating ChatGPT sign-in · ",Cancel => "Esc"," cancels").into_owned();
                         generation = generation.wrapping_add(1);
                         let harness = harness.clone();
                         let tx = tx.clone();
@@ -4508,6 +4569,18 @@ where
                         view.permission_prompt = None;
                         dirty = true;
                     }
+                } else if let Some(request) = registered.filter(|request| request.id == CommandId::ShellProfile && !view.busy) {
+                    let result = (|| -> Result<String> {
+                        let _guard = surface.client.local_operation(false)?;
+                        if !request.args.is_empty() {
+                            permission_service.set_shell_profile(request.args.parse()?)?;
+                        }
+                        Ok(format!("Session shell · {}", permission_service.shell_report()?))
+                    })();
+                    view.transcript.push(("kuru".into(), result.unwrap_or_else(|error| error.to_string())));
+                    view.show_scene=false;
+                    view.scroll=0;
+                    dirty=true;
                 } else if command_id == Some(CommandId::Permissions) && no_args && !view.busy {
                     open_permission_inspector(&permission_service, &mut view)?;
                     dirty = true;
@@ -4518,9 +4591,9 @@ where
                     let stopped = view.selected_tool_card.as_deref()
                         .is_some_and(|id| tool_read_control.cancel(id));
                     view.notify(if stopped {
-                        "Cancellation requested for the selected read"
+                        "Cancellation requested for the selected read".into()
                     } else {
-                        "Select a running parallel read with F6"
+                        legend!(view.keys,"Select a running parallel read with ", NextTool => "F6","")
                     });
                     dirty = true;
                 } else if command == "/cancel" || exiting.is_some() {
@@ -4646,9 +4719,15 @@ where
                     } else {
                         view.notify("/copy takes no arguments");
                     }
-                } else if command_id == Some(CommandId::Help) && no_args {
-                    view.transcript.push(("help".into(), view.command_registry.help_text()));
+                } else if let Some(request) = registered.filter(|request| request.id == CommandId::Help) {
+                    let text = match request.args {
+                        "" => view.command_registry.help_text(&view.keys),
+                        "keys" => view.keys.help(),
+                        _ => "Usage: /help [keys]".into(),
+                    };
+                    view.transcript.push(("help".into(), text));
                     view.show_scene = false;
+                    view.scroll = 0;
                 } else if let Some(request) = registered.filter(|request| request.id == CommandId::Metrics) {
                     view.transcript.push(("metrics".into(), crate::metrics::terminal(&metrics, request.args)));
                     view.show_scene = false;
@@ -4751,7 +4830,7 @@ where
                     }
                     view.begin_operation();
                     view.queue.fetching=mcp_input.is_some().then(||command.clone());
-                    view.status=if direct_shell {"Running shell · Esc cancels"}else if view.queue.fetching.is_some() {"Fetching MCP content · Esc cancels"}else{"Updating session"}.into();
+                    view.status=if direct_shell {legend!(view.keys, "Running shell · ",Cancel => "Esc"," cancels").into_owned()}else if view.queue.fetching.is_some() {legend!(view.keys,"Fetching MCP content · ",Cancel => "Esc"," cancels").into_owned()}else{"Updating session".into()};
                     view.part_activity.clear();
                     view.routes.clear();
                     generation=generation.wrapping_add(1);
@@ -5171,6 +5250,9 @@ async fn dispatch_command(
     let args = request.args;
     let feedback = match request.id {
         CommandId::Theme => anyhow::bail!("/theme requires an interactive terminal"),
+        CommandId::ShellProfile => {
+            anyhow::bail!("/shell-profile requires an interactive terminal")
+        }
         CommandId::Copy => anyhow::bail!("/copy requires an interactive terminal"),
         CommandId::Config => {
             let launcher = launcher.context("/config requires an interactive terminal")?;
@@ -5654,6 +5736,7 @@ async fn dispatch_command(
         | CommandId::Clear
         | CommandId::Help
         | CommandId::Jobs
+        | CommandId::Keybindings
         | CommandId::Permissions
         | CommandId::Quit
         | CommandId::Clients
@@ -6444,7 +6527,7 @@ mod tests {
             let mut view = fixture();
             assert!(
                 view.command_registry
-                    .help_text()
+                    .help_text(&view.keys)
                     .contains(command.split(' ').next().unwrap())
             );
             view.paste(prefix);

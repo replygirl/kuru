@@ -347,7 +347,10 @@ Never inspect, print, copy or commit a user's provider credential stores while
 developing or diagnosing the application. Native login may manage only Kuru's
 own private authentication store; never import another harness's credentials.
 API keys come from configured environment variables. Tests use fake secrets and
-isolated stores; live login requires the user's participation. File operations remain under the tool root; shell is explicit
-process authority and must not be described as sandboxed. State directories
+isolated stores; live login requires the user's participation. File operations
+remain under the tool root. Shell defaults to explicit unrestricted process
+authority and must not be described as sandboxed. Keep the [shell profile
+gate](docs/configuration.md#shell-profiles) after permission and hook checks,
+including for composer and background commands. State directories
 are never tool roots. Avoid external messages, releases or remote publication
 unless explicitly requested.

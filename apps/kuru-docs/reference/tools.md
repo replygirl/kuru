@@ -283,7 +283,41 @@ The built-in file tools enforce containment through capability-relative filesyst
 
 ## Shell authority
 
-Shell execution goes through the permission engine. An explicit `deny` rule refuses it outright and can never be prompted around; an explicit `allow` rule runs it immediately. Absent a matching rule, `--allow-shell` or `allow_shell = true` allows it, and `allow_shell = false` (the default) asks for approval rather than blocking — a direct CLI command or other headless caller that hits that ask with no prompt to answer gets a structured permission-required refusal instead of executing or hanging. Once approved, it runs with your process permissions, including possible network access and access beyond the project. It is not a sandbox.
+**Shell commands are unrestricted by default.** An approved command can
+read Kuru's private state, change files outside the project and use the
+network. An explicit `deny` rule always blocks the call. An `allow` rule or
+`--allow-shell` clears the permission check. Without a matching rule,
+`allow_shell = false` (the default) asks for approval. A headless call with
+no answer receives a structured refusal.
+
+### Shell profiles
+
+Check `/shell-profile` before approving a command. Use
+`/shell-profile read-only` in an idle session or launch with
+`kuru --shell-profile read-only`. The selected profile applies to the
+foreground shell, `!command` and new background commands. It leaves
+existing jobs, editors, hooks and MCP servers alone.
+
+| Profile           | Requested authority                                                                                          |
+| ----------------- | ------------------------------------------------------------------------------------------------------------ |
+| `unrestricted`    | Your normal process permissions, including access to private state                                           |
+| `read-only`       | No writes or access to Kuru's private state                                                                  |
+| `workspace-write` | Write in the workspace, a private temporary directory and configured directories, subject to protected paths |
+
+The restrictive profiles request network access off by default. See
+[configuration](./configuration#shell-settings) for the network switch,
+extra write directories and managed settings.
+
+**This build refuses restrictive profiles before starting the command.**
+No enforcing backend is available. The original terminal can offer one
+unrestricted attempt of the exact command after any hook rewrite. Check
+its preview before pressing **1**. Press **4** to decline. A deny rule,
+managed profile lock, headless call or incomplete preview precludes the
+exception.
+The result records `unrestricted once`. The session keeps its profile.
+A changed session profile cannot reuse or save shell grants.
+
+### Command environment
 
 The built-in shell receives a finite compatibility subset of inherited variables
 for command discovery, home/profile, temporary paths, locale, time, and standard

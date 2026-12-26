@@ -115,6 +115,9 @@ impl Output<'_, '_> {
                 if let (Some(stdout), Some(stderr)) =
                     (value["stdout"].as_str(), value["stderr"].as_str()) =>
             {
+                if let Some(profile) = value["kuru_shell"].as_str() {
+                    self.show(&format!("Kuru shell · {profile}"), AMBER);
+                }
                 self.show(
                     &format!("exit {} · success {}", value["exit_code"], value["success"]),
                     MUTED,
@@ -250,7 +253,14 @@ fn plain(text: &str) -> Cow<'_, str> {
     }
 }
 
-pub(super) fn draw(flow: &mut Flow<'_>, theme: &Theme, name: &str, text: &str, all: bool) -> bool {
+pub(super) fn draw(
+    flow: &mut Flow<'_>,
+    theme: &Theme,
+    name: &str,
+    text: &str,
+    all: bool,
+    more: &str,
+) -> bool {
     let mut output = Output {
         flow,
         theme,
@@ -279,7 +289,7 @@ pub(super) fn draw(flow: &mut Flow<'_>, theme: &Theme, name: &str, text: &str, a
         detail(
             flow,
             theme,
-            &format!("[{lines} lines, {bytes} B hidden · Shift+F7 more]"),
+            &format!("[{lines} lines, {bytes} B hidden · {more} more]"),
             AMBER,
         );
     }

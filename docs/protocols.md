@@ -432,9 +432,16 @@ perform no tool effect. Workspace trust remains a separate prerequisite for
 configured authority, including MCP startup. See
 [tool permissions](configuration.md#tool-permissions).
 
-The shell uses your process authority, not a sandbox. Configured MCP servers
-also bring their own permissions; call approval does not impose a sandbox on
-third-party tools.
+The default [shell profile](configuration.md#shell-profiles) uses your process
+authority. A restrictive request is checked on the final arguments after
+hooks and permission review. Unavailable enforcement fails before dispatch.
+The original terminal may offer one unrestricted attempt of those same
+arguments. A deny, missing approval, managed profile lock or shortened or
+redacted argument preview rules this out.
+Control clients cannot receive or delegate this exception. A result or job
+report with `kuru_shell: "unrestricted once"` records it, including across
+bounded result clipping. Tool arguments cannot select the profile. Configured
+MCP servers retain their own permissions.
 
 The built-in shell receives a finite compatibility subset of inherited
 environment variables for command discovery, home/profile, temporary paths,

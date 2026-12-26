@@ -1,0 +1,337 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Kuru personal keyboard bindings",
+  "description": "One section per screen, one nonempty array of replacement keys per named action. Kuru checks conflicts, reserved keys, typing and explicit confirmation at launch.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "global": {
+      "type": "object",
+      "propertyNames": {
+        "enum": ["interrupt", "exit_program", "mouse"]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcuts"
+      }
+    },
+    "composer": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "send",
+          "newline",
+          "queue",
+          "cancel",
+          "toggle_paste",
+          "cut",
+          "copy",
+          "undo",
+          "redo",
+          "editor",
+          "history",
+          "parts",
+          "notes",
+          "images"
+        ]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcuts"
+      }
+    },
+    "edit": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "left",
+          "right",
+          "up",
+          "down",
+          "word_left",
+          "word_right",
+          "line_start",
+          "line_end",
+          "start",
+          "end",
+          "select_left",
+          "select_right",
+          "select_up",
+          "select_down",
+          "select_word_left",
+          "select_word_right",
+          "select_line_start",
+          "select_line_end",
+          "select_start",
+          "select_end",
+          "erase",
+          "delete",
+          "erase_word",
+          "delete_word"
+        ]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcuts"
+      }
+    },
+    "navigation": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "theme",
+          "model",
+          "effort",
+          "mode",
+          "permissions",
+          "next_tool",
+          "previous_tool",
+          "toggle_tool",
+          "reveal_tool",
+          "cancel_read",
+          "copy_mode",
+          "find",
+          "older",
+          "newer"
+        ]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcuts"
+      }
+    },
+    "queued": {
+      "type": "object",
+      "propertyNames": {
+        "enum": ["previous", "next", "discard", "edit"]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcuts"
+      }
+    },
+    "picker": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "previous",
+          "next",
+          "older",
+          "accept",
+          "cancel",
+          "erase",
+          "fork",
+          "rename",
+          "restore",
+          "remove"
+        ]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcuts"
+      }
+    },
+    "palette": {
+      "type": "object",
+      "propertyNames": {
+        "enum": ["previous", "next", "fill", "reverse", "accept", "close"]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcuts"
+      }
+    },
+    "mention": {
+      "type": "object",
+      "propertyNames": {
+        "enum": ["previous", "next", "page_up", "page_down", "insert", "ignored", "close"]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcuts"
+      }
+    },
+    "approval": {
+      "type": "object",
+      "propertyNames": {
+        "enum": ["once", "session", "always", "deny", "up", "down"]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcuts"
+      }
+    },
+    "instruction": {
+      "type": "object",
+      "propertyNames": {
+        "enum": ["once", "persist", "deny", "up", "down"]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcuts"
+      }
+    },
+    "grants": {
+      "type": "object",
+      "propertyNames": {
+        "enum": ["previous", "next", "page_up", "page_down", "revoke", "close"]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcuts"
+      }
+    },
+    "question": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "submit",
+          "decline",
+          "cancel",
+          "next",
+          "previous",
+          "page_up",
+          "page_down",
+          "erase",
+          "clear"
+        ]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcuts"
+      }
+    },
+    "attachments": {
+      "type": "object",
+      "propertyNames": {
+        "enum": ["file", "clipboard", "previous", "next", "remove", "close", "erase"]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcuts"
+      }
+    },
+    "selection": {
+      "type": "object",
+      "propertyNames": {
+        "enum": ["previous", "next", "copy", "clear"]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcuts"
+      }
+    },
+    "search": {
+      "type": "object",
+      "propertyNames": {
+        "enum": ["next", "close", "erase"]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcuts"
+      }
+    },
+    "recall": {
+      "type": "object",
+      "propertyNames": {
+        "enum": ["next", "previous", "reverse", "accept", "close", "erase"]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcuts"
+      }
+    },
+    "account": {
+      "type": "object",
+      "propertyNames": {
+        "enum": ["share", "withhold", "accept", "cancel"]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcuts"
+      }
+    },
+    "note": {
+      "type": "object",
+      "propertyNames": {
+        "enum": ["previous", "next", "page_up", "page_down", "edit", "forget", "confirm", "close"]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcuts"
+      }
+    },
+    "note_edit": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "clear",
+          "erase",
+          "delete",
+          "left",
+          "right",
+          "up",
+          "down",
+          "line_start",
+          "line_end",
+          "newline"
+        ]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcuts"
+      }
+    },
+    "review": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "previous",
+          "next",
+          "first",
+          "last",
+          "page_up",
+          "page_down",
+          "switch",
+          "more",
+          "back",
+          "inspect",
+          "confirm",
+          "close"
+        ]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcuts"
+      }
+    },
+    "roster": {
+      "type": "object",
+      "propertyNames": {
+        "enum": ["activity", "dreams", "timeline", "history", "notes"]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcuts"
+      }
+    },
+    "dreams": {
+      "type": "object",
+      "propertyNames": {
+        "enum": ["undo", "reject", "accept", "decline"]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcuts"
+      }
+    },
+    "versions": {
+      "type": "object",
+      "propertyNames": {
+        "enum": ["choose", "revert"]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcuts"
+      }
+    },
+    "profile": {
+      "type": "object",
+      "propertyNames": {
+        "enum": ["review"]
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcuts"
+      }
+    }
+  },
+  "$defs": {
+    "shortcuts": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^(?:([cC][tT][rR][lL]|[aA][lL][tT]|[sS][hH][iI][fF][tT])\\+){0,3}([A-Za-z0-9]|[fF](?:[1-9]|1[0-2])|[eE][nN][tT][eE][rR]|[eE][sS][cC]|[eE][sS][cC][aA][pP][eE]|[sS][pP][aA][cC][eE]|[bB][aA][cC][kK][tT][aA][bB]|[tT][aA][bB]|[bB][aA][cC][kK][sS][pP][aA][cC][eE]|[dD][eE][lL][eE][tT][eE]|[hH][oO][mM][eE]|[eE][nN][dD]|[uU][pP]|[dD][oO][wW][nN]|[lL][eE][fF][tT]|[rR][iI][gG][hH][tT]|[pP][aA][gG][eE][uU][pP]|[pP][aA][gG][eE][dD][oO][wW][nN])$"
+      }
+    }
+  }
+}

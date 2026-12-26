@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use super::{
-    CommandId, KeyCode, KeyEvent, KeyModifiers, Picker, View, commands::Suggestion, composer,
+    CommandId, KeyAction, KeyContext, KeyEvent, Picker, View, commands::Suggestion, composer,
 };
 
 #[derive(Debug, Clone)]
@@ -90,7 +90,7 @@ impl View {
         let end = text.find(char::is_whitespace).unwrap_or(text.len());
         if self.cursor <= end {
             let prefix = text.get(..self.cursor)?;
-            let hits = self.command_registry.suggestions(prefix);
+            let hits = self.command_registry.suggestions(prefix, &self.keys);
             let first = hits.first()?;
             let selected = (first.named() && prefix != "/").then_some(0);
             return Some(CommandCompletion {
@@ -144,7 +144,7 @@ impl View {
     }
 
     /// Consume only list actions. Submission always goes through submit_input.
-    pub(super) fn palette_key(&mut self, key: KeyEvent) -> bool {
+    pub(super) fn palette_key(&mut self, key: KeyEvent, composer: &mut KeyAction) -> bool {
         if self.recall.is_some()
             || self.saved_input.is_some()
             || self.permission_prompt.is_some()
@@ -152,7 +152,9 @@ impl View {
         {
             return false;
         }
-        if matches!(key.code, KeyCode::Tab | KeyCode::BackTab) && self.command_completion.is_none()
+        let action = self.keys.lookup(KeyContext::Palette, key);
+        if matches!(action, KeyAction::Fill | KeyAction::FillReverse)
+            && self.command_completion.is_none()
         {
             self.refresh_palette();
         }
@@ -162,26 +164,31 @@ impl View {
         if list.hits.is_empty() {
             return false;
         }
-        match key.code {
-            KeyCode::Esc => self.command_completion = None,
-            KeyCode::Down | KeyCode::Up => {
-                list.step(key.code == KeyCode::Up);
+        match action {
+            KeyAction::PaletteClose => self.command_completion = None,
+            KeyAction::PalettePrevious | KeyAction::PaletteNext => {
+                list.step(action == KeyAction::PalettePrevious);
                 list.moved = true;
                 list.cycling = false;
             }
-            KeyCode::Tab | KeyCode::BackTab => {
-                let backwards =
-                    key.code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT);
+            KeyAction::Fill | KeyAction::FillReverse => {
+                let backwards = action == KeyAction::FillReverse;
                 if list.cycling || list.selected.is_none() || (!list.moved && backwards) {
                     list.step(backwards);
                 }
                 return self.fill_suggestion(false);
             }
-            KeyCode::Enter if key.modifiers.is_empty() && list.selected.is_some() => {
+            KeyAction::PaletteAccept if list.selected.is_some() => {
                 if list.values() && !list.moved {
                     return false;
                 }
-                return self.fill_suggestion(true);
+                if self.fill_suggestion(true) {
+                    return true;
+                }
+                // The selected command owns the gesture even if the
+                // composer's independent Send action uses a different key.
+                *composer = KeyAction::Send;
+                return false;
             }
             _ => return false,
         }

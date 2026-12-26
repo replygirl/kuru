@@ -24,6 +24,67 @@ fn closed(client: &mut Client, request: Uuid) -> Result<()> {
 }
 
 #[tokio::test]
+async fn shell_exceptions_belong_only_to_the_attached_composer() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        use Decision::*;
+        for attached in [false, true] {
+            let (host, mut owner) = Host::start("reviews".into(), State::default())?;
+            let _composer = attached.then(|| owner.open_composer()).transpose()?;
+            owner.configure_reviews(grants(), 4096)?;
+            let (turn, _) = owner.submit("first".into(), None)?;
+            let mut other = host.attach()?;
+            other.configure_reviews(ReviewAuthority::default(), 4096)?;
+            let project = tempfile::tempdir()?;
+            let mut config = Config {
+                allow_shell: true,
+                ..Config::default()
+            };
+            config.shell.profile = kuru_core::ShellProfile::WorkspaceWrite;
+            config
+                .shell
+                .writable_directories
+                .push(project.path().join("missing-cache"));
+            let tools = ToolHost::new(project.path(), &config)?;
+            let (tx, mut rx) = mpsc::channel(1);
+            let sender = ApprovalSender::new(tx);
+            let mut pending = Box::pin(tools.execute_with_approval(
+                "shell",
+                json!({"command":"echo PRIVATE > marker"}),
+                Some(&sender),
+            ));
+            let request = tokio::select! {
+                biased;
+                result=&mut pending => anyhow::bail!("missing review {result:?}"),
+                Some(request)=rx.recv() => request,
+            };
+            host.review(Request::Tool(request));
+            if attached {
+                let review = open(&mut owner)?;
+                ensure!(review.turn == turn && review.choices == [Once, Deny]);
+                ensure!(!owner.delegate_tool(review.request, other.id));
+                ensure!(!other.decide(review.request, Once));
+                ensure!(!owner.decide(review.request, Always));
+                ensure!(owner.decide(review.request, Deny));
+                closed(&mut owner, review.request)?;
+            }
+            ensure!(owner.reviews.try_recv().is_err() && other.reviews.try_recv().is_err());
+            ensure!(
+                pending
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("never started")
+            );
+            ensure!(!owner.snapshot().to_string().contains("PRIVATE"));
+            ensure!(!project.path().join("marker").exists());
+            tools.shutdown().await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn scoped_tool_review_uses_the_same_evaluator_and_returns_required_on_departure() -> Result<()>
 {
     kuru_memory::test_support::closing(async {

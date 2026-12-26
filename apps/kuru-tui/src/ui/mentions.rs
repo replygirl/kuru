@@ -1,6 +1,6 @@
 //! The draft owns the query and the inserted path. Only the terminal loop
 //! owns the blocking worker, so a view snapshot never starts or detaches one.
-use super::{KeyCode, KeyEvent, KeyModifiers, View};
+use super::{KeyAction, KeyCode, KeyContext, KeyEvent, KeyModifiers, View};
 use kuru_connectors::{MentionListing, MentionSource};
 use std::sync::{
     Arc,
@@ -243,20 +243,20 @@ impl View {
         };
         let last = picker.count().saturating_sub(1);
         picker.too_large = false;
-        match key.code {
-            KeyCode::Esc => self.mentions = None,
-            KeyCode::F(10) => {
+        match self.keys.lookup(KeyContext::Mention, key) {
+            KeyAction::MentionClose => self.mentions = None,
+            KeyAction::ShowIgnored => {
                 *picker = Picker {
                     start: picker.start,
                     ignored: !picker.ignored,
                     ..Picker::default()
                 }
             }
-            KeyCode::Up => picker.selected = picker.selected.saturating_sub(1),
-            KeyCode::Down => picker.selected = (picker.selected + 1).min(last),
-            KeyCode::PageUp => picker.selected = picker.selected.saturating_sub(7),
-            KeyCode::PageDown => picker.selected = (picker.selected + 7).min(last),
-            KeyCode::Enter | KeyCode::Tab if key.modifiers.is_empty() => {
+            KeyAction::MentionPrevious => picker.selected = picker.selected.saturating_sub(1),
+            KeyAction::MentionNext => picker.selected = (picker.selected + 1).min(last),
+            KeyAction::MentionPageUp => picker.selected = picker.selected.saturating_sub(7),
+            KeyAction::MentionPageDown => picker.selected = (picker.selected + 7).min(last),
+            KeyAction::MentionInsert => {
                 let Some(path) = picker.path(picker.selected) else {
                     return true;
                 };
@@ -284,12 +284,11 @@ impl View {
                     self.refresh_palette();
                 }
             }
-            KeyCode::Backspace => return false,
-            KeyCode::Char(c)
-                if !c.is_whitespace()
-                    && !key
-                        .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            _ if self.keys.matches(KeyAction::Erase, key) => return false,
+            _ if matches!(key.code, KeyCode::Char(c) if !c.is_whitespace())
+                && !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
                 return false;
             }

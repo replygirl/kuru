@@ -8,6 +8,7 @@ use kuru_connectors::questions::Input;
 pub(super) fn draw(
     frame: &mut Frame<'_>,
     theme: &Theme,
+    keys: &Keys,
     prompt: &Prompt,
     area: Rect,
 ) -> Option<(usize, bool)> {
@@ -20,12 +21,40 @@ pub(super) fn draw(
     let inner = border.inner(area);
     frame.render_widget(border, area);
     if inner.height < 8 || inner.width < 44 {
-        frame.render_widget(Paragraph::new("Enlarge to review · Esc dismiss"), inner);
+        frame.render_widget(
+            Paragraph::new(legend!(keys, "Enlarge to review · ", Dismiss => "Esc", " dismiss")),
+            inner,
+        );
         return None;
     }
     let question = &prompt.question;
     let width = usize::from(inner.width);
-    let lines = usize::from(inner.height - 3);
+    let controls = |action| {
+        decision_rows(
+            inner.width,
+            &[
+                action,
+                keys.option(KeyAction::Decline, "decline"),
+                keys.option(KeyAction::Dismiss, "dismiss"),
+            ],
+        )
+    };
+    let label = if matches!(question.input, Input::Link { .. }) {
+        "open"
+    } else {
+        "send"
+    };
+    let (Some(answers), Some(more), Some(unread)) = (
+        controls(keys.option(KeyAction::Answer, label)),
+        controls(keys.option(KeyAction::QuestionPageDown, "more")),
+        controls(keys.option(KeyAction::QuestionPageUp, "unread page")),
+    ) else {
+        frame.render_widget(Paragraph::new("Enlarge to review · Ctrl+C cancels"), inner);
+        return None;
+    };
+    // A changing action must never move a review boundary.
+    let footer = answers.len().max(more.len()).max(unread.len()) as u16;
+    let lines = usize::from(inner.height - 2 - footer);
     let lay = |text: &str, color: Role| {
         let mut rows = Vec::new();
         let mut row = String::new();
@@ -45,7 +74,7 @@ pub(super) fn draw(
     let mut cursor = None;
     let mut rows = lay(&question.requester, AMBER);
     rows.extend(lay(&question.message, TEXT));
-    let (accept, hint) = match &question.input {
+    let hint = match &question.input {
         Input::PublicAnswer => {
             rows.extend(lay(
                 "Question and response saved in the public transcript",
@@ -55,7 +84,7 @@ pub(super) fn draw(
             let edit = kuru_connectors::project_text(&prompt.edits[0]).unwrap_or_default();
             rows.extend(lay(&format!("  {edit} "), TEXT));
             cursor = Some(rows.len() - 1);
-            ("F9 send", "Answer only · No passwords or keys")
+            "Answer only · No passwords or keys".into()
         }
         Input::Form(fields) => {
             for (index, field) in fields.iter().enumerate() {
@@ -78,12 +107,12 @@ pub(super) fn draw(
                     cursor = Some(rows.len() - 1);
                 }
             }
-            ("F9 send", "Tab next · * required · No passwords or keys")
+            legend!(keys,"", NextField => "Tab", " next · * required · No passwords or keys")
         }
         Input::Link { host, url } => {
             rows.extend(lay(&format!("Open in browser · {host}"), AMBER));
             rows.extend(lay(url, TEXT));
-            ("F9 open", "Check the full address before opening")
+            "Check the full address before opening".into()
         }
     };
     let end = rows.len().saturating_sub(1) / lines;
@@ -99,33 +128,41 @@ pub(super) fn draw(
             inner.y + (index - start) as u16,
         ));
     }
-    let action = if complete {
-        accept
+    let choices = if complete {
+        answers
     } else if page == end {
-        "PgUp unread page"
+        unread
     } else {
-        "PgDn more"
+        more
     };
     let row = |offset| Rect::new(inner.x, inner.bottom() - offset, inner.width, 1);
     let visible = rows.into_iter().skip(start).take(lines).collect::<Vec<_>>();
     frame.render_widget(
         Paragraph::new(visible),
         Rect {
-            height: inner.height - 3,
+            height: lines as u16,
             ..inner
         },
     );
-    frame.render_widget(Paragraph::new(hint).style(style(theme, MUTED)), row(3));
-    let status = prompt.notice.as_deref().unwrap_or(if page == 0 {
-        ""
-    } else {
-        "PgUp review previous page"
-    });
-    frame.render_widget(Paragraph::new(status).style(style(theme, ROSE)), row(2));
     frame.render_widget(
-        Paragraph::new(format!("{action} · Ctrl+D decline · Esc dismiss"))
-            .style(style(theme, MINT)),
-        row(1),
+        Paragraph::new(hint).style(style(theme, MUTED)),
+        row(footer + 2),
+    );
+    let previous = legend!(keys, "", QuestionPageUp => "PgUp", " review previous page");
+    let status = prompt
+        .notice
+        .as_deref()
+        .unwrap_or(if page == 0 { "" } else { previous.as_ref() });
+    frame.render_widget(
+        Paragraph::new(status).style(style(theme, ROSE)),
+        row(footer + 1),
+    );
+    frame.render_widget(
+        Paragraph::new(choices).style(style(theme, MINT)),
+        Rect {
+            height: footer,
+            ..row(footer)
+        },
     );
     Some((page, complete))
 }

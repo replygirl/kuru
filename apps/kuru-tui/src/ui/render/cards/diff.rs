@@ -17,7 +17,7 @@ fn lexer(target: Option<&str>, theme: &Theme) -> Option<Lexer> {
         .flatten()
 }
 
-pub(super) fn draw(flow: &mut Flow<'_>, theme: &Theme, card: &CardView) {
+pub(super) fn draw(flow: &mut Flow<'_>, theme: &Theme, card: &CardView, more: &str) {
     let Some(diff) = card.diff.as_deref() else {
         if card.card.checkpoint_id.is_some() {
             detail(
@@ -29,11 +29,11 @@ pub(super) fn draw(flow: &mut Flow<'_>, theme: &Theme, card: &CardView) {
         }
         return;
     };
-    let hint = match card.paged_diff() {
-        _ if card.loading => " · reading…",
-        Some(page) if page.next.is_none() => " · Shift+F7 overview",
-        Some(_) => " · Shift+F7 more",
-        None => "",
+    let hint: std::borrow::Cow<str> = match card.paged_diff() {
+        _ if card.loading => " · reading…".into(),
+        Some(page) if page.next.is_none() => format!(" · {more} overview").into(),
+        Some(_) => format!(" · {more} more").into(),
+        None => "".into(),
     };
     detail(
         flow,

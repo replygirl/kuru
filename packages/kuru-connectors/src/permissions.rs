@@ -12,7 +12,8 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use kuru_core::{
-    Config, ManifestDigest, NativeTool, PermissionAction, PermissionSelector, ProjectRelativeTarget,
+    Config, ManifestDigest, NativeTool, PermissionAction, PermissionSelector,
+    ProjectRelativeTarget, ShellConfig, ShellProfile,
 };
 use kuru_platform::fs::Directory;
 use serde::{Deserialize, Serialize};
@@ -70,6 +71,15 @@ impl<'a> PermissionInvocation<'a> {
 
     pub fn target(&self) -> Option<&ProjectRelativeTarget> {
         self.target.as_ref()
+    }
+
+    fn starts_shell(&self) -> bool {
+        matches!(
+            self.selector(),
+            PermissionSelector::Native {
+                name: NativeTool::Shell | NativeTool::ShellStart,
+            }
+        )
     }
 
     fn display(&self) -> PermissionDisplay {
@@ -440,7 +450,16 @@ pub struct PermissionService {
     binding: PermissionBinding,
     store: Arc<dyn PermissionGrantStore>,
     session: Mutex<BTreeSet<GrantScope>>,
+    shell: Mutex<ShellSelection>,
     pub(crate) workers: FileWorkers,
+}
+
+/// A pending review authorizes one selection. The stamp changes even when
+/// the profile switches away and back, or the attached session changes.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) struct ShellSelection {
+    pub(crate) profile: ShellProfile,
+    stamp: u64,
 }
 
 /// Shared by a host and its permission store. Each blocking operation owns a
@@ -480,7 +499,12 @@ impl PermissionService {
             binding.context_digest == permission_context_digest(&config)?,
             "permission binding does not match the effective tool-route context"
         );
+        config.shell.validate()?;
         Ok(Self {
+            shell: Mutex::new(ShellSelection {
+                profile: config.shell.profile,
+                stamp: 0,
+            }),
             config,
             binding,
             store,
@@ -562,6 +586,116 @@ impl PermissionService {
         invocation: &PermissionInvocation<'_>,
         approval: Option<&ApprovalSender>,
     ) -> Result<PermissionOutcome> {
+        Ok(self.authorize_dispatch(invocation, approval).await?.0)
+    }
+
+    pub fn shell_authority(&self) -> Result<String> {
+        self.shell_description(false)
+    }
+
+    pub fn shell_report(&self) -> Result<String> {
+        self.shell_description(true)
+    }
+
+    fn shell_description(&self, review: bool) -> Result<String> {
+        let selected = self.shell_selection()?;
+        let mut description = if review {
+            self.config.shell.review(selected.profile)
+        } else {
+            self.config.shell.description(selected.profile)
+        };
+        if self.config.shell.profile_locked() {
+            description.push_str(" · locked");
+        }
+        Ok(description)
+    }
+
+    pub fn set_shell_profile(&self, profile: ShellProfile) -> Result<()> {
+        ensure!(
+            !self.config.shell.profile_locked() || profile == self.config.shell.profile,
+            "shell profile is locked by managed policy"
+        );
+        let mut current = self
+            .shell
+            .lock()
+            .map_err(|_| anyhow::anyhow!("shell selection unavailable"))?;
+        let stamp = current
+            .stamp
+            .checked_add(1)
+            .context("shell selection exhausted")?;
+        *current = ShellSelection { profile, stamp };
+        Ok(())
+    }
+
+    fn shell_selection(&self) -> Result<ShellSelection> {
+        self.shell
+            .lock()
+            .map(|value| *value)
+            .map_err(|_| anyhow::anyhow!("shell selection unavailable"))
+    }
+
+    pub(crate) fn check_shell(&self, expected: ShellSelection) -> Result<()> {
+        ensure!(
+            expected == self.shell_selection()?,
+            "shell selection changed during review"
+        );
+        Ok(())
+    }
+
+    pub(crate) async fn unrestricted_once(
+        &self,
+        invocation: &PermissionInvocation<'_>,
+        expected: ShellSelection,
+        approval: Option<&ApprovalSender>,
+    ) -> Result<bool> {
+        let Some(approval) = approval else {
+            return Ok(false);
+        };
+        self.check_shell(expected)?;
+        if !invocation.starts_shell()
+            || !expected.profile.restricted()
+            || self.config.shell.profile_locked()
+            || !self.advertises(invocation.selector())
+        {
+            return Ok(false);
+        }
+        let mut display = invocation.display();
+        // Escalation is optional. Do not ask a person to run a command
+        // outside the requested policy if any argument would be hidden.
+        if display.preview != serde_json::to_string(invocation.arguments)? {
+            return Ok(false);
+        }
+        display.label = format!(
+            "{} · {} unavailable · command never started\nUnrestricted once · can access private state and network",
+            display.label, expected.profile,
+        );
+        display.rememberable = false;
+        display.remember_disabled_reason = Some("Applies only to this command.".into());
+        let scope = GrantScope::for_invocation(invocation)?;
+        let answer = approval.ask(display, scope).await;
+        self.check_shell(expected)?;
+        Ok(answer == PermissionOutcome::OnceAuthorized)
+    }
+
+    pub(crate) async fn authorize_dispatch(
+        &self,
+        invocation: &PermissionInvocation<'_>,
+        approval: Option<&ApprovalSender>,
+    ) -> Result<(PermissionOutcome, Option<ShellSelection>)> {
+        let shell = invocation
+            .starts_shell()
+            .then(|| self.shell_selection())
+            .transpose()?;
+        let answer = self.authorize_for(invocation, approval, shell).await?;
+        Ok((answer, shell))
+    }
+
+    async fn authorize_for(
+        &self,
+        invocation: &PermissionInvocation<'_>,
+        approval: Option<&ApprovalSender>,
+        shell: Option<ShellSelection>,
+    ) -> Result<PermissionOutcome> {
         let scope = GrantScope::for_invocation(invocation)?;
         match self
             .config
@@ -579,14 +713,31 @@ impl PermissionService {
             PermissionAction::Ask => {}
         }
 
-        if self.has_session_grant(&scope)? || self.has_persistent_grant(&scope).await? {
+        let switched = shell.is_some_and(|s| s.profile != self.config.shell.profile);
+        if !switched
+            && (self.has_session_grant(&scope)? || self.has_persistent_grant(&scope).await?)
+        {
             return Ok(PermissionOutcome::Authorized);
         }
         let Some(approval) = approval else {
             return Ok(PermissionOutcome::PermissionRequired);
         };
-        let display = invocation.display();
+        let mut display = invocation.display();
+        if let Some(selection) = shell {
+            display.label.push_str(" · ");
+            display
+                .label
+                .push_str(&self.config.shell.description(selection.profile));
+            if switched {
+                display.rememberable = false;
+                display.remember_disabled_reason =
+                    Some("Session profile differs from launch settings.".into());
+            }
+        }
         let outcome = approval.ask(display.clone(), scope.clone()).await;
+        if let Some(selection) = shell {
+            self.check_shell(selection)?;
+        }
         match outcome {
             // The request-bound oneshot corresponds to this immutable
             // invocation; there is no transferable approval token or retry.
@@ -624,6 +775,7 @@ impl PermissionService {
     }
 
     pub fn reset_session(&self) -> Result<()> {
+        self.set_shell_profile(self.config.shell.profile)?;
         self.session
             .lock()
             .map_err(|_| anyhow::anyhow!("permission session state is unavailable"))?
@@ -787,7 +939,15 @@ fn permission_context_digest(config: &Config) -> Result<String> {
         config.allow_shell,
     );
     // Preserve saved approvals for configurations without A2A credentials.
-    let encoded = if !config.lsp.is_empty() {
+    let encoded = if config.shell != ShellConfig::default() {
+        serde_json::to_vec(&(
+            routes,
+            &config.external_agent_headers,
+            &config.lsp,
+            &config.shell,
+            config.shell.profile_locked(),
+        ))
+    } else if !config.lsp.is_empty() {
         serde_json::to_vec(&(routes, &config.external_agent_headers, &config.lsp))
     } else if config.external_agent_headers.is_empty() {
         serde_json::to_vec(&routes)
@@ -977,6 +1137,78 @@ mod tests {
                 PermissionOutcome::PermissionRequired
             );
         }
+    }
+
+    #[tokio::test]
+    async fn shell_grants_bind_launch_settings_and_switches_are_session_only() -> Result<()> {
+        let (directory, root, mut config, _) = fixture();
+        let digest = ConfigSnapshot::parse(None, directory.path(), None, Default::default())?
+            .manifest()
+            .full_digest();
+        let store = Arc::new(MemoryStore::default());
+        config.shell.profile = ShellProfile::WorkspaceWrite;
+        config
+            .shell
+            .writable_directories
+            .push(directory.path().join("cache"));
+        let binding = PermissionBinding::checked(&root, digest, &config)?;
+        let service = PermissionService::new(config.clone(), binding.clone(), store.clone())?;
+        let arguments = serde_json::json!({"command": "echo hello"});
+        let call = PermissionInvocation::new(
+            PermissionSelector::native(NativeTool::Shell),
+            None,
+            &arguments,
+        )?;
+        let (tx, mut rx) = mpsc::channel(1);
+        let sender = ApprovalSender::new(tx);
+        let (answer, ()) = tokio::join!(service.authorize(&call, Some(&sender)), async {
+            let offer = rx.recv().await.unwrap();
+            assert!(offer.display.rememberable);
+            assert!(
+                offer
+                    .display
+                    .label
+                    .contains("workspace-write · network off")
+            );
+            assert!(offer.display.label.contains("1 extra write"));
+            offer.reply.send(ApprovalAnswer::Always).unwrap();
+        });
+        assert_eq!(answer?, PermissionOutcome::PersistentAuthorized);
+        assert!(service.authorize(&call, None).await?.is_authorized());
+        service.set_shell_profile(ShellProfile::Unrestricted)?;
+        assert_eq!(
+            service.authorize(&call, None).await?,
+            PermissionOutcome::PermissionRequired
+        );
+        let (answer, ()) = tokio::join!(service.authorize(&call, Some(&sender)), async {
+            let offer = rx.recv().await.unwrap();
+            assert!(!offer.display.rememberable);
+            assert!(offer.display.label.contains("unrestricted"));
+            offer.reply.send(ApprovalAnswer::Session).unwrap();
+        });
+        assert_eq!(answer?, PermissionOutcome::PermissionRequired);
+        service.reset_session()?;
+        assert!(service.shell_authority()?.contains("workspace-write"));
+        let path = format!("{:?}", directory.path().join("cache"));
+        assert!(service.shell_report()?.contains(&path));
+        assert!(!service.shell_authority()?.contains(&path));
+        assert!(service.authorize(&call, None).await?.is_authorized());
+        for change in 0..3 {
+            let mut next = config.clone();
+            match change {
+                0 => next.shell.profile = ShellProfile::Unrestricted,
+                1 => next.shell.network = true,
+                _ => next.shell.writable_directories[0] = directory.path().join("other"),
+            }
+            assert!(PermissionService::new(next.clone(), binding.clone(), store.clone()).is_err());
+            let fresh = PermissionBinding::checked(&root, digest, &next)?;
+            let changed = PermissionService::new(next, fresh, store.clone())?;
+            assert_eq!(
+                changed.authorize(&call, None).await?,
+                PermissionOutcome::PermissionRequired
+            );
+        }
+        Ok(())
     }
 
     #[tokio::test]

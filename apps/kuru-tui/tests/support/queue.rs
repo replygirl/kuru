@@ -128,6 +128,14 @@ async fn launch_configured(
     extra: &str,
     hints: &[(&str, &str)],
 ) -> Result<(Terminal, mpsc::Receiver<Request>, Server)> {
+    let (rx, server) = scripted_provider(sandbox, extra).await?;
+    Ok((open_terminal(sandbox, false, hints)?, rx, server))
+}
+
+async fn scripted_provider(
+    sandbox: &Sandbox,
+    extra: &str,
+) -> Result<(mpsc::Receiver<Request>, Server)> {
     let (tx, rx) = mpsc::channel(8);
     let router = Router::new()
         .route(
@@ -147,7 +155,7 @@ async fn launch_configured(
     let server = Server(tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap()
     }));
-    Ok((open_terminal(sandbox, false, hints)?, rx, server))
+    Ok((rx, server))
 }
 
 fn config_path(sandbox: &Sandbox) -> std::path::PathBuf {
@@ -159,6 +167,15 @@ fn config_path(sandbox: &Sandbox) -> std::path::PathBuf {
 }
 
 fn open_terminal(sandbox: &Sandbox, resume: bool, hints: &[(&str, &str)]) -> Result<Terminal> {
+    let mut terminal = spawn_terminal(sandbox, resume, hints)?;
+    #[cfg(unix)]
+    terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
+    #[cfg(windows)]
+    terminal.frame_text(&["↵ send"], sandbox.startup)?;
+    Ok(terminal)
+}
+
+fn spawn_terminal(sandbox: &Sandbox, resume: bool, hints: &[(&str, &str)]) -> Result<Terminal> {
     let config = config_path(sandbox);
     let mut args = vec![
         "--model",
@@ -191,15 +208,13 @@ fn open_terminal(sandbox: &Sandbox, resume: bool, hints: &[(&str, &str)]) -> Res
             .envs(hints.iter().copied())
             .env("KURU_QUEUE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
-        let mut terminal = Terminal::spawn(command, 34, 100)?;
-        terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
-        terminal
+        Terminal::spawn(command, 34, 100)?
     };
     #[cfg(windows)]
     let terminal = {
         let mut overrides = vec![("KURU_QUEUE_KEY", "fixture")];
         overrides.extend_from_slice(hints);
-        let mut terminal = sandbox.start(
+        sandbox.start(
             if resume {
                 "native-queue-reopened"
             } else {
@@ -210,9 +225,7 @@ fn open_terminal(sandbox: &Sandbox, resume: bool, hints: &[(&str, &str)]) -> Res
             true,
             "responses",
             &overrides,
-        )?;
-        terminal.frame_text(&["↵ send"], sandbox.startup)?;
-        terminal
+        )?
     };
     Ok(terminal)
 }
@@ -301,6 +314,8 @@ fn finish(terminal: &mut Terminal) -> Result<()> {
 
 #[path = "conversation.rs"]
 mod conversation;
+#[path = "keybindings.rs"]
+mod keybindings;
 #[path = "mentions.rs"]
 mod mentions;
 #[path = "notifications.rs"]
@@ -312,6 +327,46 @@ mod themes;
 #[cfg(windows)]
 #[path = "typed_characters.rs"]
 mod typed_characters;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_help_keys_shows_local_defaults_at_two_widths() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = SERIAL.lock().await;
+        let sandbox = Sandbox::warmed().await?;
+        let (mut terminal, requests, _server) = launch(&sandbox).await?;
+        terminal.resize(24, 80)?;
+        terminal.send(b"/help keys\r")?;
+        for (rows, cols, marker) in [(24, 80, "[dreams]"), (48, 128, "[approval]")] {
+            if cols == 128 {
+                terminal.resize(rows, cols)?;
+            }
+            frame(
+                &mut terminal,
+                &[
+                    "Keyboard shortcuts",
+                    "built-in defaults",
+                    "Ctrl+C cancels",
+                    marker,
+                    "↵ send",
+                ],
+            )?;
+            let screen = terminal.screen();
+            if let Some(dir) = std::env::var_os("KURU_VISUAL_ARTIFACTS") {
+                std::fs::create_dir_all(&dir)?;
+                std::fs::write(
+                    std::path::PathBuf::from(dir).join(format!("keys-{cols}.txt")),
+                    screen,
+                )?;
+            }
+        }
+        terminal.send(b"/help typo\r")?;
+        frame(&mut terminal, &["Usage: /help [keys]", "↵ send"])?;
+        ensure!(requests.is_empty());
+        quit(&mut terminal)
+    })
+    .await
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_queue_turns_in_order_discard_and_apply_model_between_entries() -> Result<()> {
