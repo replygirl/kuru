@@ -75,8 +75,7 @@ impl Harness {
     pub(super) fn check_conversation(&self) -> Result<()> {
         self.conversation_profiles
             .instructions(self.session.profile.as_ref())?;
-        if let Some(program) = self.current_exercise()? {
-            let run = self.session.exercise.as_ref().expect("active exercise");
+        if let Some((program, run)) = self.current_exercise()? {
             let progress = &run.progress;
             ensure!(
                 run.declaration == declaration(self.session.mode, program)?
@@ -151,15 +150,20 @@ impl ExerciseStatus {
 }
 
 impl ExerciseProgress {
-    pub(super) fn initial(exercise: &Exercise) -> Self {
-        Self {
+    pub(super) fn initial(exercise: &Exercise) -> Result<Self> {
+        Ok(Self {
             name: exercise.name.clone(),
-            step: exercise.steps[0].name.clone(),
+            step: exercise
+                .steps
+                .first()
+                .context("exercise has no steps")?
+                .name
+                .clone(),
             repetition: 1,
             completed: 0,
             max_turns: exercise.max_turns,
             status: ExerciseStatus::Started,
-        }
+        })
     }
 
     // Reconstruct the unique cursor for this opt-in. Shape checks bound
@@ -168,7 +172,7 @@ impl ExerciseProgress {
         if !self.valid() || self.max_turns != exercise.max_turns {
             return Ok(false);
         }
-        let mut progress = Self::initial(exercise);
+        let mut progress = Self::initial(exercise)?;
         for _ in 0..self.completed {
             if !progress.status.running() {
                 return Ok(false);
@@ -229,17 +233,18 @@ impl ExerciseProgress {
     /// no turn and a return must land on an unconditional step, so this scan
     /// visits the remainder of the declaration at most once.
     pub(super) fn advance(&mut self, exercise: &Exercise) -> Result<()> {
-        let index = exercise
-            .steps
-            .iter()
-            .position(|step| step.name == self.step)
+        let mut steps = exercise.steps.iter();
+        let current = steps
+            .find(|step| step.name == self.step)
             .context("missing exercise step")?;
-        let current = &exercise.steps[index];
-        self.completed += 1;
+        self.completed = self
+            .completed
+            .checked_add(1)
+            .context("exercise cursor overflow")?;
         let next = if self.repetition < current.repeat {
             Some((&current.name, self.repetition + 1))
         } else {
-            exercise.steps[index + 1..].iter().find_map(|candidate| {
+            steps.find_map(|candidate| {
                 if let Some(condition) = &candidate.when
                     && self.completed < condition.after_turns
                 {
@@ -307,7 +312,7 @@ impl Harness {
         session.exercise = Some(Box::new(ExerciseRun {
             opted_in_after_turn: session.turns,
             declaration: declaration(session.mode, exercise)?,
-            progress: ExerciseProgress::initial(exercise),
+            progress: ExerciseProgress::initial(exercise)?,
         }));
         self.persist_state(self.config.clone(), self.topology.clone(), session, vec![])
             .await
@@ -325,42 +330,70 @@ impl Harness {
             .await
     }
 
-    fn current_exercise(&self) -> Result<Option<&Exercise>> {
-        let Some(progress) = self.session.running_exercise() else {
+    fn current_exercise(&self) -> Result<Option<(&Exercise, &ExerciseRun)>> {
+        let Some(run) = self
+            .session
+            .exercise
+            .as_deref()
+            .filter(|run| run.progress.status.running())
+        else {
             return Ok(None);
         };
-        Ok(Some(
-            self.exercises()
-                .iter()
-                .find(|program| program.name == progress.name)
-                .context("saved exercise unavailable, use /exercise exit")?,
-        ))
+        let exercise = self
+            .exercises()
+            .iter()
+            .find(|program| program.name == run.progress.name)
+            .context("saved exercise unavailable, use /exercise exit")?;
+        Ok(Some((exercise, run)))
     }
 
     pub(super) fn exercise_instruction(&self, phase: ActorPhase) -> Result<Option<&str>> {
         if matches!(phase, ActorPhase::Compact | ActorPhase::Dream) {
             return Ok(None);
         }
-        let Some(exercise) = self.current_exercise()? else {
+        let Some((exercise, run)) = self.current_exercise()? else {
             return Ok(None);
         };
-        let progress = self.session.running_exercise().expect("active exercise");
         let step = exercise
             .steps
             .iter()
-            .find(|step| step.name == progress.step)
+            .find(|step| step.name == run.progress.step)
             .context("saved exercise step unavailable, use /exercise exit")?;
         Ok(Some(&step.instruction))
     }
 
     pub(super) fn advance_exercise(&self, next: &mut Session) -> Result<()> {
-        if let Some(exercise) = self.current_exercise()? {
+        if let Some((exercise, run)) = self.current_exercise()? {
             next.exercise
-                .as_mut()
-                .expect("active exercise")
+                .as_deref_mut()
+                .filter(|next| **next == *run)
+                .context("active exercise changed before advancing")?
                 .progress
                 .advance(exercise)?;
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_exercise_never_advances_the_cursor() -> Result<()> {
+        let mut program: Exercise = serde_json::from_value(serde_json::json!({
+            "name": "test", "scope": "session", "max_turns": 2,
+            "steps": [{"name": "first", "instruction": "Start"}]
+        }))?;
+        let mut cursor = ExerciseProgress::initial(&program)?;
+        cursor.completed = u8::MAX;
+        let before = cursor.clone();
+        assert!(cursor.advance(&program).is_err());
+        assert_eq!(cursor, before);
+        program.steps.clear();
+        assert!(ExerciseProgress::initial(&program).is_err());
+        assert!(cursor.advance(&program).is_err());
+        assert_eq!(cursor, before);
         Ok(())
     }
 }

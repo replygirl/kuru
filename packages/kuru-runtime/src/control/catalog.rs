@@ -202,7 +202,11 @@ impl Client {
         self.initial
     }
 
-    pub(super) fn check_idle(&self, state: &State, alone: bool) -> Result<()> {
+    pub(super) fn check_idle<'a>(
+        &self,
+        state: &'a State,
+        alone: bool,
+    ) -> Result<&'a queue::Connection> {
         ensure!(
             self.initial
                 && !state.closed
@@ -211,7 +215,11 @@ impl Client {
                 && (!alone || state.schedule.clients.len() == 1),
             "session management unavailable"
         );
-        Ok(())
+        state
+            .schedule
+            .clients
+            .get(&self.id)
+            .ok_or_else(|| anyhow::anyhow!("session management connection has closed"))
     }
 
     /// The transport sends the acknowledgement and drops this client.
@@ -228,8 +236,7 @@ impl Client {
         let (reply, rx) = oneshot::channel();
         let (authority, bytes) = {
             let mut state = self.host.state();
-            self.check_idle(&state, selects)?;
-            let reviewer = &state.schedule.clients[&self.id].reviewer;
+            let reviewer = &self.check_idle(&state, selects)?.reviewer;
             let rights = (reviewer.authority, reviewer.bytes);
             state.managing = true;
             state.catalog = Some(Request { operation, reply });
