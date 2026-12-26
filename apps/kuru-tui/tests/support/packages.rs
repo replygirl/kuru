@@ -301,6 +301,190 @@ fn precedence_refusal_and_private_storage_survive_a_second_package() {
 }
 
 #[test]
+fn directory_and_archive_install_review_only_the_selected_document() {
+    use kuru_core::extensions::COLLECTION;
+    let env = Sandbox::fresh_cache();
+    let source = env.project.to_str().unwrap();
+    let member = env.project.join(NAME);
+    fs::create_dir(&member).unwrap();
+    fs::write(member.join(FILENAME), SAMPLE).unwrap();
+    let index = "format='1.0.0'\npackages=['field-notes', 'another']\n";
+    fs::write(env.project.join(COLLECTION), index).unwrap();
+    let review = rejected(
+        &env,
+        &["package", "install", member.to_str().unwrap()],
+        "--approve",
+    );
+    let sha = digest(&review);
+    assert!(
+        rejected(
+            &env,
+            &["package", "install", source],
+            "--select NAME from field-notes, another"
+        )
+        .is_empty()
+    );
+    rejected(
+        &env,
+        &["package", "install", source, "--select", "absent"],
+        "absent from",
+    );
+    rejected(
+        &env,
+        &["package", "install", source, "--select", "another"],
+        "could not open collection member",
+    );
+    let chosen = rejected(
+        &env,
+        &["package", "install", source, "--select", NAME],
+        "--approve",
+    );
+    assert_eq!(digest(&chosen), sha);
+    fs::write(env.project.join(FILENAME), SAMPLE).unwrap();
+    rejected(
+        &env,
+        &["package", "install", source, "--select", NAME],
+        "both a package",
+    );
+    fs::remove_file(env.project.join(FILENAME)).unwrap();
+    fs::write(
+        env.project.join(COLLECTION),
+        "format='1.0.0'\npackages=['field-notes']",
+    )
+    .unwrap();
+    assert_eq!(
+        digest(&rejected(
+            &env,
+            &["package", "install", source],
+            "--approve"
+        )),
+        sha
+    );
+
+    let archive = env.project.join("example.tar.gz");
+    let file = archive.to_str().unwrap();
+    let pack = |text: &str| {
+        use flate2::{Compression, write::GzEncoder};
+        let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+        for (name, content) in [
+            ("example/kuru-collection.toml", index),
+            ("example/field-notes/kuru-package.toml", text),
+            ("example/another/kuru-package.toml", "no authority"),
+        ] {
+            let mut header = tar::Header::new_ustar();
+            header.set_size(content.len() as u64);
+            header.set_cksum();
+            tar.append_data(&mut header, name, content.as_bytes())
+                .unwrap();
+        }
+        fs::write(&archive, tar.into_inner().unwrap().finish().unwrap()).unwrap();
+    };
+    pack(SAMPLE);
+    rejected(&env, &["package", "install", file], "--select");
+    rejected(
+        &env,
+        &["package", "install", file, "--select", "another"],
+        "invalid package",
+    );
+    env.success(&[
+        "package",
+        "install",
+        file,
+        "--select",
+        NAME,
+        "--approve",
+        sha,
+    ]);
+    assert!(!env.project.join("example").exists());
+    let installed = env.success(&["package", "inspect", NAME]);
+    assert_eq!(digest(&installed), sha);
+    assert!(installed.contains("example.tar.gz"));
+    pack(&SAMPLE.replace("field-notes", "second"));
+    rejected(&env, &["package", "update", NAME], "keep the package name");
+    env.success(&["package", "disable", NAME]);
+    let disabled = env.success(&["package", "inspect", NAME]);
+    pack(&SAMPLE.replace("version = \"1.0.0\"", "version = \"1.1.0\""));
+    let update = rejected(
+        &env,
+        &["package", "update", NAME, "--approve", sha],
+        "approved SHA-256",
+    );
+    assert_ne!(digest(&update), sha);
+    assert_eq!(env.success(&["package", "inspect", NAME]), disabled);
+    env.success(&["package", "update", NAME, "--approve", digest(&update)]);
+    assert!(
+        env.success(&["package", "list"])
+            .contains("field-notes 1.1.0")
+    );
+    let mut incomplete = fs::read(&archive).unwrap();
+    incomplete.truncate(incomplete.len() - 8);
+    fs::write(&archive, incomplete).unwrap();
+    let output = rejected(
+        &env,
+        &["package", "update", NAME, "--approve", digest(&update)],
+        "ustar",
+    );
+    assert!(output.is_empty());
+    assert_eq!(
+        digest(&env.success(&["package", "inspect", NAME])),
+        digest(&update)
+    );
+    env.success(&["package", "update", NAME, source, "--approve", sha]);
+    assert_eq!(digest(&env.success(&["package", "inspect", NAME])), sha);
+    env.success(&["package", "remove", NAME]);
+
+    pack(SAMPLE);
+    fs::hard_link(&archive, env.project.join("alias.tar.gz")).unwrap();
+    let output = rejected(
+        &env,
+        &[
+            "package",
+            "install",
+            file,
+            "--select",
+            NAME,
+            "--approve",
+            sha,
+        ],
+        "regular file must have exactly one hardlink",
+    );
+    assert!(output.is_empty());
+    assert!(env.success(&["package", "list"]).is_empty());
+    assert!(!env.data.exists());
+}
+
+#[test]
+fn collection_rejects_ambiguous_members_and_unsafe_paths() {
+    use kuru_core::extensions::{INDEX_LIMIT, select_member};
+    for list in [
+        "",
+        "'nameless', 'nameless'",
+        "'../unsafe'",
+        "'/root'",
+        "'a/b'",
+        "'.'",
+        "'..'",
+        "'x\\y'",
+    ] {
+        let index = format!("format='1.0.0'\npackages=[{list}]");
+        assert!(select_member(index.as_bytes(), None).is_err(), "{index}");
+    }
+    assert!(select_member(b"format='2.0.0'\npackages=['a']", None).is_err());
+    assert!(select_member(&vec![b'x'; INDEX_LIMIT + 1], None).is_err());
+    assert!(select_member(b"format='1.0.0'\npackages=['a']\nscript='x'", None).is_err());
+    let env = Sandbox::fresh_cache();
+    let file = env.project.join("package.tar.gz");
+    fs::File::create(&file)
+        .unwrap()
+        .set_len(8 * 1024 * 1024 + 1)
+        .unwrap();
+    let args = ["package", "install", file.to_str().unwrap()];
+    rejected(&env, &args, "exceeds size limit");
+    assert!(env.success(&["package", "list"]).is_empty());
+    assert!(!env.data.exists());
+}
+
+#[test]
 fn invalid_content_never_enters_review() {
     for invalid in [
         "format='1.0.0'\nname='empty'\nversion='0.0.1'\n".to_owned(),
