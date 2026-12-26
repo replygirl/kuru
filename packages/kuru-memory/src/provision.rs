@@ -2167,5 +2167,6 @@ async fn bounded_output(
 mod native_tests;
 #[cfg(test)]
 mod sweep_tests;
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests;

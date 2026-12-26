@@ -931,6 +931,10 @@ impl Search {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unreachable,
+    reason = "unexpected fixture branches must fail the test"
+)]
 mod tests {
     use super::*;
     use kuru_core::Message;

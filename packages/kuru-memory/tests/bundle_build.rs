@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 #[path = "../support/bundle.rs"]
 mod bundle;
 

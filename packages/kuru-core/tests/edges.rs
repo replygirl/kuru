@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use kuru_core::{
     Contribution, Mode, Relationship,
     RelationshipKind::{Alliance, Protection},

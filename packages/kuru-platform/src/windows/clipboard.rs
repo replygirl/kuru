@@ -91,6 +91,11 @@ pub(crate) fn read(limits: Limits) -> Result<Image, Error> {
 }
 
 #[cfg(feature = "test-support")]
+#[allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "the private desktop fixture asserts clipboard availability"
+)]
 mod fixture;
 #[cfg(feature = "test-support")]
 pub use fixture::check_private_image;

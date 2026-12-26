@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 #[cfg(windows)]
 use kuru_platform::windows::process::{
     Console, Lifetime, NativeChild as Child, NativeSpawnSpec, Stdio,

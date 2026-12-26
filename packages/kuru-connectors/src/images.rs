@@ -19,6 +19,10 @@ mod tests;
 
 /// Isolated, deterministic PNG input shared by native conversation fixtures.
 #[cfg(any(test, feature = "test-support"))]
+#[allow(
+    clippy::expect_used,
+    reason = "a fixture encoding failure must fail the test"
+)]
 pub fn fixture_png(width: u32, height: u32) -> Vec<u8> {
     let pixels = image::RgbImage::from_pixel(width, height, image::Rgb([23, 116, 157]));
     let mut bytes = Vec::new();
@@ -29,6 +33,10 @@ pub fn fixture_png(width: u32, height: u32) -> Vec<u8> {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+#[allow(
+    clippy::unwrap_used,
+    reason = "a fixture encoding failure must fail the test"
+)]
 pub fn fixture_animated_gif() -> Vec<u8> {
     use image::{Frame, Rgba, RgbaImage, codecs::gif::GifEncoder};
     let mut animated = Vec::new();
@@ -48,6 +56,10 @@ pub fn fixture_animated_gif() -> Vec<u8> {
 static TEST_CLIPBOARD: std::sync::OnceLock<fn() -> Option<Vec<u8>>> = std::sync::OnceLock::new();
 
 #[cfg(feature = "test-support")]
+#[allow(
+    clippy::expect_used,
+    reason = "a fixture child must install its clipboard once"
+)]
 pub fn fixture_clipboard(source: fn() -> Option<Vec<u8>>) {
     TEST_CLIPBOARD.set(source).expect("fresh clipboard fixture");
 }

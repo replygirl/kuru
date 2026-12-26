@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Explicitly paid native tool/permission acceptance; ordinary CI runs only
 //! the synthetic provider and guard cases. The paid and offline routes share
 //! the same real interactive UI and bounded child body.

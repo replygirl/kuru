@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![cfg(all(windows, feature = "tooling"))]
 
 use base64::Engine;

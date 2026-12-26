@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Explicitly paid, synthetic acceptance. Ordinary CI never selects this test.
 #![cfg(unix)]
 

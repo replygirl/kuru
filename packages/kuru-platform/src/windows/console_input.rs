@@ -247,7 +247,9 @@ pub(super) fn verify_fixture() -> io::Result<()> {
     };
     // Stands in for crossterm: it takes one record and reports it in full.
     let decode = || {
-        let (record, _) = console.first()?.expect("a record to decode");
+        let (record, _) = console.first()?.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::UnexpectedEof, "no console record to decode")
+        })?;
         console.remove_first()?;
         let key = key(&record).map(|key| (key.down, key.unit));
         Ok(Some((u32::from(record.EventType), key)))
@@ -330,7 +332,10 @@ pub(super) fn verify_fixture() -> io::Result<()> {
         move || console.wait()
     });
     console.stop()?;
-    assert!(!waiting.join().unwrap()?, "stop looked like input");
+    let resumed = waiting
+        .join()
+        .map_err(|_| io::Error::other("console wait thread panicked"))??;
+    assert!(!resumed, "stop looked like input");
     inject_focus(true)?;
     assert!(!console.wait()?, "input restarted a stopped wait");
     console.remove_first()
