@@ -1611,19 +1611,8 @@ fn dock_meters(view: &View, width: u16) -> String {
     let cost = view
         .usage
         .as_ref()
-        .and_then(|usage| {
-            [&usage.api_standard, &usage.api_equivalent]
-                .into_iter()
-                .find_map(|estimate| {
-                    let known = estimate.known_usd.as_ref()?;
-                    Some(if estimate.incomplete {
-                        format!("≥${known} est")
-                    } else {
-                        format!("≈${known} est")
-                    })
-                })
-        })
-        .unwrap_or_else(|| "cost unknown".to_owned());
+        .and_then(super::known_cost)
+        .unwrap_or_else(|| "cost unknown".into());
     if wide {
         format!("◆ {context}  ·  {cost}")
     } else {

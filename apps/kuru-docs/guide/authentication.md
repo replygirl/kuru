@@ -1,6 +1,6 @@
 # Authentication & models
 
-Kuru has three inference providers. The peer pool, memories, and tool permissions belong to Kuru regardless of which provider you choose.
+Kuru has three built-in providers and supports [named connections](/reference/configuration#named-providers). The peer pool, memories, and tool permissions belong to Kuru regardless of which provider you choose.
 
 | Provider    | Authentication                     | Use                                                        |
 | ----------- | ---------------------------------- | ---------------------------------------------------------- |
@@ -163,9 +163,8 @@ compatibility version `0.154.0`. Browser OAuth uses `/oauth/authorize` and
 paths. These are fixed connector values, not configuration options or a public
 OpenAI contract for Kuru, so availability can change or stop working.
 
-`responses` remains the separate, explicit API-key route. It alone honors
-`api_base` and `api_key_env`; Kuru never sends a ChatGPT session to that
-endpoint.
+`responses` and named Responses connections use `api_base` and `api_key_env`.
+Kuru never sends a ChatGPT session to a configurable endpoint.
 
 When this compatibility contract changes, update the connector literals and
 their independent loopback assertions together: `auth/tests.rs` covers browser
