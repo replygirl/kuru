@@ -1122,6 +1122,13 @@ Each [local user](../apps/kuru-docs/concepts/data-privacy.md#local-user-profiles
 has separate credentials, pairings, sessions and receiver status. Add
 `--profile NAME` to run or inspect the gateway for another one.
 
+When a platform throttles a poll or a connection attempt, Kuru waits
+at least the interval the service supplied. This includes a long Discord
+session reset. Other accounts keep running and Ctrl+C interrupts the
+wait. For an explicitly refused text reply, Kuru may retry the affected
+part once if the platform asks it to wait two minutes or less. A longer
+wait stops that reply. Kuru never repeats an uncertain send.
+
 The first authorized message must receive a retention and audience
 notice before Kuru opens the project. Send `kuru status` to see the
 notice again. Conversation text goes through ordinary model, hook and

@@ -13,6 +13,14 @@ pub enum SendOutcome {
     Uncertain,
 }
 
+impl SendOutcome {
+    /// Only retry an explicitly refused reply part within the delivery window.
+    /// A receiver can wait longer without holding a pending reply open.
+    pub(crate) fn rate_limited(wait: Option<Duration>) -> Self {
+        Self::RateLimited(wait.filter(|d| *d <= Duration::from_secs(120)))
+    }
+}
+
 impl Adapter {
     /// The runtime already bounds a public response at 32 KiB. Reserve space
     /// for its public outcome label. Emit one complete character at a time so
@@ -127,7 +135,7 @@ impl Adapter {
             || (channel == Channel::Telegram && body["error_code"] == 429)
             || (channel == Channel::Slack && body["error"] == "ratelimited")
         {
-            return SendOutcome::RateLimited(retry_delay(retry_after, body));
+            return SendOutcome::rate_limited(retry_delay(retry_after, body));
         }
         // Slack documents that part of the operation can have succeeded before
         // either of these errors, so the message may already be visible.
@@ -192,8 +200,20 @@ pub(crate) fn retry_delay(retry_after: Option<&str>, body: &Value) -> Option<Dur
         .or_else(|| body["retry_after"].as_f64())
         .or_else(|| body["parameters"]["retry_after"].as_f64());
     seconds
-        .filter(|s| s.is_finite() && (0.0..=120.0).contains(s))
-        .map(|s| Duration::from_secs_f64(s.max(0.1)))
+        .filter(|s| s.is_finite() && *s >= 0.0)
+        // Keep a long minimum even if the local clock cannot schedule it.
+        .map(|s| Duration::try_from_secs_f64(s.max(0.1)).unwrap_or(Duration::MAX))
+}
+
+#[cfg(test)]
+#[test]
+fn unrepresentable_minimum_never_permits_a_short_retry() {
+    let wait = retry_delay(Some("1e100"), &Value::Null);
+    assert_eq!(wait, Some(Duration::MAX));
+    assert_eq!(
+        SendOutcome::rate_limited(wait),
+        SendOutcome::RateLimited(None)
+    );
 }
 
 pub(crate) fn telegram_destination(address: &Address) -> Result<(i64, Option<u64>)> {

@@ -152,7 +152,7 @@ pub(super) async fn identify(bot: &Bot) -> Result<(Session, Adapter)> {
     if starts["remaining"].as_u64().ok_or(Issue::Invalid)? == 0 {
         let delay = starts["reset_after"]
             .as_u64()
-            .filter(|n| (1..=120_000).contains(n))
+            .filter(|n| *n != 0)
             .map(Duration::from_millis);
         return Err(Issue::RateLimited(delay));
     }
