@@ -4732,6 +4732,7 @@ impl Harness {
         .await?;
         validate_topology_with_profile(&snapshot.topology, &config, &profile)?;
         topology_state::bind(&mut profile, &snapshot.topology)?;
+        session.procedure = attention::load(&memory, &self.scope, &profile).await?;
         let namespaces = prepared_actor_namespaces(&self.scope, &profile, &snapshot.topology)?;
         self.tools.revalidate_root()?;
         self.tools.validate_permission_context(&config)?;
