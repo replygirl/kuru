@@ -104,6 +104,11 @@ is bounded and read-only. Explicit candidate abandonment binds the inspected
 exact ref, base and head to its own typed request outcome; never promote, replay
 or abandon a candidate from missing or ambiguous evidence.
 
+Every application build embeds the checked offline speech model and notices.
+The connectors package owns the platform-independent pin and `speech:prepare`
+task. Use the existing private build mirror and local application verifier.
+Keep memory-only and delivery helper builds independent of speech inputs.
+
 Every ordinary Kuru executable embeds its target's verified full-Dolt archive
 and upstream licenses. `kuru-memory` owns the authoritative asset manifest,
 local-only build verifier and `bundle:prepare` mise task; the independent

@@ -1504,6 +1504,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "flite-rs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2c9f547101762d179767ad7deefa297a8b4201a80a7f0cebaf787ed017c591c8"
+
+[[package]]
 name = "fluent-uri"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2637,6 +2643,7 @@ dependencies = [
  "base64 0.23.1",
  "cap-fs-ext",
  "cap-std",
+ "flite-rs",
  "futures",
  "getrandom 0.4.3",
  "grep-matcher",
@@ -2649,6 +2656,7 @@ dependencies = [
  "kuru-platform",
  "nix 0.31.3",
  "reqwest",
+ "roest-whisper",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -3974,6 +3982,12 @@ dependencies = [
  "serde_json",
  "syn 3.0.6",
 ]
+
+[[package]]
+name = "roest-whisper"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1a9b3e26f180ad5f22e191f05f0d81c1c32f2cf6e00e43960ea5c11255c07842"
 
 [[package]]
 name = "roff"

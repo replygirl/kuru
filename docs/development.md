@@ -2217,6 +2217,56 @@ tests.
 
 ## Bundled engine build inputs
 
+### Release size
+
+Older updaters accept at most 128 MiB of expanded archive contents, including
+the executable, documentation and tar padding. A smaller download alone cannot
+solve an expanded size failure. The Cargo release profile optimizes for size
+and keeps speed optimizations for SHA-256, DEFLATE and Whisper. When changing
+these dependencies, check the package overrides against `Cargo.lock`.
+
+Use `mise run build:release` and select the resulting executable by absolute
+path with `KURU_EMBEDDED_TEST_BINARY` for
+`mise run //apps/kuru-tui:test:embedded-runtime`. The native jobs also check
+the actual packages and upgrades from an earlier release. Keep the full
+bundled inputs and measure opening times when tuning the profile.
+
+### Offline speech model
+
+Every installed application carries the same English Whisper tiny.en Q5_0
+weights. Flite, its voice data and the recognition engine are pinned Rust
+dependencies. The application includes their notices. No speech data is
+downloaded during ordinary use.
+
+The connectors package pins the [upstream model](https://huggingface.co/Pomni/whisper-tiny.en-ggml-allquants/resolve/e48392c8bf4f2051e6761a4334fce6b0661b7a3d/ggml-tiny.en-q5_0.bin)
+by commit, byte size and SHA-256 in `packages/kuru-connectors/support/speech-model.json`.
+The delivery helper prepares it under its digest in the same private build
+mirror as the database archives. The app build checks the file identity,
+size and digest again before embedding the bytes.
+
+Application mise tasks prepare both inputs. For a manual Cargo build,
+also run the following once in the source checkout.
+
+```sh
+mise run //packages/kuru-connectors:speech:prepare
+```
+
+For an offline build use the exact `ggml-tiny.en-q5_0.bin` file. The shared
+`KURU_DOLT_BUNDLE_DIR` must be absolute. `KURU_DOLT_BUNDLE_OFFLINE=true`
+prevents both preparation tasks from fetching missing inputs.
+
+```sh
+mise run //packages/kuru-connectors:speech:prepare -- --archive /path/to/ggml-tiny.en-q5_0.bin --offline
+```
+
+You can also set `KURU_SPEECH_BUNDLE_ARCHIVE` to the file path. The ordinary
+engine archive override applies only to Dolt. CI prepares the weights once
+for the partition jobs and imports them on each private runner. If verification
+fails, check the upstream revision and digest before importing into a clean
+mirror. Never replace a pin just to accept different bytes.
+
+### Database archives
+
 Every Kuru executable contains its target's pinned full-Dolt archive and license
 notices. Installed applications extract this engine locally, including on a
 first offline launch. The archive is a build input; memory provisioning never
@@ -2291,14 +2341,16 @@ target. Preparation runs its helper on the build host and never executes the
 selected archive. Cross-compilation still requires the appropriate Rust target
 and platform linker. Unsupported targets fail without substituting a host archive.
 
-For an offline source build, obtain the matching pinned archive from the manifest
-and import it into a writable build-input cache:
+For an offline source build, import the pinned Dolt archive for your target
+and the [speech model](#offline-speech-model) into the same writable cache.
 
 ```sh
 KURU_DOLT_BUNDLE_DIR=/absolute/path/to/build-inputs \
   mise run //packages/kuru-memory:bundle:prepare -- \
   --target x86_64-unknown-linux-gnu \
   --archive /absolute/path/to/dolt-linux-amd64.tar.gz --offline
+KURU_DOLT_BUNDLE_DIR=/absolute/path/to/build-inputs \
+  mise run //packages/kuru-connectors:speech:prepare -- --archive /absolute/path/to/ggml-tiny.en-q5_0.bin --offline
 
 KURU_DOLT_BUNDLE_DIR=/absolute/path/to/build-inputs \
 KURU_DOLT_BUNDLE_OFFLINE=true \
@@ -2309,7 +2361,7 @@ CARGO_NET_OFFLINE=true \
 Local imports receive the same size and checksum validation as downloads. The
 build-only `KURU_DOLT_BUNDLE_ARCHIVE` variable also supplies a local archive;
 `KURU_DOLT_BUNDLE_OFFLINE=true` refuses missing prepared inputs without downloading.
-These settings govern engine preparation, so prepare the pinned Rust toolchain
+These settings govern build inputs. Prepare the pinned Rust toolchain
 and Cargo dependencies separately before going offline.
 
 Cargo's build script selects by `TARGET`, verifies local bytes again and copies
@@ -2322,11 +2374,12 @@ These entrypoints prepare Rust and the bundled input through mise, then install
 the complete executable. See
 [installation](install.md#build-from-source) for requirements and destinations.
 
-For an offline Windows build, import the manifest's matching ZIP, then build:
+For an offline Windows build, import the matching ZIP and the same speech model.
 
 ```powershell
 $env:KURU_DOLT_BUNDLE_DIR = 'C:\BuildInputs\kuru'
 mise run //packages/kuru-memory:bundle:prepare -- --target x86_64-pc-windows-msvc --archive C:\Downloads\dolt-windows-amd64.zip --offline
+mise run //packages/kuru-connectors:speech:prepare -- --archive C:\Downloads\ggml-tiny.en-q5_0.bin --offline
 $env:KURU_DOLT_BUNDLE_OFFLINE = 'true'
 $env:CARGO_NET_OFFLINE = 'true'
 mise run //apps/kuru-tui:build:release -- --target x86_64-pc-windows-msvc
@@ -2339,6 +2392,7 @@ the same way and build for the Arm target:
 ```powershell
 $env:KURU_DOLT_BUNDLE_DIR = 'C:\BuildInputs\kuru'
 mise run //packages/kuru-memory:bundle:prepare -- --target aarch64-pc-windows-msvc --archive C:\Downloads\dolt-windows-arm64.zip --offline
+mise run //packages/kuru-connectors:speech:prepare -- --archive C:\Downloads\ggml-tiny.en-q5_0.bin --offline
 $env:KURU_DOLT_BUNDLE_OFFLINE = 'true'
 $env:CARGO_NET_OFFLINE = 'true'
 mise run //apps/kuru-tui:build:release -- --target aarch64-pc-windows-msvc

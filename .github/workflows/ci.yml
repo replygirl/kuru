@@ -82,6 +82,7 @@ jobs:
         shell: bash
         run: |
           # bundle:prepare checks each archive against its committed pin again.
+          mise run //packages/kuru-connectors:speech:prepare -- --archive "$RUNNER_TEMP/bundle-inputs/speech.bin" --offline
           cd -- "$RUNNER_TEMP/bundle-inputs"
           shopt -s nullglob
           archives=(*.archive)
@@ -150,8 +151,11 @@ jobs:
           for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin "$fixture"; do
             mise run //packages/kuru-memory:bundle:prepare -- --target "$target"
           done
+          mise run //packages/kuru-connectors:speech:prepare
+          speech=$(jq -er .sha256 packages/kuru-connectors/support/speech-model.json)
           for label in "${!sets[@]}"; do
             mkdir -p "$inputs/$label"
+            cp -- "$KURU_DOLT_BUNDLE_DIR/$speech.archive" "$inputs/$label/speech.bin"
             for target in ${sets[$label]}; do
               sha=$(jq -er --arg target "$target" '.assets[] | select(.target == $target) | .archive_sha256' "$manifest")
               cp -- "$KURU_DOLT_BUNDLE_DIR/$sha.archive" "$inputs/$label/$target.archive"
@@ -355,6 +359,7 @@ jobs:
         shell: bash
         run: |
           # bundle:prepare checks each archive against its committed pin again.
+          mise run //packages/kuru-connectors:speech:prepare -- --archive "$RUNNER_TEMP/bundle-inputs/speech.bin" --offline
           cd -- "$RUNNER_TEMP/bundle-inputs"
           shopt -s nullglob
           archives=(*.archive)
@@ -741,6 +746,7 @@ jobs:
         shell: bash
         run: |
           # bundle:prepare checks each archive against its committed pin again.
+          mise run //packages/kuru-connectors:speech:prepare -- --archive "$RUNNER_TEMP/bundle-inputs/speech.bin" --offline
           cd -- "$RUNNER_TEMP/bundle-inputs"
           shopt -s nullglob
           archives=(*.archive)

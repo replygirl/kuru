@@ -1941,6 +1941,10 @@ fn partitions_import_bundle_inputs_one_job_of_the_run_fetched_and_verified() {
     assert!(fetch.contains(
         "            mise run //packages/kuru-memory:bundle:prepare -- --target \"$target\"\n"
     ));
+    assert!(fetch.contains("mise run //packages/kuru-connectors:speech:prepare\n"));
+    assert!(
+        fetch.contains("\"$KURU_DOLT_BUNDLE_DIR/$speech.archive\" \"$inputs/$label/speech.bin\"")
+    );
     assert!(!fetch.contains("KURU_DOLT_BUNDLE_OFFLINE"));
     let sets: Vec<(String, Vec<String>)> = fetch
         .lines()
@@ -2016,6 +2020,7 @@ fn partitions_import_bundle_inputs_one_job_of_the_run_fetched_and_verified() {
         assert!(!steps[fetched].contains("if:"), "every partition imports");
         assert!(steps[imported].contains(import));
         assert!(steps[imported].contains(command));
+        assert!(steps[imported].contains(r#"mise run //packages/kuru-connectors:speech:prepare -- --archive "$RUNNER_TEMP/bundle-inputs/speech.bin" --offline"#));
         assert!(!steps[imported].contains("if:"));
         assert_eq!(fetched + 1, imported);
         assert!(imported < position(first_build));

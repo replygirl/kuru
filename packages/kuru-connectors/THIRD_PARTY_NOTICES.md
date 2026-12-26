@@ -55,3 +55,13 @@ LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE
 AND NONINFRINGEMENT. In no event shall the authors be liable for any claim,
 damages or other liability arising from, out of or in connection with the
 software or its use.
+
+The local speech processors use [roest-whisper 0.1.0](https://docs.rs/crate/roest-whisper/0.1.0)
+and [flite-rs 0.3.0](https://docs.rs/crate/flite-rs/0.3.0) with its US English
+language data and the Kal and SLT voices. Their license texts, notices and
+data credits accompany [the speech processors](./SPEECH-LICENSES.txt).
+
+The recognition proof expects [Whisper Tiny English, GGML Q5_0](https://huggingface.co/Pomni/whisper-tiny.en-ggml-allquants/resolve/e48392c8bf4f2051e6761a4334fce6b0661b7a3d/ggml-tiny.en-q5_0.bin),
+a quantized version of the [OpenAI Whisper](https://github.com/openai/whisper) weights.
+Its 29,889,227 bytes have SHA-256
+`3d11806c1fec19226f210c5286f58ef8c0e883c8b1f6a8a9c695c3b1fee35ce8`.
