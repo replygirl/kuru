@@ -151,7 +151,7 @@ description = "Check release ordering, signing boundaries and Homebrew HTTP cont
 env.RUST_TEST_THREADS = "2"
 tools."aqua:cocogitto/cocogitto" = "{{vars.kuru_cocogitto_version}}"
 tools."github:jdx/communique" = "{{vars.kuru_communique_version}}"
-run = "cargo test -p kuru-delivery --all-features --locked --test release_workflow --test homebrew --test signing --test delivery_cli --test homebrew_acceptance"
+run = "cargo test -p kuru-delivery --all-features --locked --test release_workflow --test release_provenance --test homebrew --test signing --test delivery_cli --test homebrew_acceptance"
 
 [tasks.tool]
 dir = "{{config_root}}/../.."

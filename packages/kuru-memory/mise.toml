@@ -4,6 +4,11 @@ kuru_llvm_mingw_version = "20260922"
 # Capture the consumer target before the preparation task clears Cargo's target.
 kuru_memory_bundle_target = "{{env.CARGO_BUILD_TARGET | default(value='host')}}"
 
+[tasks."bundle:verify-upstream"]
+description = "Check the selected Dolt release and public evidence for a proposed pin refresh"
+dir = "{{config_root}}/../.."
+run = "cargo run -p kuru-delivery --features tooling --locked --bin kuru-delivery -- bundle verify-upstream"
+
 [tasks."bundle:prepare"]
 description = "Prepare the verified engine archive embedded by the next build"
 dir = "{{config_root}}/../.."

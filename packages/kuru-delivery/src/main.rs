@@ -2,6 +2,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use kuru_delivery::{
     advisory, archive, bundle, coverage, docs, open_time, published_windows, repo, shell_support,
+    upstream,
 };
 use std::{ffi::OsString, path::PathBuf};
 
@@ -185,6 +186,14 @@ enum BundleCommand {
         #[arg(long, env = "KURU_DOLT_BUNDLE_OFFLINE")]
         offline: bool,
     },
+    /// Check upstream release and signature evidence for proposed engine pins.
+    VerifyUpstream {
+        #[arg(long, default_value = "packages/kuru-memory/support/dolt-assets.json")]
+        manifest: PathBuf,
+        /// Directory containing the original upstream release archives.
+        #[arg(long)]
+        archives: PathBuf,
+    },
     Prepare {
         #[arg(long, default_value = "packages/kuru-memory/support/dolt-assets.json")]
         manifest: PathBuf,
@@ -295,6 +304,9 @@ async fn main() -> Result<()> {
         } => {
             advisory::scan(&database, &audit_bin).await?;
         }
+        Command::Bundle {
+            command: BundleCommand::VerifyUpstream { manifest, archives },
+        } => println!("{}", upstream::check(&manifest, &archives).await?),
         Command::Bundle {
             command:
                 BundleCommand::Speech {

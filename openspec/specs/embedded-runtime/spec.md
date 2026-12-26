@@ -225,3 +225,50 @@ Every ordinary Kuru executable SHALL contain the pinned, verified speech model, 
 
 - **WHEN** a packaged application is installed or updated in a clean environment
 - **THEN** the installed voice check can exercise its embedded model with no external model or download
+
+### Requirement: Attested embedded engine identity
+
+For each supported target, Kuru SHALL authenticate the exact compressed Dolt archive in the final executable against the compiled commit's inventory and pins before signing a Kuru statement. The statement SHALL distinguish upstream pin matches from Kuru builds and preserve the compiling run for a reused build.
+
+#### Scenario: Cached Windows ARM64 engine
+
+- **WHEN** a Release run selects a cached, pin-verified engine
+- **THEN** its statement cites the build receipt retained with those exact bytes and the source recipe
+- **AND** a missing, malformed or mismatched receipt cannot supply a compilation claim
+- **AND** a cache hit never attributes compilation to the consuming job
+
+#### Scenario: Upstream archive
+
+- **WHEN** an executable carries a verified upstream ZIP or compressed tar
+- **THEN** the statement binds the target and pinned archive and executable digests to that final Kuru archive
+- **AND** it reports Kuru's observation without claiming an upstream signature
+
+#### Scenario: Ambiguous engine evidence
+
+- **WHEN** a final executable lacks its pinned embedded archive, contains it more than once, exhausts the inspection budget or disagrees with the claimed engine
+- **THEN** the candidate cannot pass provenance verification
+- **AND** no request for missing engine bytes occurs at installation or first use
+
+### Requirement: Check upstream evidence before refreshing engine pins
+
+The maintainer refresh procedure MUST check the proposed upstream archives against the selected Dolt release, source revision and published signatures or attestations. It SHALL require successful verification of applicable evidence before accepting the pins, distinguish a successful search with no evidence from an unavailable search, and preserve the ordinary offline build and provisioning paths.
+
+#### Scenario: Upstream supplies evidence
+
+- **WHEN** public Dolt artifact attestations cover a candidate upstream archive
+- **THEN** each applicable attestation must verify for that publisher, source and archive before a receipt identifies the target and digest as verified
+
+#### Scenario: No upstream evidence found
+
+- **WHEN** the release and archive checks succeed and a complete public search returns no applicable signatures or attestations
+- **THEN** the maintainer records the absence for that digest without inferring endorsement or making later installations repeat the search
+
+#### Scenario: Evidence cannot be established
+
+- **WHEN** a source, name, archive or digest differs, a lookup is incomplete, an offered signature is unsupported or any verification fails
+- **THEN** the refresh stops without accepting the pins or issuing a partial success receipt
+
+#### Scenario: Kuru builds the engine
+
+- **WHEN** the manifest includes an engine built by Kuru from pinned sources
+- **THEN** its archive remains subject to the reproducible build checks and receives no upstream archive claim

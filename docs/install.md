@@ -244,6 +244,26 @@ corruption; trust comes from the release source you choose. Each step's limit
 also covers its error output, so send the installer's output to a terminal, a
 pipe or a new file rather than appending it to a log already over 64 KiB.
 
+## Verify release provenance
+
+For a release that includes GitHub attestations, download the [archive](https://github.com/replygirl/kuru/releases) and `SHA256SUMS`. Choose its successful [Release run](https://github.com/replygirl/kuru/actions/workflows/release.yml) on main. In the commands below replace `RUN_ID`, `VERSION` and `ARCHIVE` with the numeric ID from the run URL, the version without `v` and the downloaded filename.
+
+```sh
+gh run view RUN_ID --repo replygirl/kuru --json headSha --jq .headSha
+gh api repos/replygirl/kuru/commits/vVERSION --jq .sha
+```
+
+The first result identifies the workflow dispatch. The second is the version commit Kuru compiled. Substitute the first for `DISPATCH_SHA` and run both checks with a current [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify).
+
+```sh
+gh attestation verify ARCHIVE --repo replygirl/kuru --signer-workflow replygirl/kuru/.github/workflows/release.yml --source-ref refs/heads/main --source-digest DISPATCH_SHA --deny-self-hosted-runners
+gh attestation verify ARCHIVE --repo replygirl/kuru --signer-workflow replygirl/kuru/.github/workflows/release.yml --source-ref refs/heads/main --source-digest DISPATCH_SHA --deny-self-hosted-runners --predicate-type https://github.com/replygirl/kuru/attestations/release/v1 --format json
+```
+
+Repeat for `SHA256SUMS`. Require success and check that the second command's `verificationResult.statement.predicate` has the expected `version`, `dispatch_sha` and `compiled_sha`. For your target, compare the `engines` entry with `packages/kuru-memory/support/dolt-assets.json` at that compiled commit.
+
+GitHub verifies the signing workflow and file digest. Kuru reports the embedded archive match, the executable pin and whether the archive matched upstream bytes or a recorded Kuru build. This does not authenticate upstream signatures, certify the code or replace platform signature checks. Kuru's offline installation, startup and update paths require no extra verifier. Older releases can lack attestations.
+
 ## Shell completions and manual page
 
 The current direct installer places verified support snapshots at

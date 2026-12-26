@@ -49,6 +49,21 @@ enum Action {
         #[arg(long)]
         notes: PathBuf,
     },
+    /// Measure a final candidate or verify both signed Release statements.
+    Provenance {
+        #[arg(long)]
+        version: Version,
+        #[arg(long)]
+        dispatch: String,
+        #[arg(long)]
+        sha: String,
+        #[arg(long)]
+        engine_origin: String,
+        #[arg(long, default_value = "dist")]
+        directory: PathBuf,
+        #[command(subcommand)]
+        operation: Evidence,
+    },
     Publish {
         #[arg(long)]
         version: Version,
@@ -118,6 +133,12 @@ enum Action {
         sha: String,
     },
 }
+#[derive(Subcommand)]
+enum Evidence {
+    Prepare { output: PathBuf },
+    Verify { proofs: PathBuf },
+}
+
 fn github() -> Result<GitHub> {
     GitHub::new(
         &std::env::var("GH_REPO").context("GH_REPO is required")?,
@@ -142,6 +163,28 @@ fn emit(values: &[(&str, &str)]) -> Result<()> {
 async fn execute(root: &Path, action: Action) -> Result<()> {
     match action {
         Action::Version { bump } => println!("{}", release::compute_version(root, &bump).await?),
+        Action::Provenance {
+            version,
+            dispatch,
+            sha,
+            engine_origin,
+            directory,
+            operation,
+        } => {
+            let candidate = release::provenance::Candidate::measure(
+                root,
+                &directory,
+                version,
+                &dispatch,
+                &sha,
+                &engine_origin,
+            )
+            .await?;
+            match operation {
+                Evidence::Prepare { output } => candidate.prepare(&output)?,
+                Evidence::Verify { proofs } => candidate.verify(root, &proofs).await?,
+            }
+        }
         Action::Plan { bump } => {
             let plan = release::plan(root, &bump).await?;
             emit(&[

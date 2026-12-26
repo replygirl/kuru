@@ -2435,6 +2435,44 @@ archive retain their hashes. The rejected builds leave the memory build-script
 fingerprint dirty, so the next build of that target directory reruns the build
 script and recompiles kuru-memory and its dependents.
 
+### Check an upstream engine pin refresh
+
+Before accepting new upstream archive pins, inspect the
+[Dolt release](https://github.com/dolthub/dolt/releases) and upstream signing
+instructions. Verify any signatures published separately, using the issuer's
+documented verifier and trusted identity. Record the issuer, verification
+command and result. Stop if the evidence is unavailable or cannot be verified.
+
+Prepare the proposed manifest in your checkout. Put the original upstream
+archives for that release in one directory under their published names.
+Run the following task with a current GitHub CLI that can read public releases
+and verify artifact attestations.
+
+```sh
+mise run //packages/kuru-memory:bundle:verify-upstream -- --archives /absolute/path/to/archives
+```
+
+The task checks the tag's source commit, release entries, local sizes and
+SHA-256 digests. It checks the
+[organization's public digest index](https://docs.github.com/en/rest/orgs/attestations#list-attestations)
+and requires [GitHub CLI verification](https://cli.github.com/manual/gh_attestation_verify)
+of all advertised Dolt repository attestations against the pinned source and
+archive. An incomplete lookup, unverified report, unfamiliar signature asset
+or unsupported predicate stops the task. Review and add support for any new
+format before accepting a refresh. Do not remove pins or bypass the check.
+
+Keep the complete JSON receipt and the release-note review in the change's
+verification record. Each `none-found` entry records a successful public
+search with no applicable evidence for that digest. A `no-public-listing`
+entry records GitHub's specific 404 response for the organization's
+attestation index for a digest already checked against the public release.
+Neither result implies upstream endorsement. Other errors, including a
+missing release or failed verification, stop the refresh.
+Recheck after changing the proposed pins. The receipt is separate
+from Kuru's [release statements](release.md), applies only to upstream assets
+and never enters an installed executable or the prepared input cache.
+Ordinary builds and offline installations do not run this task.
+
 ### Source-built engine inputs
 
 Upstream Dolt publishes no archive for some targets, currently

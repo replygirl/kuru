@@ -242,6 +242,17 @@ impl ManifestAsset {
         self.compressed_bytes.is_some() && self.archive_sha256 != UNPINNED
     }
 
+    pub(crate) fn validate_upstream(&self, url: &str, file: &mut File) -> Result<()> {
+        ensure!(
+            self.provenance == Provenance::Upstream
+                && self.url.as_deref() == Some(url)
+                && self.archive_pinned(),
+            "expected a pinned upstream archive for {}",
+            self.target
+        );
+        validate(file, &archive_identity(self))
+    }
+
     pub(crate) fn notices(&self) -> &[Notice] {
         self.notices.as_deref().unwrap_or_default()
     }
@@ -521,13 +532,17 @@ fn manifest(path: &Path, target: &str) -> Result<Asset> {
     let manifest = load_manifest(path)?;
     let asset = manifest.select(target)?;
     ensure!(asset.archive_pinned(), "{}", unpinned_message(target));
-    Ok(Asset {
+    Ok(archive_identity(asset))
+}
+
+fn archive_identity(asset: &ManifestAsset) -> Asset {
+    Asset {
         target: asset.target.clone(),
         url: asset.url.clone().unwrap_or_default(),
         built: asset.provenance == Provenance::Built,
         compressed_bytes: asset.compressed_bytes.unwrap_or_default(),
         archive_sha256: asset.archive_sha256.clone(),
-    })
+    }
 }
 
 /// Resolve the conventional default from the manifest's owning workspace. An
