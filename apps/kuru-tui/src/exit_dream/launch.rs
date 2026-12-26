@@ -94,15 +94,21 @@ impl Plan {
             hand_over(&request, &mut input, &mut output, root, state).await
         }
         .await;
-        match admission {
-            Ok(Some(id)) => Ok(Some(Background { child, id })),
-            Ok(None) => reap(child).await.map(|()| None),
-            Err(error) => finish(
-                Err(error.context("exit dream admission failed after the turn was saved")),
-                reap(child).await,
-                "exit dream worker",
-            ),
-        }
+        settle(admission, child).await
+    }
+}
+
+async fn settle(admission: Result<Option<Uuid>>, child: Child) -> Result<Option<Background>> {
+    match admission {
+        Ok(Some(id)) => Ok(Some(Background { child, id })),
+        // The worker still has to close its memory. Like a running dream, it
+        // finishes by itself and must not hold the answer or fail it.
+        Ok(None) => Ok(None),
+        Err(error) => finish(
+            Err(error.context("exit dream admission failed after the turn was saved")),
+            reap(child).await,
+            "exit dream worker",
+        ),
     }
 }
 
@@ -163,4 +169,30 @@ async fn reap(mut child: Child) -> Result<()> {
     #[cfg(windows)]
     child.wait(kuru_memory::service::HANDSHAKE_TIMEOUT).await?;
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_worker_that_owes_no_dream_does_not_hold_the_answer() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            // `cat` keeps running until its input closes.
+            let mut worker = kuru_platform::unix::spawn_piped(std::process::Command::new("cat"))?;
+            let running = worker.stdin.take();
+            let settled = tokio::time::timeout(
+                kuru_memory::service::HANDSHAKE_TIMEOUT,
+                settle(Ok(None), worker),
+            )
+            .await;
+            drop(running);
+            ensure!(
+                settled.context("waited for the worker to exit")??.is_none(),
+                "a dream is still owed"
+            );
+            Ok(())
+        })
+        .await
+    }
 }
