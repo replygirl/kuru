@@ -629,10 +629,68 @@ For a running memory service with a newer project schema, `kuru doctor --json`
 reports that condition on the memory check, the action `upgrade_kuru` and
 `versions` with `schema`, `found` and `supported`. Doctor exits with code 3.
 
+## Dictate a draft or hear an answer
+
+Voice starts off each time you open the terminal. Type `/voice` to see
+your choices. The full screen shows the selected speech sources at the
+top. Plain mode prints each change on its own line.
+
+1. Choose `/voice local` for English dictation with the included Whisper
+   model. Or choose `/voice chatgpt` to send the recording through your
+   active ChatGPT sign-in for transcription. Use `/login` first for that route.
+2. With the composer idle, press **Alt+V** once. Check that **Recording**
+   and the intended source are visible. Press **Alt+V** again to finish.
+   **Esc** discards the recording. If your terminal intercepts Alt+V,
+   change `composer.dictate` in [your shortcuts](#change-keyboard-shortcuts).
+3. Review the draft, edit it and press **Enter** yourself. Check any
+   leading `/` or `!` as carefully as you would with typed commands.
+   An approval, review or question still needs your own input.
+
+At 8 MiB of mono samples (about 4 minutes 22 seconds), Kuru ends capture
+and transcribes the clip. You can pause, move the pointer or scroll while
+dictating. Typing, leaving the composer or losing focus during recording
+or transcription cancels dictation. Device failure or an account
+change leaves the existing draft available. No failure switches speech
+sources or sends the recording through an API key.
+
+Use `/voice read on` for spoken public replies. Kuru reads each new answer
+after it settles, starting with the speaker's displayed name. Playback uses
+local Flite voices. For example, `/voice assign Alex kal` chooses Kal for
+a speaker called Alex. Use `slt` to return that speaker to the default.
+If a new answer arrives while the terminal lacks focus or a review or
+question is open, up to eight replies wait to play in order.
+
+While **Playing** appears, **Esc** stops speech first. Press it again to
+cancel the running turn or dismiss a review. Starting a recording, losing
+focus, opening an external editor or using `/voice stop` also stops speech.
+Interrupted playback stays stopped and the text stays in the transcript.
+`/voice read off` turns off reading. `/voice off` stops both features and
+clears assignments.
+
+Kuru discards audio after processing or cancellation. With local speech,
+recordings and playback text stay on this machine for speech processing.
+ChatGPT dictation uploads your clip after capture ends. Cancelling cannot
+recall bytes already sent. Once you submit the text, your normal provider,
+hooks, approvals, permissions, history and export rules apply.
+
+### Device access
+
+- **macOS** uses Core Audio. Allow the requesting terminal or app in
+  [Microphone settings](https://support.apple.com/guide/mac-help/control-access-to-the-microphone-on-mac-mchla1b1e1fe/mac).
+- **Windows** uses the default WASAPI device. Enable microphone access
+  for desktop apps in [Windows privacy settings](https://support.microsoft.com/en-us/windows/turn-on-app-permissions-for-your-microphone-in-windows-94991183-f69d-b4cf-4679-c98ca45f577a).
+- **Linux** tries PulseAudio and then ALSA. Check that the current user
+  has a working default capture and playback device in the host session.
+
+If a device is unavailable or permission is refused, check the default
+device and operating system settings, or keep typing. A terminal over SSH
+uses the machine running Kuru. The control connection carries no audio.
+
 ## Check offline speech
 
-Run `kuru voice check` to load the built-in Whisper tiny.en English recognizer
-and the Flite speech engine. The check never opens a microphone or speaker,
+Run `kuru voice check` to test the bundled English speech engines. Flite
+speaks a fixed phrase in memory, Whisper tiny.en transcribes it and a
+second voice speaks a reply. The check never opens a microphone or speaker,
 activates your workspace, or contacts a provider. Read the bundled notices
 with `kuru voice licenses`. If the check fails, you can keep typing while
 you repair or reinstall Kuru.

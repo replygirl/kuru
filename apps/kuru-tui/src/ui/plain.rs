@@ -184,6 +184,8 @@ impl Plain {
             Some(self.choices.prompt(view, &mut targets, &mut lines))
         };
         self.echo.print(output, &lines, prompt)?;
+        // The linear feed writes the whole voice indicator, wrapping as needed.
+        targets.voice_status = view.voice.shows_activity(usize::MAX);
         // A failed write never arms a decision.
         view.targets = targets;
         Ok(())
