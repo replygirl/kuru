@@ -191,6 +191,7 @@ impl ConditionNotice {
 pub enum ConditionInput {
     Signal { name: String, sample: Sample },
     Frame(String),
+    Reset,
 }
 
 /// Snapshot retained until the turn ends, including peer work and tool
@@ -202,13 +203,19 @@ pub(super) struct Snapshot {
 
 impl Snapshot {
     fn checked(rules: &Conditions, inputs: Inputs) -> Result<Self> {
+        let notices = Self::notices(rules, &inputs).with_context(|| {
+            let scope = match rules.scope {
+                Scope::Session => "this session",
+                Scope::Shared => "all sessions using this mode in the project",
+            };
+            format!("Saved condition inputs no longer match this mode. Use /condition reset to restore defaults for {scope}.")
+        })?;
+        Ok(Self { inputs, notices })
+    }
+
+    fn notices(rules: &Conditions, inputs: &Inputs) -> Result<Vec<ConditionNotice>> {
         let mut notices = Vec::new();
         if let Some(quantity) = &rules.quantity {
-            ensure!(
-                inputs.signals.keys().eq(inputs.supplied.keys())
-                    && inputs.supplied.values().all(|v| *v > 0),
-                "invalid saved signal history"
-            );
             let (level, zone, readings) = quantity.evaluate(&inputs.signals)?;
             notices.extend(
                 readings
@@ -223,7 +230,7 @@ impl Snapshot {
             });
         } else {
             ensure!(
-                inputs.signals.is_empty() && inputs.supplied.is_empty(),
+                inputs.signals.is_empty(),
                 "saved signals have no declaration"
             );
         }
@@ -241,7 +248,7 @@ impl Snapshot {
         } else {
             ensure!(inputs.frame.is_none(), "saved frame has no declaration");
         }
-        Ok(Self { inputs, notices })
+        Ok(notices)
     }
 
     pub(super) fn zone(&self) -> Option<&Zone> {
@@ -272,8 +279,30 @@ impl Harness {
         let Some(row) = memory.get_versioned(&self.condition_key()).await? else {
             return Ok((Inputs::default(), StateExpectation::Absent));
         };
+        // A reset can outlive a declaration, but must still recognize the
+        // record. Struct deserialization alone also accepts positional arrays.
+        ensure!(
+            row.value
+                .get("signals")
+                .and_then(Value::as_object)
+                .is_some_and(|signals| signals.values().all(Value::is_object)),
+            "invalid saved condition inputs"
+        );
         let inputs: Inputs = serde_json::from_value(row.value)
             .map_err(|_| anyhow::anyhow!("invalid saved condition inputs"))?;
+        ensure!(
+            inputs.frame.as_deref().is_none_or(identifier)
+                && inputs
+                    .signals
+                    .iter()
+                    .all(|(name, sample)| identifier(name) && sample.valid()),
+            "invalid saved condition inputs"
+        );
+        ensure!(
+            inputs.signals.keys().eq(inputs.supplied.keys())
+                && inputs.supplied.values().all(|v| *v > 0),
+            "invalid saved signal history"
+        );
         ensure!(
             inputs
                 .supplied
@@ -354,6 +383,7 @@ impl Harness {
         ensure!(rules.has_inputs(), "this mode has no condition inputs");
         let (mut next, expected) = self.condition_inputs().await?;
         match input {
+            ConditionInput::Reset => next = Inputs::default(),
             ConditionInput::Signal { name, sample } => {
                 ensure!(
                     rules
@@ -361,6 +391,10 @@ impl Harness {
                         .as_ref()
                         .is_some_and(|q| q.signals.contains_key(&name)),
                     "unknown condition signal"
+                );
+                ensure!(
+                    sample.valid(),
+                    "signal value and confidence must be between 0 and 1"
                 );
                 let version = match expected {
                     StateExpectation::Absent => 1,
@@ -476,6 +510,7 @@ impl Harness {
         withheld: bool,
     ) -> Option<Level> {
         let pace = self.profile.conditions.pace.get(id)?;
+        let previous = self.session.paced.get(id).copied();
         let release = pace
             .hold
             .as_ref()
@@ -488,13 +523,14 @@ impl Harness {
                     .get(&hold.until_signal)
             })
             .copied()
+            // After a reset, keep a hold until the person supplies its signal.
+            .or_else(|| {
+                previous
+                    .filter(|level| level.held && pace.hold.is_some())
+                    .map(|level| level.release)
+            })
             .unwrap_or_default();
-        Some(pace.tick(
-            self.session.paced.get(id).copied(),
-            input,
-            withheld,
-            release,
-        ))
+        Some(pace.tick(previous, input, withheld, release))
     }
 
     pub(super) fn settle_pace(

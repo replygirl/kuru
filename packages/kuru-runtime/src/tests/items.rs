@@ -164,6 +164,13 @@ async fn state_recall() -> Result<()> {
         .await?;
     assert_eq!(decisions(&retry.output.events)?, old);
     assert!(take(&provider).is_empty());
+    h.change_condition(ConditionInput::Reset).await?;
+    h.run("same question").await?;
+    assert_text(
+        &take(&provider),
+        &["FIRST-PRIVATE", "OPEN-PRIVATE"],
+        &["RELEASED-PRIVATE", "QUIET-PRIVATE"],
+    )?;
     h.change_condition(signal(0.0)).await?;
     h.run("same question").await?;
     assert_text(
