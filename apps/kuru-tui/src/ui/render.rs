@@ -1045,6 +1045,7 @@ fn layout_with_cards<'a>(
     let (label, color) = match origin {
         Origin::Person | Origin::Shell => ("you", BLUE),
         Origin::Added => ("you · added", BLUE),
+        Origin::Answer => ("you · answer", BLUE),
         Origin::Notice if matches!(speaker.as_str(), "system" | "help") => {
             (speaker.as_str(), AMBER)
         }
@@ -1067,7 +1068,7 @@ fn layout_with_cards<'a>(
     // Public adapters can supply an answer's display label without its
     // raw id. Shell output and Kuru's own rows are literal. A known speaker takes
     // precedence even if its display label matches a built-in category.
-    let format = if origin == Origin::Shell
+    let format = if matches!(origin, Origin::Shell | Origin::Question | Origin::Answer)
         || (origin == Origin::Notice
             && matches!(
                 speaker.as_str(),
@@ -1079,6 +1080,7 @@ fn layout_with_cards<'a>(
                     | "error"
                     | "notice"
                     | "mcp"
+                    | "jobs"
                     | "tool"
             )) {
         Format::Literal

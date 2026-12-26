@@ -503,6 +503,7 @@ async fn language_comparison_stops_with_the_turn_and_keeps_the_receipt() {
         None,
         None,
         None,
+        None,
     );
     let cancel = async {
         // The server holds the first diagnostics request without an answer.

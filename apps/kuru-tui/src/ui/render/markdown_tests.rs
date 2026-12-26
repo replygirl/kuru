@@ -130,13 +130,13 @@ src/**/*.rs *.toml *.rs
     let mut view = fixture();
     let data = "- [x] **literal**\n# _still literal_\n```";
     for who in [
-        "config", "help", "status", "error", "kuru", "system", "notice", "mcp", "tool",
+        "config", "help", "status", "error", "kuru", "system", "notice", "mcp", "jobs", "tool",
     ] {
         view.transcript.push((who.into(), data.into()));
     }
-    let text = screen(&frame(&view, 80, 65));
+    let text = screen(&frame(&view, 80, 72));
     for line in data.lines() {
-        assert_eq!(text.matches(line).count(), 9, "{line}\n{text}");
+        assert_eq!(text.matches(line).count(), 10, "{line}\n{text}");
     }
 }
 

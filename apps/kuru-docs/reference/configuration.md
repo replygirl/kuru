@@ -381,7 +381,18 @@ To select a tool from another MCP server, use `kind = "mcp"`. Copy
 `mcp.alias` and `mcp.original_name` from `kuru tools` into the rule's
 `alias` and `tool` fields.
 
-Selectors name a native tool exactly (`file_read`, `image_read`, `file_list`, `grep`, `glob`, `lsp`, `file_write`, `file_delete`, `shell`, `web_fetch`), an MCP tool by its configuration alias and original server tool name, or an outbound A2A endpoint by its configuration alias — the same evaluator governs runtime `a2a_send`. `file_edit` has no separate selector; it is evaluated and pattern-matched under the `file_write` selector. Anchored, project-relative path patterns apply only to the native file tools; shell commands and MCP arguments have no pattern matching. Up to 128 rules are accepted; a pattern holds at most 512 Unicode characters, `*`/`?` match within one path segment, and a whole-segment `**` spans zero or more segments. Absolute paths, drive prefixes, backslashes, traversal, control characters, and `[`/`{` pattern syntax are rejected.
+Selectors name a native tool exactly (`file_read`, `image_read`, `file_list`, `grep`, `glob`, `lsp`, `file_write`, `file_delete`, `shell`, `shell_start`, `shell_poll`, `shell_kill`, `web_fetch`, `ask_user`), an MCP tool by its configuration alias and original server tool name, or an outbound A2A endpoint by its configuration alias — the same evaluator governs runtime `a2a_send`. `file_edit` has no separate selector; it is evaluated and pattern-matched under the `file_write` selector. Anchored, project-relative path patterns apply only to the native file tools; shell commands and MCP arguments have no pattern matching. Up to 128 rules are accepted; a pattern holds at most 512 Unicode characters, `*`/`?` match within one path segment, and a whole-segment `**` spans zero or more segments. Absolute paths, drive prefixes, backslashes, traversal, control characters, and `[`/`{` pattern syntax are rejected.
+
+For [background commands](./tools#background-commands), `shell_start`
+inherits the effective `shell` decision. A separate rule can tighten it.
+The initiating part may poll and stop its command. A mode can permit
+other active parts to read (`work.background_results`) or stop
+(`work.background_takeover`) independently by selecting `active_peers`
+instead of `initiator_only`. Rules on `shell_poll` and `shell_kill` still
+apply. Denying `shell` blocks all three tools, even on a running job.
+You can still use `/jobs stop ID` in the owning terminal.
+
+`ask_user` is allowed by default. A `deny` rule withholds it. An `ask` rule presents just the question because the answer itself grants no permissions. Use this selector without a path.
 
 `image_read` also checks matching `file_read` rules. Deny wins over ask and ask wins over allow. Restrict paths that contain private images because Kuru cannot redact pixels. A file approval leaves the separate trust check for nested instructions in place.
 

@@ -214,6 +214,31 @@ Help, settings, status messages, errors, notices and tool data remain literal.
 HTML, mathematical notation, diagrams, images and footnotes keep their source
 text. Session exports and headless output retain the original messages.
 
+### Background commands
+
+Use `/jobs` in the owning terminal to list the session's background
+commands. Copy one full ID into `/jobs ID` for new redacted output or
+`/jobs stop ID` to stop the owned process tree. These controls work
+while a model responds and require no model call. Your output stays
+local. If cleanup is unconfirmed, check the status again before
+repeating work. Switching sessions or exiting stops running jobs.
+
+### Public questions
+
+An acting part can use `ask_user` to ask for a decision. The **Public
+question** panel shows the part and the question. Enter your answer,
+review all pages with Page Down and Page Up, then press F9 to send.
+Esc or Ctrl+D dismisses the question. Ctrl+C interrupts the turn. The
+question waits for your response without a timeout. Your draft stays
+in the composer.
+
+The asking part receives your answer or dismissal during the same turn.
+Kuru saves the part's name, question and outcome in the public transcript.
+Other parts see them according to the mode's public history rules.
+Answers stay out of composer recall and cannot approve a tool or run a
+command. Never enter passwords or keys. [MCP questions](protocols.md#mcp-questions)
+have a separate private panel.
+
 ### Image attachments
 
 Alt+I opens a project path field and lists the images on the current

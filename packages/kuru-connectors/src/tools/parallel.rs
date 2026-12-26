@@ -574,6 +574,7 @@ impl PreparedRead {
     ) -> ActorToolOutcome {
         let result = self.execute_checked(host, cancellation).await;
         ActorToolOutcome {
+            question: None,
             image: None,
             result: match result {
                 Ok(execution) => project_execution(execution),
@@ -691,7 +692,7 @@ impl PreparedRead {
                         self.args,
                         Default::default(),
                         false,
-                        ToolInvocationOrigin::Actor(self.context),
+                        ToolInvocationOrigin::Actor(self.context, None),
                         None,
                         &mut instructions,
                         None,

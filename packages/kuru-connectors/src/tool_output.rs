@@ -5,6 +5,7 @@ use serde_json::Value;
 
 /// A producer result before the single ToolHost projection boundary.
 pub(crate) enum ToolExecution {
+    Question(Option<Box<crate::questions::Exchange>>),
     /// The only producer of an image result is checked native file access.
     Image(crate::images::PreparedImage),
     /// Producer text that has not crossed ToolHost's redaction boundary.

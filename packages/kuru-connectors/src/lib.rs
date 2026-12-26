@@ -10,6 +10,7 @@ mod hooks;
 mod http;
 pub mod images;
 mod instruction_review;
+mod jobs;
 mod lsp;
 mod mcp;
 pub use mcp::server as mcp_server;
@@ -59,6 +60,7 @@ pub use instruction_review::{
     InstructionActivation, InstructionGate, InstructionGateOutcome, InstructionReviewAnswer,
     InstructionReviewRequest, InstructionReviewSender, SkillGate,
 };
+pub use jobs::{JobInfo, JobOutput, JobScope, JobStatus, SessionJobs};
 pub use mcp::{
     McpAvailability, McpBrowserLogin, McpDeviceLogin, McpInput, McpOAuthAliasStatus,
     McpOAuthLogout, McpStatus, valid_mcp_identity,

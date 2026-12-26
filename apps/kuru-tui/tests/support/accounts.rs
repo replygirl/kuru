@@ -26,6 +26,10 @@ use tokio::sync::Notify;
 
 #[path = "accounts/images.rs"]
 mod images;
+#[path = "accounts/jobs.rs"]
+mod jobs;
+#[path = "accounts/questions.rs"]
+mod questions;
 
 const FIRST: &str = "account-alpha-private";
 const SECOND: &str = "account-beta-private";
@@ -40,6 +44,8 @@ struct Provider {
     fail_catalog: AtomicBool,
     hold_turn: AtomicBool,
     image_call: AtomicBool,
+    job_call: AtomicBool,
+    question_call: AtomicUsize,
     release: Notify,
     entered: Notify,
     revoke: AtomicU16,
@@ -105,7 +111,11 @@ async fn complete(
     } else {
         "REPLY_API"
     };
-    let output = if provider.image_call.load(SeqCst)
+    let output = if let Some(output) = questions::request(&provider, &request) {
+        output
+    } else if let Some(output) = jobs::request(&provider, &request) {
+        output
+    } else if provider.image_call.load(SeqCst)
         && request["input"][0]["role"] == "developer"
         && request["input"][0]["content"]
             .as_array()

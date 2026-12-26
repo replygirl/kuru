@@ -118,6 +118,25 @@ impl Scan<'_> {
                 && at == usize::from(inputs.after_terminal_entries)
             {
                 for (index, addition) in inputs.entries.iter().enumerate() {
+                    if let Some(question) = &addition.question {
+                        // The owner field says who asked. A caller can leave
+                        // that out for a reader, but not a name in the text.
+                        let shown = question.unattributed().messages(&addition.text);
+                        for (message, shown) in
+                            question.messages(&addition.text).into_iter().zip(shown)
+                        {
+                            out.push(Entry {
+                                owner: if message.role == "user" {
+                                    "user".into()
+                                } else {
+                                    question.actor.clone()
+                                },
+                                projected: settled.then_some(shown),
+                                raw: message,
+                            });
+                        }
+                        continue;
+                    }
                     let user = Message::text("user", &addition.text);
                     let projected = if !settled {
                         None

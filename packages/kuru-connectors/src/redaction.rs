@@ -310,12 +310,60 @@ impl StreamingProjection {
         (self.output.preview_text(), self.output.overflowed)
     }
 
-    pub(crate) fn finish(mut self) -> Result<String, ProjectionError> {
+    fn finalize(&mut self) -> Result<(), ProjectionError> {
         self.scanner
             .take()
             .expect("streaming projection was already finished")
-            .finish(&mut self.output)?;
+            .finish(&mut self.output)
+    }
+
+    pub(crate) fn finish(mut self) -> Result<String, ProjectionError> {
+        self.finalize()?;
         Ok(self.output.into_text())
+    }
+
+    /// The ring already trims across redaction markers atomically. Keep
+    /// byte positions in projected output so cursors never refer to secrets.
+    pub(crate) fn recent(&mut self, eof: bool) -> Result<Recent, ProjectionError> {
+        if eof {
+            self.finalize()?;
+        }
+        let tail = self.output.tail.make_contiguous();
+        let mut start = self.output.written - tail.len();
+        let mut bytes = &tail[..];
+        if start != 0 {
+            while bytes.first().is_some_and(|b| b & 0xc0 == 0x80) {
+                start += 1;
+                bytes = &bytes[1..];
+            }
+        }
+        if !eof
+            && let Some(last) = bytes.iter().rposition(|b| b & 0xc0 != 0x80)
+            && std::str::from_utf8(&bytes[last..]).is_err_and(|error| error.error_len().is_none())
+        {
+            bytes = &bytes[..last];
+        }
+        Ok(Recent {
+            start,
+            bytes: bytes.to_vec(),
+        })
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Recent {
+    start: usize,
+    bytes: Vec<u8>,
+}
+
+impl Recent {
+    pub(crate) fn read(&self, cursor: &mut usize) -> (String, usize) {
+        let mut text = String::new();
+        let omitted = self.start.saturating_sub(*cursor);
+        let skip = cursor.saturating_sub(self.start).min(self.bytes.len());
+        HeadTail::append_lossy(&mut text, &self.bytes[skip..]);
+        *cursor = self.start + self.bytes.len();
+        (text, omitted)
     }
 }
 

@@ -180,6 +180,10 @@ A [`[[permissions]]` rule](./configuration#tool-permissions) can `allow`, `ask`,
 | `file_edit`   | `path`, `hunks`                                                 | `allow_write` → ask (shares `file_write`) |
 | `file_delete` | `path`                                                          | `allow_write` → ask                       |
 | `shell`       | `command`, optional `timeout_ms`                                | `allow_shell` → ask                       |
+| `shell_start` | `command`                                                       | Same as `shell`                           |
+| `shell_poll`  | `handle`                                                        | Authorized reader of this session job     |
+| `shell_kill`  | `handle`                                                        | Authorized controller of this session job |
+| `ask_user`    | `question`                                                      | Allow (requires a person to answer)       |
 | `web_fetch`   | `url`                                                           | Ask                                       |
 
 `file_read` returns its plain text response when called with only `path`. Supplying `offset` or `limit` selects a page of one-based logical UTF-8 text lines: the JSON page carries `text`, `offset`, `limit`, `line_count`, `next_offset` when more lines remain, and `omitted_lines`; pass `next_offset` back as the next call's `offset` to continue. `offset`/`limit` must be positive integers; offset zero, a limit outside 1–10,000, an out-of-range page, binary content, more than 100,000 lines, or a file over 2 MiB fails without returning partial page metadata.
@@ -271,13 +275,37 @@ loads the shipped `Microsoft.PowerShell.Management` and
 load automatically. Configured stdio MCP servers retain their own inherited
 environment and configured overrides.
 
-Commands use `sh` on macOS/Linux and stock Windows PowerShell on Windows. By default the shell stops after 30 seconds without progress. Set `timeout_ms` (1–120,000) for a total limit from acceptance, including startup. For example, a command reporting progress every ten seconds can run longer than 30 seconds by default. With `timeout_ms = 30000`, it cannot.
+Commands use `sh` on macOS/Linux and stock Windows PowerShell on Windows. By default the foreground `shell` stops after 30 seconds without progress. Set `timeout_ms` (1–120,000) for a total limit from acceptance, including startup. For example, a command reporting progress every ten seconds can run longer than 30 seconds by default. With `timeout_ms = 30000`, it cannot.
 
-Standard output and standard error each retain an independent marked 2 MiB head-and-tail excerpt after credential projection. Only the first 2 MiB of raw bytes per stream, stream closure, root exit and observed decreases in Windows Job membership can renew the default interval. Further output still drains. MCP protocol framing stays hard-bounded at 2 MiB.
+For foreground calls standard output and standard error each retain an independent marked 2 MiB head-and-tail excerpt after credential projection. Only the first 2 MiB of raw bytes per stream, stream closure, root exit and observed decreases in Windows Job membership can renew the default interval. Further output still drains. MCP protocol framing stays hard-bounded at 2 MiB.
 
 On Unix, a registered owner retains the shell root, both pipes and its fresh process group through cleanup. It signals that original group before reaping the root. A repeat signal requires fresh ownership evidence while the root remains unreaped. Observation after reap is read-only. Kuru requires group absence and complete output before reporting normal completion. Processes that leave that group are outside its control. Windows cleanup requires a quiescent Job.
 
-When you cancel or close the host, Kuru follows each owned command through cleanup. After five seconds without progress during a handoff or cleanup stage, Kuru reports unconfirmed cleanup and retains the owner for later checks.
+When you cancel a foreground call or close the host, Kuru follows each affected command through cleanup. After five seconds without progress during a handoff or cleanup stage, Kuru reports unconfirmed cleanup and retains the owner for later checks.
+
+### Background commands
+
+Ask a part to start a long task with `shell_start`, for example
+`{"command":"cargo test"}`. The command has the same process authority as
+`shell`. After launch it can stay quiet across turns until it exits, someone
+stops it or you leave the session. Kuru tracks up to eight commands, making
+room by removing the oldest finished entry. Resuming later restores no
+live handles. A separate `kuru tool` process cannot run or manage these jobs.
+
+In the owning terminal, even while another turn runs, use `/jobs` to list
+handles, `/jobs ID` to read new output and `/jobs stop ID` to stop the
+process tree. Your reads stay local. Check for **cleanup unconfirmed**
+before deciding whether to repeat any work. Kuru keeps ownership until
+native cleanup completes.
+
+The initiating part can use `shell_poll` and `shell_kill` with
+`{"handle":"…"}`. Each call costs one tool use. Peer reads and stops each
+need [mode and permission access](./configuration#tool-permissions).
+Each reader has its own position. Kuru retains the latest 2 KiB per
+stream after redaction, counts skipped bytes and withholds possible
+incomplete secrets. Treat command output as untrusted.
+
+### Credential redaction
 
 Before Kuru returns a built-in file or shell result, or an MCP success or
 application error, it replaces recognized credential spans with

@@ -10,6 +10,7 @@ pub(super) struct Dispatch<'a> {
     pub(super) turn_id: &'a str,
     pub(super) cancellation: &'a CancellationToken,
     pub(super) reviews: TurnReviewChannels<'a>,
+    pub(super) next_request: kuru_memory::TurnBoundary,
     pub(super) native_hold: &'a kuru_connectors::InvocationHold,
     pub(super) public_input_override: Option<&'a PublicInputOverride>,
     pub(super) hook_host: Arc<HookHost>,
@@ -73,6 +74,40 @@ impl Dispatch<'_> {
 }
 
 impl Harness {
+    fn job_scope(&self, actor: &str, name: &str) -> Result<Option<Box<kuru_connectors::JobScope>>> {
+        use kuru_core::{NativeTool, PermissionAction, PermissionSelector};
+        let tool = match name {
+            "shell_start" => NativeTool::ShellStart,
+            "shell_poll" => NativeTool::ShellPoll,
+            "shell_kill" => NativeTool::ShellKill,
+            _ => return Ok(None),
+        };
+        ensure!(
+            self.profile.work.workspace == WorkspaceTools::EveryPart
+                && !self.withheld(kuru_core::condition::Ability::Workspace)
+                && resolve_active_identity(&self.topology, actor)? == actor,
+            "shell jobs require an eligible acting part"
+        );
+        let version = self
+            .memory
+            .provenance()
+            .context("missing mode generation")?
+            .version
+            .clone();
+        let presence = self.driver.presence();
+        Ok(Some(Box::new(kuru_connectors::JobScope {
+            version,
+            policy: self.profile.work,
+            shell_denied: self
+                .config
+                .permission_decision(&PermissionSelector::native(tool), None)
+                == PermissionAction::Deny,
+            owner_loss: Box::pin(async move {
+                presence.lost().await;
+            }),
+        })))
+    }
+
     pub(super) fn report_mcp(&self, aliases: &[kuru_connectors::McpStatus]) {
         for status in aliases {
             if !status.available() {
@@ -465,17 +500,29 @@ impl Harness {
                     );
                     let started = tokio::time::Instant::now();
                     let effect = self.tool_batches.serial_effect(actor);
-                    let result = async {
+                    let asker = self.question_requester(actor);
+                    let mut tool_reviews = kuru_connectors::ToolReviews {
+                        stop: Some(&cancellation.inner),
+                        asker: Some(&asker),
+                        ..reviews.tools
+                    };
+                    let slot = if call.name == "ask_user" && tool_reviews.questions.is_some() {
+                        let slot = reviews.inbox.and_then(TurnInbox::reserve_question);
+                        if slot.is_none() {
+                            tool_reviews.questions = None;
+                        }
+                        slot
+                    } else {
+                        None
+                    };
+                    let mut result = async {
                         let execution = async {
                             Ok(self
                                 .tools
                                 .execute_for_actor_observed(
                                     &call.name,
                                     call.arguments.clone(),
-                                    kuru_connectors::ToolReviews {
-                                        stop: Some(&cancellation.inner),
-                                        ..reviews.tools
-                                    },
+                                    tool_reviews,
                                     &kuru_connectors::ToolInvocationContext {
                                         session_id: self.session.id.clone(),
                                         turn_id: turn_id.to_owned(),
@@ -486,11 +533,22 @@ impl Harness {
                                     card.as_ref().and_then(|card| card.progress.as_ref()),
                                     Some(native_hold.clone()),
                                     Some(&effect),
+                                    self.job_scope(actor, &call.name)?,
                                 )
                                 .await)
                         };
                         tokio::pin!(execution);
-                        let outcome = cancellation.wait(&mut execution).await;
+                        // Prefer an answer already submitted to an interrupt
+                        // arriving in the same wake. Persist it before stopping.
+                        let outcome = if slot.is_some() {
+                            tokio::select! {
+                                biased;
+                                done = &mut execution => done,
+                                () = cancellation.cancelled() => Err(TurnCancelled.into()),
+                            }
+                        } else {
+                            cancellation.wait(&mut execution).await
+                        };
                         // Permission prompts remain cancellable. Once a file
                         // mutation has been issued we can still obtain its
                         // actual outcome, including a committed checkpoint.
@@ -511,7 +569,6 @@ impl Harness {
                     if result.is_err() {
                         self.tools.drain_file_workers().await;
                     }
-                    let mut result = result;
                     if let Ok(outcome) = &mut result
                         && outcome.result.is_ok()
                         && let Some(pixels) = &outcome.image
@@ -536,6 +593,18 @@ impl Harness {
                                 ));
                             }
                         }
+                    }
+                    if let Ok(outcome) = &mut result
+                        && let Some(exchange) = outcome.question.take()
+                    {
+                        let slot = slot.context("public question has no active turn")?;
+                        Box::pin(self.checkpoint_question(
+                            slot,
+                            turn.next_request,
+                            actor,
+                            *exchange,
+                        ))
+                        .await?;
                     }
                     let result = result
                         .and_then(|outcome| {

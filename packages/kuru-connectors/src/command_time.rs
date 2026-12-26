@@ -20,6 +20,7 @@ impl Limit {
         let until = Instant::now() + duration;
         let until = aggregate.map_or(until, |cap| cap.min(until));
         CommandTime {
+            draining: tokio::sync::Notify::new(),
             hard: if idle.is_some() {
                 aggregate
             } else {
@@ -29,6 +30,7 @@ impl Limit {
                 idle,
                 until,
                 cleanup: None,
+                owned: false,
             }),
         }
     }
@@ -37,6 +39,7 @@ impl Limit {
 /// One clock per command. Short updates occur only at bounded I/O and
 /// lifecycle milestones, independently of whether anyone observes a preview.
 pub(crate) struct CommandTime {
+    draining: tokio::sync::Notify,
     hard: Option<Instant>,
     state: Mutex<Interval>,
 }
@@ -45,6 +48,7 @@ struct Interval {
     idle: Option<Duration>,
     until: Instant,
     cleanup: Option<Instant>,
+    owned: bool,
 }
 
 impl CommandTime {
@@ -56,6 +60,12 @@ impl CommandTime {
 
     pub(crate) fn until(&self) -> Instant {
         self.state().until
+    }
+
+    /// A background shell has crossed the checked launch boundary. Its
+    /// session and native owner decide when to stop, even during silence.
+    pub(crate) fn run_until_stopped(&self) {
+        self.state().owned = true;
     }
 
     #[cfg(all(test, unix))]
@@ -80,7 +90,7 @@ impl CommandTime {
         loop {
             let (until, handed_off) = {
                 let state = self.state();
-                (state.until + idle, state.cleanup.is_some())
+                (state.until + idle, state.owned || state.cleanup.is_some())
             };
             if handed_off {
                 return false;
@@ -94,6 +104,10 @@ impl CommandTime {
 
     pub(crate) async fn elapsed(&self) {
         while !self.expired() {
+            if self.state().owned {
+                self.draining.notified().await;
+                continue;
+            }
             tokio::time::sleep_until(self.until()).await;
         }
     }
@@ -109,11 +123,14 @@ impl CommandTime {
             idle: Some(idle),
             until: self.capped(Instant::now() + idle),
             cleanup: None,
+            owned: false,
         };
+        self.draining.notify_one();
     }
 
     pub(crate) fn expired(&self) -> bool {
-        Instant::now() >= self.until()
+        let state = self.state();
+        !state.owned && Instant::now() >= state.until
     }
 
     /// A late byte cannot resurrect a command whose deadline already passed.
@@ -139,6 +156,22 @@ impl CommandTime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_job_can_be_silent_until_native_exit_then_pipe_cleanup_is_bounded() {
+        let gap = Duration::from_secs(30);
+        let clock = Limit::Idle(gap).start(None);
+        clock.run_until_stopped();
+        tokio::time::advance(gap * 1000).await;
+        assert!(!clock.expired());
+        assert!(!clock.handoff_stalled(gap).await);
+        let elapsed = clock.elapsed();
+        tokio::pin!(elapsed);
+        assert!(futures::poll!(&mut elapsed).is_pending());
+        clock.draining(gap);
+        tokio::time::advance(gap).await;
+        assert!(futures::poll!(elapsed).is_ready());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn only_bounded_stream_progress_extends_silence() {

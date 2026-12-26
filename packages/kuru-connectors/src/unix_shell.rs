@@ -149,7 +149,7 @@ impl LaunchAnchor {
 }
 
 #[cfg(test)]
-struct InterruptedCleanupGuard(Arc<AtomicBool>);
+pub(crate) struct InterruptedCleanupGuard(Arc<AtomicBool>);
 
 #[cfg(test)]
 impl InterruptedCleanupGuard {
@@ -656,19 +656,30 @@ impl ShellRegistry {
     }
 
     pub(crate) async fn shutdown(&self) -> Result<()> {
-        let controls = {
-            let mut state = self
-                .inner
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.closing = true;
-            state.owners.values().cloned().collect::<Vec<_>>()
-        };
-        for control in controls {
+        self.close();
+        self.wait_for_cleanup().await
+    }
+
+    pub(crate) fn close(&self) {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.closing = true;
+        for control in state.owners.values() {
             control.cancelled.store(true, Ordering::Release);
         }
-        self.wait_for_cleanup().await
+    }
+
+    pub(crate) fn has_owners(&self) -> bool {
+        !self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .owners
+            .is_empty()
     }
 
     pub(crate) async fn wait_for_cleanup(&self) -> Result<()> {
@@ -752,7 +763,7 @@ impl ShellRegistry {
     }
 
     #[cfg(test)]
-    fn test_arm_interrupted_cleanup(&self) -> InterruptedCleanupGuard {
+    pub(crate) fn test_arm_interrupted_cleanup(&self) -> InterruptedCleanupGuard {
         self.test_hooks.arm_interrupted_cleanup()
     }
 
@@ -967,6 +978,9 @@ fn worker(registry: Weak<RegistryInner>, id: u64, control: Arc<Control>, request
             .context("missing shell stderr")?;
         #[cfg(test)]
         test_hooks.panic_if_armed(TestPoint::PostSpawnPanic);
+        if let Some(job) = progress.as_ref().and_then(crate::ShellProgress::job) {
+            job.launched(&control.clock);
+        }
         let result = runtime.block_on(read_until_terminal(
             &mut group,
             &mut stdout,
@@ -1121,9 +1135,9 @@ async fn read_until_terminal(
     progress: Option<&crate::ShellProgress>,
     #[cfg(test)] test_hooks: &TestHooks,
 ) -> ShellRead {
-    let mut stdout_capture = ShellCapture::new();
-    let mut stderr_capture = ShellCapture::new();
-    let mut category = {
+    let mut stdout_capture = ShellCapture::for_progress(progress);
+    let mut stderr_capture = ShellCapture::for_progress(progress);
+    let category = {
         let out_read = stdout_capture.read_with_progress(
             stdout,
             progress,
@@ -1141,6 +1155,9 @@ async fn read_until_terminal(
         let mut out_done = false;
         let mut err_done = false;
         let mut root_exited = false;
+        let mut draining = false;
+        let mut check_writers = None;
+        let mut interval = Duration::from_millis(100);
         loop {
             #[cfg(test)]
             if test_hooks.take(TestPoint::PipeReadFailure) {
@@ -1150,7 +1167,7 @@ async fn read_until_terminal(
                 break Some(ShellFailureCategory::Cancelled);
             }
             if control.clock.expired() {
-                break Some(ShellFailureCategory::TimedOut);
+                break (!draining).then_some(ShellFailureCategory::TimedOut);
             }
             match group.root_state() {
                 RootState::Disarmed(_) | RootState::Reaped(_) => {
@@ -1159,6 +1176,9 @@ async fn read_until_terminal(
                 RootState::Exited => {
                     if !root_exited {
                         control.clock.advance();
+                        if progress.and_then(crate::ShellProgress::job).is_some() {
+                            check_writers = Some(Instant::now() + interval);
+                        }
                     }
                     root_exited = true;
                 }
@@ -1166,6 +1186,20 @@ async fn read_until_terminal(
             }
             if out_done && err_done && root_exited {
                 break None;
+            }
+            // An escaped writer can keep a job's pipes open after the
+            // owned tree exits. Continue reading throughout the observation.
+            if check_writers.is_some_and(|next| Instant::now() >= next)
+                && let Some(exited) = group.poll_descendants_exited()
+            {
+                if exited {
+                    control.clock.draining(CLEANUP_IDLE);
+                    draining = true;
+                    check_writers = None;
+                } else {
+                    interval = (interval * 2).min(Duration::from_secs(1));
+                    check_writers = Some(Instant::now() + interval);
+                }
             }
             tokio::select! {
                 result = &mut out_read, if !out_done => {
@@ -1186,9 +1220,11 @@ async fn read_until_terminal(
             }
         }
     };
-    if category.is_none() && (stdout_capture.finish().is_err() || stderr_capture.finish().is_err())
-    {
-        category = Some(ShellFailureCategory::CaptureFailed);
+    if category.is_none() && progress.and_then(crate::ShellProgress::job).is_some() {
+        // EOF already finalized either completed stream. An escaped writer
+        // can leave the other stream open past the job's drain deadline.
+        stdout_capture.close_job();
+        stderr_capture.close_job();
     }
     ShellRead {
         stdout: stdout_capture,
