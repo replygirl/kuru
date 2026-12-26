@@ -2,8 +2,8 @@
 //! A push sequence is never used as a Telegram confirmation offset.
 use super::{
     Address, Attachment, Channel, ConnectionIssue as Issue, Discord, DiscordInbox, DiscordMessage,
-    Incoming, Installation, Message, SendOutcome, Telegram, TelegramInbox, TelegramPoll,
-    http::Result,
+    Incoming, Installation, Message, SendOutcome, Slack, SlackInbox, SlackMessage, Telegram,
+    TelegramInbox, TelegramPoll, http::Result,
 };
 use std::sync::Arc;
 use uuid::Uuid;
@@ -12,16 +12,19 @@ use zeroize::Zeroizing;
 pub enum Gateway {
     Telegram(Arc<Telegram>),
     Discord(Discord),
+    Slack(Slack),
 }
 
 pub enum Inbox {
     Telegram(TelegramInbox),
     Discord(DiscordInbox),
+    Slack(SlackInbox),
 }
 
 pub enum Packet<'a> {
     Telegram(Message<'a>),
     Discord(DiscordMessage<'a>),
+    Slack(SlackMessage<'a>),
 }
 
 pub enum Poll {
@@ -38,17 +41,17 @@ pub struct Delivery {
 pub struct Receipt(Acknowledgement);
 enum Acknowledgement {
     Telegram(u64),
-    Discord,
+    Push(Channel),
 }
 
 impl Gateway {
-    pub const ENABLED: &[Channel] = &[Channel::Telegram, Channel::Discord];
+    pub const ENABLED: &[Channel] = &[Channel::Telegram, Channel::Discord, Channel::Slack];
 
     pub async fn connect(channel: Channel, token: Zeroizing<String>) -> Result<(Self, Inbox)> {
         match channel {
             Channel::Telegram => Ok(Self::telegram(Telegram::connect(token).await?)),
             Channel::Discord => Ok(Self::discord(Discord::connect(token).await?)),
-            Channel::Slack => Err(Issue::Invalid),
+            Channel::Slack => Ok(Self::slack(Slack::connect(token).await?)),
         }
     }
 
@@ -62,7 +65,7 @@ impl Gateway {
         match channel {
             Channel::Telegram => Ok(Self::telegram(Telegram::fixture(token, endpoint).await?)),
             Channel::Discord => Ok(Self::discord(Discord::fixture(token, endpoint).await?)),
-            Channel::Slack => Err(Issue::Invalid),
+            Channel::Slack => Ok(Self::slack(Slack::fixture(token, endpoint).await?)),
         }
     }
 
@@ -76,10 +79,15 @@ impl Gateway {
         (Self::Discord(bot), Inbox::Discord(inbox))
     }
 
+    fn slack((bot, inbox): (Slack, SlackInbox)) -> (Self, Inbox) {
+        (Self::Slack(bot), Inbox::Slack(inbox))
+    }
+
     pub fn installation(&self) -> &Installation {
         match self {
             Self::Telegram(bot) => bot.installation(),
             Self::Discord(bot) => bot.installation(),
+            Self::Slack(bot) => bot.installation(),
         }
     }
 
@@ -100,6 +108,11 @@ impl Gateway {
                 .into_iter()
                 .map(Packet::Discord)
                 .collect(),
+            Self::Slack(bot) => bot
+                .replies(address, id, text)?
+                .into_iter()
+                .map(Packet::Slack)
+                .collect(),
         })
     }
 
@@ -107,6 +120,7 @@ impl Gateway {
         match self {
             Self::Telegram(bot) => bot.fetch(file, limit).await,
             Self::Discord(bot) => bot.fetch(file, limit).await,
+            Self::Slack(bot) => bot.fetch(file, limit).await,
         }
     }
 
@@ -114,6 +128,7 @@ impl Gateway {
         match self {
             Self::Telegram(bot) => bot.send_audio(address, bytes).await,
             Self::Discord(bot) => bot.send_audio(address, bytes).await,
+            Self::Slack(bot) => bot.send_audio(address, bytes).await,
         }
     }
 }
@@ -123,6 +138,7 @@ impl Packet<'_> {
         match self {
             Self::Telegram(packet) => packet.send().await,
             Self::Discord(packet) => packet.send().await,
+            Self::Slack(packet) => packet.send().await,
         }
     }
 }
@@ -139,7 +155,11 @@ impl Inbox {
                 },
             },
             Self::Discord(source) => Delivery {
-                receipt: Receipt(Acknowledgement::Discord),
+                receipt: Receipt(Acknowledgement::Push(Channel::Discord)),
+                message: Ok(Some(source.next().await?)),
+            },
+            Self::Slack(source) => Delivery {
+                receipt: Receipt(Acknowledgement::Push(Channel::Slack)),
                 message: Ok(Some(source.next().await?)),
             },
         };
@@ -149,7 +169,8 @@ impl Inbox {
     pub fn settle(&mut self, receipt: Receipt) -> Result<()> {
         match (self, receipt.0) {
             (Self::Telegram(source), Acknowledgement::Telegram(offset)) => source.settle(offset),
-            (Self::Discord(_), Acknowledgement::Discord) => Ok(()),
+            (Self::Discord(_), Acknowledgement::Push(Channel::Discord))
+            | (Self::Slack(_), Acknowledgement::Push(Channel::Slack)) => Ok(()),
             _ => Err(Issue::Invalid),
         }
     }
@@ -160,6 +181,7 @@ impl Inbox {
         match self {
             Self::Telegram(_) => false,
             Self::Discord(source) => source.disconnected(),
+            Self::Slack(source) => source.disconnected(),
         }
     }
 }
