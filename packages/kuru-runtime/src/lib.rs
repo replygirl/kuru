@@ -55,7 +55,7 @@ pub use parents::{
 pub use personal::{
     PersonalApprovals, PersonalCommand, PersonalReport, PersonalState, ProfileReview,
 };
-pub use progress::{ContextSnapshot, FacingProgress, RequestContext};
+pub use progress::{ContextSnapshot, FacingProgress, RequestContext, SpeakingSummary};
 pub use prompts::mode_version;
 pub use tool_cards::{
     MAX_TOOL_CARD_BYTES, MAX_TOOL_CARDS, ToolCard, ToolCardFeed, ToolCardState, ToolCardUpdate,

@@ -18,7 +18,7 @@ pub(super) type Loaded = (Uuid, Result<ComposerHistory>);
 pub(super) struct Recall {
     id: Uuid,
     saved: SavedDraft,
-    query: Option<String>,
+    pub(super) query: Option<String>,
     page: Option<ComposerHistory>,
     // An index and match start avoid cloning the entire window per keystroke.
     matches: Vec<(usize, usize)>,
@@ -55,7 +55,7 @@ impl Recall {
         }
     }
 
-    fn current(&self) -> Option<&ComposerPrompt> {
+    pub(super) fn current(&self) -> Option<&ComposerPrompt> {
         let &(index, _) = self.matches.get(self.selected)?;
         self.page.as_ref()?.prompts.get(index)
     }
@@ -176,7 +176,7 @@ impl View {
                 recall.query = Some(String::new());
                 recall.filter();
             }
-            KeyAction::RecallAccept if recall.searching() => {
+            KeyAction::RecallAccept if recall.searching() || self.linear => {
                 self.recall = Some(recall);
                 self.accept_recall();
                 return true;
@@ -237,24 +237,31 @@ impl View {
         } else {
             "history".to_owned()
         };
-        let close = self.keys.hint(KeyAction::RecallClose, "Esc");
+        let close = if self.linear {
+            String::new()
+        } else {
+            format!(" · {} draft", self.keys.hint(KeyAction::RecallClose, "Esc"))
+        };
         let Some(page) = &recall.page else {
-            return Some(format!("{label} · loading · {close} draft"));
+            return Some(format!("{label} · loading{close}"));
         };
         let limit = if page.limited { " · limited" } else { "" };
         let Some(entry) = recall.current() else {
-            return Some(format!("{label} · 0/0 · No match{limit} · {close} draft"));
+            return Some(format!("{label} · 0/0 · No match{limit}{close}"));
         };
         let session = entry.session_id.chars().take(8).collect::<String>();
         let index = recall.selected + 1;
         let total = recall.matches.len();
+        if self.linear {
+            return Some(format!("{label} {index}/{total} · {session}{limit}"));
+        }
         let controls = if recall.searching() {
             legend!(self.keys,"",RecallPrevious/RecallNext => "↑↓", " · ", RecallAccept => "↵"," use")
         } else {
             legend!(self.keys,"",RecallPrevious => "↑", " older ", RecallNext => "↓"," newer")
         };
         Some(format!(
-            "{label} {index}/{total} · {session}{limit} · {controls} · {close} draft"
+            "{label} {index}/{total} · {session}{limit} · {controls}{close}"
         ))
     }
 }

@@ -14,6 +14,25 @@ mod workers;
 
 const PAGE: usize = 24;
 
+// Both presentations use the same available actions and confirmation
+// wording for the selected private record. No command or record contents
+// travel through this list.
+#[derive(Default)]
+pub(super) struct Guide {
+    pub(super) question: &'static str,
+    pub(super) actions: Vec<(KeyAction, &'static str, &'static str)>,
+}
+
+impl Guide {
+    fn add(&mut self, action: KeyAction, usual: &'static str, label: &'static str) {
+        self.actions.push((action, usual, label));
+    }
+
+    fn close(&mut self) {
+        self.add(KeyAction::ReviewClose, "Esc", "close");
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum Request {
     Dream(dreams::Action),
@@ -416,38 +435,78 @@ impl Panel {
     }
 
     pub(super) fn help_for(&self, keys: &crate::ui::Keys) -> String {
-        let actions = match self.screen {
-            Screen::Live | Screen::Unavailable => "".into(),
-            Screen::Versions(ref page) => return page.help(keys, self.selected),
-            Screen::Dreams(ref page) => return page.help(keys, self),
-            Screen::Profile(ref page) => return page.help(keys, self.selected),
-            Screen::Search(ref page) => return page.help(keys),
-            Screen::Workers(ref page) => return page.help(keys),
-            Screen::Parts => {
-                legend!(keys, "", ReviewSwitch => "Tab", " relationships · ", ReviewTimeline => "t", " states · ", ReviewDreams => "d", " dreams · ")
+        let guide = self.guide();
+        let mut text = guide.question.to_owned();
+        for (i, (action, usual, label)) in guide.actions.into_iter().enumerate() {
+            if i > 0 {
+                text.push_str(
+                    if matches!(self.screen, Screen::Relationships)
+                        && !self.rows.is_empty()
+                        && !matches!(action, KeyAction::ReviewNextPage | KeyAction::ReviewClose)
+                    {
+                        "  "
+                    } else {
+                        " · "
+                    },
+                );
             }
-            Screen::Timeline { .. } => legend!(keys, "", ReviewBack => "←", " list · "),
-            Screen::Relationships if self.rows.is_empty() => {
-                legend!(keys, "", ReviewSwitch => "Tab", " parts · ", ReviewDreams => "d", " dreams · ")
+            match action {
+                KeyAction::ReviewPrevious => {
+                    text.push_str(&keys.pair(action, KeyAction::ReviewNext, usual))
+                }
+                KeyAction::ReviewPageUp => {
+                    text.push_str(&keys.pair(action, KeyAction::ReviewPageDown, usual))
+                }
+                _ => text.push_str(keys.hint(action, usual)),
             }
-            Screen::Relationships => {
-                legend!(keys, "", ReviewSwitch => "Tab", " parts  ", ReviewTimeline => "t", " states  ", ReviewActivity => "a", " activity  ", ReviewHistory => "h", " history  ", ReviewNotes => "n", " notes  ", ReviewDreams => "d", " dreams · ")
-            }
-            Screen::Relationship(_) => {
-                legend!(keys, "", ReviewBack => "←", " list · ", ReviewActivity => "a", " activity · ", ReviewHistory => "h", " history · ", ReviewNotes => "n", " notes · ")
-            }
-        };
-        let older = if self.older.is_some() {
-            legend!(keys, "", ReviewNextPage => "→", " older · ")
-        } else {
-            "".into()
-        };
-        format!(
-            "{actions}{older}{} close",
-            keys.hint(crate::ui::KeyAction::ReviewClose, "Esc")
-        )
+            text.push(' ');
+            text.push_str(label);
+        }
+        text
     }
 
+    pub(super) fn guide(&self) -> Guide {
+        use KeyAction::*;
+        let mut g = Guide::default();
+        match &self.screen {
+            Screen::Live | Screen::Unavailable => {}
+            Screen::Versions(page) => return page.guide(self.selected),
+            Screen::Dreams(page) => return page.guide(self),
+            Screen::Profile(page) => return page.guide(self.selected),
+            Screen::Search(page) => return page.guide(),
+            Screen::Workers(page) => return page.guide(),
+            Screen::Parts => {
+                g.add(ReviewSwitch, "Tab", "relationships");
+                g.add(ReviewTimeline, "t", "states");
+                g.add(ReviewDreams, "d", "dreams");
+            }
+            Screen::Timeline { .. } => g.add(ReviewBack, "←", "list"),
+            Screen::Relationships | Screen::Relationship(_) => {
+                let list = matches!(self.screen, Screen::Relationships);
+                if list {
+                    g.add(ReviewSwitch, "Tab", "parts");
+                    if !self.rows.is_empty() {
+                        g.add(ReviewTimeline, "t", "states");
+                    }
+                } else {
+                    g.add(ReviewBack, "←", "list");
+                }
+                if !list || !self.rows.is_empty() {
+                    g.add(ReviewActivity, "a", "activity");
+                    g.add(ReviewHistory, "h", "history");
+                    g.add(ReviewNotes, "n", "notes");
+                }
+                if list {
+                    g.add(ReviewDreams, "d", "dreams");
+                }
+            }
+        }
+        if self.older.is_some() {
+            g.add(ReviewNextPage, "→", "older");
+        }
+        g.close();
+        g
+    }
     fn select(&mut self, index: usize) {
         self.selected = index.min(self.rows.len().saturating_sub(1));
         self.offset = 0;

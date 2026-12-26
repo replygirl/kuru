@@ -382,6 +382,13 @@ impl Keys {
             .map_or(&[], |entry| entry.defaults)
     }
 
+    /// A numbered choice is submitted as the same local press that
+    /// activates this action in a widget. No command text is generated.
+    pub(super) fn press(&self, action: Action) -> Option<TerminalEvent> {
+        let &Chord(code, modifiers) = self.chords(action).first()?;
+        Some(TerminalEvent::Key(KeyEvent::new(code, modifiers)))
+    }
+
     pub(super) fn moved(&self, action: Action) -> bool {
         self.replacement(action).is_some()
     }

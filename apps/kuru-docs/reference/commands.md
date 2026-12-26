@@ -66,6 +66,41 @@ session in the sessions list. Ctrl+C always cancels active work or quits.
 
 ## Accessibility
 
+### Read chat in scrollback
+
+Start `kuru --plain` from an interactive terminal. The first line confirms
+plain mode and names the setting that selected it. To keep it on, use
+`KURU_PLAIN=1` or set `plain = true` under `[ui]` in your personal
+`config.toml`. The flag wins, then the environment (`0` switches it off),
+then your personal choice. See [plain terminal settings](configuration.md#plain-terminal).
+For pipes and scripts, use `kuru run PROMPT`.
+
+The terminal keeps a reading history of speakers, settled responses, visible
+thinking summaries, tool outcomes and notices. Work stays quiet between updates.
+There is no canvas, colour or animation. You can keep editing a draft while a
+response arrives. Consider who can read your scrollback before opening a private
+review.
+
+- At **You>**, send an empty line for controls such as Model, Effort and
+  Framework. Type `/sessions` to choose a conversation.
+- At **Choice>**, type the number beside the action you want and press
+  **Enter**. Read the full scope before approving a tool. The numbers and
+  Enter stay the same if you change the approval shortcuts or send key.
+  Type the number directly. Kuru ignores choices marked as bracketed paste.
+  On Windows and terminals such as `TERM=dumb` that send pasted text as
+  keystrokes, a pasted number and Enter can confirm a choice.
+  If an approval or question interrupts a draft, or the options change while
+  you're typing, press Enter to clear the unfinished line and choose again.
+- Press **Tab** after a partial slash command to see numbered suggestions.
+  Fill the command before sending it. The prompt shows a replacement key
+  if you changed this shortcut.
+- To answer a question or edit a private note, choose its edit option.
+  Follow the prompt to return to the review, then choose a numbered action.
+- **Ctrl+C** interrupts active work or quits. Notifications still follow
+  the [focus and sound settings](configuration.md#terminal-notifications-and-titles).
+
+### Change keyboard shortcuts
+
 Run `/keybindings` while idle to open `keybindings.toml` in your
 [editor](#use-your-editor). On first use Kuru writes every default binding
 to a new file. It leaves an existing file intact for you to edit.
@@ -812,6 +847,7 @@ interrupted.
 | `--config PATH`           | Add a final configuration-file layer                                                             |
 | `-c KEY=VALUE`            | Override a dotted setting with a TOML value, such as `-c max_rounds=4`. Repeat to set more keys. |
 | `--data-dir PATH`         | Choose a separate private storage directory                                                      |
+| `--plain`                 | [Read interactive chat in terminal scrollback](#accessibility)                                   |
 | `--debug`                 | Add bounded local operational detail for runtime-owning commands                                 |
 | `--provider NAME`         | Choose `codex`, `responses`, or `demo`                                                           |
 | `--mode NAME`             | Choose a built-in by name or a [file-backed mode](/reference/authored-modes) by exact `@ID`      |

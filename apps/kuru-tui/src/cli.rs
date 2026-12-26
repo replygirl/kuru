@@ -84,6 +84,9 @@ pub(crate) mod modes;
     about = "A conversation with a pool of persistent peers"
 )]
 pub struct Cli {
+    /// Use an editable line and terminal scrollback for interactive chat.
+    #[arg(long)]
+    pub plain: bool,
     /// Use this directory as the project root for this invocation.
     #[arg(short = 'C', long, global = true, default_value = ".")]
     pub directory: PathBuf,
@@ -1399,7 +1402,27 @@ fn report_unavailable_agents(config: &Config) {
     }
 }
 
+fn plain_source(
+    flag: bool,
+    env: Option<&std::ffi::OsStr>,
+    user: bool,
+) -> Result<Option<&'static str>> {
+    if flag {
+        return Ok(Some("--plain"));
+    }
+    match env {
+        Some(value) if value == "1" => Ok(Some("KURU_PLAIN")),
+        Some(value) if value == "0" => Ok(None),
+        Some(_) => bail!("KURU_PLAIN must be 1 or 0"),
+        None => Ok(user.then_some("ui.plain in your user configuration")),
+    }
+}
+
 async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
+    ensure!(
+        !cli.plain || cli.command.is_none(),
+        "--plain is for interactive chat. For pipes, use kuru run PROMPT"
+    );
     sealing::check(&cli)?;
     ensure!(
         cli.metrics.is_none()
@@ -1702,7 +1725,28 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     }
 
     let sources = session::Sources::new(user);
-    let snapshot = sources.capture(&cli, &root, &exclusion).await?;
+    let snapshot = sources.read(&cli, &root, &exclusion).await?;
+    let interactive = cli.command.is_none();
+    if interactive {
+        ensure!(
+            io::stdin().is_terminal() && io::stdout().is_terminal(),
+            "interactive mode requires a terminal; use kuru run PROMPT"
+        );
+        if let Some(source) = plain_source(
+            cli.plain,
+            std::env::var_os("KURU_PLAIN").as_deref(),
+            snapshot.personal_plain(),
+        )? {
+            // Announce the mode before any instruction notices or workspace
+            // review. Keep this choice across sessions and configuration edits.
+            cli.plain = true;
+            writeln!(
+                io::stdout(),
+                "Plain mode on via {source}. Color and animation off."
+            )?;
+        }
+    }
+    let snapshot = session::Sources::activate(&cli, snapshot)?;
     let approval_store = ApprovalStore::new(&data, &root).with_exclusion(Some(&exclusion));
 
     if let Some(Command::Trust { command }) = &cli.command {
@@ -1744,12 +1788,6 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             "note: saved project mode, model, and effort preferences are omitted; memory was not opened"
         );
         return Ok(());
-    }
-
-    // Past this check an interactive session has terminal stdin and stdout.
-    let interactive = cli.command.is_none();
-    if interactive && !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
-        bail!("interactive mode requires a terminal; use kuru run PROMPT");
     }
 
     let keys = if interactive {
@@ -3226,14 +3264,32 @@ async fn preflight_workspace(
     if cli.command.is_none() {
         let complete = snapshot.manifest().filtered(&all_claim_categories());
         show_manifest(root, &complete, Some(approval));
-        eprintln!(
-            "This launch needs {} of the {} reviewed authority claims shown above.",
-            applicable.claims().len(),
-            complete.claims().len()
-        );
-        eprintln!("[1] Continue once  [2] Approve this complete configuration  [3] Cancel");
-        eprint!("Choice [3]: ");
-        io::stderr().flush()?;
+        {
+            let out: &mut dyn Write = if cli.plain {
+                &mut io::stdout()
+            } else {
+                &mut io::stderr()
+            };
+            writeln!(
+                out,
+                "This launch needs {} of the {} reviewed authority claims shown above.",
+                applicable.claims().len(),
+                complete.claims().len()
+            )?;
+            if cli.plain {
+                writeln!(
+                    out,
+                    "1. Continue once\n2. Approve this complete configuration\n3. Cancel"
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "[1] Continue once  [2] Approve this complete configuration  [3] Cancel"
+                )?;
+            }
+            write!(out, "Choice [3]: ")?;
+            out.flush()?;
+        }
         // A workspace review can now happen with another live session.
         // Its owner and cleanup tasks must keep running during user input.
         let choice = tokio::task::spawn_blocking(|| {
@@ -3751,6 +3807,30 @@ async fn build_windows_source(source: &Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod permission_tests {
     use super::*;
+
+    #[test]
+    fn plain_source_honors_explicit_precedence_and_validates_unknown_environment_values() {
+        for user in [false, true] {
+            for env in [None, Some("0"), Some("1"), Some("typo")] {
+                assert_eq!(
+                    plain_source(true, env.map(std::ffi::OsStr::new), user).unwrap(),
+                    Some("--plain")
+                );
+            }
+            assert_eq!(plain_source(false, Some("0".as_ref()), user).unwrap(), None);
+            assert_eq!(
+                plain_source(false, Some("1".as_ref()), user).unwrap(),
+                Some("KURU_PLAIN")
+            );
+            assert_eq!(plain_source(false, None, user).unwrap().is_some(), user);
+            assert!(
+                plain_source(false, Some("yes".as_ref()), user)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("KURU_PLAIN")
+            );
+        }
+    }
 
     #[test]
     fn only_ordinary_conversation_uses_the_profile_grant() {

@@ -6,6 +6,7 @@ use kuru_runtime::{ToolCardState, ToolOutcome};
 
 mod diff;
 mod result;
+pub(in crate::ui) use result::linear_result;
 #[cfg(test)]
 mod tests;
 

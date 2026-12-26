@@ -19,6 +19,9 @@ pub(super) struct Targets {
     /// A new prompt or edit invalidates the previous frame. A visible
     /// intermediate page permits paging but never acceptance.
     pub(super) question: Option<bool>,
+    /// The numbered prompt was announced. Editing invalidates acceptance,
+    /// but only a new question should interrupt an unfinished input line.
+    pub(super) plain_question_shown: bool,
     /// The page of that question's frame.
     pub(super) question_page: usize,
     pub(super) personal_recipient: bool,
@@ -35,6 +38,7 @@ impl Targets {
         self.decision = None;
         self.confirmation = None;
         self.question = None;
+        self.plain_question_shown = false;
         self.question_page = 0;
         self.personal_recipient = false;
     }

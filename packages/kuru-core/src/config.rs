@@ -1463,7 +1463,8 @@ impl ConfigSnapshot {
                 .ok_or_else(|| config_error("read", &canonical))?;
             let policy: ManagedDocument = toml::from_str(&source)
                 .map_err(|error| config_parse_error(&canonical, &source, &error))?;
-            let defaults = policy.defaults.unwrap_or_else(empty_table);
+            let mut defaults = policy.defaults.unwrap_or_else(empty_table);
+            remove_plain_preference(&mut defaults, &canonical)?;
             references.capture(&defaults, &safe_source(&canonical), false, false)?;
             validate_patch(&defaults, &canonical)?;
             merge_with_origins(
@@ -1472,7 +1473,8 @@ impl ConfigSnapshot {
                 defaults,
                 layer_origin(&canonical, false),
             );
-            let constraints = policy.constraints.unwrap_or_else(empty_table);
+            let mut constraints = policy.constraints.unwrap_or_else(empty_table);
+            remove_plain_preference(&mut constraints, &canonical)?;
             references.capture(&constraints, &safe_source(&canonical), false, true)?;
             let typed = validate_patch(&constraints, &canonical)?;
             let mut locks = Vec::new();
@@ -1522,10 +1524,11 @@ impl ConfigSnapshot {
             if total_bytes > MAX_COMBINED_BYTES {
                 return Err(config_error("read", &path));
             }
-            let patch: toml::Value = toml::from_str(&source)
+            let mut patch: toml::Value = toml::from_str(&source)
                 .map_err(|error| config_parse_error(&path, &source, &error))?;
             reject_removed_settings(&patch).map_err(|_| config_error("validation", &path))?;
             if automatic {
+                remove_plain_preference(&mut patch, &path)?;
                 reject_non_user_seal(&patch)?;
             }
             references.capture(&patch, &safe_source(&path), automatic, false)?;
@@ -1566,10 +1569,11 @@ impl ConfigSnapshot {
             if total_bytes > MAX_COMBINED_BYTES {
                 return Err(config_error("read", path));
             }
-            let patch: toml::Value = toml::from_str(&source)
+            let mut patch: toml::Value = toml::from_str(&source)
                 .map_err(|error| config_parse_error(path, &source, &error))?;
             reject_removed_settings(&patch).map_err(|_| config_error("validation", path))?;
             reject_non_user_seal(&patch)?;
+            remove_plain_preference(&mut patch, path)?;
             references.capture(&patch, &safe_source(path), false, false)?;
             let mut checked = merged.clone();
             merge(&mut checked, patch.clone());
@@ -1749,6 +1753,16 @@ impl ConfigSnapshot {
     /// Bounded, escaped notices for instruction sources omitted during capture.
     pub fn instruction_notices(&self) -> &[String] {
         &self.instruction_notices
+    }
+
+    /// This launch-only setting can be read before workspace activation.
+    /// The merge excludes every layer except the caller's own file.
+    pub fn personal_plain(&self) -> bool {
+        self.merged
+            .get("ui")
+            .and_then(|ui| ui.get("plain"))
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false)
     }
 
     /// Reserve this location against file-tool writes even when its sources
@@ -3009,6 +3023,25 @@ fn lookup_path<'a>(value: &'a toml::Value, path: &[String]) -> Option<&'a toml::
     path.iter().try_fold(value, |value, key| value.get(key))
 }
 
+// An incidental preference in shared settings must never change presentation.
+// Remove an emptied parent as well, since an empty managed table is a lock.
+fn remove_plain_preference(patch: &mut toml::Value, source: &Path) -> Result<()> {
+    if let Some(table) = patch.as_table_mut()
+        && let Some(ui) = table.get_mut("ui").and_then(toml::Value::as_table_mut)
+        && let Some(value) = ui.remove("plain")
+    {
+        ensure!(
+            value.is_bool(),
+            "ui.plain must be a boolean in {}",
+            safe_source(source)
+        );
+        if ui.is_empty() {
+            table.remove("ui");
+        }
+    }
+    Ok(())
+}
+
 fn parse_captured_patch(
     captured: Option<(&Path, &str)>,
     base: &toml::Value,
@@ -3028,8 +3061,9 @@ fn parse_captured_patch(
         *total_bytes <= MAX_COMBINED_BYTES,
         "configuration input exceeds 1 MiB"
     );
-    let patch: toml::Value =
+    let mut patch: toml::Value =
         toml::from_str(source).map_err(|error| config_parse_error(path, source, &error))?;
+    remove_plain_preference(&mut patch, path)?;
     reject_non_user_seal(&patch)?;
     reject_removed_settings(&patch).map_err(|_| config_error("validation", path))?;
     let mut checked = base.clone();
@@ -3063,6 +3097,10 @@ fn typed_assignment(assignment: &str) -> Result<toml::Value> {
     let patch = toml::from_str(&format!("{key}={value}"))
         .map_err(|_| anyhow::anyhow!("-c has an invalid TOML value"))?;
     reject_non_user_seal(&patch)?;
+    ensure!(
+        patch.get("ui").and_then(|ui| ui.get("plain")).is_none(),
+        "ui.plain is a personal preference. Use --plain for this invocation"
+    );
     Ok(patch)
 }
 

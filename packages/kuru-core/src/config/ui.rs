@@ -75,6 +75,8 @@ pub enum UiNotifications {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct UiConfig {
+    /// Only the personal configuration can supply the startup preference.
+    pub plain: bool,
     pub theme: UiThemeName,
     pub notifications: UiNotifications,
     /// Hexadecimal RGB values for named semantic presentation roles.

@@ -226,6 +226,11 @@
             { "pattern": "^[a-z][a-z0-9_-]{0,47}$" }
           ]
         },
+        "plain": {
+          "type": "boolean",
+          "default": false,
+          "description": "Use linear terminal output in interactive sessions. Personal config only. The --plain flag takes priority over KURU_PLAIN, then this preference."
+        },
         "notifications": {
           "type": "string",
           "enum": ["desktop", "bell", "off"],
@@ -266,7 +271,7 @@
           "default": {}
         }
       },
-      "default": { "theme": "dark", "notifications": "desktop", "palette": {} }
+      "default": { "theme": "dark", "notifications": "desktop", "plain": false, "palette": {} }
     }
   },
   "$defs": {

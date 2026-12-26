@@ -21,13 +21,19 @@ pub(in crate::ui) struct Page {
 }
 
 impl Page {
-    pub(super) fn help(&self, keys: &Keys) -> String {
-        match self.selection {
-            Selection::Worker(_) => legend!(keys, "", ReviewBack => "←", " workers · ", ReviewClose => "Esc", " close"),
-            _ if self.source.rows().is_empty() => legend!(keys, "", ReviewClose => "Esc", " close"),
-            _ if self.source.has_more() => legend!(keys, "", ReviewInspect => "Enter", " open · ", ReviewNextPage => "→", " next · ", ReviewClose => "Esc", " close"),
-            _ => legend!(keys, "", ReviewInspect => "Enter", " open · ", ReviewClose => "Esc", " close"),
-        }.into()
+    pub(super) fn guide(&self) -> Guide {
+        use KeyAction::*;
+        let mut guide = Guide::default();
+        if matches!(self.selection, Selection::Worker(_)) {
+            guide.add(ReviewBack, "←", "workers");
+        } else if !self.source.rows().is_empty() {
+            guide.add(ReviewInspect, "Enter", "open");
+            if self.source.has_more() {
+                guide.add(ReviewNextPage, "→", "next");
+            }
+        }
+        guide.close();
+        guide
     }
 
     pub(super) fn key(&self, key: KeyCode, row: usize) -> Option<Request> {

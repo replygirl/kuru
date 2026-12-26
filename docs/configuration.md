@@ -1371,6 +1371,18 @@ the automatic notice preference and leaves the cache untouched. It also
 requests the selected provider's model catalog when credentials and
 applicable workspace approval are present. Plain `kuru doctor` stays offline.
 
+## Plain terminal
+
+Use `kuru --plain` to read [interactive chat in scrollback](interface.md#accessibility).
+The flag takes precedence over `KURU_PLAIN` (`1` enables, `0` disables).
+With neither, Kuru reads `plain = true` or `plain = false` under `[ui]` in
+your **personal** `config.toml`. The default is false. Restart Kuru to
+change the presentation. Project, managed and `--config` files cannot
+choose it. For a one-time override use the flag or the environment variable.
+
+Plain mode leaves the window title alone. Focus-aware notifications use the
+same settings in both presentations.
+
 ## Terminal notifications and titles
 
 After your terminal reports losing focus, Kuru signals when a new turn

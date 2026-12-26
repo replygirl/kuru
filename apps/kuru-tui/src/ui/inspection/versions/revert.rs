@@ -41,14 +41,20 @@ impl Review {
         "Forget removes a note from current memory. Prior history, conversations, other parts and unrelated later work stay intact."
     }
 
-    pub(super) fn help(&self, keys: &crate::ui::Keys) -> std::borrow::Cow<'static, str> {
+    pub(super) fn guide(&self) -> Guide {
+        use KeyAction::*;
+        let mut g = Guide::default();
         if self.confirming {
-            legend!(keys, "", ReviewConfirm => "F2", " confirm these changes · ", ReviewClose => "Esc", " cancel")
+            g.add(ReviewConfirm, "F2", "confirm these changes");
+            g.add(ReviewClose, "Esc", "cancel");
         } else {
-            legend!(keys, "", Choose => "Space", " change choice · ", ReviewInspect => "Enter", " review · ", ReviewBack => "←", " changes · ", ReviewClose => "Esc", " close")
+            g.add(Choose, "Space", "change choice");
+            g.add(ReviewInspect, "Enter", "review");
+            g.add(ReviewBack, "←", "changes");
+            g.close();
         }
+        g
     }
-
     fn row(&self, record: &RevertRecord) -> Row {
         let choice = match (record.action, self.toggled.contains(&record.sequence)) {
             (RevertAction::Replace, false) => "Restore wording",
