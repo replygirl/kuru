@@ -415,6 +415,11 @@ async fn native_dream_review_explains_recorded_development_without_the_private_i
                 "steps":[{"when":{"kind":"misfit","finding":finding},"standing":"stalled",
                     "effects":[{"action":"form","peer":{"name":"Observer","role":"manager",
                         "instruction":"Check PRIVATE information."}}]}]
+            },{
+                "name":"overlap","subject":{"kind":"mode"},
+                "steps":[{"when":{"kind":"misfit","finding":finding},
+                    "effects":[{"action":"form","peer":{"name":"Observer","role":"manager",
+                        "instruction":"Keep PRIVATE wording."}}]}]
             }])),
         );
         mode.statements.insert(
@@ -460,6 +465,7 @@ async fn native_dream_review_explains_recorded_development_without_the_private_i
                     "Misfit · difference",
                     "Observer · new peer",
                     "Capacity · 2 → 3 peers",
+                    "Refused · Development track 2 · roster conflict",
                     "u undo",
                 ],
             )?;
