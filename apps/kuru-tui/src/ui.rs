@@ -4141,7 +4141,13 @@ where
                 };
                 view.drain_inputs();
                 // The conversation already has the text of a stored submission.
-                if !retry { view.transcript.push(("user".into(),visible)); }
+                let id=turn.id().to_string();
+                if let Some(channel)=turn.channel_input() {
+                    view.transcript.push_channel(&view.session,&id,&public_source.view,channel,visible);
+                } else if !retry {
+                    view.transcript.push(("user".into(),visible));
+                    view.transcript.bind_user(&view.session,&id,&public_source.view);
+                }
                 view.show_scene=false;
                 view.scroll=0;
                 view.transcript_navigation.follow();
@@ -4150,12 +4156,10 @@ where
                 view.part_activity.clear();
                 view.routes.clear();
                 generation=generation.wrapping_add(1);
-                let id=turn.id().to_string();
                 let recorded=turn.recorded();
                 if !retry {
                     // A retry repeats exact input. Enter queues instead.
                     view.queue.start(turn.id());
-                    view.transcript.bind_user(&view.session,&id,&public_source.view);
                 }
                 view.active_source_view=(id==recorded).then(||public_source.view.clone());
                 view.active_operation_id=Some(id);
