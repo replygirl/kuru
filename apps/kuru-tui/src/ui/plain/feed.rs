@@ -19,6 +19,7 @@ pub(super) struct Feed {
     omitted: u64,
     omitted_transcript: (u64, u64),
     status: String,
+    voice: Option<String>,
     account: Option<String>,
     personal: String,
 }
@@ -68,6 +69,11 @@ impl Feed {
             line(lines, "Work started", &view.mode);
         }
         self.active.clone_from(&view.active_operation_id);
+        let voice = view.voice.visible().then(|| view.voice.label(&view.keys));
+        if self.voice != voice {
+            line(lines, "Voice", voice.as_deref().unwrap_or("Off"));
+            self.voice = voice;
+        }
         let status_changed = self.status != view.status;
         let mut activity_status = false;
         for activity in view.activity.drain(..) {

@@ -463,9 +463,10 @@ impl Terminal {
             (KeyCode::F(9), KeyModifiers::NONE) => (120, 0, 0),
             (KeyCode::F(10), KeyModifiers::NONE) => (121, 0, 0),
             (KeyCode::F(12), KeyModifiers::NONE) => (123, 0, 0),
-            (KeyCode::Char(ch @ ('j' | 'k' | 'e' | 'd' | 'b' | 'f' | 'i')), KeyModifiers::ALT) => {
-                (ch.to_ascii_uppercase() as u16, ch as u16, 2)
-            }
+            (
+                KeyCode::Char(ch @ ('j' | 'k' | 'e' | 'd' | 'b' | 'f' | 'i' | 'v')),
+                KeyModifiers::ALT,
+            ) => (ch.to_ascii_uppercase() as u16, ch as u16, 2),
             (KeyCode::Char(letter), KeyModifiers::CONTROL) if letter.is_ascii_lowercase() => {
                 // VK_A..VK_Z, the corresponding control code, LEFT_CTRL_PRESSED.
                 let vk = letter.to_ascii_uppercase() as u16;

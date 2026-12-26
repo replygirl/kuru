@@ -251,7 +251,16 @@ impl Choices {
         }
         if matches!(
             action,
-            Send | Cancel | Newline | TogglePaste | Undo | Redo | Copy | Cut | Editor | Queue
+            Send | Cancel
+                | Newline
+                | TogglePaste
+                | Undo
+                | Redo
+                | Copy
+                | Cut
+                | Editor
+                | Queue
+                | Dictate
         ) || view.keys.lookup(KeyContext::Edit, key) != Unbound
             || ordinary(key)
         {

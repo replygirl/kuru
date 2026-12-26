@@ -28,6 +28,7 @@ current model while idle.
 | Alt+J / Alt+K | Select the next / previous waiting entry |
 | Alt+D / Alt+E | Discard the selected entry / return it for editing |
 | Alt+Enter | Insert a newline |
+| Alt+V | Start or finish dictation after choosing a [voice source](#dictate-or-read-aloud) |
 | Ctrl or Alt with Left / Right | Move by word. Alt+B and Alt+F also work |
 | Ctrl or Alt with Backspace / Delete | Erase one word backward / forward |
 | Shift with movement | Select draft text across wrapped rows and lines |
@@ -430,6 +431,41 @@ command, exit status and bounded output. Later prompts can include it
 under the mode's public history policy. The filter removes recognizable
 secrets from commands and output before storage. It can miss secrets.
 Avoid putting sensitive values in commands or printing them.
+
+## Dictate or read aloud
+
+Voice starts off. For local English dictation, type `/voice local`. To
+upload a recording through your current ChatGPT sign-in, select
+`/voice chatgpt`. No other account or API key is used for transcription.
+Kuru stops voice activity if the terminal is too narrow to show its source.
+Press Alt+V while idle to record, then Alt+V again to insert an editable
+draft. Esc discards it. Check the text before sending, especially any
+leading slash or shell command. Voice cannot answer approval prompts.
+Bind another toggle with `composer.dictate` in your personal shortcuts.
+
+The selected source and activity appear on screen or as plain lines.
+Pausing does not stop capture. At 8 MiB (about 262 seconds) Kuru ends
+capture and transcribes the clip. You can move the pointer or scroll while
+recording or transcribing. Typing, leaving the composer or losing focus
+cancels dictation. Kuru discards recordings. Only submitted text follows the ordinary
+provider, tool, hook and history paths.
+
+`/voice read on` reads newly settled public answers locally using Flite,
+naming each speaker. Assign a voice with `/voice assign NAME kal` or
+`/voice assign NAME slt`. Up to eight replies can wait for the terminal
+to regain focus or a review or question to close.
+
+While **Playing** appears, the first Esc stops playback. Press Esc again
+to cancel a running turn or dismiss a review. Playback also stops on
+`/voice stop`, starting a recording, losing focus or opening an external
+editor. Interrupted playback stays stopped. Use `/voice read off` to
+stop reading or `/voice off` to disable both features and clear assignments.
+
+Check microphone access for the requesting terminal on macOS, desktop
+apps on Windows, or the default PulseAudio or ALSA device on Linux.
+`kuru voice check` speaks a fixed phrase, transcribes it and speaks a reply
+in memory. It opens no hardware.
+`kuru voice licenses` lists the included models, engines and device notices.
 
 ## Attach an image
 

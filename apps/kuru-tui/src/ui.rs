@@ -93,6 +93,7 @@ use theme::{Depth as ColorDepth, Theme};
 mod terminal_integration;
 mod tool_cards;
 mod transcript;
+mod voice;
 #[cfg(windows)]
 mod windows_input;
 pub use render::draw;
@@ -384,6 +385,7 @@ pub struct InitialViewData {
 pub struct View {
     keys: Keys,
     linear: bool,
+    voice: voice::Panel,
     profile: String,
     exercise: Option<kuru_runtime::ExerciseProgress>,
     procedure: Option<kuru_runtime::ExerciseProgress>,
@@ -524,6 +526,7 @@ impl View {
         Self {
             keys: Keys::default(),
             linear: false,
+            voice: voice::Panel::default(),
             completion_metadata: BTreeMap::new(),
             compaction_notices_seen: BTreeSet::new(),
             tool_cards: Vec::new(),
@@ -1349,18 +1352,26 @@ impl View {
             .unwrap_or_else(|| self.actor_name(&output.speaker));
         self.speaker_id = output.speaker;
         self.speaker = speaker.clone();
-        self.transcript
+        let retained = self
+            .transcript
             .push_speaker((speaker, output.text), &self.speaker_id);
-        if let (Some(turn), Some(source)) = (&self.active_operation_id, &self.active_source_view) {
+        if retained
+            && let (Some(turn), Some(source)) =
+                (&self.active_operation_id, &self.active_source_view)
+        {
             self.transcript.bind_answer(&self.session, turn, source);
         }
         let id = self
             .transcript
-            .item_id(self.transcript.len().saturating_sub(1))
+            .len()
+            .checked_sub(1)
+            .filter(|_| retained)
+            .and_then(|index| self.transcript.item_id(index))
             .cloned();
         self.completion_metadata
             .retain(|id, _| self.transcript.items.iter().any(|item| &item.id == id));
         if let Some(id) = id {
+            self.voice.offer(&self.transcript, &id, &self.speaker);
             let mut metadata = match &outcome {
                 Some(outcome) => format!(
                     "{} input tokens · {} output tokens · {outcome}",
@@ -1830,6 +1841,11 @@ impl View {
             return None;
         }
         let mut composer = self.keys.lookup(KeyContext::Composer, key);
+        // The terminal owns the device. An unavailable toggle must not
+        // fall through to character entry behind a pending review.
+        if composer == KeyAction::Dictate {
+            return None;
+        }
         let navigation = self.keys.lookup(KeyContext::Navigation, key);
         if composer == KeyAction::Cancel
             && !self.busy
@@ -3922,6 +3938,7 @@ where
         terminal.account
     });
     let mut background = background::Probe::default();
+    let mut speech = voice::Controller::default();
     for notice in harness.model_notices(&view.models)? {
         view.transcript.push(("kuru".into(), notice));
         view.show_scene = false;
@@ -4055,7 +4072,9 @@ where
                     &view.session,
                     std::mem::take(&mut view.notification_pending),
                 )?;
+                speech.before_frame(&mut view).await;
                 dirty = display.paint(&mut view, &terminal_signals, &mut background, notice.as_ref())?;
+                dirty |= speech.after_frame(&mut view).await;
                 if preview_paint.pending {
                     preview_paint.painted(TokioInstant::now());
                 }
@@ -4156,6 +4175,11 @@ where
             let wake = if let Some(text) = queued {
                 LoopWake::Regular(Wake::Queued(text))
             } else { tokio::select! {
+                finished=speech.completed(), if speech.active() => {
+                    speech.accept(&mut view,finished);
+                    dirty = true;
+                    continue;
+                },
                 ()=display.summary_ready(), if view.linear => { dirty = true; continue; },
                 Some(event)=surface.client.observe(),if !quit_pending=>{
                     dirty|=surface.observe(&mut view,event);
@@ -4293,11 +4317,22 @@ where
                     if quit_pending { continue; }
                     #[cfg(unix)]
                     if !view.linear && background.capture(&mut view, &event, &mut dirty) { continue; }
-                    let Some(event) = display.input(&mut view, event) else { dirty=true; continue; };
-                    if view.question.is_some() && questions.input(&mut view, &event, |url| async move {
-                        crate::authentication::open_browser(&url).await
-                    }) {
-                        dirty = true;
+                    // A plain menu or open question can translate Esc into an answer.
+                    // Honor the displayed playback stop key before either sees it.
+                    let event = if view.voice.claims_cancel(&view.keys, &event) {
+                        event
+                    } else {
+                        let Some(event) = display.input(&mut view, event) else { dirty=true; continue; };
+                        if view.question.is_some() && questions.input(&mut view, &event, |url| async move {
+                            crate::authentication::open_browser(&url).await
+                        }) {
+                            dirty = true;
+                            continue;
+                        }
+                        event
+                    };
+                    if speech.input(&mut view, &event, &surface, account.as_ref()).await {
+                        dirty=true;
                         continue;
                     }
                     match view.image_event(&event) {
@@ -4377,6 +4412,7 @@ where
                             terminal_signals.local.as_ref().map(|local| local.root.clone())
                         };
                         if view.idle_composer() && let Some(directory) = directory {
+                            speech.stop(&mut view).await;
                             // Dropping EventStream also shuts down its polling thread.
                             drop(input);
                             display.release()?;
@@ -4449,6 +4485,7 @@ where
                     {
                         // Workspace preflight reads a normal terminal. Stop the raw
                         // input reader before offering any new trust decision.
+                        speech.stop(&mut view).await;
                         drop(input);
                         display.release()?;
                         terminal_signals.suspend()?;
@@ -4662,6 +4699,7 @@ where
                     });
                     dirty = true;
                 } else if command == "/cancel" || exiting.is_some() {
+                    speech.stop(&mut view).await;
                     let exit = exiting.map(|program| (program, view.session.clone(), view.mode.clone()));
                     if let Some(id)=view.active_operation_id.as_deref().and_then(|s|s.parse().ok()){
                         surface.client.cancel(id)?;
@@ -4716,6 +4754,7 @@ where
                     }
                     dirty = true;
                 } else if command_id == Some(CommandId::Quit) && no_args {
+                    speech.stop(&mut view).await;
                     let turn=view.active_operation_id.as_deref().and_then(|id|id.parse().ok());
                     if !surface.client.quit_terminal(turn){
                         detach=true;
@@ -4769,6 +4808,9 @@ where
                     }));
                 } else if let Some(request) = registered.filter(|request| request.id == CommandId::Theme) {
                     view.theme_command(request.args);
+                } else if let Some(request)=registered.filter(|request|request.id==CommandId::Voice){
+                    speech.command(&mut view,request.args).await;
+                    dirty=true;
                 } else if let Some(request)=registered.filter(|request|request.id==CommandId::Jobs){
                     jobs.command(&mut view,request.args);
                     dirty=true;
@@ -4955,6 +4997,7 @@ where
         }
     }
     .await;
+    speech.stop(&mut view).await;
     // Blocking checked reads retain private directory handles. Await the one
     // owned read before final shutdown can release the fixture/project root.
     if let Some(read) = public_read.take() {
@@ -5807,6 +5850,7 @@ async fn dispatch_command(
         | CommandId::Permissions
         | CommandId::Quit
         | CommandId::Clients
+        | CommandId::Voice
         | CommandId::Status => {
             anyhow::bail!("this command requires the interactive view")
         }

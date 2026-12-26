@@ -53,6 +53,11 @@ impl SubscriptionSession {
         let transcript = diagnostics::transcript(response).await.map_err(|_| {
             anyhow::anyhow!("No usable ChatGPT transcript. Record again or type a message")
         })?;
+        // The session guard protects this client, but another process can
+        // replace the local login while the service returns its answer.
+        provider.check_local_identity().await.map_err(|_| {
+            anyhow::anyhow!("ChatGPT login changed. Record again or type a message")
+        })?;
         speech::checked_transcript(&transcript, samples.len())
     }
 }

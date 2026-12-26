@@ -164,11 +164,11 @@ pub struct Cli {
 }
 
 // A const slice can embed a full model per code generation unit.
-static SPEECH_MODEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/speech.bin"));
+pub(crate) static SPEECH_MODEL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/speech.bin"));
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum VoiceAction {
-    /// Load the embedded local engines without using any device.
+    /// Speak and transcribe a fixed English sample in memory without opening a device.
     Check,
     /// Display notices for the engines and model.
     Licenses,
@@ -178,6 +178,7 @@ pub enum VoiceAction {
 pub enum Command {
     /// Check local speech or read the bundled licenses.
     Voice {
+        /// Run an offline speech test or show the bundled license notices.
         #[arg(value_enum)]
         action: VoiceAction,
     },
@@ -1477,18 +1478,35 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         return write_stdout_ignoring_broken_pipe(&shell_support_output(command)?);
     }
     if let Some(Command::Voice { action }) = &cli.command {
-        use kuru_connectors::speech::{NOTICES, Recognizer, Synthesizer};
+        use kuru_connectors::speech::{NOTICES, Recognizer, Synthesizer, Voice};
         let output = match action {
             VoiceAction::Check => {
                 tokio::task::spawn_blocking(|| -> Result<()> {
-                    let _recognizer = Recognizer::load(SPEECH_MODEL)?;
-                    let _synthesizer = Synthesizer::load()?;
+                    let recognizer = Recognizer::load(SPEECH_MODEL)?;
+                    let mut synthesizer = Synthesizer::load()?;
+                    let sample =
+                        synthesizer.speak(Voice::Slt, "Save this for later.", &|| false)?;
+                    let transcript = recognizer.transcribe(&sample, &|| false)?;
+                    anyhow::ensure!(
+                        transcript
+                            .to_ascii_lowercase()
+                            .contains("save this for later"),
+                        "Local speech did not recognize the check phrase. Check the installation"
+                    );
+                    let reply = synthesizer.speak(Voice::Kal, "Saved.", &|| false)?;
+                    anyhow::ensure!(
+                        reply.iter().any(|&v| v != 0),
+                        "Local speech returned a silent reply. Check the installation"
+                    );
                     Ok(())
                 })
                 .await??;
-                "Local speech ready. Recognition uses Whisper tiny.en. Playback uses Flite. No device was opened.\n"
+                "Local speech ready. Whisper tiny.en recognized the test phrase and Flite spoke the reply in memory. No device was opened.\n"
             }
-            VoiceAction::Licenses => NOTICES,
+            VoiceAction::Licenses => {
+                let notices = [NOTICES, "\n", kuru_platform::audio::NOTICES].concat();
+                return write_stdout_ignoring_broken_pipe(notices.as_bytes());
+            }
         };
         return write_stdout_ignoring_broken_pipe(output.as_bytes());
     }

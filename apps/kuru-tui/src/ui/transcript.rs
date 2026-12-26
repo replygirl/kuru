@@ -261,11 +261,12 @@ impl Transcript {
 
     /// Push a reply that keeps its raw speaker id, so a later roster change can
     /// name it again.
-    pub(super) fn push_speaker(&mut self, text: (String, String), speaker: &str) {
-        self.push_item(text, Some(speaker.to_owned()));
+    pub(super) fn push_speaker(&mut self, text: (String, String), speaker: &str) -> bool {
+        self.push_item(text, Some(speaker.to_owned()))
     }
 
-    fn push_item(&mut self, text: (String, String), speaker: Option<String>) {
+    fn push_item(&mut self, text: (String, String), speaker: Option<String>) -> bool {
+        let projection = uuid::Uuid::new_v4();
         let anchor = self.persisted_tail();
         let origin = if speaker.is_some() {
             Origin::Reply
@@ -275,7 +276,7 @@ impl Transcript {
         self.append(
             text,
             Item {
-                projection: uuid::Uuid::new_v4(),
+                projection,
                 id: ItemId::Local(uuid::Uuid::new_v4()),
                 origin,
                 plain: true,
@@ -287,6 +288,11 @@ impl Transcript {
             },
         );
         self.bound_locals();
+        // An over-budget reply may evict itself. Never bind or read the
+        // previous item as if it were this answer.
+        self.items
+            .last()
+            .is_some_and(|item| item.projection == projection)
     }
 
     /// The last item with a persisted identity, including in-flight user and
@@ -1134,6 +1140,18 @@ mod tests {
             format!("local-{}", LOCAL_ITEMS + 1)
         );
         assert_eq!(transcript[2 + LOCAL_ITEMS].1, "question-2");
+    }
+
+    #[test]
+    fn a_reply_larger_than_the_local_limit_cannot_rebind_the_previous_record() {
+        let mut transcript = Transcript::default();
+        assert!(transcript.push_speaker(("Ada".into(), "earlier".into()), "ada"));
+        transcript.bind_answer("session", "1", "main");
+        let first = transcript.item_id(0).cloned().unwrap();
+        transcript.protected = Some(first.clone());
+        assert!(!transcript.push_speaker(("Bo".into(), "x".repeat(LOCAL_BYTES)), "bo"));
+        assert_eq!(transcript.item_id(0), Some(&first));
+        assert_eq!(transcript.public_text(&first).unwrap().1, "earlier");
     }
 
     #[test]

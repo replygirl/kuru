@@ -153,6 +153,36 @@ async fn dictation_watches_progress_and_releases_the_session_on_interruption() {
 }
 
 #[tokio::test]
+async fn dictation_discards_a_reply_after_an_external_relogin() {
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (_, manager, _root) = subscription_at(&url).await;
+    let (session, binding) = bind(&manager).await;
+    let server = async {
+        let mut socket = response_socket(&listener).await;
+        manager
+            .seed_test_session("other", "other-renewal", "second-account")
+            .await
+            .unwrap();
+        let body = r#"{"text":"old account draft"}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+    };
+    let (result, ()) = tokio::time::timeout(crate::IO_TIMEOUT, async {
+        tokio::join!(session.transcribe(binding, CLIP), server)
+    })
+    .await
+    .expect("waiting for the in-flight reply");
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("login changed"));
+    assert!(!error.contains("old account draft"));
+}
+
+#[tokio::test]
 async fn dictation_never_follows_a_redirect() {
     use tokio::io::AsyncWriteExt;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

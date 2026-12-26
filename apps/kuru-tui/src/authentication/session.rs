@@ -240,6 +240,19 @@ impl Account {
         Ok(())
     }
 
+    /// Bind the selected, approved subscription before any microphone access.
+    pub(crate) async fn dictation(&self) -> Option<(Arc<SubscriptionSession>, [u8; 32])> {
+        let state = self.subscription.as_ref()?.lock().await;
+        if state.pending.is_some() {
+            return None;
+        }
+        let provider = state.provider.clone();
+        drop(state);
+        let binding = provider.login_binding()?;
+        provider.check_local_identity().await.ok()?;
+        Some((provider, binding))
+    }
+
     pub(crate) async fn current(&self) -> bool {
         match &self.subscription {
             Some(state) => state

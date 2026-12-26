@@ -149,6 +149,7 @@ bindings! {
         Parts parts [ctrl(Char('p'))],
         Notes notes [ctrl(Char('n'))],
         Images images [alt(Char('i'))],
+        Dictate dictate [alt(Char('v'))],
     }
     Edit edit {
         MoveLeft left [plain(Left)],

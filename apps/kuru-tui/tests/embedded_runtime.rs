@@ -1021,14 +1021,22 @@ impl Installation {
         let checked = execute(self.command().args(["voice", "check"])).await?;
         ensure!(
             checked.status.success()
-                && String::from_utf8_lossy(&checked.stdout).contains("Local speech ready"),
+                && String::from_utf8_lossy(&checked.stdout)
+                    .contains("recognized the test phrase and Flite spoke the reply in memory"),
             "offline speech check failed: {}",
             String::from_utf8_lossy(&checked.stderr)
         );
         let licenses = execute(self.command().args(["voice", "licenses"])).await?;
         ensure!(
             licenses.status.success()
-                && licenses.stdout == kuru_connectors::speech::NOTICES.as_bytes(),
+                && licenses.stdout
+                    == [
+                        kuru_connectors::speech::NOTICES,
+                        "\n",
+                        kuru_platform::audio::NOTICES
+                    ]
+                    .concat()
+                    .as_bytes(),
             "bundled speech licenses are incomplete"
         );
         Ok(())

@@ -160,6 +160,32 @@ async fn native_personal_keys_reject_bad_entries_before_terminal_takeover() -> R
     .await
 }
 
+pub(super) fn editor_command(sandbox: &Sandbox) -> Result<String> {
+    #[cfg(unix)]
+    let program = {
+        use std::os::unix::fs::PermissionsExt;
+        let program = sandbox.root.path().join("keys editor");
+        fs::write(
+            &program,
+            r#"#!/bin/sh
+set -eu
+[ -t 0 ] && [ -t 1 ] && [ "$1" = "keybindings.toml" ] || exit 42
+grep -Fq '[composer]' "$1"
+grep -Fq '[approval]' "$1"
+printf %s "composer.send=['Ctrl+T']" > "$1"
+"#,
+        )?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+        program
+    };
+    #[cfg(windows)]
+    let program = {
+        let _ = sandbox;
+        std::path::Path::new(env!("CARGO_BIN_EXE_kuru-terminal-windows-fixture"))
+    };
+    Ok(format!(r#""{}""#, program.display()))
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_personal_keys_open_the_defaults_once_and_require_a_restart() -> Result<()> {
     kuru_memory::test_support::closing(async {
@@ -167,26 +193,7 @@ async fn native_personal_keys_open_the_defaults_once_and_require_a_restart() -> 
         let _serial = SERIAL.lock().await;
         let sandbox = Sandbox::warmed().await?;
         let path = file(&sandbox);
-        #[cfg(unix)]
-        let program = {
-            use std::os::unix::fs::PermissionsExt;
-            let program = sandbox.root.path().join("keys editor");
-            fs::write(
-                &program,
-                r#"#!/bin/sh
-set -eu
-[ -t 0 ] && [ -t 1 ] && [ "$1" = "keybindings.toml" ] || exit 42
-grep -Fq '[composer]' "$1"
-grep -Fq '[approval]' "$1"
-printf %s "composer.send=['Ctrl+T']" > "$1"
-"#,
-            )?;
-            fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
-            program
-        };
-        #[cfg(windows)]
-        let program = std::path::Path::new(env!("CARGO_BIN_EXE_kuru-terminal-windows-fixture"));
-        let visual = format!(r#""{}""#, program.display());
+        let visual = editor_command(&sandbox)?;
         let (mut terminal, requests, _server) = launch_with_hints(
             &sandbox,
             &[("VISUAL", &visual), ("KURU_TEST_EDITOR", "keybindings")],
