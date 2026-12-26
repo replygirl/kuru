@@ -734,19 +734,21 @@ written to standard output. With `--output PATH`, Kuru completes a private stage
 file before publishing a new destination and refuses to overwrite an existing
 file. The manifest records the project scope, revision, schema version, counts,
 and explicit exclusions for previous revisions, candidate branches, uncommitted
-rows, operations, and schema tables. Export never starts a provider, imports legacy SQLite data,
+rows, operations, schema tables and [native reasoning](#native-reasoning).
+Export never starts a provider, imports legacy SQLite data,
 or creates a fresh memory store. It is a current committed snapshot, not a
 historical-revision browser or a secure-erasure/archive facility.
 
 This is a full-project export for its invoking owner, so it can include
-producer-private state such as settled provider reasoning summaries. Treat the
-output as private project data. Conversation transcripts, peer context, fork
+producer-private state such as settled provider reasoning summaries. A summary
+linked to saved native reasoning keeps its key, order and text in the export.
+Kuru removes its linked provider item ID. Other summaries retain their original
+fields. Treat the output as private project data. Conversation transcripts, peer context, fork
 presentation, and session export do not project those records. During an active
 selected-speaker turn, the existing TUI may show a bounded transient text-only
 reasoning preview; it carries no provider coordinates, clears with the turn,
-and is never a durable record. The producing actor can use private state only
-through a policy-selected replay or compaction path; Kuru never injects it into
-every request.
+and is never a durable record. Only the producing actor can reuse a linked
+summary with admitted reasoning in the same session.
 
 The operational usage ledger is separate from the exported live-memory snapshot
 and is not included in `memory export`. It belongs to the same managed project
@@ -1556,13 +1558,39 @@ happens, a read-only command on the project, such as inspection or export,
 fails with `memory schema version 7 requires writable upgrade to 8`.
 This is the same refusal every pending schema step produces, and it changes
 nothing. Projects created from the store template after the update start at
-schema 15 with publication records, state versions, split topology storage,
-workspace identities, classified notes, episode sources and digest links.
+schema 16 with publication records, state versions, split topology storage,
+workspace identities, classified notes, episode sources, digest links and
+private native attachments.
 
 The SQL schema version is independent from the format-1 `ready.json` activation
 record, the database identity record, and the supervisor protocol. An old dream
 candidate stays on its recorded historical schema and remains stale if `main`
 has since advanced; it is never silently rewritten by an upgrade.
+
+## Native reasoning
+
+Schema 16 adds a nullable `messages.continuation` column. Existing rows
+remain empty in that column. A successful turn-bound Responses call can
+attach encrypted reasoning to the producing part's private assistant row.
+The session, turn, invocation, item order and recipient bind the record.
+The existing project protection setting also covers these bytes.
+
+When the mode allows that actor's own history, the connector can
+[resupply the complete group](protocols.md#saved-reasoning) with the
+matching assistant and tool results. Compaction advances a cursor and
+leaves older attachments stored. Withdrawing history access also preserves
+the records. A fork starts with public transcript content alone.
+
+A reasoning item alone creates no assistant row. A blank summary leaves the
+ordinary response available without attaching a partial group. The omission
+count covers incomplete, oversized or refused groups for the current request,
+including across a tool exchange. Other recipients and redacted assistant
+rows stay outside the count.
+
+The attachment stays out of inspection, search, provider diagnostics,
+conversation history and exports. A memory export lists the exclusion and
+its count in `provenance.excluded_native_continuations`. Project backup and
+restore preserve the private data. Project purge removes it with its store.
 
 ## New projects and the store template
 
@@ -1649,7 +1677,7 @@ template format, the pinned engine version and this platform's engine digest,
 the schema versions and every schema step, the format of the migration
 publication records, and the statements and settings that create a store. A
 release that changes any of them uses a new key and builds a new template once;
-old templates stay, as old engine versions do. After the update to schema 15,
+old templates stay, as old engine versions do. After the update to schema 16,
 the first new project builds the template once, running every schema step once.
 Nothing removes a template or its lock file during ordinary use.
 

@@ -75,6 +75,7 @@ pub(crate) enum Cell<'a> {
     Message(i64),
     Origin(i64),
     Derived(i64),
+    Continuation(i64),
     State(&'a [u8]),
     Summary(&'a str),
     Label(&'a str),
@@ -90,11 +91,12 @@ impl Cell<'_> {
     fn address(self) -> Vec<u8> {
         let sequence;
         let (field, key): (u8, &[u8]) = match self {
-            Self::Message(id) | Self::Origin(id) | Self::Derived(id) => {
+            Self::Message(id) | Self::Origin(id) | Self::Derived(id) | Self::Continuation(id) => {
                 sequence = id.to_be_bytes();
                 let tag = match self {
                     Self::Message(_) => 1,
                     Self::Origin(_) => 2,
+                    Self::Continuation(_) => 13,
                     _ => 3,
                 };
                 (tag, &sequence)

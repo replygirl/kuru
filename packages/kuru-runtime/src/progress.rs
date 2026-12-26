@@ -54,6 +54,7 @@ pub struct RequestContext {
     pub omitted_public_rows: u64,
     pub omitted_summary_rows: u64,
     pub omitted_private_rows: u64,
+    pub omitted_native_groups: u64,
     pub omitted_note_rows: u64,
 }
 

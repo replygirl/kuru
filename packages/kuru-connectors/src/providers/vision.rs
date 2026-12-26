@@ -183,8 +183,9 @@ impl Images {
     ) -> Result<Vec<u8>> {
         let items = body["input"].as_array_mut().context(INVALID)?;
         let mut remaining = self.data.iter();
-        for (index, item) in items.iter_mut().enumerate() {
-            if opaque.iter().any(|range| range.contains(&index)) {
+        let mut is_opaque = super::native_cursor(opaque, items.len())?;
+        for item in items.iter_mut() {
+            if is_opaque() {
                 continue;
             }
             let key = if item["role"] == "user" {

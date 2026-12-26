@@ -28,7 +28,9 @@ use crate::{
 
 mod canary;
 mod catalog;
+mod continuity;
 pub use catalog::{CatalogObservation, observe_responses_catalog, observe_subscription_catalog};
+pub use continuity::Continuity;
 mod destination;
 pub use destination::ContextDestination;
 mod diagnostics;
@@ -71,6 +73,27 @@ fn native_structural_allowance(body: &Value) -> u64 {
         .saturating_add(tools.saturating_mul(8))
 }
 
+/// The tokenizer and image encoder both walk input in order. Scan the
+/// sorted native ranges once even when many groups rejoin the request.
+fn native_cursor(ranges: &[Range<usize>], len: usize) -> Result<impl FnMut() -> bool + '_> {
+    let mut previous = 0;
+    for range in ranges {
+        ensure!(
+            range.start >= previous && range.start <= range.end && range.end <= len,
+            "native output range exceeds Responses input"
+        );
+        previous = range.end;
+    }
+    let mut next = ranges.iter().peekable();
+    let mut index = 0;
+    Ok(move || {
+        while next.next_if(|range| range.end <= index).is_some() {}
+        let opaque = next.peek().is_some_and(|range| index >= range.start);
+        index += 1;
+        opaque
+    })
+}
+
 fn estimate_native_input(
     route: ModelRoute,
     body: &Value,
@@ -98,15 +121,8 @@ fn estimate_native_input(
             let items = visible["input"]
                 .as_array_mut()
                 .context("Responses body input is not an array")?;
-            let mut next_end = items.len();
-            for range in ranges.iter().rev() {
-                ensure!(
-                    range.start <= range.end && range.end <= next_end,
-                    "native output range exceeds Responses input"
-                );
-                next_end = range.start;
-                items.drain(range.clone());
-            }
+            let mut opaque = native_cursor(ranges, items.len())?;
+            items.retain(|_| !opaque());
             let visible_payload = serde_json::to_vec(&visible)?;
             ensure!(
                 visible_payload.len() <= payload.len(),
@@ -141,6 +157,11 @@ fn estimate_native_input(
 
 #[async_trait]
 pub trait Provider: Send + Sync {
+    /// Only providers that speak Kuru's native private continuation format.
+    fn supports_continuity(&self) -> bool {
+        false
+    }
+
     /// The exact recipient of a separate, authorized hosted search.
     fn web_search_destination(&self, _model: &str) -> Option<ContextDestination> {
         None
@@ -413,6 +434,12 @@ pub enum ProviderRetryOutcome {
 /// Async, fallible callback for provider observations. Implementations must
 /// retain bounded state; an error stops the provider request.
 pub trait ProviderSink: Send {
+    /// Private to an eligible actor invocation. No material enters the
+    /// event stream or the generic serialized completion request.
+    fn continuity(&mut self) -> Option<&mut Continuity> {
+        None
+    }
+
     /// Optional approval for context already assembled. Recheck at each
     /// dispatch, including after credential work or server-directed pacing.
     fn dispatch_check(&mut self) -> Option<Pin<Box<dyn Future<Output = Result<()>> + Send + '_>>> {
@@ -493,6 +520,10 @@ struct CompletionCollector<'a> {
 }
 
 impl ProviderSink for CompletionCollector<'_> {
+    fn continuity(&mut self) -> Option<&mut Continuity> {
+        self.observer.as_mut()?.continuity()
+    }
+
     fn dispatch_check(&mut self) -> Option<Pin<Box<dyn Future<Output = Result<()>> + Send + '_>>> {
         self.observer.as_mut()?.dispatch_check()
     }
@@ -748,6 +779,9 @@ impl Provider for DemoProvider {
 
 #[derive(Clone)]
 struct Pending {
+    owner: Option<[u8; 32]>,
+    anchors: continuity::Anchors,
+    omitted: u64,
     input: Vec<Value>,
     images: vision::Images,
     /// Exact positions of older native outputs already retained in `input`.
@@ -758,9 +792,8 @@ struct Pending {
     limits: vision::Limits,
 }
 
-/// Standard Responses API transport. Pending native output (including encrypted
-/// reasoning) is transient and scoped to exactly one actor, solely to complete
-/// function-call protocol handshakes. Kuru remains the durable memory owner.
+/// The current protocol handshake is transient and actor-specific. The
+/// runtime can separately provide eligible historical groups on dispatch.
 pub struct ResponsesProvider {
     base: String,
     auth: Authentication,
@@ -871,10 +904,18 @@ impl ResponsesProvider {
         operation: diagnostics::Operation,
         budget: &OperationBudget,
         mut sink: Option<&mut dyn ProviderSink>,
+        environment: Option<&str>,
     ) -> Result<reqwest::Response> {
         let started = Instant::now();
         use diagnostics::Operation;
-        let environment = self.configured_key()?;
+        let mut recovering = false;
+        if let Some(continuity) = sink.as_mut().and_then(|sink| sink.continuity()) {
+            ensure!(
+                continuity.matches_recipient(self, environment),
+                "Responses recipient changed before dispatch"
+            );
+            recovering = continuity.refused();
+        }
         let mut credentials = match &self.auth {
             Authentication::Subscription { manager, initial } => {
                 let observed = manager.credentials_snapshot().await?;
@@ -893,7 +934,7 @@ impl ResponsesProvider {
             let mut request = template
                 .try_clone()
                 .context("provider request is not replayable")?;
-            if let Some(key) = &environment {
+            if let Some(key) = environment {
                 request = request.bearer_auth(key);
             }
             if let Some(current) = &credentials {
@@ -904,7 +945,9 @@ impl ResponsesProvider {
             if let Some(observer) = sink.as_mut() {
                 if let Some(check) = observer.dispatch_check() {
                     check.await?;
-                    self.check_local_identity().await?;
+                    if self.is_subscription() {
+                        self.check_local_identity().await?;
+                    }
                 }
                 observer.request_progress(Duration::ZERO);
                 observer.attempt_started()?;
@@ -950,6 +993,7 @@ impl ResponsesProvider {
             if response.status() == reqwest::StatusCode::UNAUTHORIZED
                 && credentials.is_some()
                 && !rotated
+                && !recovering
             {
                 let current = credentials.as_ref().unwrap();
                 let Authentication::Subscription { manager, initial } = &self.auth else {
@@ -977,7 +1021,7 @@ impl ResponsesProvider {
             if let Some(observer) = &mut sink {
                 observer.attempt_finished();
             }
-            if !rejected.retryable {
+            if !rejected.retryable || recovering {
                 tracing::info!(target: "kuru.provider", operation = operation.tracing_label(), attempt = budget.provider_attempts(), status = status, elapsed_ms = started.elapsed().as_millis() as u64, "provider retry terminal");
                 return Err(rejected.error);
             }
@@ -1569,6 +1613,10 @@ fn usage(value: &Value) -> Usage {
 
 #[async_trait]
 impl Provider for ResponsesProvider {
+    fn supports_continuity(&self) -> bool {
+        true
+    }
+
     fn web_search_destination(&self, model: &str) -> Option<ContextDestination> {
         if self.is_subscription() && !model.is_empty() {
             self.destination()
@@ -1645,7 +1693,14 @@ impl Provider for ResponsesProvider {
         let url = catalog::url(&self.base, operation)?;
         let builder = self.client.get(url);
         let value = diagnostics::json(
-            self.send(builder, operation, &budget, None).await?,
+            self.send(
+                builder,
+                operation,
+                &budget,
+                None,
+                self.configured_key()?.as_deref(),
+            )
+            .await?,
             operation,
         )
         .await?;
@@ -1768,6 +1823,7 @@ impl ResponsesProvider {
         payload: Vec<u8>,
         budget: &OperationBudget,
         sink: &mut dyn ProviderSink,
+        environment: Option<&str>,
     ) -> Result<sse::SettledResponse> {
         let mut builder = self
             .client
@@ -1776,7 +1832,9 @@ impl ResponsesProvider {
             .body(payload);
         builder = builder.header(reqwest::header::ACCEPT, "text/event-stream");
         let operation = self.operation(false);
-        let response = self.send(builder, operation, budget, Some(sink)).await?;
+        let response = self
+            .send(builder, operation, budget, Some(sink), environment)
+            .await?;
         let response = sse::response(
             response,
             crate::STREAM_IDLE_TIMEOUT,
@@ -1798,13 +1856,7 @@ impl ResponsesProvider {
         let actor = self.actor(&request.actor).await?;
         let mut pending = actor.lock().await;
         let mut projection = self.project_images(&request, pending.as_ref(), false);
-        let PreparedResponsesRequest {
-            input,
-            native_output_ranges,
-            body,
-            payload,
-            context,
-        } = prepare_projected_request(
+        let mut plain = prepare_projected_request(
             self.model_route(),
             self.is_subscription(),
             &request,
@@ -1812,41 +1864,84 @@ impl ResponsesProvider {
             &mut projection,
         )?;
         ensure!(
-            payload.len() <= crate::MAX_BYTES,
+            plain.payload.len() <= crate::MAX_BYTES,
             "Responses request exceeds 2 MiB transport limit; shorten actor context"
         );
-        tracing::debug!(
-            target: "kuru.provider",
-            stage = "context_estimate",
-            status = context.sizing.label(),
-            input_tokens = context.estimated_input_tokens,
-            allowance_tokens = native_structural_allowance(&body),
-            bytes = context.final_body_bytes,
-            "native input estimate"
-        );
-        sink.emit(ProviderEvent::ContextMeasured(context.clone()))
-            .await?;
-        context.ensure_fits()?;
-        let images = projection.images;
-        let payload = if images.any() {
-            let mut opaque = native_output_ranges.clone().unwrap_or_default();
-            if request.shared_instruction_prefix_bytes.is_some() {
-                for range in &mut opaque {
-                    range.start += 1;
-                    range.end += 1;
-                }
-            }
-            let media = images.clone();
-            tokio::task::spawn_blocking(move || {
-                media.encode(body, &opaque, context.final_body_bytes)
+        // One key per operation, including the refusal fallback. The
+        // recipient check and the HTTP authorization use the same value.
+        let environment = self.configured_key()?;
+        let mut optional = sink
+            .continuity()
+            .map(|context| {
+                context.select(
+                    self,
+                    &request,
+                    &plain,
+                    pending.as_ref(),
+                    &projection,
+                    environment.as_deref(),
+                )
             })
-            .await
-            .map_err(|_| anyhow::anyhow!("subscription image preparation failed"))??
-        } else {
-            payload
-        };
+            .transpose()?
+            .flatten();
+        let owner = sink
+            .continuity()
+            .and_then(|context| context.live_binding(&request));
+        if plain.native_output_ranges.is_some() {
+            ensure!(
+                pending.as_ref().and_then(|pending| pending.owner) == owner,
+                "pending tool results belong to another turn or recipient"
+            );
+        }
+        let images = projection.images;
         let operation = self.operation(false);
-        let response = self.response_stream(payload, &budget, sink).await?;
+        let (response, anchors) = loop {
+            let continuity::Wire {
+                body,
+                payload,
+                context,
+                opaque,
+                anchors,
+            } = optional.take().unwrap_or_else(|| plain.plain());
+            tracing::debug!(
+                target: "kuru.provider",
+                stage = "context_estimate",
+                status = context.sizing.label(),
+                input_tokens = context.estimated_input_tokens,
+                allowance_tokens = native_structural_allowance(&body),
+                bytes = context.final_body_bytes,
+                "native input estimate"
+            );
+            sink.emit(ProviderEvent::ContextMeasured(context.clone()))
+                .await?;
+            context.ensure_fits()?;
+            let payload = if images.any() {
+                let media = images.clone();
+                tokio::task::spawn_blocking(move || {
+                    media.encode(body, &opaque, context.final_body_bytes)
+                })
+                .await
+                .map_err(|_| anyhow::anyhow!("subscription image preparation failed"))??
+            } else {
+                drop(body);
+                payload
+            };
+            match self
+                .response_stream(payload, &budget, sink, environment.as_deref())
+                .await
+            {
+                Ok(response) => break (response, anchors),
+                Err(error) if !anchors.is_empty() && error.is::<continuity::Refused>() => {
+                    let context = sink
+                        .continuity()
+                        .context("native context lost on refusal")?;
+                    context.refusal(anchors.len());
+                    // Once, still charged to this operation. The plain input
+                    // preserves the entire live handshake including receipts.
+                }
+                Err(error) => return Err(error),
+            }
+        };
         let mut result = completion(&response.value, operation)?;
         // Keep the response itself intact for exact native continuation.
         // Only the effective call returned to the runtime uses omission.
@@ -1869,13 +1964,19 @@ impl ResponsesProvider {
                 "native provider usage"
             );
         }
+        if let Some(context) = sink.continuity() {
+            context.capture(&request, &response.value, &result);
+        }
         *pending = if result.calls().is_empty() {
             None
         } else {
             Some(Pending {
-                input,
+                owner,
+                anchors,
+                omitted: sink.continuity().map_or(0, |context| context.omitted()),
+                input: plain.input,
                 images,
-                native_output_ranges: native_output_ranges.unwrap_or_default(),
+                native_output_ranges: plain.native_output_ranges.unwrap_or_default(),
                 output: response.value["output"]
                     .as_array()
                     .context("missing output")?
@@ -3284,6 +3385,9 @@ mod tests {
         request.instructions = "Shared common instructions.\nActor A".into();
         request.shared_instruction_prefix_bytes = Some("Shared common instructions.\n".len());
         let pending = Pending {
+            owner: None,
+            anchors: Default::default(),
+            omitted: 0,
             images: vision::Images::default(),
             input: vec![
                 json!({"role":"user","content":"original"}),
@@ -3346,6 +3450,9 @@ mod tests {
             );
         }
         let pending = Pending {
+            owner: None,
+            anchors: Default::default(),
+            omitted: 0,
             images: vision::Images::default(),
             input: vec![],
             native_output_ranges: vec![],
