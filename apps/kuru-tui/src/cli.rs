@@ -115,7 +115,7 @@ pub struct Cli {
     /// Prompt privately for this project's or backup's memory recovery key.
     #[arg(long, global = true)]
     pub recover_memory: bool,
-    /// Choose a configured provider name, ChatGPT (codex), an API key (responses), or the offline demo.
+    /// Choose a configured provider name, ChatGPT (codex), the OpenAI API (responses), Anthropic, or the offline demo.
     #[arg(long, global = true, value_parser = help::ProviderParser)]
     pub provider: Option<String>,
     /// Choose a built-in framework or an authored @ID from `kuru modes`.
