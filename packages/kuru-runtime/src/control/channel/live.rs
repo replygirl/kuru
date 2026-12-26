@@ -100,6 +100,18 @@ pub(super) fn submit(
 ) -> Result<CancellationToken> {
     super::super::queue::validate_prompt(&prompt)?;
     let turn = delivery.turn()?;
+    if delivery.source.scheduled {
+        ensure!(
+            review_bytes.is_none(),
+            "scheduled check-ins cannot request review"
+        );
+        ensure!(
+            pending
+                .as_ref()
+                .is_none_or(|job| job.data.images.items().is_empty()),
+            "scheduled check-ins accept text only"
+        );
+    }
     let mut state = host.state();
     state.check()?;
     ensure!(
@@ -153,6 +165,14 @@ impl Pending {
                     && harness.permission_service().binding() == &data.binding,
                 "channel authority changed"
             );
+            let source = admitted
+                .active
+                .inbox
+                .channel_source()
+                .context("channel source missing")?;
+            if source.scheduled {
+                harness.config.check_scheduled_delivery()?;
+            }
             if let Some(tools) = &data.guest {
                 let policy = tools.permission_service();
                 ensure!(

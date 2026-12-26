@@ -2224,6 +2224,7 @@ fn grant_scope_label(scope: &GrantScope) -> String {
         PermissionSelector::McpServer { name } => {
             format!("served MCP {} (whole tool)", name.name())
         }
+        PermissionSelector::Checkin {} => "scheduled check-in".into(),
         PermissionSelector::A2a { alias } => format!("external agent {alias} (whole tool)"),
     };
     let raw = match scope.target() {

@@ -113,6 +113,7 @@ fn sharing_labels_later_inputs_and_replies_at_the_original_utc_turn_time() -> Re
         channel_source: Some(Box::new(kuru_memory::ChannelSource {
             channel: "telegram".into(),
             conversation: "PRIVATE-room".into(),
+            scheduled: false,
         })),
         user_entry: Some(Message::text("user", "One correction")),
         terminal_entries: vec![
@@ -135,6 +136,11 @@ fn sharing_labels_later_inputs_and_replies_at_the_original_utc_turn_time() -> Re
         turn_id: "3".into(),
         admitted_at_unix_ms: Some(86_400_000),
         user_entry: Some(Message::text("user", "Following day")),
+        channel_source: Some(Box::new(kuru_memory::ChannelSource {
+            channel: "telegram".into(),
+            conversation: "PRIVATE-scheduled".into(),
+            scheduled: true,
+        })),
         ..interrupted.clone()
     };
     let other_answer = PublicTurnRecord {
@@ -219,6 +225,7 @@ fn sharing_labels_later_inputs_and_replies_at_the_original_utc_turn_time() -> Re
     args.omit.clear();
     let (_, later) = render(&entries, &args)?;
     ensure!(later.contains("Another late reply") && !later.contains("Late answer"));
+    ensure!(later.contains("Scheduled check-in via telegram") && !later.contains("PRIVATE"));
     Ok(())
 }
 

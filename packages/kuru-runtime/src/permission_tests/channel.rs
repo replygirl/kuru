@@ -12,6 +12,7 @@ fn delivery() -> Delivery<'static> {
         source: ChannelSource {
             channel: "fixture".into(),
             conversation: "private.room".into(),
+            scheduled: false,
         },
         installation: "not-for-transcript",
         sender: "private-sender",
@@ -117,6 +118,86 @@ async fn exercise(
     ensure!(hits.load(Ordering::SeqCst) == expected);
     harness.shutdown(false).await?;
     harness.memory.close().await?;
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn scheduled_contact_cannot_use_an_attached_approver_or_override_a_deny() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        tokio::time::timeout(crate::tests::TURN_BUDGET, Box::pin(scheduled_contact())).await?
+    })
+    .await
+}
+
+async fn scheduled_contact() -> Result<()> {
+    use crate::control::{
+        Host,
+        channel::{Handoff, attach},
+    };
+    use anyhow::Context;
+    use std::sync::atomic::AtomicBool;
+    let (url, hits, server) = peer().await;
+    for denied in [false, true] {
+        let mut rules = config(url.clone(), Some(PermissionAction::Ask));
+        if denied {
+            rules.permissions.push(PermissionRule {
+                selector: PermissionSelector::Checkin {},
+                action: PermissionAction::Deny,
+                path: None,
+            });
+        }
+        let (_project, mut harness) = harness(rules, false).await;
+        let purpose = "check progress";
+        let mut scheduled = delivery();
+        scheduled.source.scheduled = true;
+        ensure!(prepare(&mut harness, scheduled, purpose.into(), Some(4096)).is_err());
+        if denied {
+            let mut attempt = delivery();
+            attempt.source.scheduled = true;
+            ensure!(prepare(&mut harness, attempt, purpose.into(), None).is_err());
+            ensure!(prepare(&mut harness, delivery(), purpose.into(), None).is_ok());
+        }
+        let (host, mut owner) = Host::new(&harness).await?;
+        let composer = owner.open_composer()?;
+        let handoff = Handoff {
+            binding: harness.permission_service().binding().clone(),
+            images: Default::default(),
+            guest: None,
+            group: false,
+            fresh: true,
+        };
+        let reserved = Arc::new(AtomicBool::new(false));
+        let observed = reserved.clone();
+        let mut request = delivery();
+        request.source.scheduled = true;
+        let (mut remote, _reviewer) = attach(
+            &host,
+            request,
+            purpose.into(),
+            None,
+            handoff,
+            move || async move {
+                observed.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+        )?;
+        let turn = composer.take_turn().context("check-in unavailable")?;
+        ensure!(
+            turn.channel_input()
+                .is_some_and(|input| input.source.scheduled)
+        );
+        let result = Box::pin(turn.run(&mut harness, None)).await;
+        if denied {
+            ensure!(result.is_err() && remote.result().await.is_err());
+        } else {
+            result?;
+            ensure!(remote.result().await?.permission_required);
+        }
+        ensure!(reserved.load(Ordering::SeqCst) != denied && hits.load(Ordering::SeqCst) == 0);
+        harness.shutdown(false).await?;
+        harness.memory.close().await?;
+    }
     server.abort();
     Ok(())
 }

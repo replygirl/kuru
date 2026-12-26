@@ -91,6 +91,7 @@ impl ServedTool {
 }
 
 /// Stable identity, independent of provider-facing MCP name hashing.
+/// Checkin covers only unattended delivery to an opted-in conversation.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PermissionSelector {
@@ -100,6 +101,7 @@ pub enum PermissionSelector {
     McpResource { alias: String, uri: String },
     McpPrompt { alias: String, prompt: String },
     A2a { alias: String },
+    Checkin {},
 }
 
 impl PermissionSelector {
@@ -126,7 +128,7 @@ impl PermissionSelector {
 
     pub fn validate(&self) -> Result<()> {
         match self {
-            Self::Native { .. } | Self::McpServer { .. } => Ok(()),
+            Self::Native { .. } | Self::McpServer { .. } | Self::Checkin {} => Ok(()),
             Self::Mcp { alias, tool }
             | Self::McpPrompt {
                 alias,
@@ -441,7 +443,8 @@ pub fn decide(
         PermissionSelector::Native {
             name: NativeTool::WebFetch | NativeTool::WebSearch | NativeTool::Delegate,
         }
-        | PermissionSelector::McpServer { .. } => PermissionAction::Ask,
+        | PermissionSelector::McpServer { .. }
+        | PermissionSelector::Checkin {} => PermissionAction::Ask,
         PermissionSelector::Native {
             name:
                 NativeTool::AskUser

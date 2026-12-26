@@ -5,6 +5,7 @@ fn delivery() -> Delivery<'static> {
         source: ChannelSource {
             channel: "fixture".into(),
             conversation: "room:1".into(),
+            scheduled: false,
         },
         installation: "bot",
         sender: "a",
@@ -16,6 +17,10 @@ fn delivery() -> Delivery<'static> {
 fn delivery_identity_uses_all_five_components_without_boundary_aliases() -> Result<()> {
     let id = delivery().turn()?;
     assert_eq!(id, delivery().turn()?);
+    let mut other = delivery();
+    other.source.scheduled = true;
+    assert_ne!(id, other.turn()?);
+    assert!(admit("session".into(), other, "check in".into(), Some(100)).is_err());
     let mut other = delivery();
     other.source.channel = "other".into();
     assert_ne!(id, other.turn()?);

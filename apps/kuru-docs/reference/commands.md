@@ -595,6 +595,12 @@ alone. Forks and both export formats retain the label's two fields in
 this field. Check the conversation ID before sharing an export. It can
 identify the sender in a private chat.
 
+A `check-in via` label marks a scheduled turn. The message is the purpose
+you supplied when you opted in. Both export formats include
+`record.channel_source.scheduled` set to `true` only for these turns.
+A printable selection identifies the scheduled channel and omits the
+conversation ID.
+
 New requests and shell entries include `admitted_at_unix_ms`, the local
 memory service's admission time in UTC milliseconds since the Unix epoch.
 Retries and forks keep the original request time. Older entries without a

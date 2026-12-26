@@ -2843,10 +2843,12 @@ async fn real_pty_public_pages_literal_search_and_deep_item_anchor_at_120_and_80
                             expected_generation: generation,
                             turn_id: turn.clone(),
                             label: None,
-                            channel_source: (index == 4).then(|| {
+                            channel_source: matches!(index, 4 | 5).then(|| {
                                 Box::new(kuru_memory::ChannelSource {
                                     channel: "fixture".into(),
-                                    conversation: "group-40".into(),
+                                    conversation: if index == 5 { "group-41" } else { "group-40" }
+                                        .into(),
+                                    scheduled: index == 5,
                                 })
                             }),
                             expected_transcript_rows: None,
@@ -2923,6 +2925,7 @@ async fn real_pty_public_pages_literal_search_and_deep_item_anchor_at_120_and_80
             &[
                 "older answer SEARCH_OLD_003",
                 "via fixture · group-40",
+                "check-in via fixture · group-41",
                 "Match",
                 "literal draft 猫",
             ],
@@ -2950,6 +2953,7 @@ async fn real_pty_public_pages_literal_search_and_deep_item_anchor_at_120_and_80
             &[
                 "old question SEARCH_OLD_003",
                 "via fixture · group-40",
+                "check-in via fixture · group-41",
                 "Match",
                 "literal draft 猫",
             ],

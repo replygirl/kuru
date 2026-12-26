@@ -7,11 +7,26 @@ fn delivery() -> Delivery<'static> {
         source: ChannelSource {
             channel: "fixture".into(),
             conversation: "room-20".into(),
+            scheduled: false,
         },
         installation: "not-for-transcript",
         sender: "private-sender",
         event: "for-images",
     }
+}
+
+fn scheduled() -> Delivery<'static> {
+    let mut event = delivery();
+    event.source.scheduled = true;
+    event
+}
+
+async fn scheduled_reply(
+    harness: &mut Harness,
+    attachments: Option<&Attachments>,
+) -> Result<Reply> {
+    let (turn, _reviewer) = prepare(harness, scheduled(), "check progress".into(), None)?;
+    turn.run(attachments).await
 }
 
 async fn deliver(
@@ -51,7 +66,7 @@ async fn channel_redelivery_after_restart_preserves_images_and_rejects_legacy_re
         assert!(!first.reused && !first.truncated);
         assert_eq!(first.text, "fixture response");
         let prepared = blocks(&group);
-        let calls = {
+        {
             let requests = provider.0.lock().unwrap();
             assert!(!requests.is_empty());
             for request in requests.iter() {
@@ -65,8 +80,29 @@ async fn channel_redelivery_after_restart_preserves_images_and_rejects_legacy_re
                 let payload = serde_json::to_string(&request.messages)?;
                 assert!(!payload.contains("private-sender") && !payload.contains("room-20"));
             }
-            requests.len()
-        };
+        }
+        let checkin_id = scheduled().turn()?.to_string();
+        let checkin_key = harness.turn_journal_key(&checkin_id);
+        assert!(scheduled_reply(&mut harness, Some(&group)).await.is_err());
+        assert!(memory.get(&checkin_key).await?.is_none());
+        let outbound = scheduled_reply(&mut harness, None).await?;
+        assert!(!outbound.reused && !outbound.truncated);
+        let saved = memory.get(&checkin_key).await?.unwrap();
+        assert_eq!(saved["format"], 8);
+        assert_eq!(saved["channel_source"]["scheduled"], true);
+        for (format, marker) in [(6, true), (8, false), (7, true)] {
+            let mut altered = saved.clone();
+            altered["format"] = json!(format);
+            if !marker {
+                altered["channel_source"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("scheduled");
+            }
+            let journal = crate::engine::decode_turn_journal(altered)?;
+            assert!(journal.validate(&checkin_id).is_err());
+        }
+        let calls = provider.0.lock().unwrap().len();
         let discoveries = || provider.1.load(std::sync::atomic::Ordering::SeqCst);
         let initial = discoveries();
         assert!(initial > 0);
@@ -111,6 +147,17 @@ async fn channel_redelivery_after_restart_preserves_images_and_rejects_legacy_re
             Harness::admit_session(memory.clone(), project.path(), Some(&session)).await?;
         assert!(delivery().completed(&admission, prompt, &group).await?);
         assert!(
+            scheduled()
+                .completed(&admission, "check progress", &Attachments::default())
+                .await?
+        );
+        assert!(
+            scheduled()
+                .completed(&admission, "changed", &Attachments::default())
+                .await
+                .is_err()
+        );
+        assert!(
             !Delivery {
                 sender: "different",
                 ..delivery()
@@ -149,6 +196,8 @@ async fn channel_redelivery_after_restart_preserves_images_and_rejects_legacy_re
         .await?;
         let replay = deliver(&mut harness, prompt, Some(&group)).await?;
         assert!(replay.reused && replay.text == first.text);
+        let scheduled_replay = scheduled_reply(&mut harness, None).await?;
+        assert!(scheduled_replay.reused && scheduled_replay.text == outbound.text);
         let mut malformed = original.clone();
         malformed.as_object_mut().unwrap().remove("channel_source");
         memory.put(&key, &malformed).await?;

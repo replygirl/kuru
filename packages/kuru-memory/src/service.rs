@@ -36,7 +36,7 @@ pub use rpc::{ServiceCall, ServiceReply, ServiceRequest, ServiceResponse, Servic
 // distinct major makes those binaries stop at their own discovery check.
 pub const PROTOCOL_MAJOR: u16 = 2;
 // Share selected notes at the same revision as the public transcript.
-pub const PROTOCOL_MINOR: u16 = 39;
+pub const PROTOCOL_MINOR: u16 = 40;
 pub const HANDSHAKE_LIMIT: usize = 16 * 1024;
 /// Silence establishing a connection or providing a complete private proof.
 /// Partial unauthenticated bytes cannot extend the replacement handshake

@@ -156,6 +156,7 @@ pub(crate) fn delivery<'a>(
         source: kuru_memory::ChannelSource {
             channel: address.installation.channel.name().to_owned(),
             conversation: address.conversation.id()?,
+            scheduled: false,
         },
         installation: &address.installation.id,
         sender: &address.sender,

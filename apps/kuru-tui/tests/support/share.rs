@@ -106,6 +106,7 @@ async fn seed(options: kuru_memory::OpenOptions, scope: &str) -> Result<(String,
                 Box::new(kuru_memory::ChannelSource {
                     channel: "telegram".into(),
                     conversation: "PRIVATE-room".into(),
+                    scheduled: false,
                 })
             }),
             speaker_id: Some(if turn == "evening" {
