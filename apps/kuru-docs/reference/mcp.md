@@ -1,6 +1,6 @@
 # MCP servers
 
-Kuru connects to MCP tools over stdio or Streamable HTTP. Configure a named server, then use `kuru tools` to discover its tools alongside the built-ins.
+Kuru connects to MCP servers over stdio or Streamable HTTP. Configure a named server, then use `kuru tools` to discover its tools, resources and prompts.
 
 Each entry keeps the unique `name` used for calls. Look for `mcp.alias` and
 `mcp.original_name` to identify the server and its original tool. For example,
@@ -211,7 +211,13 @@ client ID for token exchange, refresh and logout.
 
 ## Supported operations
 
-Kuru initializes the server, sends `notifications/initialized`, discovers paginated tools, and invokes `tools/call`. The server must advertise tools capability and provide valid input schemas.
+Kuru initializes the server, sends `notifications/initialized` and discovers each advertised list. A server can offer any combination of tools, resources and prompts. Kuru invokes tools with `tools/call` and requires a valid input schema for each tool.
+
+Run `kuru tools` or `/tools` to inspect the catalog. Under each alias in
+`mcp`, look for `resources` with a name and URI, and `prompts` with
+names and any argument descriptions and required flags. Empty lists are
+omitted. Inspection never reads resource bodies or runs prompts. Listing
+text comes from the server and carries no instruction authority.
 
 The preferred protocol version is `2025-11-25`. The adapter also accepts `2025-06-18`, `2025-03-26`, and `2024-11-05`.
 
@@ -247,7 +253,7 @@ call after an authorization or transport failure.
 
 Discovery validates each configured alias as a complete unit. If the server rejects a refresh or returns invalid pages, a live alias can show a warning and keep its previous tools. This requires the same stdio worker or HTTP session ID, the same workspace and credentials, and the exact published routes. Partial listings never replace previous tools.
 
-When those checks fail, the old routes stop working. Kuru retains up to 2 MiB of listing metadata per alias for recovery. Larger catalogs work on fresh discovery and can fall back to names only for stale inspection. The running session or a valid private cache can preserve a stale listing. A stale entry grants no permission and cannot be called. A server without a usable listing appears degraded. The status names a known cause, such as refused authorization, an HTTP error or a command that did not start. Run `/tools` for a new discovery. Built-in tools and healthy aliases remain available.
+When those checks fail, the old routes stop working. Kuru retains up to 2 MiB of tool metadata per alias for recovery. Larger tool catalogs work on fresh discovery and can fall back to names only for stale inspection. Resource and prompt metadata share a separate 2 MiB limit across all pages and require fresh discovery after a failure. The running session or a valid private cache can preserve a stale listing. The cache keeps only the tools of a server that lists more than 256 resources or 256 prompts, or whose record would exceed 512 KiB. A stale entry grants no permission and cannot be called. A server without a usable listing appears degraded. The status names a known cause, such as refused authorization, an HTTP error or a command that did not start. Run `/tools` for a new discovery. Built-in tools and healthy aliases remain available.
 
 ## HTTP recovery
 
@@ -261,8 +267,8 @@ cursor progress.
 
 When a server returns HTTP 404 for a session-bound request, Kuru tries one
 fresh session and rebuilds the filtered catalog from page one. An expired tool
-call reports failure and is never sent again automatically. Check whether the
-operation took effect before trying again. Later calls can use the new session
+call, resource read or prompt request reports failure and is never sent again
+automatically. Check whether the operation took effect before trying again. Later calls can use the new session
 once discovery succeeds.
 
 ## Workspace root
@@ -285,11 +291,102 @@ result, model input and saved conversation.
 The stdio reader handles notifications between calls too. Both transports
 answer pings and reject requests to sample a model.
 
+## Requests for input
+
+During a tool call a server can ask you to fill out a form or open a link.
+Check the server alias and the question before answering. Keep passwords,
+API keys and payment information out of forms.
+
+- Type the value for the highlighted field. Use Tab and Shift+Tab to change
+  fields, Ctrl+U to clear one and PageDown or PageUp to read longer forms.
+  A longer form shows the page of the field you edit.
+  A star marks a required field. Leave optional fields blank to omit them.
+  For multiple choices use a JSON list such as `["red", "blue"]`.
+- F9 sends the answer from the last page, once every page has been on screen.
+  For a link, review the host and full
+  address first. F9 opens it in your desktop browser. Kuru does not
+  preview the site or read what you enter there.
+- Ctrl+D declines the request. Esc dismisses it. Ctrl+C stops the turn.
+
+A server can also refuse a tool until you open a link, for example to connect
+an account. The call has not run. Open the link, finish in the browser, then
+ask for the same work again. Kuru never repeats the call for you.
+
+Only the original terminal can answer questions in a turn you submitted
+there. Headless runs and turns submitted through an attachment cancel the
+request automatically. Tool permission and the answer are separate.
+Kuru leaves your reply out of chat and model input. The server can still
+include it in a later tool result.
+
+Forms require protocol 2025-06-18 or later. Links require 2025-11-25
+and an HTTPS address. Kuru accepts up to eight requests per tool call,
+16 KiB per request, 16 fields per form, 4 KiB per answer field and 2 KiB per
+link. A message can have several lines. Kuru refuses a request that contains
+hidden characters or a recognized secret.
+
+## Read a resource
+
+Use the alias and exact URI from a live listing. For an example server
+named `reference`, the commands look like this.
+
+```sh
+kuru tool resource_list --args '{"alias":"reference"}'
+kuru tool resource_read --args '{"alias":"reference","uri":"docs:handbook"}'
+```
+
+`resource_list` examines 32 entries at a time. Omit `alias` to list across
+servers. When `next_offset` is a number, pass it as `offset` with the same
+filter. A page can be empty if all its addresses are denied. The listing
+does not fetch any resource.
+
+`resource_read` checks the [resource rule](./configuration#tool-permissions)
+before contacting the selected server. If the rule requires approval,
+a direct command without a saved grant reports that permission is required.
+A denied read never reaches the server. Kuru sends the URI to that server.
+It never opens the URI itself.
+
+The result contains `alias`, `uri`, `text` and `untrusted: true`. Kuru
+redacts recognized secrets and refuses binary content, mismatched addresses
+and projected results over 128 KiB. If the server answers with an error,
+the read fails and the server's tools and other resources stay available.
+A workspace-capable part gets these
+tools only when a live server lists a resource it can request. A part
+cannot run server prompts.
+
+## Bring server text into a conversation
+
+Run `/tools` to find the alias, resource URI, prompt name and required
+arguments. Submit either of these drafts while the terminal is idle.
+
+```text
+Summarize the release process in [[mcp:reference:docs:handbook]].
+/mcp prompt reference explain-policy {"chapter":"releases"}
+```
+
+Press Enter on macOS or Linux. On Windows use F9 so a pasted return can
+only add a line. Esc cancels a pending fetch. An unapproved, interrupted
+or oversized selection starts no turn and puts your draft back to edit.
+
+- Resource references use exact listed URIs. Kuru reads each distinct
+  reference once, up to eight in one message. Put examples in Markdown code
+  spans or fences, or write `\[[mcp:reference:docs:handbook]]` to leave a
+  marker literal.
+- For a prompt name with spaces use JSON quotes, such as
+  `/mcp prompt reference "explain policy"`. Omit the JSON object when no
+  arguments are needed. Give each declared argument a string value.
+
+The whole submitted message, including selected text, must fit in 128 KiB.
+Kuru shows the alias and filtered content as untrusted user text. Embedded
+commands, shell prefixes, file mentions and further references do nothing.
+Attached clients submit ordinary messages and cannot trigger this fetch.
+The local history retains your original draft, including addresses and
+arguments. Keep secrets out of those fields.
+
 ## Catalog changes
 
-When a server reports a tool-list change, Kuru refreshes that alias before the next model request. It finishes calls in the current batch under their original names and hook rules. Multiple notices can share a refresh. Existing filters and permissions still apply.
+When a server reports a tool, resource or prompt list change, Kuru refreshes that alias before the next model request. It finishes calls in the current batch under their original names and hook rules. Multiple notices can share a refresh. Existing filters and permissions still apply.
 
-Streamable HTTP servers advertising tool-list changes can receive a separate listening GET on the 2025 versions. The stream can stay quiet. Kuru uses its own event cursor and backs off repeated disconnects. A 405 response disables listening on that session. So does a 401, 403 or 404 before the server has accepted a listening stream. The tools keep working without change notices. A lost session stops the old tools from working until live discovery succeeds.
+Streamable HTTP servers advertising list changes can receive a separate listening GET on the 2025 versions. The stream can stay quiet. Kuru uses its own event cursor and backs off repeated disconnects. A 405 response disables listening on that session. So does a 401, 403 or 404 before the server has accepted a listening stream. The tools keep working without change notices. A lost session stops the old tools from working until live discovery succeeds.
 
 ## Bounds and permissions
 
@@ -312,8 +409,9 @@ Enabling a server grants access to its tools. Its own permissions are independen
 
 ## Current scope
 
-The outbound tools client does not provide prompts/resources UI, elicitation,
-sampling, configuration hot reload, or periodic background refresh. MCP OAuth credentials are
+The outbound client supports text resources. It does not request individual
+subscriptions, support sampling or periodically reload
+configuration. MCP OAuth credentials are
 separate from ChatGPT browser credentials and `OPENAI_API_KEY`. Logout always
 deletes the selected local MCP credential. It reports advertised remote
 revocation separately as revoked, refused, unavailable, or uncertain; local

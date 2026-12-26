@@ -307,6 +307,7 @@ the session and select the saved text.
 | `/search [FILTERS] TEXT`                     | [Search project memory](../concepts/memory#search-retained-words) while idle and open a source                      |
 | `/cost`                                      | Show session and part usage, price estimates and provider time                                                      |
 | `/permissions`                               | Inspect session and saved tool grants                                                                               |
+| `/mcp prompt ALIAS NAME [JSON]`              | [Start a turn with a listed MCP prompt](./mcp#bring-server-text-into-a-conversation)                                |
 | `/tools`                                     | Inspect built-in and effective MCP tool aliases and their current status                                            |
 | `/memory-status`                             | Inspect the project's memory store and current revision                                                             |
 | `/memory-history [HASH]`                     | [Compare revisions and preview note reverts](/concepts/memory#compare-and-revert-notes) or inspect a writer         |

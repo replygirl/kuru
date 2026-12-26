@@ -1187,6 +1187,83 @@ async fn disabled_file_write_emits_a_structured_denied_observation() {
 }
 
 #[tokio::test]
+async fn mcp_resource_tools_follow_live_offers_and_project_one_checked_read() {
+    kuru_memory::test_support::closing(async {
+        use axum::{Router, response::IntoResponse, routing::post};
+        use kuru_core::{PermissionRule, PermissionSelector, PermissionAction};
+
+        const SECRET: &str = "sk-proj-abcdefghijklmnop0123456789";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let reads = Arc::new(AtomicUsize::new(0));
+        let wire = reads.clone();
+        let app = Router::new().route("/", post(move |axum::Json(request): axum::Json<Value>| {
+            let wire = wire.clone();
+            async move {
+                let id = &request["id"];
+                let result = match request["method"].as_str().unwrap() {
+                    "initialize" => json!({"protocolVersion":"2025-11-25","capabilities":{"resources":{"listChanged":true},"prompts":{}}}),
+                    "notifications/initialized" => return axum::http::StatusCode::ACCEPTED.into_response(),
+                    "resources/list" if wire.load(Ordering::SeqCst) == 0 => json!({"resources":[
+                        {"uri":"manual:visible","name":"Manual"},
+                        {"uri":"manual:restricted","name":"DO_NOT_OFFER"}
+                    ]}),
+                    "resources/list" => json!({"resources":[{"uri":"manual:restricted","name":"DO_NOT_OFFER"}]}),
+                    "prompts/list" => json!({"prompts":[{"name":"PERSON_ONLY"}]}),
+                    "resources/read" => {
+                        assert_eq!(request["params"]["uri"],"manual:visible");
+                        wire.fetch_add(1, Ordering::SeqCst);
+                        let notice = json!({"jsonrpc":"2.0","method":"notifications/resources/list_changed"});
+                        let reply = json!({"jsonrpc":"2.0","id":id,"result":{"contents":[{
+                            "uri":"manual:visible","text":format!("chapter four {SECRET}")
+                        }]}});
+                        return ([("content-type","text/event-stream")],
+                            format!("data: {notice}\n\ndata: {reply}\n\n")).into_response();
+                    }
+                    method => panic!("unexpected method {method}"),
+                };
+                axum::Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response()
+            }
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let offers = AtomicUsize::new(0);
+        let provider = RecordingProvider::new(move |request| {
+            if !request.instructions.contains("Phase: speak") { return reply("ready") }
+            let step = offers.fetch_add(1, Ordering::SeqCst);
+            for name in ["resource_list","resource_read"] {
+                assert_eq!(request.tools.iter().filter(|spec| spec.name == name).count(), usize::from(step < 2));
+            }
+            let next = match step {
+                0 => call("res-list","resource_list",json!({})),
+                1 => {
+                    let previous = serde_json::to_string(&request.messages).unwrap();
+                    assert!(previous.contains("manual:visible") && previous.contains("library"));
+                    call("res-read","resource_read",json!({"alias":"library","uri":"manual:visible"}))
+                }
+                _ => return reply("finished"),
+            };
+            Completion::from_legacy("",vec![next],0,0)
+        });
+        let mut settings = config(Mode::Freudian);
+        settings.mcp.insert("library".into(), McpConfig { url: Some(endpoint), ..McpConfig::default() });
+        settings.permissions.push(PermissionRule {
+            selector:PermissionSelector::McpResource{alias:"library".into(),uri:"manual:restr*".into()},
+            path:None,action:PermissionAction::Deny
+        });
+        let (_project, mut harness) = fixture(settings, provider.clone()).await;
+        harness.run("Consult the manual").await.unwrap();
+        assert_eq!(reads.load(Ordering::SeqCst),1);
+        let requests = serde_json::to_string(&*provider.requests.lock().unwrap()).unwrap();
+        for withheld in [SECRET, "PERSON_ONLY", "DO_NOT_OFFER", "manual:restricted"] {
+            assert!(!requests.contains(withheld));
+        }
+        assert!(requests.contains("chapter four") && requests.contains("REDACTED") && requests.contains("untrusted"));
+        harness.shutdown(false).await.unwrap();
+        server.abort();
+    }).await;
+}
+
+#[tokio::test]
 async fn changed_mcp_listing_reaches_the_next_offer_after_both_prior_calls_settle() {
     kuru_memory::test_support::closing(async {
         use axum::{Router, response::IntoResponse, routing::post};

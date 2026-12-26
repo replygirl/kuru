@@ -151,6 +151,26 @@ impl Harness {
         approval: ApprovalSender,
         instruction_approval: InstructionReviewSender,
     ) -> Result<ControlledTurnOutput> {
+        self.run_interactive_with_reviews(
+            prompt,
+            inbox,
+            cancellation,
+            kuru_connectors::ToolReviews {
+                permission: Some(&approval),
+                instructions: Some(&instruction_approval),
+                questions: None,
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn run_interactive_with_reviews(
+        &mut self,
+        prompt: &str,
+        inbox: &TurnInbox,
+        cancellation: &CancellationToken,
+        tools: kuru_connectors::ToolReviews<'_>,
+    ) -> Result<ControlledTurnOutput> {
         ensure!(
             inbox.session == self.session.id,
             "running input belongs to another session"
@@ -167,8 +187,7 @@ impl Harness {
             TurnOrigin::Local,
             cancellation,
             TurnReviewChannels {
-                permission: Some(&approval),
-                instructions: Some(&instruction_approval),
+                tools,
                 inbox: Some(inbox),
             },
         )

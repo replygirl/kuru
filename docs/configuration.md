@@ -530,9 +530,26 @@ action = "ask"
 selector = { kind = "mcp", alias = "local_service", tool = "write_document" }
 
 [[permissions]]
+action = "deny"
+selector = { kind = "mcp_resource", alias = "local_service", uri = "manual://staff/*" }
+
+[[permissions]]
+action = "ask"
+selector = { kind = "mcp_prompt", alias = "local_service", prompt = "review" }
+
+[[permissions]]
 action = "ask"
 selector = { kind = "a2a", alias = "research_peer" }
 ```
+
+Find an enabled server's `resources` and `prompts` under its alias in
+`kuru tools` or `/tools`. Inspecting the listing never requests the bodies.
+A resource rule compares the full URI as written. Only `*` is a wildcard,
+matching any sequence including slashes. A question mark stays literal.
+A prompt rule matches the exact listed name for all arguments.
+Both use the same `deny`, `ask`, `allow` precedence and default to allow
+after workspace trust. The server's `allow_tools` and `deny_tools` filters
+apply only to tools.
 
 Tools served by `kuru mcp serve` have their own `mcp_server` selector.
 For example, `selector = { kind = "mcp_server", name = "pool_state" }`
@@ -782,6 +799,9 @@ listing. An expired tool call still fails and is never replayed. See the
 
 Tool progress needs no extra configuration. The terminal shows increasing
 numeric reports on the pending call. Kuru refuses requests for model sampling.
+An allowed server can [ask for human input](protocols.md#mcp-questions)
+during its tool call. Permission rules never supply a response or consent
+to open a link.
 
 A trusted MCP server can request the reviewed workspace's file URI during an
 operation. Kuru returns no root when opened inside its own private data
@@ -816,15 +836,16 @@ permission rules can then ask or deny individual calls. Kuru's built-in
 `allow_write` and `allow_shell` fallbacks govern only its own tools. Call approval
 does not replace the separate trust check before MCP startup.
 
-Server list-change notices refresh that alias before the next model
+Tool, resource and prompt list notices refresh that alias before the next model
 request. Existing allow and deny filters still apply. Streamable HTTP
-servers advertising tool-list changes can receive a separate listening GET.
+servers advertising list changes can receive a separate listening GET.
 No new configuration is required.
 
 After a rejected catalog refresh, `/tools` can show a live alias with a
-warning. Its last complete listing remains callable on the same session
+warning. Its last complete tool listing remains callable on the same session
 under the same authority and permission checks. A lost session or a change
-in credentials prevents this reuse.
+in credentials prevents this reuse. Resources and prompts require fresh
+discovery after a failed refresh.
 
 Successful discovery writes bounded, versioned metadata to Kuru's owner-private
 data directory. When a later live discovery fails, a valid

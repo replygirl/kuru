@@ -135,6 +135,7 @@ async fn idle_stdio_coalesces_changes_and_refreshes_only_that_alias_at_offer_bou
 
 #[derive(Clone, Default)]
 struct ListeningPeer {
+    surface: &'static str,
     allow_change: Arc<Notify>,
     replies_seen: Arc<Notify>,
     stream_closed: Arc<Notify>,
@@ -169,7 +170,10 @@ async fn standalone_peer(
             [
                 // Total traffic may cross the response cap. Each event stays small.
                 format!(": {}\n", "x".repeat(1024)).repeat(2050),
-                format!("data: {}\n\n", notice()),
+                format!(
+                    "data: {{\"method\":\"notifications/{}/list_changed\"}}\n\n",
+                    state.surface
+                ),
                 "data: {\"id\":88,\"method\":\"roots/list\"}\n\n".into(),
                 "data: {\"id\":89,\"method\":\"sampling/createMessage\"}\n\n".into(),
                 "data: {\"id\":90,\"method\":\"ping\"}\n\n".into(),
@@ -192,16 +196,26 @@ async fn standalone_peer(
         Some("initialize") => (
             [("mcp-session-id", "listener")],
             axum::Json(json!({"id":body["id"],"result":{
-                "protocolVersion": VERSION, "capabilities":{"tools":{"listChanged":true}}}})),
+                "protocolVersion": VERSION, "capabilities":{
+                    "tools":{"listChanged":state.surface=="tools"},
+                    "resources":{"listChanged":state.surface=="resources"},
+                    "prompts":{"listChanged":state.surface=="prompts"}}}})),
         )
             .into_response(),
-        Some("tools/list") => {
+        Some(method @ ("tools/list" | "resources/list" | "prompts/list")) => {
             let name = if log.iter().any(|r| r.body["id"] == 90) {
                 "new"
             } else {
                 "old"
             };
-            axum::Json(json!({"id":body["id"],"result":{"tools":[tool(name)]}})).into_response()
+            let result = match method {
+                "tools/list" => json!({"tools":[tool(name)]}),
+                "resources/list" => {
+                    json!({"resources":[{"name":name,"uri":format!("ref:{name}")}]})
+                }
+                _ => json!({"prompts":[{"name":name}]}),
+            };
+            axum::Json(json!({"id":body["id"],"result":result})).into_response()
         }
         _ => {
             if body["id"] == 90 {
@@ -214,7 +228,16 @@ async fn standalone_peer(
 
 #[tokio::test]
 async fn negotiated_get_refreshes_the_offer_without_disclosing_workspace_and_drains_on_close() {
-    let peer = ListeningPeer::default();
+    for surface in ["tools", "resources", "prompts"] {
+        check_standing_refresh(surface).await;
+    }
+}
+
+async fn check_standing_refresh(surface: &'static str) {
+    let peer = ListeningPeer {
+        surface,
+        ..Default::default()
+    };
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/events?tenant=one", socket.local_addr().unwrap());
     let app = Router::new()
@@ -245,6 +268,8 @@ async fn negotiated_get_refreshes_the_offer_without_disclosing_workspace_and_dra
         .await
         .unwrap();
     assert_eq!(delta.tools[0].name, projected_name("test", "new"));
+    assert_eq!(delta.statuses[0].content.resources[0].uri, "ref:new");
+    assert_eq!(delta.statuses[0].content.prompts[0].name, "new");
     assert!(!hosts.changed());
     assert!(hosts.selector(&old).await.is_err());
     hosts.shutdown().await.unwrap();

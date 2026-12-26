@@ -45,7 +45,19 @@ impl Admitted {
         harness: &mut Harness,
         expanded: Option<&str>,
     ) -> Result<ControlledTurnOutput> {
-        let result = Box::pin(self.execute(harness, expanded)).await;
+        self.run_with_questions(harness, expanded, None).await
+    }
+
+    /// Only the originating terminal can host private questions. A relay's
+    /// drive or review privileges never extend to requests for human input.
+    pub async fn run_with_questions(
+        self,
+        harness: &mut Harness,
+        expanded: Option<&str>,
+        questions: Option<kuru_connectors::questions::Sender>,
+    ) -> Result<ControlledTurnOutput> {
+        let result =
+            Box::pin(self.execute(harness, expanded, questions.filter(|_| self.local))).await;
         self.host.settle(&result);
         result
     }
@@ -54,6 +66,7 @@ impl Admitted {
         &self,
         harness: &mut Harness,
         expanded: Option<&str>,
+        questions: Option<kuru_connectors::questions::Sender>,
     ) -> Result<ControlledTurnOutput> {
         ensure!(
             harness.session.id == self.host.session(),
@@ -85,18 +98,23 @@ impl Admitted {
         let mut progress = harness.subscribe_progress();
         let (approvals, mut tools) = mpsc::channel(1);
         let (manifests, mut instructions) = mpsc::channel(1);
-        let approvals = kuru_connectors::ApprovalSender::new(approvals);
+        let permission = kuru_connectors::ApprovalSender::new(approvals);
         let manifests = kuru_connectors::InstructionReviewSender::new(manifests);
+        let reviews = kuru_connectors::ToolReviews {
+            permission: Some(&permission),
+            instructions: Some(&manifests),
+            questions: questions.as_ref(),
+        };
         let mut task = Box::pin(async {
             match &self.retry {
                 Some(stored) => {
                     harness
-                        .retry_submission(stored, &active.stop, Some(&approvals), Some(&manifests))
+                        .retry_submission(stored, &active.stop, reviews)
                         .await
                 }
                 None => {
                     harness
-                        .run_interactive(prompt, &active.inbox, &active.stop, approvals, manifests)
+                        .run_interactive_with_reviews(prompt, &active.inbox, &active.stop, reviews)
                         .await
                 }
             }

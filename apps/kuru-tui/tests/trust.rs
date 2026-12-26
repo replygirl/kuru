@@ -209,9 +209,31 @@ impl Drop for HttpMcpFixture {
     }
 }
 
-async fn http_mcp(State(state): State<HttpMcpState>, body: Bytes) -> axum::Json<Value> {
+async fn http_mcp(
+    State(state): State<HttpMcpState>,
+    uri: axum::http::Uri,
+    body: Bytes,
+) -> axum::Json<Value> {
     state.requests.fetch_add(1, Ordering::SeqCst);
     let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    if uri.path() == "/reference" {
+        let result = match request["method"].as_str() {
+            Some("initialize") => {
+                json!({"protocolVersion":"2025-11-25","capabilities":{"resources":{}}})
+            }
+            Some("resources/list") => json!({"resources":[
+                {"name":"manual","uri":"ref:manual"},{"name":"private","uri":"ref:private"}
+            ]}),
+            Some("resources/read") => {
+                state.calls.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(request["params"]["uri"], "ref:manual");
+                json!({"contents":[{"uri":"ref:manual","text":"chapter sk-proj-abcdefghijklmnop0123456789"}]})
+            }
+            Some("notifications/initialized") => json!({}),
+            _ => panic!("unexpected reference method"),
+        };
+        return axum::Json(json!({"jsonrpc":"2.0","id":request["id"],"result":result}));
+    }
     let response = match request["method"].as_str() {
         Some("initialize") => json!({
             "jsonrpc": "2.0",
@@ -783,7 +805,7 @@ fn direct_tools_keeps_stdout_json_and_reports_filtered_failed_stdio() {
         "method": "initialize",
         "params": {
             "protocolVersion": "2025-11-25",
-            "capabilities": {"roots":{}},
+            "capabilities": {"roots":{},"elicitation":{"form":{},"url":{}}},
             "clientInfo": {
                 "name": "kuru",
                 "version": env!("CARGO_PKG_VERSION"),
@@ -791,6 +813,41 @@ fn direct_tools_keeps_stdout_json_and_reports_filtered_failed_stdio() {
         },
     });
     assert_eq!(failed.conversations(), vec![vec![initialize]; 4]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn direct_cli_mcp_resource_authorizes_before_contact_and_filters_listed_addresses() {
+    kuru_memory::test_support::closing(async {
+        let mut http = HttpMcpFixture::new().await;
+        http.url.push_str("/reference");
+        let unrelated = HttpMcpFixture::new().await;
+        let base = format!("{}\n[mcp.unrelated]\nurl='{}'\n",http_mcp_config(&http),unrelated.url);
+        let manual = json!({"alias":"http","uri":"ref:manual"}).to_string();
+        let read = ["--trust-workspace-once", "tool", "resource_read", "--args", &manual];
+        for (action, category) in [("deny","permission denied"),("ask","permission required")] {
+            let config = format!("{base}\n[[permissions]]\naction='{action}'\nselector={{kind='mcp_resource',alias='http',uri='ref:*'}}");
+            let sandbox = Sandbox::new(&config);
+            let output = tokio::task::block_in_place(|| sandbox.run(&read));
+            assert!(!output.status.success());
+            let error = text(&output.stderr);
+            assert!(error.contains(category),"{error}");
+            assert_eq!((http.requests(), unrelated.requests()),(0,0));
+        }
+        let config = format!("{base}\n[[permissions]]\naction='deny'\nselector={{kind='mcp_resource',alias='http',uri='ref:private'}}");
+        let sandbox = Sandbox::new(&config);
+        let output = tokio::task::block_in_place(||sandbox.success(&read));
+        assert_eq!((http.calls(), unrelated.requests()),(1,0));
+        let body: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(body["alias"],"http");
+        assert_eq!(body["uri"],"ref:manual");
+        assert!(text(&output.stdout).contains("REDACTED"));
+        assert!(!text(&output.stdout).contains("sk-proj-"));
+        let page = tokio::task::block_in_place(||sandbox.success(&["--trust-workspace-once","tool","resource_list","--args","{}"]));
+        let entries: Value = serde_json::from_slice(&page.stdout).unwrap();
+        assert_eq!(entries["resources"].as_array().unwrap().len(),1);
+        assert_eq!(entries["resources"][0]["uri"],"ref:manual");
+        assert_eq!(http.calls(),1);
+    }).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

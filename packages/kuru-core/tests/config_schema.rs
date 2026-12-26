@@ -855,6 +855,8 @@ fn permission_schema_and_parser_agree_on_documented_and_invalid_rules() {
         "[[permissions]]\naction='ask'\nselector={kind='native',name='file_write'}\npath='src/**'\n",
         "[[permissions]]\naction='deny'\nselector={kind='native',name='shell'}\n",
         "[[permissions]]\naction='ask'\nselector={kind='mcp',alias='local_service',tool='write_document'}\n",
+        "[[permissions]]\naction='deny'\nselector={kind='mcp_resource',alias='local_service',uri='manual://staff/*'}\n",
+        "[[permissions]]\naction='ask'\nselector={kind='mcp_prompt',alias='local_service',prompt='review'}\n",
         "[[permissions]]\naction='allow'\nselector={kind='mcp_server',name='pool_state'}\n",
         "[[permissions]]\naction='ask'\nselector={kind='mcp_server',name='ask_pool'}\n",
         "[[permissions]]\naction='deny'\nselector={kind='mcp_server',name='remember'}\n",
@@ -863,7 +865,7 @@ fn permission_schema_and_parser_agree_on_documented_and_invalid_rules() {
         "[external_agents]\nresearch_peer='https://example.test/a2a'\n"
     );
     assert!(validator.is_valid(&json_from_toml(documented)));
-    assert_eq!(parse_config(documented).unwrap().permissions.len(), 7);
+    assert_eq!(parse_config(documented).unwrap().permissions.len(), 9);
 
     for rule in [
         "action='permit'\nselector={kind='native',name='file_write'}",
@@ -877,6 +879,13 @@ fn permission_schema_and_parser_agree_on_documented_and_invalid_rules() {
         "action='allow'\nselector={kind='native',name='shell'}\npath='src/**'",
         "action='allow'\nselector={kind='mcp_server',name='unlisted'}",
         "action='allow'\nselector={kind='mcp_server',name='pool_state',alias='local'}",
+        "action='deny'\nselector={kind='mcp_resource',alias='local_service'}",
+        "action='deny'\nselector={kind='mcp_resource',alias='local_service',uri=''}",
+        "action='deny'\nselector={kind='mcp_resource',alias='local_service',uri='ref:a b'}",
+        "action='deny'\nselector={kind='mcp_resource',alias='local_service',uri='ref:*',tool='read'}",
+        "action='ask'\nselector={kind='mcp_prompt',alias='',prompt='review'}",
+        "action='ask'\nselector={kind='mcp_prompt',alias='local_service',prompt=''}",
+        "action='ask'\nselector={kind='mcp_prompt',alias='local_service',prompt='review',uri='ref:*'}",
     ] {
         let text = format!("[[permissions]]\n{rule}");
         assert!(

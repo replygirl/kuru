@@ -80,7 +80,10 @@ async fn both_transports_report_only_the_opened_nonprivate_root() {
             let pipe = stdio.conversations().remove(0);
             let wire = http.requests.lock().await;
             for sent in [&pipe[0], &wire[0].body] {
-                assert_eq!(sent["params"]["capabilities"], json!({"roots":{}}));
+                assert_eq!(
+                    sent["params"]["capabilities"],
+                    json!({"roots":{},"elicitation":{"form":{},"url":{}}})
+                );
             }
             for reply in [&pipe[3], &wire[3].body] {
                 assert_eq!(
@@ -104,19 +107,19 @@ async fn a_replaced_workspace_or_unassociated_request_discloses_no_path() {
     std::fs::create_dir(&path).unwrap();
     let directory =
         Arc::new(Directory::open(&path, Privacy::Inherited, NameRetention::Movable).unwrap());
-    let (_, active) = Request::tool("read", json!({}), None)
+    let (_, mut active) = Request::tool("read", json!({}), None)
         .with_workspace(&directory, None)
         .frame(&json!(1));
     let ask = json!({"method":"roots/list","id":2});
     let idle = notifications::client_reply(&ask, None).await.unwrap();
     assert_eq!(idle["error"]["code"], -32601);
-    let before = notifications::client_reply(&ask, Some(&active))
+    let before = notifications::client_reply(&ask, Some(&mut active))
         .await
         .unwrap();
     assert_eq!(before["result"]["roots"].as_array().unwrap().len(), 1);
     std::fs::rename(&path, base.join("moved")).unwrap();
     std::fs::create_dir(&path).unwrap();
-    let after = notifications::client_reply(&ask, Some(&active))
+    let after = notifications::client_reply(&ask, Some(&mut active))
         .await
         .unwrap();
     assert_eq!(after["result"], json!({"roots":[]}));

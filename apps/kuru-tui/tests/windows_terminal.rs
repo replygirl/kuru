@@ -26,6 +26,10 @@ mod digest;
 mod highlight;
 #[path = "support/inspection.rs"]
 mod inspection;
+#[path = "support/mcp_inputs.rs"]
+mod mcp_inputs;
+#[path = "support/mcp_questions.rs"]
+mod mcp_questions;
 #[path = "support/memory.rs"]
 mod memory;
 #[path = "support/mouse.rs"]

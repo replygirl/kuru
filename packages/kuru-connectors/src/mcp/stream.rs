@@ -24,7 +24,7 @@ pub(super) async fn read(
     mut notifications: Notifications,
 ) -> Result<Value> {
     if !http::event_stream(&response) {
-        return http::rpc_result(http::json(response).await?, id);
+        return notifications.settle(http::json(response).await?, id);
     }
     let mut stream = Sse::default();
     loop {
@@ -33,10 +33,10 @@ pub(super) async fn read(
         while let Ok(Some(chunk)) = response.chunk().await {
             for event in stream.push(&chunk)? {
                 if event.get("id") == Some(id) && event.get("method").is_none() {
-                    return http::rpc_result(event, id);
+                    return notifications.settle(event, id);
                 }
                 notifications.receive(&event)?;
-                if let Some(reply) = client_reply(&event, Some(&notifications)).await {
+                if let Some(reply) = client_reply(&event, Some(&mut notifications)).await {
                     http::body(rpc.post(&reply).await?).await?;
                 }
             }

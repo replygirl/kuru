@@ -59,8 +59,12 @@ mod highlight;
 mod inspection;
 #[path = "support/markdown.rs"]
 mod markdown;
+#[path = "support/mcp_inputs.rs"]
+mod mcp_inputs;
 #[path = "support/mcp_oauth_https.rs"]
 mod mcp_oauth_https;
+#[path = "support/mcp_questions.rs"]
+mod mcp_questions;
 #[path = "support/memory.rs"]
 mod memory;
 #[path = "support/mouse.rs"]
@@ -5816,6 +5820,54 @@ async fn mixed_catalog_complete(
         ),
     )
         .into_response()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_pty_and_cli_show_content_without_offering_or_invoking_an_mcp_tool() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let sandbox = Sandbox::warmed().await?;
+        let catalog = CatalogStdioPeer::new()?;
+        catalog.plan(concat!(
+            "read\n",
+            "write {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"resources\":{},\"prompts\":{}}}}\n",
+            "read\n",
+            "read\n",
+            "write {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"resources\":[{\"uri\":\"docs:handbook\",\"name\":\"Handbook\"}]}}\n",
+            "read\n",
+            "write {\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"prompts\":[{\"name\":\"explain-policy\",\"arguments\":[{\"name\":\"chapter\",\"required\":true}]}]}}\n",
+            "eof\n",
+        ))?;
+        let mut config = sandbox.config()?;
+        config.mcp.insert("reference".into(), McpConfig {
+            command: Some(catalog.command.to_string_lossy().into_owned()),
+            ..McpConfig::default()
+        });
+        let path = sandbox.root.path().join("content.toml");
+        std::fs::write(&path, toml::to_string(&config)?)?;
+        let command = || {
+            let mut cmd = sandbox.command("demo");
+            cmd.arg("--config").arg(&path).arg("--trust-workspace-once");
+            cmd
+        };
+        let output = command().arg("tools").output()?;
+        ensure!(output.status.success(), "catalog failed: {}", String::from_utf8_lossy(&output.stderr));
+        let cli: Value = serde_json::from_slice(&output.stdout)?;
+        let server = &cli["mcp"][0];
+        assert_eq!(server["alias"], "reference");
+        assert_eq!(server["availability"], "live");
+        assert_eq!(server["resources"][0]["uri"], "docs:handbook");
+        assert_eq!(server["prompts"][0]["name"], "explain-policy");
+        assert_eq!(server["prompts"][0]["arguments"][0], json!({"name":"chapter", "required":true}));
+        assert!(cli["tools"].as_array().unwrap().iter().all(|entry| entry.get("mcp").is_none()));
+        let mut terminal = Terminal::spawn(command(), 40, 104)?;
+        terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
+        terminal.command("/tools", None)?;
+        terminal.wait_composer_frame(&["\"reference\"", "docs:handbook", "explain-policy", "\"chapter\"", "\"required\": true"], READY_TIMEOUT)?;
+        terminal.send(b"/quit\r")?;
+        terminal.wait_exit(EXIT_TIMEOUT)?;
+        terminal.assert_restored()?;
+        Ok(())
+    }).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

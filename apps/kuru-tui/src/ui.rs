@@ -62,6 +62,7 @@ mod external_editor;
 mod history;
 mod inspection;
 mod interaction;
+mod mcp_input;
 mod mentions;
 mod models;
 mod notes;
@@ -69,6 +70,7 @@ mod palette;
 use palette::CommandCompletion;
 mod control;
 mod pointer;
+mod question;
 mod queue;
 mod render;
 #[cfg(test)]
@@ -296,6 +298,7 @@ pub(crate) enum DispatchOutcome {
     },
     Notes(Box<notes::Panel>),
     Shell(Option<kuru_runtime::UserShellEvidence>),
+    McpInput(Option<mcp_input::Prepared>),
     Session {
         initial: Box<InitialViewData>,
         notice: String,
@@ -320,6 +323,7 @@ impl DispatchOutcome {
             Self::Command(_) | Self::Report { .. } | Self::Retry(_) => true,
             Self::Account(feedback) => feedback.keep_queue,
             Self::Shell(result) => result.as_ref().is_some_and(|r| r.exit_code == Some(0)),
+            Self::McpInput(input) => input.as_ref().is_some_and(|i| i.session == session),
             Self::Session { .. }
             | Self::Sessions(_)
             | Self::SessionBoundaries { .. }
@@ -412,6 +416,7 @@ pub struct View {
     model_target: Option<kuru_runtime::PartModel>,
     reading_report: bool,
     pub permission_prompt: Option<PermissionPrompt>,
+    question: Option<Box<question::Prompt>>,
     pub instruction_prompt: Option<InstructionPrompt>,
     pub permission_rows: Option<Vec<PermissionRow>>,
     pub permission_selected: usize,
@@ -539,6 +544,7 @@ impl View {
             model_target: None,
             reading_report: false,
             permission_prompt: None,
+            question: None,
             instruction_prompt: None,
             permission_rows: None,
             permission_selected: 0,
@@ -1942,9 +1948,17 @@ impl View {
                 self.insert("\n")
             }
             #[cfg(windows)]
-            KeyCode::Enter if self.input.starts_with('!') => self.insert("\n"),
+            KeyCode::Enter if self.input.starts_with('!') || mcp_input::selected(&self.input) => {
+                self.insert("\n")
+            }
             KeyCode::Enter => return self.submit_input(),
-            KeyCode::F(9) if self.busy || self.input.starts_with('!') => {
+            KeyCode::F(9)
+                if self.busy
+                    || self.input.starts_with('!')
+                    || (cfg!(windows)
+                        && key.modifiers.is_empty()
+                        && mcp_input::selected(&self.input)) =>
+            {
                 return self.submit_or_queue(false);
             }
             KeyCode::Char(c @ ('j' | 'k' | 'd' | 'e'))
@@ -2090,6 +2104,10 @@ fn grant_scope_label(scope: &GrantScope) -> String {
             NativeTool::WebFetch => "native web fetch (whole tool)".to_owned(),
         },
         PermissionSelector::Mcp { alias, tool } => format!("MCP {alias}/{tool} (whole tool)"),
+        PermissionSelector::McpResource { alias, uri } => format!("MCP resource {alias}/{uri}"),
+        PermissionSelector::McpPrompt { alias, prompt } => {
+            format!("MCP prompt {alias}/{prompt} (all arguments)")
+        }
         PermissionSelector::McpServer { name } => {
             format!("served MCP {} (whole tool)", name.name())
         }
@@ -3039,6 +3057,7 @@ enum LoopWake {
     History(std::result::Result<history::Loaded, tokio::task::JoinError>),
     Mention(Option<mentions::Finished>),
     Approval(Option<ApprovalRequest>),
+    Question(question::Next),
     Context(Result<(), watch::error::RecvError>),
     ToolCards(Result<kuru_runtime::ToolCardUpdate, broadcast::error::RecvError>),
     ToolPreview(String, kuru_connectors::ShellPreviewSnapshot),
@@ -3394,6 +3413,7 @@ async fn apply_completion(
         });
     }
     let mut report_usage = None;
+    let mut unsent = view.queue.fetching.take();
     match message {
         Ok(DispatchOutcome::Workspace(_)) => {
             view.notify("Use kuru --resume SESSION to open this workspace.");
@@ -3408,6 +3428,15 @@ async fn apply_completion(
             report_usage = usage;
             view.status = "Complete · PageDown for details".into();
             view.completion_locked = true;
+        }
+        Ok(DispatchOutcome::McpInput(prepared)) => {
+            if let Some(input) = prepared.filter(|_| can_continue) {
+                unsent = None;
+                view.enqueue_prompt(input.draft, Some((input.session, input.expanded)));
+            } else {
+                view.status = "Cancelled · MCP content was not submitted".into();
+                view.completion_locked = true;
+            }
         }
         Ok(DispatchOutcome::Shell(result)) => {
             view.status = if let Some(result) = result {
@@ -3534,6 +3563,9 @@ async fn apply_completion(
             view.status = "Failed · details in conversation".into();
             view.completion_locked = true;
         }
+    }
+    if let Some(draft) = unsent {
+        view.return_draft(draft);
     }
     if !notices.is_empty() {
         present_settled_compactions(events, view, notices);
@@ -3731,6 +3763,7 @@ where
     let mut cancellation: Option<CancellationToken> = None;
     let mut approval_rx: Option<mpsc::Receiver<ApprovalRequest>> = None;
     let mut pending_approval: Option<ApprovalRequest> = None;
+    let mut questions = question::Channel::default();
     let mut quit_pending = false;
     let mut closing_notice = None;
     let mut generation = 0u64;
@@ -3868,13 +3901,17 @@ where
                     },
                 } {
                 let retry=turn.is_retry();
-                let local=turn.sender()==surface.client.id() && !retry;
+                // A retry runs stored text, but its questions still belong here.
+                let own=turn.sender()==surface.client.id();
+                let local=own && !retry;
+                let prepared=if local { view.queue.take_prepared(turn.id(), &view.session, turn.text()) } else {None};
+                let visible=prepared.as_deref().unwrap_or(turn.text()).to_owned();
                 let expanded=if local{
-                    view.command_registry.custom(turn.text()).map(|(entry,args)|commands::expand_custom(entry,args))
+                    prepared.or_else(||view.command_registry.custom(turn.text()).map(|(entry,args)|commands::expand_custom(entry,args)))
                 }else{None};
                 view.drain_inputs();
                 // The conversation already has the text of a stored submission.
-                if !retry { view.transcript.push(("user".into(),turn.text().to_owned())); }
+                if !retry { view.transcript.push(("user".into(),visible)); }
                 view.show_scene=false;
                 view.scroll=0;
                 view.transcript_navigation.follow();
@@ -3901,8 +3938,9 @@ where
                 cancellation=None;
                 let harness=harness.clone();
                 let tx=tx.clone();
+                let respondent=own.then(||questions.start());
                 job=Some(tokio::spawn(async move {
-                    let result=turn.run(&mut *harness.lock().await,expanded.as_deref()).await.map(DispatchOutcome::Turn);
+                    let result=turn.run_with_questions(&mut *harness.lock().await,expanded.as_deref(),respondent).await.map(DispatchOutcome::Turn);
                     let _=tx.send((generation,result)).await;
                 }));
                 dirty=true;
@@ -3917,6 +3955,7 @@ where
                 },
                 ()=surface.host.ready(), if !quit_pending && view.ready_for_input()=>continue,
                 request = async { approval_rx.as_mut().expect("guarded approval receiver").recv().await }, if approval_rx.is_some() => LoopWake::Approval(request),
+                next = questions.next(), if questions.enabled() => LoopWake::Question(next),
                 update = context.changed(), if context_open => LoopWake::Context(update),
                 update = tool_updates.recv(), if tool_cards_open => LoopWake::ToolCards(update),
                 (id, preview) = tool_cards::next_preview(&view.tool_cards) => LoopWake::ToolPreview(id, preview),
@@ -3941,6 +3980,11 @@ where
             }};
 
             let wake = match wake {
+                LoopWake::Question(next) => {
+                    questions.present(&mut view, next);
+                    dirty = true;
+                    continue;
+                }
                 LoopWake::Approval(Some(request)) => {
                     if view.busy && pending_approval.is_none() && !request.reply.is_closed() {
                         view.notification_pending = !view.focused;
@@ -4033,8 +4077,16 @@ where
                 Wake::Terminal(Some(Ok(event))) => {
                     scheduler.served(WakeSource::Terminal);
                     if quit_pending { continue; }
+                    if view.question.is_some() && questions.input(&mut view, &event, |url| async move {
+                        crate::authentication::open_browser(&url).await
+                    }) {
+                        dirty = true;
+                        continue;
+                    }
                     if !view.busy && view.account.ready() && view.idle_composer()
-                        && matches!(event, TerminalEvent::Key(KeyEvent { code: KeyCode::Enter, kind: KeyEventKind::Press, modifiers, .. }) if modifiers.is_empty())
+                        && matches!(event, TerminalEvent::Key(KeyEvent { code, kind: KeyEventKind::Press, modifiers, .. })
+                            if modifiers.is_empty() && (code == KeyCode::Enter ||
+                                (cfg!(windows) && code == KeyCode::F(9) && mcp_input::selected(&view.input))))
                         && view.sends_context()
                         && let Some(account) = &account && !account.current().await {
                         view.account_feedback(crate::authentication::session::Feedback::signed_out(
@@ -4098,6 +4150,7 @@ where
                             view.queue.composer=Some(surface.composer.clone());
                         }
                         view.accept_context(context.borrow_and_update().clone());
+                        questions.close(&mut view);
                         pending_approval = None;
                         approval_rx = None;
                         view.permission_prompt = None;
@@ -4320,6 +4373,7 @@ where
                     if let Some(token) = cancellation.take() {
                         token.cancel();
                     }
+                    questions.close(&mut view);
                     pending_approval = None;
                     approval_rx = None;
                     view.permission_prompt = None;
@@ -4507,9 +4561,18 @@ where
                         view.open_picker(Picker::Modes);
                         continue;
                     }
-                    let prompt = !direct_shell && (!command.starts_with('/') || custom_prompt.is_some());
+                    let mcp_input = match mcp_input::Selection::parse(&command) {
+                        Ok(input) => input,
+                        Err(error) => {
+                            view.return_draft(command);
+                            view.notify(error.to_string());
+                            dirty=true;
+                            continue;
+                        }
+                    };
+                    let prompt = mcp_input.is_none() && !direct_shell && (!command.starts_with('/') || custom_prompt.is_some());
                     if prompt {
-                        view.enqueue_prompt(command);
+                        view.enqueue_prompt(command,None);
                         dirty=true;
                         continue;
                     }
@@ -4517,13 +4580,15 @@ where
                     match surface.client.local_operation(selection){
                         Ok(guard)=>surface.operation=Some(guard),
                         Err(_)=>{
+                            if mcp_input.is_some() { view.return_draft(command); }
                             view.notify(if selection {"Detach other clients before changing sessions"}else{"Wait for the current submission"});
                             dirty=true;
                             continue;
                         }
                     }
                     view.begin_operation();
-                    view.status=if direct_shell {"Running shell · Esc cancels"}else{"Updating session"}.into();
+                    view.queue.fetching=mcp_input.is_some().then(||command.clone());
+                    view.status=if direct_shell {"Running shell · Esc cancels"}else if view.queue.fetching.is_some() {"Fetching MCP content · Esc cancels"}else{"Updating session"}.into();
                     view.part_activity.clear();
                     view.routes.clear();
                     generation=generation.wrapping_add(1);
@@ -4548,6 +4613,9 @@ where
                             harness.lock().await.run_user_shell(
                                 &command[1..], &operation_cancellation, Some(&approval)
                             ).await.map(DispatchOutcome::Shell)
+                        } else if let Some(input) = mcp_input {
+                            Box::pin(input.prepare(command, &*harness.lock().await, &operation_cancellation, &approval))
+                                .await.map(DispatchOutcome::McpInput)
                         } else {
                             dispatch_controlled(
                                 &mut *harness.lock().await,
@@ -4585,6 +4653,7 @@ where
         let _ = job.await;
     }
     drop(pending_approval);
+    drop(questions);
     drop(approval_rx);
     if detach || result.is_err() {
         // Dropping the original connection closes its review offers. Do so
@@ -6335,6 +6404,143 @@ mod tests {
         assert_eq!(view.key(key(KeyCode::Right)), None);
         assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some("/auth"));
         assert!(view.input.is_empty() && view.transcript.is_empty());
+    }
+
+    #[tokio::test]
+    async fn mcp_link_needs_a_live_complete_review_and_explicit_f9() {
+        kuru_memory::test_support::closing(async {
+            use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+            use kuru_connectors::questions::{Answer, Input, Question, Request};
+            use std::cell::RefCell;
+            let url = format!("https://example.invalid/{}", "segment/".repeat(44));
+            let opened = RefCell::new(Vec::new());
+            let open = |link| {
+                opened.borrow_mut().push(link);
+                std::future::ready(Ok(()))
+            };
+            let press = |code| TerminalEvent::Key(key(code));
+            let accept = press(KeyCode::F(9));
+            let mut view = fixture();
+            view.busy = true;
+            view.insert("my draft");
+            let mut channel = question::Channel::default();
+            let request = |channel: &mut question::Channel, view: &mut View| {
+                let (reply, rx) = tokio::sync::oneshot::channel();
+                channel.present(
+                    view,
+                    question::Next::Ask(Request {
+                        reply,
+                        question: Arc::new(Question {
+                            requester: "MCP · desk".into(),
+                            message: "Open a page".into(),
+                            input: Input::Link {
+                                host: "example.invalid".into(),
+                                url: url.clone(),
+                            },
+                        }),
+                    }),
+                );
+                rx
+            };
+            let draw = |view: &mut View, width, height| {
+                let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+                let mut targets = Default::default();
+                terminal
+                    .draw(|frame| render::draw_with_targets(frame, view, &mut targets))
+                    .unwrap();
+                view.targets = targets;
+            };
+            let rx = request(&mut channel, &mut view);
+            assert!(!format!("{:?}", view.question).contains(&url));
+            // An independent review can arrive during a question. Its keys
+            // and underlying hit targets cannot answer either offer.
+            view.instruction_prompt = Some(InstructionPrompt {
+                display: "reviewed source".into(),
+                persistent_allowed: true,
+                scroll: 0,
+            });
+            draw(&mut view, 30, 9);
+            assert!(view.targets.question.is_none());
+            let click = TerminalEvent::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 2,
+                row: 3,
+                modifiers: KeyModifiers::NONE,
+            });
+            for event in [
+                click,
+                press(KeyCode::Char('1')),
+                TerminalEvent::Key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::ALT)),
+            ] {
+                assert!(channel.input(&mut view, &event, open));
+            }
+            assert!(view.instruction_prompt.is_some());
+            channel.input(&mut view, &accept, open);
+            draw(&mut view, 60, 10);
+            assert_eq!(view.targets.question, Some(false));
+            channel.input(&mut view, &accept, open);
+            channel.input(&mut view, &TerminalEvent::Paste("yes\r".into()), open);
+            channel.input(&mut view, &press(KeyCode::PageDown), open);
+            channel.input(&mut view, &accept, open);
+            assert!(opened.borrow().is_empty());
+            draw(&mut view, 60, 10);
+            assert_eq!(view.targets.question, Some(true));
+            channel.input(&mut view, &TerminalEvent::Resize(45, 10), open);
+            channel.input(&mut view, &accept, open);
+            assert!(opened.borrow().is_empty());
+            draw(&mut view, 90, 24);
+            channel.input(&mut view, &accept, open);
+            let next = channel.next().await;
+            channel.present(&mut view, next);
+            assert!(matches!(rx.await,Ok(Answer::Accept(values)) if values.is_empty()));
+            assert_eq!(*opened.borrow(), [url.as_str()]);
+            draw(&mut view, 90, 24);
+            assert!(!channel.input(&mut view, &press(KeyCode::Char('1')), open));
+            assert_eq!(
+                view.key(key(KeyCode::Char('1'))).as_deref(),
+                Some("/instruction-once")
+            );
+            view.instruction_prompt = None;
+            let rx = request(&mut channel, &mut view);
+            draw(&mut view, 90, 24);
+            drop(rx);
+            channel.input(&mut view, &accept, open);
+            assert_eq!(opened.borrow().len(), 1);
+            assert_eq!(view.input, "my draft");
+        })
+        .await
+    }
+
+    #[test]
+    fn mcp_input_needs_explicit_local_submission_and_account_admission() {
+        for draft in ["/mcp prompt ref explain", "use [[mcp:ref:doc]]"] {
+            let mut view = fixture();
+            assert_eq!(
+                view.terminal_event(TerminalEvent::Paste(draft.into())),
+                (true, None)
+            );
+            assert!(view.sends_context());
+            let submit = key(queue::RUN_SHELL);
+            view.busy = true;
+            assert!(view.key(submit).is_none());
+            assert!(view.key(key(KeyCode::F(9))).is_none());
+            assert_eq!(view.queue.len(), 0);
+            assert_eq!(view.input, draft);
+            view.busy = false;
+            #[cfg(windows)]
+            {
+                assert!(view.key(key(KeyCode::Enter)).is_none());
+                assert_eq!(view.input, format!("{draft}\n"));
+                assert!(rendered(&view).contains("F9 fetch MCP"));
+            }
+            assert_eq!(view.key(submit).unwrap().trim(), draft);
+            view.account_feedback(crate::authentication::session::Feedback::signed_out(
+                "Signed out",
+            ));
+            view.insert(draft);
+            assert!(view.key(submit).is_none());
+            assert_eq!(view.input, draft);
+        }
     }
 
     #[test]

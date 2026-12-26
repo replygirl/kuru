@@ -310,8 +310,7 @@ impl std::error::Error for TurnPreviouslyDispatched {}
 #[derive(Clone, Copy, Default)]
 struct TurnReviewChannels<'a> {
     inbox: Option<&'a TurnInbox>,
-    permission: Option<&'a ApprovalSender>,
-    instructions: Option<&'a InstructionReviewSender>,
+    tools: kuru_connectors::ToolReviews<'a>,
 }
 
 #[derive(Clone, Default)]
@@ -1627,6 +1626,25 @@ impl Harness {
             .catalog_with_lifetime(Some(
                 self.driver.invocation_hold_for_session(&self.session.id)?,
             ))
+            .await
+    }
+
+    /// A local composer can select listed content before admitting its turn.
+    /// Keep the driver's presence watch and invocation hold through cleanup.
+    pub async fn fetch_mcp_input(
+        &self,
+        input: kuru_connectors::McpInput<'_>,
+        cancellation: &CancellationToken,
+        approval: &ApprovalSender,
+    ) -> Result<Option<String>> {
+        let driver = self.driver_work(cancellation)?;
+        self.tools
+            .fetch_mcp_input(
+                input,
+                Some(approval),
+                Some(driver.hold.clone()),
+                cancellation.cancelled(),
+            )
             .await
     }
 
@@ -5941,8 +5959,10 @@ impl Harness {
             TurnOrigin::Local,
             cancellation,
             TurnReviewChannels {
-                permission: Some(&approval),
-                instructions: None,
+                tools: kuru_connectors::ToolReviews {
+                    permission: Some(&approval),
+                    ..Default::default()
+                },
                 inbox: None,
             },
         )
@@ -5967,8 +5987,11 @@ impl Harness {
             TurnOrigin::Local,
             cancellation,
             TurnReviewChannels {
-                permission: Some(&approval),
-                instructions: Some(&instruction_approval),
+                tools: kuru_connectors::ToolReviews {
+                    permission: Some(&approval),
+                    instructions: Some(&instruction_approval),
+                    questions: None,
+                },
                 inbox: None,
             },
         )
@@ -6014,7 +6037,11 @@ impl Harness {
         approval: Option<&ApprovalSender>,
     ) -> Result<ControlledTurnOutput> {
         let submission = self.last_submission().await?;
-        self.retry_submission(&submission, cancellation, approval, None)
+        let reviews = kuru_connectors::ToolReviews {
+            permission: approval,
+            ..Default::default()
+        };
+        self.retry_submission(&submission, cancellation, reviews)
             .await
     }
 
@@ -6022,8 +6049,7 @@ impl Harness {
         &mut self,
         Submission(submission): &Submission,
         cancellation: &CancellationToken,
-        approval: Option<&ApprovalSender>,
-        instruction_approval: Option<&InstructionReviewSender>,
+        tools: kuru_connectors::ToolReviews<'_>,
     ) -> Result<ControlledTurnOutput> {
         self.run_controlled_inner(
             &submission.prompt,
@@ -6031,11 +6057,7 @@ impl Harness {
             &submission.id,
             TurnOrigin::Other,
             cancellation,
-            TurnReviewChannels {
-                permission: approval,
-                instructions: instruction_approval,
-                inbox: None,
-            },
+            TurnReviewChannels { tools, inbox: None },
         )
         .await
     }

@@ -693,6 +693,8 @@ fn selector_label(selector: &PermissionSelector) -> String {
     match selector {
         PermissionSelector::Native { name } => format!("native {}", native_label(*name)),
         PermissionSelector::Mcp { alias, tool } => format!("MCP {alias}/{tool}"),
+        PermissionSelector::McpResource { alias, uri } => format!("MCP resource {alias}/{uri}"),
+        PermissionSelector::McpPrompt { alias, prompt } => format!("MCP prompt {alias}/{prompt}"),
         PermissionSelector::McpServer { name } => format!("served MCP {}", name.name()),
         PermissionSelector::A2a { alias } => format!("external agent {alias}"),
     }

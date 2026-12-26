@@ -24,6 +24,7 @@ mod inspection;
 mod markdown;
 #[cfg(test)]
 mod markdown_tests;
+mod question;
 use markdown::{BodyResume, Capture, Flow, Format};
 
 const INK: Role = Role::Background;
@@ -266,6 +267,13 @@ pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mu
         area,
     );
     if area.width == 0 || area.height == 0 {
+        return;
+    }
+    if let Some(prompt) = &view.question {
+        if let Some((page, complete)) = question::draw(frame, theme, prompt, area) {
+            targets.question = Some(complete);
+            targets.question_page = page;
+        }
         return;
     }
     if let Some(program) = view.active_program() {
@@ -2181,7 +2189,8 @@ fn draw_footer(frame: &mut Frame<'_>, view: &View, mut area: Rect) {
         return;
     }
     let shell = view.input.starts_with('!') && view.saved_input.is_none();
-    if !shell && view.paste_chips.get_at(&view.input, view.cursor).is_some() {
+    let mcp = view.saved_input.is_none() && super::mcp_input::selected(&view.input);
+    if !shell && !mcp && view.paste_chips.get_at(&view.input, view.cursor).is_some() {
         frame.render_widget(
             Paragraph::new("  paste · Ctrl+G expand/compact · Ctrl+X remove")
                 .style(style(theme, MUTED)),
@@ -2189,7 +2198,15 @@ fn draw_footer(frame: &mut Frame<'_>, view: &View, mut area: Rect) {
         );
         return;
     }
-    let hint = if shell {
+    let hint = if mcp {
+        if view.busy {
+            "  MCP draft kept  ·  esc cancel"
+        } else if cfg!(windows) {
+            "  F9 fetch MCP content  ·  ↵ newline"
+        } else {
+            "  ↵ fetch MCP content  ·  alt+↵ newline"
+        }
+    } else if shell {
         if view.busy {
             "  shell draft kept  ·  esc cancel"
         } else if cfg!(windows) {

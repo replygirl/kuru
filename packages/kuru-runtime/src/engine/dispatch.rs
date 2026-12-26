@@ -358,8 +358,15 @@ impl Harness {
                 } else if let Some(mail) =
                     pending.as_deref_mut().filter(|_| is_cognitive(&call.name))
                 {
-                    self.cognitive_call(actor, &call, mail, cancellation, false, reviews.permission)
-                        .await
+                    self.cognitive_call(
+                        actor,
+                        &call,
+                        mail,
+                        cancellation,
+                        false,
+                        reviews.tools.permission,
+                    )
+                    .await
                 } else if is_cognitive(&call.name) {
                     let mut mail = BTreeMap::new();
                     let mut result = self
@@ -369,7 +376,7 @@ impl Harness {
                             &mut mail,
                             cancellation,
                             true,
-                            reviews.permission,
+                            reviews.tools.permission,
                         )
                         .await;
                     // Advisory consultation is separate from a peer work request.
@@ -452,8 +459,7 @@ impl Harness {
                                 .execute_for_actor_observed(
                                     &call.name,
                                     call.arguments.clone(),
-                                    reviews.permission,
-                                    reviews.instructions,
+                                    reviews.tools,
                                     &kuru_connectors::ToolInvocationContext {
                                         session_id: self.session.id.clone(),
                                         turn_id: turn_id.to_owned(),

@@ -1,3 +1,7 @@
+pub(crate) mod content;
+mod elicitation;
+mod fetch;
+pub use fetch::McpInput;
 pub(crate) mod notifications;
 mod retention;
 pub mod server;
@@ -17,6 +21,7 @@ use std::{
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
+use content::{Content, Surface};
 use futures::future::join_all;
 use kuru_core::{McpConfig, McpOAuthConfig, McpToolIdentity, PermissionSelector, ToolSpec};
 use kuru_platform::fs::{Directory, DirectoryExclusion};
@@ -135,6 +140,8 @@ pub enum McpAvailability {
 pub struct McpStatus {
     alias: String,
     availability: McpAvailability,
+    #[serde(flatten)]
+    pub(crate) content: Content,
     #[serde(skip)]
     pub(crate) names_only: bool,
     diagnostic: Option<String>,
@@ -985,6 +992,7 @@ impl McpHosts {
             .map(|alias| McpStatus {
                 alias: alias.clone(),
                 availability: McpAvailability::Disabled,
+                content: Content::default(),
                 names_only: false,
                 diagnostic: None,
             })
@@ -1025,6 +1033,7 @@ impl McpHosts {
         ensure_open(&self.admission)?;
         let mut disable = DisableOnDrop::new(&client.available);
         // A later notice, even during pagination, belongs to the next offer.
+        let last_content = state.content.take();
         client.changes.begin_listing();
         let static_headers = match client.resolved_http_headers() {
             Ok(headers) => headers,
@@ -1041,6 +1050,7 @@ impl McpHosts {
                     McpStatus {
                         alias: alias.to_owned(),
                         availability: McpAvailability::Degraded,
+                        content: Content::default(),
                         names_only: false,
                         diagnostic: Some("configured MCP static header is unavailable".into()),
                     },
@@ -1066,6 +1076,7 @@ impl McpHosts {
                     McpStatus {
                         alias: alias.to_owned(),
                         availability: McpAvailability::Degraded,
+                        content: Content::default(),
                         names_only: false,
                         diagnostic: state.diagnostic.clone(),
                     },
@@ -1111,12 +1122,16 @@ impl McpHosts {
         {
             listed = client.list_held(state, headers, hold.clone()).await;
         }
-        let candidate = listed.and_then(|tools| {
+        let candidate = listed.and_then(|listing| {
             ensure!(!client.changes.retired(), "MCP session is no longer active");
-            project_live(alias, &client.config, tools)
+            Ok((
+                project_live(alias, &client.config, listing.tools)?,
+                listing.content,
+            ))
         });
         let cause = candidate.as_ref().err().map(listing_failure);
-        let Ok((candidate_routes, candidate_specs, selectors, cached_tools)) = candidate else {
+        let Ok(((candidate_routes, candidate_specs, selectors, cached_tools), content)) = candidate
+        else {
             let names_only = match &state.previous {
                 Some(previous) => {
                     !previous.matches_context(context)
@@ -1124,7 +1139,13 @@ impl McpHosts {
                 }
                 None => false,
             };
-            if !names_only && self.can_retain(alias, client, state).await {
+            if !names_only
+                && state
+                    .previous
+                    .as_ref()
+                    .is_some_and(|previous| !previous.tools.is_empty())
+                && self.can_retain(alias, client, state).await
+            {
                 let previous = state
                     .previous
                     .as_mut()
@@ -1138,9 +1159,12 @@ impl McpHosts {
                     McpStatus {
                         alias: alias.to_owned(),
                         availability: McpAvailability::Live,
+                        // A retained tool route never revives a content listing.
+                        content: Content::default(),
                         names_only: false,
                         diagnostic: Some(
-                            "MCP refresh failed. Using the last listing on this session.".into(),
+                            "MCP refresh failed. Using the last tool listing on this session."
+                                .into(),
                         ),
                     },
                 ));
@@ -1155,15 +1179,30 @@ impl McpHosts {
             // Disk state is only a last resort for display, never a source
             // of callable routes. Prefer the most recent complete in-process view.
             let stale = match &state.previous {
-                Some(previous) => Some(previous.display(names_only)),
+                Some(previous) => Some((
+                    previous.display(names_only),
+                    if names_only {
+                        Content::default()
+                    } else {
+                        last_content
+                            .filter(|(bound, _)| *bound == context)
+                            .map(|(_, listing)| listing)
+                            .unwrap_or_default()
+                    },
+                )),
                 None => self.load_cache(alias, context).await.ok().flatten(),
             };
-            let (tools, selectors, availability) = match stale {
-                Some(cached) => {
+            let (tools, selectors, content, availability) = match stale {
+                Some((cached, content)) => {
                     let (tools, selectors) = project_cached(alias, cached)?;
-                    (tools, selectors, McpAvailability::Stale)
+                    (tools, selectors, content, McpAvailability::Stale)
                 }
-                None => (Vec::new(), BTreeMap::new(), McpAvailability::Degraded),
+                None => (
+                    Vec::new(),
+                    BTreeMap::new(),
+                    Content::default(),
+                    McpAvailability::Degraded,
+                ),
             };
             return Ok((
                 tools,
@@ -1171,6 +1210,7 @@ impl McpHosts {
                 McpStatus {
                     alias: alias.to_owned(),
                     availability,
+                    content,
                     names_only,
                     diagnostic: state.diagnostic.clone().or(cause),
                 },
@@ -1190,6 +1230,7 @@ impl McpHosts {
                 McpStatus {
                     alias: alias.to_owned(),
                     availability: McpAvailability::Degraded,
+                    content: Content::default(),
                     names_only: false,
                     diagnostic: state.diagnostic.clone(),
                 },
@@ -1199,6 +1240,11 @@ impl McpHosts {
         routes.extend(candidate_routes);
         drop(routes);
         state.previous = PreviousCatalog::new(context, cached_tools);
+        if !content.resources.is_empty() || !content.prompts.is_empty() {
+            // Independent of tool-schema retention. Even a server with an
+            // oversized tool offer can serve a checked resource or prompt.
+            state.content = Some((context, content.clone()));
+        }
         client.available.store(true, Ordering::Release);
         disable.disarm();
         let cache_failure = if self.cache.get().is_none() {
@@ -1206,7 +1252,7 @@ impl McpHosts {
         } else if let Some(previous) = &state.previous
             && previous.binding == CatalogBinding::Live
         {
-            self.save_cache(alias, context, previous.tools.clone())
+            self.save_cache(alias, context, previous.tools.clone(), content.clone())
                 .await
                 .is_err()
         } else {
@@ -1218,6 +1264,7 @@ impl McpHosts {
             McpStatus {
                 alias: alias.to_owned(),
                 availability: McpAvailability::Live,
+                content,
                 names_only: false,
                 diagnostic: cache_failure.then(|| "MCP catalog cache could not be updated".into()),
             },
@@ -1228,7 +1275,7 @@ impl McpHosts {
         &self,
         alias: &str,
         context: [u8; 32],
-    ) -> Result<Option<Vec<CachedMcpTool>>> {
+    ) -> Result<Option<(Vec<CachedMcpTool>, Content)>> {
         let Some(cache) = self.cache.get().cloned() else {
             return Ok(None);
         };
@@ -1243,12 +1290,13 @@ impl McpHosts {
         alias: &str,
         context: [u8; 32],
         tools: Vec<CachedMcpTool>,
+        content: Content,
     ) -> Result<()> {
         let Some(cache) = self.cache.get().cloned() else {
             return Ok(());
         };
         let alias = alias.to_owned();
-        tokio::task::spawn_blocking(move || cache.save(&alias, context, tools))
+        tokio::task::spawn_blocking(move || cache.save(&alias, context, tools, content))
             .await
             .context("MCP catalog cache writer stopped")?
     }
@@ -1259,7 +1307,8 @@ impl McpHosts {
         name: &str,
         arguments: Value,
     ) -> std::result::Result<McpExecution, McpCallFailure> {
-        self.execute_held(name, arguments, None, None, None).await
+        self.execute_held(name, arguments, None, None, None, None)
+            .await
     }
 
     pub(crate) async fn execute_held(
@@ -1269,6 +1318,7 @@ impl McpHosts {
         hold: Option<crate::InvocationHold>,
         effect: Option<&AtomicBool>,
         preview: Option<&crate::ToolProgress>,
+        questions: Option<&crate::questions::Sender>,
     ) -> std::result::Result<McpExecution, McpCallFailure> {
         let route = self.routes.read().await.get(name).cloned();
         let (alias, original) = route.ok_or_else(|| {
@@ -1313,7 +1363,8 @@ impl McpHosts {
         if let Some(effect) = effect {
             effect.store(true, Ordering::Release);
         }
-        let request = Request::tool(&original, arguments, preview);
+        let request = Request::tool(&original, arguments, preview)
+            .with_questions(state.elicitation.for_tool(&alias, questions));
         let result = client.request_held(&mut state, request, hold.clone()).await;
         let result = match result {
             Ok(result) => {
@@ -1324,34 +1375,70 @@ impl McpHosts {
                 result
             }
             Err(error) if error.is::<ExpiredSession>() => {
-                // The outcome of this call remains unconfirmed even if the
-                // replacement catalog succeeds. Never submit it a second time.
                 drop(disable);
-                let renewed = self
-                    .discover_alias(&alias, client, &mut state, hold, false)
-                    .await
-                    .is_ok_and(|(_, _, status)| status.available());
-                // This listing settled the routes, but the turn still offers
-                // the tools of the old session. It also consumed any notice
-                // that arrived before the session expired.
-                client.changes.mark();
-                if renewed {
-                    return Err(McpCallFailure {
-                        kind: ToolFailureKind::McpCall,
-                        error: anyhow::anyhow!(
-                            "MCP session for {alias} expired. Kuru renewed the session without replaying the call."
-                        ),
-                    });
-                }
-                return Err(McpCallFailure::call(&alias));
+                return Err(self.renew_expired(&alias, client, &mut state, hold).await);
             }
-            Err(_) => return Err(McpCallFailure::call(&alias)),
+            Err(error) => {
+                let Ok(required) = error.downcast::<elicitation::LinkRequired>() else {
+                    return Err(McpCallFailure::call(&alias));
+                };
+                // The server ran nothing and the exchange is over. Free the
+                // session while a person decides. Cancelling now loses nothing.
+                disable.disarm();
+                drop(state);
+                if let Some(effect) = effect {
+                    effect.store(false, Ordering::Release);
+                }
+                let step = match required.offer().await {
+                    elicitation::LinkOutcome::Opened => {
+                        "A person has opened the link it needs. Try again once they have finished there."
+                    }
+                    elicitation::LinkOutcome::Unopened => {
+                        "It needs a person to open a link first, and the link was not opened."
+                    }
+                    elicitation::LinkOutcome::Unusable => {
+                        "It needs a link to be opened first, but Kuru cannot show the link it sent."
+                    }
+                };
+                return Err(McpCallFailure {
+                    kind: ToolFailureKind::McpCall,
+                    error: anyhow::anyhow!("MCP server {alias} did not run this call. {step}"),
+                });
+            }
         };
         if result["isError"] == true {
             Ok(McpExecution::ApplicationError(result["content"].clone()))
         } else {
             Ok(McpExecution::Success(result))
         }
+    }
+
+    /// Give an expired session one fresh discovery. The outcome of the request
+    /// that found it expired remains unconfirmed even if the replacement
+    /// catalog succeeds. Never submit it a second time.
+    async fn renew_expired(
+        &self,
+        alias: &str,
+        client: &McpClient,
+        state: &mut ClientState,
+        hold: Option<crate::InvocationHold>,
+    ) -> McpCallFailure {
+        let renewed = Box::pin(self.discover_alias(alias, client, state, hold, false))
+            .await
+            .is_ok_and(|(_, _, status)| status.available());
+        // This listing settled the routes, but the turn still offers the tools
+        // of the old session. It also consumed any notice that arrived before
+        // the session expired.
+        client.changes.mark();
+        if renewed {
+            return McpCallFailure {
+                kind: ToolFailureKind::McpCall,
+                error: anyhow::anyhow!(
+                    "MCP session for {alias} expired. Kuru renewed the session without replaying the call."
+                ),
+            };
+        }
+        McpCallFailure::call(alias)
     }
 
     /// Resolve the provider-facing hash to its stable configured identity
@@ -1625,6 +1712,9 @@ fn is_reserved_header(name: &HeaderName) -> bool {
 #[derive(Default)]
 struct ClientState {
     transport: Option<Transport>,
+    elicitation: elicitation::Support,
+    listings: Vec<Surface>,
+    content: Option<([u8; 32], Content)>,
     previous: Option<PreviousCatalog>,
     diagnostic: Option<String>,
     close_attempted: bool,
@@ -1847,16 +1937,17 @@ impl McpClient {
                 .as_mut()
                 .context("MCP initialization failed")?;
             self.while_open(transport.ready()).await?;
-            let request = Request::new("initialize", json!({"protocolVersion":VERSION,"capabilities":{"roots":{}},"clientInfo":{"name":"kuru","version":env!("CARGO_PKG_VERSION")}}));
+            let request = Request::new("initialize", json!({"protocolVersion":VERSION,"capabilities":{"roots":{},"elicitation":{"form":{},"url":{}}},"clientInfo":{"name":"kuru","version":env!("CARGO_PKG_VERSION")}}));
             let result = self.while_open(transport.request_held(request, hold.clone())).await?;
             let version = result["protocolVersion"].as_str().context("MCP initialize lacks protocolVersion")?;
             ensure!(SUPPORTED.contains(&version), "MCP server chose an unsupported protocol version");
-            ensure!(result["capabilities"]["tools"].is_object(), "MCP server did not advertise tools capability");
+            state.listings = Surface::advertised(&result["capabilities"])?;
+            state.elicitation = elicitation::Support::negotiated(version);
             if let Transport::Http(http) = &mut *transport { http.version = Some(version.into()); }
             self.while_open(transport.notify_held("notifications/initialized", json!({}), hold.clone())).await?;
             if let Transport::Http(http) = transport
                 && matches!(version, "2025-03-26" | "2025-06-18" | "2025-11-25")
-                && result["capabilities"]["tools"]["listChanged"] == true
+                && state.listings.iter().any(|surface| result["capabilities"][surface.key()]["listChanged"] == true)
             {
                 http.listen(self.changes.clone())?;
             }
@@ -1879,7 +1970,7 @@ impl McpClient {
             state.transport.is_some(),
             "MCP route is not initialized; rediscover its catalog"
         );
-        let listing = request.is_listing();
+        let refusable = request.refusable();
         let result = self
             .while_open(
                 state
@@ -1896,7 +1987,7 @@ impl McpClient {
             .await;
         if result
             .as_ref()
-            .is_err_and(|error| !(listing && error.is::<http::RpcRejection>()))
+            .is_err_and(|error| !notifications::keeps_session(refusable, error))
         {
             // Never automatically retry a tool mutation. A subsequent explicit
             // call may establish a fresh session after a failed transport.
@@ -1905,7 +1996,7 @@ impl McpClient {
         result
     }
 
-    async fn list(&self, state: &mut ClientState, headers: HeaderMap) -> Result<Vec<Value>> {
+    async fn list(&self, state: &mut ClientState, headers: HeaderMap) -> Result<content::Listing> {
         self.list_held(state, headers, None).await
     }
 
@@ -1914,7 +2005,7 @@ impl McpClient {
         state: &mut ClientState,
         headers: HeaderMap,
         hold: Option<crate::InvocationHold>,
-    ) -> Result<Vec<Value>> {
+    ) -> Result<content::Listing> {
         if !self.active() {
             close_transport_held(state, hold.clone()).await?;
         }
@@ -1929,38 +2020,42 @@ impl McpClient {
         if state.transport.is_none() {
             self.initialize(state, headers, hold.clone()).await?;
         }
-        let mut cursor = Value::Null;
-        let mut seen = BTreeSet::new();
-        let mut tools = Vec::new();
-        loop {
-            let params = if cursor.is_null() {
-                json!({})
-            } else {
-                json!({"cursor":cursor})
-            };
-            let result = self
-                .request_held(state, Request::new("tools/list", params), hold.clone())
-                .await?;
-            tools.extend(
-                result["tools"]
-                    .as_array()
-                    .context("MCP tools/list lacks tools array")?
-                    .clone(),
-            );
-            ensure!(
-                tools.len() <= 10_000,
-                "MCP tool catalog exceeds 10000 tools"
-            );
-            cursor = result["nextCursor"].clone();
-            if cursor.is_null() || cursor == "" {
-                break;
+        let mut listing = content::Listing::default();
+        let mut budget = MAX_BYTES;
+        for index in 0..state.listings.len() {
+            let surface = state.listings[index];
+            let mut params = json!({});
+            let mut seen = BTreeSet::new();
+            loop {
+                let mut result = self
+                    .request_held(state, Request::new(surface.method(), params), hold.clone())
+                    .await?;
+                if !matches!(surface, Surface::Tools) {
+                    // Bound new retained metadata across pages. Preserve the
+                    // existing limits for large multi-page tool catalogs.
+                    budget = budget
+                        .checked_sub(crate::redaction::json_size(&result)?)
+                        .context("MCP content listing exceeds byte limit")?;
+                }
+                let page = result
+                    .get_mut(surface.key())
+                    .and_then(Value::as_array_mut)
+                    .context("MCP listing lacks the advertised array")?;
+                listing.append(surface, std::mem::take(page))?;
+                let next = &result["nextCursor"];
+                if next.is_null() || next == "" {
+                    break;
+                }
+                let cursor = next.as_str().context("invalid MCP listing cursor")?;
+                ensure!(
+                    seen.len() < 100 && seen.insert(cursor.to_owned()),
+                    "MCP pagination did not advance"
+                );
+                params = json!({"cursor": cursor});
             }
-            ensure!(
-                seen.len() < 100 && seen.insert(cursor.to_string()),
-                "MCP pagination did not advance"
-            );
         }
-        Ok(tools)
+        listing.content.check()?;
+        Ok(listing)
     }
 
     async fn close(&self) -> Result<()> {
@@ -2537,6 +2632,9 @@ impl HttpRpc {
 mod tests {
     mod changes;
     mod client_metadata;
+    mod content_listing;
+    mod content_reads;
+    mod questions;
     mod recovery;
     mod retention;
     mod roots;
@@ -3602,8 +3700,13 @@ mod tests {
             description: "synthetic authorized metadata".into(),
             parameters: json!({"type":"object"}),
         }];
-        cache.save("auth", context, cached.clone()).unwrap();
-        assert_eq!(cache.load("auth", context).unwrap(), Some(cached));
+        cache
+            .save("auth", context, cached.clone(), Content::default())
+            .unwrap();
+        assert_eq!(
+            cache.load("auth", context).unwrap(),
+            Some((cached, Content::default()))
+        );
 
         let mut changed_endpoint = config.clone();
         changed_endpoint.url = Some("http://127.0.0.1:9/other".into());
@@ -4317,7 +4420,7 @@ mod tests {
                 .is_ok()
         );
         let repaired: Value = serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
-        assert_eq!(repaired["schema"], 1);
+        assert_eq!(repaired["schema"], 2);
         hosts.shutdown().await.unwrap();
     }
 
@@ -4469,6 +4572,7 @@ mod tests {
                     description: "retained metadata".into(),
                     parameters: json!({"type":"object"}),
                 }],
+                Content::default(),
             )
             .unwrap();
         cache
@@ -4480,6 +4584,7 @@ mod tests {
                     description: "wrong context".into(),
                     parameters: json!({"type":"object"}),
                 }],
+                Content::default(),
             )
             .unwrap();
 
@@ -4628,11 +4733,11 @@ mod tests {
 
         let mut state = client.state.lock().await;
         assert_eq!(
-            client.list(&mut state, first).await.unwrap()[0]["name"],
+            client.list(&mut state, first).await.unwrap().tools[0]["name"],
             "first"
         );
         assert_eq!(
-            client.list(&mut state, second).await.unwrap()[0]["name"],
+            client.list(&mut state, second).await.unwrap().tools[0]["name"],
             "second"
         );
         drop(state);
@@ -5436,7 +5541,7 @@ mod tests {
                     "method": "initialize",
                     "params": {
                         "protocolVersion": VERSION,
-                        "capabilities": {"roots":{}},
+                        "capabilities": {"roots":{},"elicitation":{"form":{},"url":{}}},
                         "clientInfo": {
                             "name": "kuru",
                             "version": env!("CARGO_PKG_VERSION"),

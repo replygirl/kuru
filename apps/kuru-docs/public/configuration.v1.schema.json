@@ -383,6 +383,37 @@
         {
           "type": "object",
           "additionalProperties": false,
+          "required": ["kind", "alias", "uri"],
+          "properties": {
+            "kind": { "const": "mcp_resource" },
+            "alias": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+            "uri": {
+              "description": "Anchored resource address pattern. Only * is a wildcard.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096,
+              "pattern": "^[^\\s\\x00-\\x1F\\x7F-\\x9F]+$"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "alias", "prompt"],
+          "properties": {
+            "kind": { "const": "mcp_prompt" },
+            "alias": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+            "prompt": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "pattern": "^[^\\x00-\\x1F\\x7F-\\x9F]+$"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
           "required": ["kind", "alias"],
           "properties": {
             "kind": { "const": "a2a" },

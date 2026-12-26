@@ -170,6 +170,7 @@ fn command_text(outcome: DispatchOutcome) -> String {
         DispatchOutcome::Notes(panel) => serde_json::to_string(&panel.data).unwrap(),
         DispatchOutcome::Account(_)
         | DispatchOutcome::Shell(_)
+        | DispatchOutcome::McpInput(_)
         | DispatchOutcome::Session { .. }
         | DispatchOutcome::Sessions(_)
         | DispatchOutcome::Workspace(_)
@@ -440,6 +441,7 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
             | DispatchOutcome::Retry(_)
             | DispatchOutcome::Review(_)
             | DispatchOutcome::Shell(_)
+            | DispatchOutcome::McpInput(_)
             | DispatchOutcome::Session { .. }
             | DispatchOutcome::Sessions(_)
             | DispatchOutcome::Workspace(_)
@@ -479,6 +481,7 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
             | DispatchOutcome::Retry(_)
             | DispatchOutcome::Review(_)
             | DispatchOutcome::Shell(_)
+            | DispatchOutcome::McpInput(_)
             | DispatchOutcome::Session { .. }
             | DispatchOutcome::Sessions(_)
             | DispatchOutcome::Workspace(_)
@@ -1650,6 +1653,59 @@ async fn queue_stops_when_real_session_selection_or_a_picker_settles() {
             assert_eq!(view.picker.is_some(), command == "/sessions");
             assert_eq!(harness.lock().await.session.turns, 0);
         }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_mcp_selection_that_starts_no_turn_returns_to_the_composer() {
+    kuru_memory::test_support::closing(async {
+        let (_project, harness, _) = fixture().await;
+        let mut events = harness.subscribe();
+        let session = harness.session.id.clone();
+        let harness = Arc::new(tokio::sync::Mutex::new(harness));
+        let draft = "Read [[mcp:ref:docs:manual]]";
+        let prepared = |session: &str| {
+            Ok(DispatchOutcome::McpInput(Some(
+                super::mcp_input::Prepared {
+                    session: session.into(),
+                    draft: draft.into(),
+                    expanded: "filtered".into(),
+                },
+            )))
+        };
+        for (result, returned) in [
+            (Ok(DispatchOutcome::McpInput(None)), true),
+            (Err(anyhow::anyhow!("resource not listed")), true),
+            (prepared("another-session"), true),
+            (prepared(&session), false),
+        ] {
+            let initial = project_initial_view(&*harness.lock().await).await.unwrap();
+            let mut view = View::from_initial(initial, vec![]);
+            view.begin_operation();
+            view.queue.fetching = Some(draft.into());
+            // The person can keep typing while the server answers.
+            view.paste("next");
+            apply_completion(
+                (1, result),
+                1,
+                &mut events,
+                &mut view,
+                &harness,
+                &mut None,
+                false,
+            )
+            .await
+            .unwrap();
+            let expected = if returned {
+                format!("{draft}\nnext")
+            } else {
+                "next".into()
+            };
+            assert_eq!(view.input, expected);
+            assert!(!view.busy && view.queue.fetching.is_none());
+        }
+        assert_eq!(harness.lock().await.session.turns, 0);
     })
     .await
 }
