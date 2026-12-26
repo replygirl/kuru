@@ -1774,8 +1774,15 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
     let features = tree().await;
     assert_eq!(batches(&plan(&locked, &features).await), batches(&result));
     repo.write("Cargo.toml", &with_features.replace("  \"read\",\n", ""));
+    // Both comparisons add the same direct lock edge. Without that edge
+    // the planner would go broad even if it accepted a fragment of a list.
+    let edge_only = tree().await;
+    repo.write("Cargo.lock", &lock);
     let partial = tree().await;
-    assert!(plan(&partial, &features).await.contains("\nshared=true\n"));
+    repo.write("Cargo.lock", &updated);
+    assert_eq!(batches(&plan(&partial, &edge_only).await), batches(&result));
+    let fragment = plan(&partial, &features).await;
+    assert!(fragment.contains("\nshared=true\n"), "{fragment}");
     repo.write(
         "Cargo.toml",
         &with_features.replace("  \"read\",", "  \"read\", # new"),
