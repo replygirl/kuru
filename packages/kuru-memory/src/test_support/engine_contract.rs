@@ -11,7 +11,8 @@
 //!   refuses the copy. The source is read with inherited access, so a capture
 //!   downloaded by CI (ordinary file modes) is readable; every destination
 //!   directory and file is created fresh and owner-only.
-//! - [`scan`] byte-scans every file below a directory for labelled needles.
+//! - [`scan`] byte-scans the checked files, including any remaining server
+//!   information after a forced stop. Callers establish quiescence separately.
 //! - The cross-OS capture format ([`Capture`], [`write_capture`],
 //!   [`read_capture_record`], [`read_capture_tree`], [`cross_os_plan`]): a directory holding
 //!   `capture.json` and a `data/` tree. The record holds only relative path
@@ -120,8 +121,10 @@ fn walk_into(
             "engine contract tree refuses link {}",
             object.display()
         );
+        // An owned engine can leave its info file after a forced stop.
+        // A byte scan must inspect it too. Never copy it into a capture.
         ensure!(
-            !unclean(&text),
+            !unclean(&text) || (destination.is_none() && text == "sql-server.info"),
             "engine contract source was not stopped: {}",
             object.display()
         );
@@ -469,14 +472,26 @@ mod tests {
         root.release(Ok(()))
     }
 
-    /// A stopped engine's server info refuses the copy.
+    /// A forced stop can leave a server info file after the lease is free.
     #[test]
-    fn copy_refuses_a_running_engine_marker() -> Result<()> {
+    fn server_marker_is_scanned_but_never_copied() -> Result<()> {
         let root = crate::test_support::tempdir()?;
         let data = tree(root.path())?;
         files::directory(&data)?
             .create_new(OsStr::new("sql-server.info"))?
             .write_all(b"1:3306:uuid")?;
+        let marker = Needle {
+            label: "marker".into(),
+            bytes: b"1:3306:uuid".to_vec(),
+        };
+        let (_, hits) = scan(&data, &[marker])?;
+        assert_eq!(
+            hits,
+            [Hit {
+                file: "sql-server.info".into(),
+                label: "marker".into(),
+            }]
+        );
         let destination = files::ensure_private_directory(&root.path().join("copy"))?;
         let error = copy_data_tree(&data, &destination).unwrap_err();
         assert!(

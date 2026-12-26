@@ -4,7 +4,7 @@ use super::*;
 use kuru_gateway::checkins::Outcome;
 
 pub(in crate::cli::gateway) struct Scheduled {
-    lease: Arc<File>,
+    lease: Arc<FileLock>,
     pub target: Target,
     pub purpose: String,
     pub attempt: Attempt,

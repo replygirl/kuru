@@ -52,7 +52,7 @@ pub(super) fn enroll(store: &Store, root: &Path, own: bool) -> Result<(Target, U
     Ok((target, plan))
 }
 
-fn reserve(store: &Store, lease: &File, plan: Uuid, at: u64) -> Result<Attempt> {
+fn reserve(store: &Store, lease: &FileLock, plan: Uuid, at: u64) -> Result<Attempt> {
     store.transition(Some(lease), |state| {
         state
             .reserve(&store.book()?, plan, at)?

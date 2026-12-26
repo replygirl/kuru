@@ -82,13 +82,13 @@ impl Store {
         Ok(Some(receipt))
     }
 
-    fn dispatch_lease(&self) -> Result<Option<File>> {
+    fn dispatch_lease(&self) -> Result<Option<FileLock>> {
         let name = OsStr::new(DISPATCH);
         let file = self.directory.lock_file(name)?;
-        match file.try_lock() {
-            Ok(()) => {
-                self.directory.verify(name, &file)?;
-                Ok(Some(file))
+        match FileLock::try_exclusive(file) {
+            Ok(lease) => {
+                self.directory.verify(name, lease.file())?;
+                Ok(Some(lease))
             }
             Err(std::fs::TryLockError::WouldBlock) => Ok(None),
             Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
@@ -97,16 +97,17 @@ impl Store {
 
     fn transition<R>(
         &self,
-        dispatch: Option<&File>,
+        dispatch: Option<&FileLock>,
         change: impl FnOnce(&mut Checkins) -> Result<R>,
     ) -> Result<R> {
         let access = self.operation()?;
         let mut policy = self.schedule()?;
         let before = policy.encode()?;
         let result = change(&mut policy)?;
-        self.directory.verify(OsStr::new(OPERATION), &access)?;
+        self.directory
+            .verify(OsStr::new(OPERATION), access.file())?;
         if let Some(lease) = dispatch {
-            self.directory.verify(OsStr::new(DISPATCH), lease)?;
+            self.directory.verify(OsStr::new(DISPATCH), lease.file())?;
         }
         let after = policy.encode()?;
         if after != before {
@@ -289,7 +290,9 @@ impl Removal {
         }
         tokio::task::spawn_blocking(move || {
             let _access = store.operation()?;
-            store.directory.verify(OsStr::new(REGISTRATION), &guard)?;
+            store
+                .directory
+                .verify(OsStr::new(REGISTRATION), guard.file())?;
             ensure!(
                 store.job()?.as_ref() == Some(&job) && store.schedule()?.plans().is_empty(),
                 "check-in registration changed"
