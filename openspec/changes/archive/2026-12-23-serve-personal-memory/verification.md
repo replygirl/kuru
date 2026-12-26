@@ -12,4 +12,4 @@
 
 ## 3. Compatibility and documentation
 
-- [x] 3.1 @regression (agent) Existing project admission, stored layout, owner cleanup, private protocol pin, static and documentation checks. -> All 38 focused real and contract checks passed on macOS. The regenerated private protocol pin changed only from 2.11 to 2.12 and passed again without recording. Host and Windows target memory lint, type, format, repository, managed Cospec and docs checks passed. Native Linux and Windows execution and workspace coverage remain with CI.
+- [x] 3.1 @regression (agent) Existing project admission, stored layout, owner cleanup, private protocol pin, static and documentation checks. -> All 38 focused real and contract checks passed on macOS. Correction from the merged diff of #434 and its parent. Both declare protocol 2.16 and the checked surface is unchanged. Host and Windows target memory lint, type, format, repository, managed Cospec and docs checks passed. Native Linux and Windows execution and workspace coverage remain with CI.
