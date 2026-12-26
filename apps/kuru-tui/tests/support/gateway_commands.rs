@@ -10,7 +10,12 @@ use std::{
 };
 use uuid::Uuid;
 
-async fn invoke(env: &Sandbox, args: &[&str], input: &[u8], success: bool) -> Result<String> {
+pub(super) async fn invoke(
+    env: &Sandbox,
+    args: &[&str],
+    input: &[u8],
+    success: bool,
+) -> Result<String> {
     let params = [&["gateway"][..], args].concat();
     #[cfg(unix)]
     let output = {
@@ -83,7 +88,21 @@ async fn gateway_administration_ignores_project_configuration_and_keeps_secrets_
         .await?;
         ensure!(empty.contains("requires a local terminal"));
         let empty = invoke(&env, &["list", "--allow-shell"], b"", false).await?;
-        ensure!(empty.contains("project and data directory"));
+        ensure!(empty.contains("--profile, -C and --data-dir"));
+        let rejected = invoke(
+            &env,
+            &[
+                "run",
+                "--token-stdin",
+                "telegram",
+                "--shell-profile",
+                "unrestricted",
+            ],
+            b"",
+            false,
+        )
+        .await?;
+        ensure!(rejected.contains("--profile, -C and --data-dir"));
         let current = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
         let install = Installation {
             channel: Channel::Telegram,
