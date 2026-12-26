@@ -1,3 +1,13 @@
+[tasks."speech:prepare"]
+description = "Prepare the verified platform-independent speech model for application builds"
+dir = "{{config_root}}/../.."
+env.CARGO_BUILD_TARGET = false
+env.RUSTFLAGS = false
+env.CARGO_ENCODED_RUSTFLAGS = false
+env.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = false
+env.CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS = false
+run = "cargo run -p kuru-delivery --features tooling --locked --bin kuru-delivery -- bundle speech"
+
 [tasks."build"]
 run = "cargo build -p kuru-connectors --locked"
 

@@ -47,6 +47,8 @@ sqlx = { version = "=0.9.0", default-features = false, features = ["runtime-toki
 sqlx-core = { version = "=0.9.0", default-features = false }
 uuid = { version = "=1.27.0", features = ["v4", "v5", "serde"] }
 sha2 = "=0.11.0"
+flite-rs = { version = "=0.3.0", default-features = false, features = ["clustergen"] }
+roest-whisper = "=0.1.0"
 similar = { version = "=3.3.0", default-features = false, features = ["std"] }
 shell-words = "=1.1.1"
 getrandom = "=0.4.3"
@@ -132,13 +134,35 @@ kuru-platform = { path = "packages/kuru-platform" }
 kuru-archive = { path = "packages/kuru-archive" }
 
 [profile.release]
+# Existing updaters bound the expanded archive, including both engines.
+opt-level = "z"
 lto = "thin"
 strip = true
 codegen-units = 1
 
+# Keep verification, engine extraction and local dictation fast.
+[profile.release.package."sha2:0.11.0"]
+opt-level = 3
+
+[profile.release.package.flate2]
+opt-level = 3
+
+[profile.release.package."miniz_oxide:0.9.1"]
+opt-level = 3
+
+[profile.release.package."miniz_oxide:0.8.9"]
+opt-level = 3
+
+[profile.release.package.roest-whisper]
+opt-level = 3
+
 # Full-image update verification must also remain responsive in development.
 # Tests inherit this dependency optimization.
 [profile.dev.package."sha2:0.11.0"]
+opt-level = 3
+
+# Keep local dictation responsive even in a development build.
+[profile.dev.package.roest-whisper]
 opt-level = 3
 
 # Bound the instrumented application's compiler snapshot while retaining all

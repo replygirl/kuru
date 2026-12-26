@@ -38,6 +38,7 @@ run_windows = "$ErrorActionPreference = 'Stop'; cargo run -p kuru-delivery --fea
 shell = "{% if os() == 'windows' %}powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command{% else %}sh -e -c{% endif %}"
 depends = [
   "//packages/kuru-connectors:setup:test-server",
+  "//packages/kuru-connectors:speech:prepare",
   "//packages/kuru-memory:bundle:prepare",
   "//packages/kuru-memory:bundle:test-fixtures",
 ]
@@ -68,6 +69,7 @@ KURU_TEST_SUPERVISOR_PREPARED = false
 [tasks."coverage:shard"]
 depends = [
   "//packages/kuru-connectors:setup:test-server",
+  "//packages/kuru-connectors:speech:prepare",
   "//packages/kuru-memory:bundle:prepare",
   "//packages/kuru-memory:bundle:test-fixtures",
 ]
@@ -89,6 +91,7 @@ KURU_OPEN_TIMELINE = "1"
 [tasks."test:partition"]
 depends = [
   "//packages/kuru-connectors:setup:test-server",
+  "//packages/kuru-connectors:speech:prepare",
   "//packages/kuru-memory:bundle:prepare",
   "//packages/kuru-memory:bundle:test-fixtures",
 ]

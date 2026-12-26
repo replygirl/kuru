@@ -336,6 +336,10 @@ From a checkout, `bash scripts/install.sh` forwards these binary-install options
 to the shell bootstrap; `& .\scripts\install.ps1` forwards PowerShell options to
 the Windows bootstrap.
 
+Run `kuru voice check` to verify local speech without a microphone,
+a speaker or an account. `kuru voice licenses` prints the speech engine and
+model notices. The English speech model is included in the executable.
+
 The executable includes its verified full-Dolt engine and upstream licenses.
 First memory use extracts them locally, so an offline installation also supports
 a first offline demo conversation. Ordinary commands start or attach to a

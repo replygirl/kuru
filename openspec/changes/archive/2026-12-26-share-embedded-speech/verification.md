@@ -1,0 +1,7 @@
+# Verification
+
+## 1. One copy [critical]
+
+- [x] 1.1 @regression (agent) count the verified speech model in the macOS test application and compare raw size with the original failing artifact -> PASS on macOS arm64. A bounded local scan compared complete 29,889,227-byte objects against the SHA-256-verified build input. Before the fix the model occurred at 63,375,741, 93,359,982 and 123,311,499, and the real packaging test refused 289,131,184 bytes. The same all-feature test build after the change had one copy at 63,376,036 and measured 228,922,032 bytes. The 268,435,456-byte developer ceiling and 128 MiB release limit were unchanged.
+- [x] 1.2 @e2e (agent) rerun the installed offline voice and update test with the same packaging limits -> PASS. The unchanged size guards admitted the test build on macOS arm64. `packaged_install_and_update_preserve_complete_offline_memory` passed in 58.30 s, including voice check, license bytes and cold offline conversations before and after update. At 165,694,392 bytes stripped the developer executable used the established separate publication payload and compiler reinstall path. A release-size artifact, other native hosts and hosted coverage were not exercised here.
+- [x] 1.3 @runtime (agent) check formatting and focused host lint -> PASS. Through mise, cargo fmt -p kuru -- --check, focused host Clippy for the app library, embedded_runtime and terminal with all features and warnings denied, git diff --check and repository metadata checks passed. The fixtures also included the local check-in change under review.

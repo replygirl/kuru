@@ -176,6 +176,15 @@ enum AuditCommand {
 
 #[derive(Subcommand)]
 enum BundleCommand {
+    /// Prepare the pinned offline speech model, common to all native targets.
+    Speech {
+        #[arg(long, env = "KURU_DOLT_BUNDLE_DIR")]
+        bundle_dir: Option<PathBuf>,
+        #[arg(long, env = "KURU_SPEECH_BUNDLE_ARCHIVE")]
+        archive: Option<PathBuf>,
+        #[arg(long, env = "KURU_DOLT_BUNDLE_OFFLINE")]
+        offline: bool,
+    },
     Prepare {
         #[arg(long, default_value = "packages/kuru-memory/support/dolt-assets.json")]
         manifest: PathBuf,
@@ -285,6 +294,25 @@ async fn main() -> Result<()> {
                 },
         } => {
             advisory::scan(&database, &audit_bin).await?;
+        }
+        Command::Bundle {
+            command:
+                BundleCommand::Speech {
+                    bundle_dir,
+                    archive,
+                    offline,
+                },
+        } => {
+            let manifest = PathBuf::from("packages/kuru-connectors/support/speech-model.json");
+            let prepared = bundle::prepare_speech(&bundle::PrepareOptions {
+                bundle_dir: bundle::bundle_directory(&manifest, bundle_dir)?,
+                manifest,
+                target: "speech".into(),
+                archive,
+                offline,
+            })
+            .await?;
+            println!("{}", prepared.display());
         }
         Command::Bundle {
             command:

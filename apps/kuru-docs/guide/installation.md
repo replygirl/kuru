@@ -177,17 +177,20 @@ The source installer builds the locked release profile for the current host and 
 
 ### Prepare engine build inputs
 
-Ordinary mise build tasks prepare the engine archive automatically. To import a pinned archive for an offline build:
+Ordinary mise build tasks prepare the Dolt archive and the English speech model automatically. For an offline build, import both files into the same cache before compiling.
 
 ```sh
 mise run //packages/kuru-memory:bundle:prepare -- \
   --target x86_64-unknown-linux-gnu \
   --archive /absolute/path/to/dolt-linux-amd64.tar.gz --offline
+mise run //packages/kuru-connectors:speech:prepare -- --archive /absolute/path/to/ggml-tiny.en-q5_0.bin --offline
 ```
 
-Select your target and its matching archive from `packages/kuru-memory/support/dolt-assets.json`. Imported bytes receive the same size and checksum verification as downloads. `KURU_DOLT_BUNDLE_DIR` selects an absolute build-input cache for preparation and compilation; `KURU_DOLT_BUNDLE_OFFLINE=true` prevents preparation from downloading missing archives. The Rust toolchain and Cargo dependencies also need to be available before building offline.
+Select the Dolt archive for your target from `packages/kuru-memory/support/dolt-assets.json`. Every target uses the same model from `packages/kuru-connectors/support/speech-model.json`. Imports receive the same size and checksum checks as downloads.
 
-Cargo embeds verified local input for its actual target and never downloads an engine itself. Prepare that input before a direct Cargo build. See the [developer build-input guide](https://github.com/replygirl/kuru/blob/main/docs/development.md#bundled-engine-build-inputs) for explicit target builds and mirrors. Installed Kuru extracts its bundled engine locally, so a first offline demo conversation needs no build cache or compiler.
+Use the same absolute `KURU_DOLT_BUNDLE_DIR` for preparation and compilation. Set `KURU_DOLT_BUNDLE_OFFLINE=true` to prevent either task from downloading missing inputs. Prepare the Rust toolchain and Cargo dependencies before going offline.
+
+Cargo verifies and embeds both local inputs. Prepare them before a direct Cargo build. See the [developer build-input guide](https://github.com/replygirl/kuru/blob/main/docs/development.md#bundled-engine-build-inputs) for explicit target builds and mirrors. Installed Kuru extracts its bundled engine locally, so a first offline demo conversation needs no build cache or compiler.
 
 ## Updating {#update-deliberately}
 

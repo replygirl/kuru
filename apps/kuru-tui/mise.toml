@@ -7,6 +7,7 @@ dir = "{{config_root}}/../.."
 usage = 'flag "--target <target>" default="{{vars.kuru_tui_build_target}}"'
 env.CARGO_BUILD_TARGET = false
 depends = [
+  "//packages/kuru-connectors:speech:prepare",
   { task = "//packages/kuru-memory:bundle:prepare", args = [
     "--target",
     "{{usage.target}}",
@@ -23,6 +24,7 @@ env.CARGO_BUILD_TARGET = false
 env.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "-C target-feature=+crt-static"
 env.CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS = "-C target-feature=+crt-static"
 depends = [
+  "//packages/kuru-connectors:speech:prepare",
   { task = "//packages/kuru-memory:bundle:prepare", args = [
     "--target",
     "{{usage.target}}",
@@ -39,20 +41,21 @@ run_windows = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass
 [tasks."test"]
 env.RUST_TEST_THREADS = "2"
 env.KURU_TEST_SUPERVISOR_PREPARED = "1"
-depends = ["//packages/kuru-memory:prefetch"]
+depends = ["//packages/kuru-connectors:speech:prepare", "//packages/kuru-memory:prefetch"]
 run = "cargo test -p kuru --all-targets --all-features --locked --no-fail-fast"
 
 [tasks."typecheck"]
-depends = ["//packages/kuru-memory:bundle:prepare"]
+depends = ["//packages/kuru-connectors:speech:prepare", "//packages/kuru-memory:bundle:prepare"]
 run = "cargo check -p kuru --all-targets --all-features --locked"
 
 [tasks."lint"]
-depends = ["//packages/kuru-memory:bundle:prepare"]
+depends = ["//packages/kuru-connectors:speech:prepare", "//packages/kuru-memory:bundle:prepare"]
 run = "cargo clippy -p kuru --all-targets --all-features --locked -- -D warnings"
 
 [tasks."lint:windows"]
 description = "Lint Windows-only Rust for x86_64-pc-windows-msvc; off Windows the delivery stand-in C toolchain lets build scripts finish without compiling C"
 depends = [
+  "//packages/kuru-connectors:speech:prepare",
   { task = "//packages/kuru-memory:bundle:prepare", args = [
     "--target",
     "x86_64-pc-windows-msvc",
@@ -63,7 +66,7 @@ run = "CC_x86_64_pc_windows_msvc='{{config_root}}/../../packages/kuru-delivery/s
 run_windows = "cargo clippy -p kuru --target x86_64-pc-windows-msvc --all-targets --all-features --locked -- -D warnings"
 
 [tasks.run]
-depends = ["//packages/kuru-memory:bundle:prepare"]
+depends = ["//packages/kuru-connectors:speech:prepare", "//packages/kuru-memory:bundle:prepare"]
 run = "cargo run -p kuru --locked --"
 
 [tasks.install]
@@ -74,7 +77,7 @@ run_windows = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass
 
 [tasks."test:embedded-runtime"]
 description = "Verify packaged installation and update with fresh offline memory"
-depends = ["//packages/kuru-memory:bundle:prepare"]
+depends = ["//packages/kuru-connectors:speech:prepare", "//packages/kuru-memory:bundle:prepare"]
 run = "cargo test -p kuru --test embedded_runtime --all-features --locked -- --nocapture"
 
 [tasks."verify:windows-imports"]
@@ -84,7 +87,7 @@ run = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File s
 
 [tasks."verify:staged-windows"]
 description = "Install and run the exact staged Windows release archive through native mise"
-depends = ["//packages/kuru-memory:bundle:prepare"]
+depends = ["//packages/kuru-connectors:speech:prepare", "//packages/kuru-memory:bundle:prepare"]
 run = "echo 'verify:staged-windows requires native Windows' >&2; exit 1"
 run_windows = "cargo test -p kuru --test windows_mise --all-features --locked native_mise_installs_and_activates_exact_staged_windows_archive -- --exact --ignored --nocapture"
 [env]
