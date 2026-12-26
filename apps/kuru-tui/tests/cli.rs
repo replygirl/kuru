@@ -634,7 +634,11 @@ fn installed_help_manual_and_shell_answers_agree_without_project_access() {
     }
     let modes = kuru_core::Mode::ALL.each_ref().map(kuru_core::Mode::as_str);
     let inputs = [
-        ("", "--provider", &["codex", "responses", "demo"][..]),
+        (
+            "",
+            "--provider",
+            &["codex", "responses", "anthropic", "demo"][..],
+        ),
         ("", "--mode", &modes),
         ("modes", "", &modes),
         ("run", "--output-format", &["stream-json"]),
