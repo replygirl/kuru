@@ -89,6 +89,13 @@ impl std::fmt::Debug for Generation {
     }
 }
 
+/// Only explicit logout can retire a known generation without its
+/// complete token. A partial record never becomes a usable credential.
+pub(crate) struct LogoutRecord {
+    pub(crate) generation: Generation,
+    pub(crate) secret: Option<Vec<u8>>,
+}
+
 pub(crate) struct Credential {
     generation: Generation,
     secret: Vec<u8>,
@@ -117,6 +124,7 @@ impl std::fmt::Debug for Credential {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ItemError {
     Locked,
+    Missing,
     Stale,
     Denied,
     Unavailable,
@@ -192,8 +200,13 @@ impl ItemStore for NativeSecretStore {
 }
 
 fn map_item_error(error: &NativeSecretError) -> ItemError {
-    match error.kind() {
-        NativeSecretErrorKind::NotFound | NativeSecretErrorKind::Stale => ItemError::Stale,
+    item_error(error.kind())
+}
+
+fn item_error(kind: NativeSecretErrorKind) -> ItemError {
+    match kind {
+        NativeSecretErrorKind::NotFound => ItemError::Missing,
+        NativeSecretErrorKind::Stale => ItemError::Stale,
         NativeSecretErrorKind::Denied => ItemError::Denied,
         NativeSecretErrorKind::Locked => ItemError::Locked,
         NativeSecretErrorKind::Unavailable => ItemError::Unavailable,
@@ -285,6 +298,36 @@ impl<S: ItemStore> Vault<S> {
         let secret =
             secret.with_context(|| format!("{} credential chunks are incomplete", self.family))?;
         Ok(Some(Credential {
+            generation: descriptor.generation,
+            secret,
+        }))
+    }
+
+    /// Require the exact stable manifest. A missing chunk can make
+    /// ordinary reads stop early. Check the remaining addresses before
+    /// authorizing retirement, even those beyond the first gap.
+    pub(crate) fn read_for_logout(&mut self) -> Result<Option<LogoutRecord>> {
+        let Some(current) = self.recover()? else {
+            return Ok(None);
+        };
+        let Manifest::Stable(descriptor) = current.state else {
+            return Err(Changing.into());
+        };
+        let secret = self.try_read_chunks(&descriptor)?;
+        if secret.is_none() {
+            let expected = native_secret_generation(self.family, descriptor.generation)?;
+            for index in 0..descriptor.chunks {
+                let account =
+                    chunk_account(self.family, self.account_seed, descriptor.generation, index);
+                if let Some(record) = self.store.get(&account).map_err(|kind| AccessFailure {
+                    family: self.family,
+                    kind,
+                })? {
+                    ensure!(record.generation() == expected, Changing);
+                }
+            }
+        }
+        Ok(Some(LogoutRecord {
             generation: descriptor.generation,
             secret,
         }))
@@ -537,6 +580,18 @@ impl<S: ItemStore> Vault<S> {
         Ok(Some(secret))
     }
 
+    #[cfg(test)]
+    pub(crate) fn lose_first_chunk(&mut self, generation: Generation) -> Result<()> {
+        let account = chunk_account(self.family, self.account_seed, generation, 0);
+        self.store
+            .delete(&account, native_secret_generation(self.family, generation)?)
+            .map_err(|kind| AccessFailure {
+                family: self.family,
+                kind,
+            })?;
+        Ok(())
+    }
+
     fn remove_chunks(&mut self, descriptor: &Descriptor) -> Result<()> {
         let expected = native_secret_generation(self.family, descriptor.generation)?;
         for index in 0..descriptor.chunks {
@@ -589,7 +644,7 @@ impl<S: ItemStore> Vault<S> {
                 continue;
             }
             match self.store.delete(&account, expected) {
-                Ok(()) | Err(ItemError::Stale) => {}
+                Ok(()) | Err(ItemError::Stale | ItemError::Missing) => {}
                 Err(error) => {
                     return Err(AccessFailure {
                         family: self.family,
@@ -782,6 +837,7 @@ impl std::fmt::Display for AccessFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let family = self.family;
         match self.kind {
+            ItemError::Missing => write!(f, "{family} native credential missing"),
             ItemError::Stale => write!(f, "{family} native credential changed"),
             ItemError::Denied => write!(
                 f,
