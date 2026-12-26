@@ -19,6 +19,7 @@ pub(super) enum Operation {
     ResponsesCatalog,
     ChatgptCompletion,
     ChatgptCatalog,
+    ChatgptDictation,
 }
 
 impl fmt::Display for Operation {
@@ -28,6 +29,7 @@ impl fmt::Display for Operation {
             Self::ResponsesCatalog => "Responses model catalog",
             Self::ChatgptCompletion => "ChatGPT completion",
             Self::ChatgptCatalog => "ChatGPT model catalog",
+            Self::ChatgptDictation => "ChatGPT dictation",
         })
     }
 }
@@ -39,6 +41,7 @@ impl Operation {
             Self::ResponsesCatalog => "responses-catalog",
             Self::ChatgptCompletion => "chatgpt-completion",
             Self::ChatgptCatalog => "chatgpt-catalog",
+            Self::ChatgptDictation => "chatgpt-dictation",
         }
     }
 
@@ -186,13 +189,37 @@ pub(super) async fn json(response: Response, operation: Operation) -> Result<Val
     .await
 }
 
-async fn bounded_json(
+pub(super) async fn transcript(mut response: Response) -> Result<String> {
+    #[derive(serde::Deserialize)]
+    struct Transcript {
+        text: String,
+        #[serde(default)]
+        error: Option<Value>,
+    }
+    let transcript: Transcript = bounded_json(
+        &mut response,
+        Operation::ChatgptDictation,
+        64 * 1024,
+        crate::IO_TIMEOUT,
+        || {},
+    )
+    .await?;
+    ensure!(transcript.error.is_none(), "transcription failed");
+    let line = transcript
+        .text
+        .replace("\r\n", " ")
+        .replace(['\r', '\n', '\t'], " ");
+    ensure!(!line.chars().any(char::is_control), "invalid transcript");
+    Ok(line)
+}
+
+async fn bounded_json<T: serde::de::DeserializeOwned>(
     response: &mut Response,
     operation: Operation,
     limit: usize,
     idle: Duration,
     mut progress: impl FnMut() + Send,
-) -> Result<Value> {
+) -> Result<T> {
     ensure!(
         response.content_length().unwrap_or(0) <= limit as u64,
         "{operation} response exceeds size limit"

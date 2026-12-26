@@ -1,6 +1,8 @@
 //! A captured login can discover models before the app authorizes inference.
 //! Active requests hold the same concrete provider through their last event.
 
+mod dictation;
+
 use super::{
     AuthManager, Authentication, CompletionRequest, ContextDestination, ContextEstimate, ModelInfo,
     Provider, ProviderSink, ResponsesProvider,
