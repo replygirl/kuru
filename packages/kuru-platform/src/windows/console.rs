@@ -189,6 +189,15 @@ impl ConsoleModeGuard {
         Self::from_handles(input, output)
     }
 
+    /// Prompts on stderr can run with redirected stdout. Retain only the
+    /// console streams the prompt actually uses.
+    pub fn capture_for_stderr() -> io::Result<Self> {
+        Self::from_handles(
+            stream(StandardStream::Input)?,
+            stream(StandardStream::Error)?,
+        )
+    }
+
     fn from_handles(input: OwnedHandle, output: OwnedHandle) -> io::Result<Self> {
         let original = ConsoleModes {
             input: mode(&input)?,

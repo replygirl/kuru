@@ -256,7 +256,8 @@ async fn real_pty_asks_once_when_the_exact_scope_cannot_be_shown() -> Result<()>
             &[
                 "Permission request · Once only",
                 "cannot be shown safely and completely",
-                "2/3 unavailable",
+                "1 once · 4 deny",
+                "Session/Always unavailable",
             ],
             READY_TIMEOUT,
         )?;
