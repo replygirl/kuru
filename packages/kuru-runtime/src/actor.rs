@@ -304,6 +304,8 @@ pub(crate) struct CompactModel {
 }
 
 pub(crate) struct Work {
+    /// The only data source is the selected records in the required input.
+    pub digest_only: bool,
     pub parents: Option<crate::parents::ParentInput>,
     pub personal: Option<Arc<crate::personal::Active>>,
     pub memory: ActorMemory,
@@ -680,7 +682,7 @@ impl WorkerSource {
                         mut optional_private,
                         mut omitted_private_rows,
                         compaction_source,
-                    ) = if grant.history() {
+                    ) = if grant.history() && !work.digest_only {
                         let older_limit = work.history_limit.saturating_sub(work.inputs.len());
                         let (summary, shared, messages, omitted_shared, omitted, source) =
                             read_private_context(
@@ -741,22 +743,37 @@ impl WorkerSource {
                         parents.destination = Some(personal.target.clone());
                         parents.personal = Some(personal);
                     }
-                    let (mut optional_notes, omitted_note_rows) = read_notes(
-                        &work.memory,
-                        &work.cancellation,
-                        provider.as_ref(),
-                        parents.personal.as_deref(),
-                        recalled,
-                    )
-                    .await?;
+                    let (mut optional_notes, omitted_note_rows) = if work.digest_only {
+                        ensure!(
+                            work.tools.is_empty() && work.invocation.phase == UsagePhase::Dream,
+                            "invalid digest dispatch"
+                        );
+                        if let Some(active) = parents.personal.as_deref() {
+                            work.cancellation.wait(active.access.check()).await?;
+                            work.cancellation
+                                .wait(active.check_recipient(provider.as_ref()))
+                                .await?;
+                        }
+                        (Vec::new(), 0)
+                    } else {
+                        read_notes(
+                            &work.memory,
+                            &work.cancellation,
+                            provider.as_ref(),
+                            parents.personal.as_deref(),
+                            recalled,
+                        )
+                        .await?
+                    };
                     if !work.received.is_empty() {
                         optional_notes.splice(..0, work.received.iter().cloned());
                     }
-                    let (mut optional_public, omitted_public_rows) = if grant.transcript() {
-                        read_public_window(&work.memory, 16, &work.cancellation).await?
-                    } else {
-                        (vec![], 0)
-                    };
+                    let (mut optional_public, omitted_public_rows) =
+                        if grant.transcript() && !work.digest_only {
+                            read_public_window(&work.memory, 16, &work.cancellation).await?
+                        } else {
+                            (vec![], 0)
+                        };
                     #[cfg(test)]
                     work.step_timings
                         .mark(format!("{identity}: notes and public transcript read"));
@@ -810,13 +827,13 @@ impl WorkerSource {
                             omitted_private_rows = omitted;
                         }
                     }
-                    // A personal reflection belongs to the reviewed candidate.
-                    // Recording its prompt and answer here would also make a
-                    // project copy, including when access is later withdrawn.
-                    let personal_dream =
-                        grant.personal_notes() && work.invocation.phase == UsagePhase::Dream;
+                    // Digest sources and personal reflections must not be
+                    // duplicated in the ordinary private history. Doing so
+                    // would defeat substitution, correction and withdrawal.
+                    let isolated = work.digest_only
+                        || (grant.personal_notes() && work.invocation.phase == UsagePhase::Dream);
                     for input in &work.inputs {
-                        if personal_dream || (work.tool_batches.is_some() && input.role == "tool") {
+                        if isolated || (work.tool_batches.is_some() && input.role == "tool") {
                             continue;
                         }
                         work.cancellation.check()?;
@@ -1063,7 +1080,7 @@ impl WorkerSource {
                     let privacy =
                         HistoryPrivacy::for_grant(grant).on_routes(work.held_routes.as_deref());
                     let durable_blocks = durable_completion_blocks(&completion, privacy)?;
-                    if !personal_dream && !durable_blocks.is_empty() {
+                    if !isolated && !durable_blocks.is_empty() {
                         work.cancellation.check()?;
                         let message = Message {
                             role: "assistant".into(),
@@ -2339,7 +2356,7 @@ impl<'a> HistoryPrivacy<'a> {
 fn private_arguments(name: &str, arguments: &Value, privacy: HistoryPrivacy) -> bool {
     matches!(
         name,
-        "state_report" | "pass_carried" | "release_carried" | "joint_bid"
+        "state_report" | "pass_carried" | "release_carried" | "joint_bid" | "end_conflict"
     ) || (privacy.mail
         && name == "peer_send"
         && privacy
@@ -2558,6 +2575,7 @@ mod tool_receipt_tests {
             ("remember", None, true),
             ("revise_note", None, true),
             ("joint_bid", None, false),
+            ("end_conflict", None, false),
             ("pass_carried", None, false),
             ("release_carried", None, false),
             ("peer_send", None, true),

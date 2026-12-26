@@ -252,6 +252,66 @@ async fn native_dream_review_discards_only_the_exact_candidate() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_digest_inspection_keeps_the_dependent_warning_after_forget() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = SERIAL.lock().await;
+        let sandbox = Sandbox::warmed().await?;
+        let scope = kuru_runtime::project_scope(&sandbox.project)?;
+        let options =
+            kuru_memory::test_support::warmed_open_options(sandbox.data.clone(), scope.clone())
+                .await?;
+        let store = MemoryStore::open(options.clone()).await?;
+        let mut harness = Harness::new(
+            config(),
+            &sandbox.project,
+            store.clone(),
+            Arc::new(kuru_connectors::DemoProvider),
+            None,
+        )
+        .await?;
+        let (actor, first, later) =
+            crate::digest::seed(harness.memory(), &scope, &harness.session.id).await?;
+        harness.shutdown(false).await?;
+        drop(harness);
+        store.close().await?;
+        let mut terminal = open(&sandbox, "digests")?;
+        terminal.send(format!("/notes {actor}\r").as_bytes())?;
+        panel(
+            &mut terminal,
+            &[
+                &format!("Note #{later} · digest"),
+                &format!("Sources · #{first}"),
+                "Earlier sources",
+            ],
+        )?;
+        terminal.send(b"\x1b[A")?;
+        panel(&mut terminal, &["third source", "· note · 4 of 5"])?;
+        terminal.send(b"\x1b[A")?;
+        panel(
+            &mut terminal,
+            &[&format!("Note #{first} · digest"), "first digest"],
+        )?;
+        terminal.send(b"f")?;
+        panel(&mut terminal, &["Forget note", "F2 forget"])?;
+        terminal.send(b"\x1bOQ")?;
+        panel(
+            &mut terminal,
+            &[
+                "History retained",
+                &format!("Digest #{later} may still reflect it."),
+            ],
+        )?;
+        terminal.send(b"\x1b")?;
+        composer(&mut terminal, "")?;
+        quit(terminal)?;
+        memory::await_owner_exit(&options)?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_dream_review_lists_periodic_exit_and_headless_results() -> Result<()> {
     kuru_memory::test_support::closing(async {
         #[cfg(windows)]

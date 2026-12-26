@@ -970,6 +970,22 @@ mod tests {
     }
 
     #[test]
+    fn headless_task_cue_omits_result_and_declared_weights() {
+        let mut encoder = Encoder::new("turn");
+        encoder.event(Event::Condition {
+            actor: "north".into(),
+            notice: kuru_runtime::ConditionNotice::Task {
+                cue: 8,
+                observed: Some(kuru_core::opening::Observation::Blocked),
+            },
+        });
+        assert_eq!(
+            encoder.next().unwrap().detail,
+            json!({"phase":"condition","actor":public_actor("north"),"change":"task"})
+        );
+    }
+
+    #[test]
     fn interaction_projection_labels_the_real_source_without_private_keys_or_matter() {
         use kuru_core::{
             edges::Direction,

@@ -306,6 +306,50 @@ retain the record. Removal does not make a later dream claim those rows
 again. Edits and a checked selective restore preserve the same source
 evidence.
 
+### Dream digests
+
+A mode may declare [a count or finding trigger](../packages/kuru-core/README.md)
+for an extra pass in a dream. With no declaration the pass is off.
+Each eligible participant receives at most one additional tool-free request
+using its own older notes, episodes and earlier digests. It gets no other
+memory in that request. Shared stores, classified notes, transfers and
+parent material stay out. Personal notes require the active project choice
+and approved destination. Each digest uses the ordinary dream accounting,
+request budget, cancellation and candidate publication.
+
+Selection starts with the oldest eligible records. Each must fit 8 KiB.
+A digest takes 2 to 32 direct inputs with at most 32 KiB of text and
+64 total links including earlier sources. A digest with 32 or more links
+stays readable and is left out of further consolidation. Every record
+can have up to 64 surviving dependents so a removal receipt can list
+them all. At that limit the selection skips the record and summaries that
+cover it before requesting new text. A blank answer records nothing. No
+finding is consumed until its digest is published.
+
+A digest is optional. If its request fails, the dream report lists it under
+that participant and keeps the other summaries and changes. An exit dream has
+nobody to report to and stops instead. You can correct a note while a dream
+is running. Before publishing, Kuru compares each new digest with the current
+wording, so an outdated digest never hides your correction.
+
+Open `/notes ID` and page through the digest to see the source sequences.
+In `kuru memory notes ID`, a `derived.kind` of `digest` carries its owner,
+session, writing dream, time, source revision, `direct` sequences and
+`covered` sequences with proofs of their wording. The personal form is
+`kuru memory --personal notes ID`. Sources remain individually readable.
+When a mode requests substitution, ordinary recall skips the exact
+covered wording before applying its window. This includes eligible parent
+notes labeled with their directory. A correction makes the new wording
+eligible immediately, subject to visibility and context bounds.
+
+Undoing membership changes keeps digests. Forget one with
+`kuru memory forget ID --note SEQUENCE` or the private notes panel.
+Sources without other coverage become eligible again. If later digests
+survive, `remaining_digests` names them and `warning` explains that they
+may still reflect the removed record. The same applies when a selective
+revert forgets several notes. Each receipt describes the committed
+revision. Earlier versions remain in history.
+
 ### Recall of a classified note
 
 A mode may offer an optional `item` kind when an actor uses `remember`
@@ -1012,8 +1056,12 @@ On each turn and dream a part or relationship can read its own notes and
 rolling summaries from these directories. Both the mode and stable identity
 must match. A mode can also read a shared store declared in both projects
 when that identity has read access. The current phase and visibility rules
-apply. Parent transcripts, private histories, state reports, membership,
-preferences and unpublished dreams stay in the parent.
+apply. A classified note, carried record or waiting message belongs to
+the parent’s local rules and stays there. These rows do not use up the
+child's window of ordinary notes. When a mode assigns an address to
+personal memory, an older project address with the same name cannot
+stand in for it. Parent transcripts, private histories, state reports,
+membership, preferences and unpublished dreams also stay in the parent.
 
 Kuru labels each inherited row with its directory and treats it as optional
 data. It keeps local context first, then the nearest parent's records, and
@@ -1186,6 +1234,12 @@ revision. Publication advances the project cursor for the covered history,
 including when the summary lives in coordinated personal memory. A full
 export includes this evidence. Earlier rows keep both fields unset.
 
+Schema 14 adds `digest_sources`. Its two indexes let ordinary recall
+exclude covered sequences and let a receipt find dependents without
+scanning every summary. The table stores only sequence pairs and whether
+the wording still matches. The full evidence stays in the derived row.
+Both change in the same transaction. An upgrade starts with empty coverage.
+
 Complete topology reads use one captured committed revision. Small reads use a
 bounded versioned batch; larger inventories use bounded pages from an immutable
 read cut. Updates between pages cannot mix revisions, and closing a cut releases
@@ -1278,8 +1332,8 @@ happens, a read-only command on the project, such as inspection or export,
 fails with `memory schema version 7 requires writable upgrade to 8`.
 This is the same refusal every pending schema step produces, and it changes
 nothing. Projects created from the store template after the update start at
-schema 13 with publication records, state versions, split topology storage,
-workspace identities, classified notes and episode sources.
+schema 14 with publication records, state versions, split topology storage,
+workspace identities, classified notes, episode sources and digest links.
 
 The SQL schema version is independent from the format-1 `ready.json` activation
 record, the database identity record, and the supervisor protocol. An old dream
@@ -1371,7 +1425,7 @@ template format, the pinned engine version and this platform's engine digest,
 the schema versions and every schema step, the format of the migration
 publication records, and the statements and settings that create a store. A
 release that changes any of them uses a new key and builds a new template once;
-old templates stay, as old engine versions do. After the update to schema 13,
+old templates stay, as old engine versions do. After the update to schema 14,
 the first new project builds the template once, running every schema step once.
 Nothing removes a template or its lock file during ordinary use.
 

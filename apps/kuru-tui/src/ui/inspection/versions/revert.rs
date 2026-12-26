@@ -169,9 +169,18 @@ impl Review {
                 RevertOutcome::StillForgotten => "Still forgotten",
                 RevertOutcome::Forgotten => "Forgotten",
             };
+            let mut detail = format!("{context}\nRevision {}", receipt.revision);
+            if let Some(warning) = receipt
+                .forget_receipts
+                .iter()
+                .find(|row| row.sequence == decision.sequence)
+                .and_then(|row| row.warning.as_ref())
+            {
+                detail.push_str(&format!("\n{warning}"));
+            }
             rows.push(Row::new(
                 format!("{outcome} #{}", decision.sequence),
-                format!("{context}\nRevision {}", receipt.revision),
+                detail,
             ));
         }
         Ok(panel(ScreenState::Result, "Revert receipt", context, rows))

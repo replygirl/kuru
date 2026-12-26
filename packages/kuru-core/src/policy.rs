@@ -239,7 +239,45 @@ pub struct ConsolidationPlan {
     pub max_proposals_per_part: usize,
 }
 
+/// Extra source-linked consolidation is independent of the ordinary
+/// reflection plan. Declaring it never grants a participant note access.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DigestPolicy {
+    pub trigger: DigestTrigger,
+    pub substitute: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DigestTrigger {
+    Count { above: u16 },
+    Findings { codes: Vec<String> },
+}
+
+impl DigestPolicy {
+    fn validate(&self) -> Result<()> {
+        match &self.trigger {
+            DigestTrigger::Count { above } => ensure!(
+                (1..=256).contains(above),
+                "digest count must be between 1 and 256"
+            ),
+            DigestTrigger::Findings { codes } => ensure!(
+                (1..=16).contains(&codes.len())
+                    && codes.iter().all(|c| visibility::identifier(c))
+                    && codes.iter().collect::<BTreeSet<_>>().len() == codes.len(),
+                "digest findings require 1 to 16 distinct codes"
+            ),
+        }
+        Ok(())
+    }
+}
+
 pub trait MemoryPolicy: Send + Sync {
+    fn digests(&self) -> Option<&DigestPolicy> {
+        None
+    }
+
     fn timeline_readers(&self) -> &[String] {
         &[]
     }
@@ -400,6 +438,9 @@ impl ModeProfile {
         let active = peers.iter().map(|part| part.id.clone()).collect::<Vec<_>>();
         let active_set = active.iter().cloned().collect::<BTreeSet<_>>();
         validate_consolidation_plan(&self.memory.consolidation_plan(&active), &active_set)?;
+        if let Some(policy) = self.memory.digests() {
+            policy.validate()?;
+        }
         let tracks = self.memory.development();
         development::validate(tracks, &active_set)?;
         if !tracks.is_empty() {
@@ -873,6 +914,8 @@ pub struct DeclaredMemory {
     pub proposal_limit: Option<usize>,
     #[serde(default)]
     pub consolidation: Option<ConsolidationPlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digests: Option<DigestPolicy>,
     #[serde(default)]
     pub development: Vec<development::DevelopmentTrack>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -886,6 +929,9 @@ pub struct DeclaredMemory {
 }
 
 impl MemoryPolicy for DeclaredMemory {
+    fn digests(&self) -> Option<&DigestPolicy> {
+        self.digests.as_ref()
+    }
     fn timeline_readers(&self) -> &[String] {
         &self.timeline
     }

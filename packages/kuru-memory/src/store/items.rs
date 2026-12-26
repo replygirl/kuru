@@ -203,10 +203,12 @@ impl MemoryStore {
         namespace: &str,
         selector: Option<&Selector>,
         limit: usize,
+        substitute: bool,
     ) -> Result<Window> {
         identifier("namespace", namespace, 1024)?;
         ensure!(limit <= 1000, "item window exceeds bound");
         let version = self.schema_version().await?;
+        let substitute = substitute && version >= migrations::DIGEST_VERSION;
         crate::pool::within(QUERY_TIMEOUT, async {
             let mut tx = self.pool.begin().await?;
             let window =
@@ -215,9 +217,9 @@ impl MemoryStore {
                         limit <= CANDIDATES,
                         "recall exceeds the declared item window"
                     );
-                    ranked(&mut tx, namespace, selector, limit).await?
+                    ranked(&mut tx, namespace, selector, limit, substitute).await?
                 } else {
-                    recent(&mut tx, namespace, version, limit).await?
+                    recent(&mut tx, namespace, version, limit, substitute).await?
                 };
             tx.commit().await?;
             Ok::<_, anyhow::Error>(window)
@@ -234,8 +236,14 @@ async fn recent(
     namespace: &str,
     version: i32,
     limit: usize,
+    substitute: bool,
 ) -> Result<Window> {
-    let (suffix, count) = if version >= migrations::ITEM_VERSION {
+    let (suffix, count) = if substitute {
+        (
+            "SELECT sequence, role, content_format, content, item_origin FROM messages m WHERE namespace = ? AND item_origin IS NULL AND role <> 'transfer' AND NOT EXISTS (SELECT 1 FROM digest_sources d WHERE d.source_sequence = m.sequence AND d.current_wording = 1) ORDER BY sequence DESC LIMIT ?",
+            "SELECT COUNT(*) FROM messages m WHERE namespace = ? AND item_origin IS NULL AND role <> 'transfer' AND NOT EXISTS (SELECT 1 FROM digest_sources d WHERE d.source_sequence = m.sequence AND d.current_wording = 1)",
+        )
+    } else if version >= migrations::ITEM_VERSION {
         (
             "SELECT sequence, role, content_format, content, item_origin FROM messages WHERE namespace = ? AND item_origin IS NULL AND role <> 'transfer' ORDER BY sequence DESC LIMIT ?",
             "SELECT COUNT(*) FROM messages WHERE namespace = ? AND item_origin IS NULL AND role <> 'transfer'",
@@ -283,10 +291,19 @@ async fn ranked(
     namespace: &str,
     selector: &Selector,
     limit: usize,
+    substitute: bool,
 ) -> Result<Window> {
-    let rows = sqlx::query("SELECT sequence, role, IF(OCTET_LENGTH(item_origin) > ?, '', item_origin) AS item_origin FROM messages WHERE namespace = ? ORDER BY sequence DESC LIMIT ?")
+    let statement = if substitute {
+        "SELECT sequence, role, IF(OCTET_LENGTH(item_origin) > ?, '', item_origin) AS item_origin FROM messages m WHERE namespace = ? AND NOT EXISTS (SELECT 1 FROM digest_sources d WHERE d.source_sequence = m.sequence AND d.current_wording = 1) ORDER BY sequence DESC LIMIT ?"
+    } else {
+        "SELECT sequence, role, IF(OCTET_LENGTH(item_origin) > ?, '', item_origin) AS item_origin FROM messages WHERE namespace = ? ORDER BY sequence DESC LIMIT ?"
+    };
+    let rows = sqlx::query(statement)
         .bind(i64::try_from(MAX_ORIGIN)?)
-        .bind(namespace.as_bytes()).bind(i64::try_from(CANDIDATES)?).fetch_all(Observed(tx)).await?;
+        .bind(namespace.as_bytes())
+        .bind(i64::try_from(CANDIDATES)?)
+        .fetch_all(Observed(tx))
+        .await?;
     let rows = rows
         .into_iter()
         .map(|row| {

@@ -489,3 +489,58 @@ fn recent_report_selection_and_visibility_require_valid_independent_choices() ->
     assert_eq!(built_in.activation.with_recent(0.25, &[1.0]), 0.25);
     Ok(())
 }
+
+#[test]
+fn digest_sources_require_an_explicit_trigger_and_notes_grant() -> Result<()> {
+    use kuru_core::{DigestTrigger, visibility::Request};
+
+    let mut declaration = ModeDeclaration::builtin(Mode::Ifs);
+    let key = "memory.digests";
+    assert!(declaration.resolve(16)?.memory.digests().is_none());
+    declaration.statements.insert(key.into(), Statement::None);
+    assert!(declaration.resolve(16)?.memory.digests().is_none());
+    for invalid in [
+        json!({"trigger":{"kind":"count","above":0},"substitute":true}),
+        json!({"trigger":{"kind":"count","above":257},"substitute":true}),
+        json!({"trigger":{"kind":"count","above":1}}),
+        json!({"trigger":{"kind":"findings","codes":[]},"substitute":false}),
+        json!({"trigger":{"kind":"findings","codes":["a","a"]},"substitute":false}),
+        json!({"trigger":{"kind":"findings","codes":["bad code"]},"substitute":false}),
+        json!({"trigger":{"kind":"count","above":1},"substitute":false,"include_peer":true}),
+    ] {
+        declaration
+            .statements
+            .insert(key.into(), Statement::Value(invalid));
+        assert!(
+            declaration
+                .resolve(16)
+                .is_err_and(|errors| errors.0.iter().any(|e| e.statement == key))
+        );
+    }
+    declaration.statements.insert(
+        key.into(),
+        Statement::Value(json!({
+            "trigger":{"kind":"findings","codes":["decision_settled","evidence_changed"]},
+            "substitute":false,
+        })),
+    );
+    let profile = declaration.resolve(16)?;
+    let ids = profile.roles.authored_order();
+    let request = Request {
+        scope: "scope",
+        session: "session",
+        actor: &ids[0],
+        completed_turns: 2,
+        phase: ActorPhase::Dream,
+        view: "dream",
+    };
+    let grant = profile.grant(request)?;
+    let policy = grant.digests().unwrap();
+    assert!(matches!(&policy.trigger, DigestTrigger::Findings { codes } if codes.len()==2));
+    assert!(!policy.substitute);
+    declaration
+        .statements
+        .insert("visibility.notes".into(), Statement::None);
+    assert!(declaration.resolve(16)?.grant(request)?.digests().is_none());
+    Ok(())
+}

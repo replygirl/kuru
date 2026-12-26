@@ -24,8 +24,8 @@ pub use backup::{BackupCancellation, BackupResult, RestoreResult};
 pub use facade::{
     ActiveExportSnapshot, ActiveTransfer, ActorMemory, Candidate, CandidateReconciliation,
     CandidateReconciliationRecovery, CandidateReconciliationResolution,
-    CandidateTransitionRecovery, CandidateTransitionResolution, CandidateUnitRecovery, DreamLease,
-    DriverPresence, ExportCursor, ExportPage, ItemNote, ItemNotes, LegacyImportOutcome,
+    CandidateTransitionRecovery, CandidateTransitionResolution, CandidateUnitRecovery, DigestDraft,
+    DreamLease, DriverPresence, ExportCursor, ExportPage, ItemNote, ItemNotes, LegacyImportOutcome,
     LegacyInventoryScope, LegacyProjectInventory, LegacyScopeStatus, MemoryStore, MemoryView,
     PersonalCandidate, PersonalDream, PersonalStore, RecordedReflection, SelectedAbandonResolution,
     SelectedAbandonUncertain, SessionDriver, StateReadCut, UsageLedger, addition_rewrite_key,
@@ -41,8 +41,9 @@ pub use store::episodes::{
 };
 pub use store::history::{
     HistoryOwner, HistoryRefusal, NoteExcerpt, OriginWrite, Producer, RecordAction, RecordChange,
-    RecordKey, RecordOrigin, RevertAction, RevertChoices, RevertDecision, RevertOutcome,
-    RevertPreview, RevertRecord, RevertRequest, RevisionComparison, RevisionGroup, RevisionTarget,
+    RecordKey, RecordOrigin, RevertAction, RevertChoices, RevertDecision, RevertEvidence,
+    RevertOutcome, RevertPreview, RevertRecord, RevertRequest, RevisionComparison, RevisionGroup,
+    RevisionTarget,
 };
 pub use store::layout::{NoteEdit, NoteEditor, NoteEdits};
 pub use store::messages::{

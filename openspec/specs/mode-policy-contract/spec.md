@@ -499,3 +499,55 @@ Each relationship kind MAY keep an independent voice, leave the public reply to 
 
 - **WHEN** all members submit the same statement for this relationship
 - **THEN** one candidate may compete at the least of their current joint levels under the ordinary eligibility and voice policy
+
+### Requirement: Terms of agreement
+
+An agreement rule MAY require a specific condition, a compromise naming the aim, limit and remaining question, or a testable alternative. When a rule requires terms the outcome SHALL stay open until all current members have endorsed identical valid terms and any required practical check has been observed. The contract MUST reject incompatible declarations and impossible stored outcomes.
+
+#### Scenario: A different understanding
+
+- **WHEN** two members offer different conditions or only one supplies an aim
+- **THEN** the matter remains open and each can revise only its own offer
+- **AND** an earlier rule without typed terms still follows its declared endings
+
+#### Scenario: Tested alternative
+
+- **WHEN** a rule requires a practical check and every member agrees on an alternative with a stated test
+- **THEN** the record may close only with evidence of an actual check
+- **AND** a missing field, an unrelated end action or a forged set of supporting identities cannot supply that evidence
+
+### Requirement: Optional dream digests
+
+A mode MAY request a bounded private digest through `memory.digests`. The declaration SHALL specify a count threshold or a set of fresh finding codes and explicitly choose whether to substitute. An absent or disabled declaration MUST permit neither a pass nor substitution.
+
+#### Scenario: Count pressure
+
+- **WHEN** one participant exceeds the declared number of eligible uncovered records and a second remains at that number
+- **THEN** only the first can receive a digest request
+
+#### Scenario: A new checked finding
+
+- **WHEN** a participant records a declared finding during ordinary work
+- **THEN** the next eligible dream can use that version once for that participant
+- **AND** a rejected candidate leaves the version available
+
+#### Scenario: No declaration
+
+- **WHEN** an existing mode makes its ordinary dream request
+- **THEN** no digest tools, source records or calls are added by default
+
+### Requirement: Bounded responses to current work
+
+A mode MAY weight a current bid on a task cue from the person's explicit request or the result of an actual check. A weight MUST name an admitted seed, stay between one and one hundred percent and leave missing bids absent. A result MAY invite one eligible peer under an explicit joining policy. Prior declarations MUST keep their existing choices.
+
+#### Scenario: A requested adjustment
+
+- **WHEN** a matching phrase requests a different emphasis
+- **THEN** only supplied weights affect the current bids and no actor is invented
+- **AND** an unknown identity, duplicate outcome or contradictory set of triggers fails resolution
+
+#### Scenario: Separate outcomes
+
+- **WHEN** a declaration responds to blocked and successful checks differently
+- **THEN** the choices resolve independently and serialize as declared
+- **AND** a previously supported late joining policy alone cannot introduce a task invitation

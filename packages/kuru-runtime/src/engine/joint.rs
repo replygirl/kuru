@@ -84,17 +84,34 @@ impl Harness {
         live: &BTreeSet<String>,
     ) -> Result<()> {
         ensure!(
-            self.visible_group(sender, relation)
+            self.visible_group(sender, relation),
+            "a joint bid needs a visible group and member"
+        );
+        self.check_member_route(sender, relation, live)
+    }
+
+    /// A member can supply shared wording only along an attributed
+    /// route to a known group. This holds at admission and delivery.
+    pub(super) fn check_member_route(
+        &self,
+        sender: &str,
+        relation: &Relationship,
+        live: &BTreeSet<String>,
+    ) -> Result<()> {
+        ensure!(
+            self.profile
+                .knowledge(&relation.id, self.session.turns)
+                .knows(sender)
                 && self
                     .profile
-                    .knowledge(&relation.id, self.session.turns)
-                    .knows(sender),
-            "a joint bid needs a visible group and member"
+                    .knowledge(sender, self.session.turns)
+                    .knows(&relation.id),
+            "a shared position needs a visible group and member"
         );
         self.checked_delivery(sender, &relation.id, live)?;
         ensure!(
             self.admit_flow(&relation.id, sender, Flow::Contribution) == Some(true),
-            "joint speech needs attributed contributions"
+            "shared wording needs attributed contributions"
         );
         self.require_consent(sender, &relation.id, Step::Contact)
     }

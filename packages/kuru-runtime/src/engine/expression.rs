@@ -475,6 +475,7 @@ impl Harness {
             "public exchange: reply directly to the named public speaker in front of the person. Provide only your own public words. No tools are available.",
             vec![],
             AskControl {
+                digest_only: false,
                 cancellation: actions.cancellation,
                 progress: None,
                 phase: ActorPhase::Speak,

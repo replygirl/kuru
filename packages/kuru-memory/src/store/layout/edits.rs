@@ -275,11 +275,12 @@ pub(in crate::store) async fn revise(
         "UPDATE messages SET content_format = ?, content = ? WHERE namespace = ? AND sequence = ?",
     )
     .bind(TEXT_FORMAT)
-    .bind(text)
+    .bind(&text)
     .bind(namespace.as_bytes())
     .bind(sequence)
     .execute(Observed(tx))
     .await?;
     ensure!(result.rows_affected() == 1, "private note was not revised");
+    digests::changed(tx, &namespace, sequence, &text).await?;
     versioned_state::upsert(tx, true, vec![(key, serde_json::to_string(&proof)?)]).await
 }

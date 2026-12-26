@@ -198,6 +198,101 @@ async fn invalid_and_old_stores_are_listed_without_repair_or_upgrade() -> Result
     .await
 }
 
+async fn write_private_parent_rows(
+    store: &MemoryStore,
+    parent: &Path,
+    parent_scope: &str,
+    layout: &kuru_core::MemoryLayout,
+    parts: &[kuru_core::Part],
+) -> Result<()> {
+    use kuru_core::{
+        ActorPhase, DeclaredMemory, Mode,
+        declaration::{ModeDeclaration, Statement},
+        items::State,
+        visibility::Request,
+    };
+    use serde_json::json;
+
+    let mode = Mode::Ifs;
+    let holder = &parts[0].id;
+    let sender = &parts[1].id;
+    let mut declaration = ModeDeclaration::empty(mode);
+    for (name, value) in [
+        ("roles.seeds", json!(parts)),
+        (
+            "condition.frames",
+            json!({"initial":"wait","choices":{"open":"Speak.","wait":"Think."},"revisable":true,"disclosed":false}),
+        ),
+        (
+            "peering.holds",
+            json!([{"name":"reply","sender":sender,"recipient":holder,"until":{"kind":"frame","name":"open"}}]),
+        ),
+        (
+            "memory.carried",
+            json!([{"name":"token","author":sender,"holders":[holder],"disposition":"unexamined"}]),
+        ),
+        (
+            "memory.items",
+            json!([{"name":"private","owner":holder,"standing":"barred","influence":1}]),
+        ),
+    ] {
+        declaration
+            .statements
+            .insert(name.into(), Statement::Value(value));
+    }
+    let mut profile = declaration.resolve(16)?;
+    profile.memory = Arc::new(DeclaredMemory {
+        layout: layout.clone(),
+        items: profile.memory.items().to_vec(),
+        carried: profile.memory.carried().to_vec(),
+        ..Default::default()
+    });
+    store
+        .put(
+            &profile.memory.state_keys(parent_scope, mode).membership,
+            &json!({"record_format":"membership.v1","parts":parts,"relationships":[]}),
+        )
+        .await?;
+    let (writer, driver) = store.bind_project_driver(parent).await?;
+    let session = "parent-session";
+    let stage = async {
+        driver
+            .select(crate::SessionDriverTarget::Absent(session.into()))
+            .await?;
+        let actor = |actor: &str| {
+            writer.for_actor(
+                profile
+                    .grant_in(
+                        Request {
+                            scope: parent_scope,
+                            session,
+                            view: "main",
+                            actor,
+                            phase: ActorPhase::Deliberate,
+                            completed_turns: 1,
+                        },
+                        &Default::default(),
+                        State {
+                            frame: Some("wait".into()),
+                            ..Default::default()
+                        },
+                    )?
+                    .into(),
+            )
+        };
+        let holder = actor(holder)?;
+        let sender = actor(sender)?;
+        holder.note_item("private", "barred-parent-note").await?;
+        sender
+            .offer_carried(&holder, "token", "carried-words")
+            .await?;
+        sender.hold_mail(&holder, "held-mail").await
+    }
+    .await;
+    driver.close().await?;
+    stage
+}
+
 #[tokio::test]
 async fn parent_windows_follow_the_published_layout_and_each_request_grant() -> Result<()> {
     kuru_memory::test_support::closing(async {
@@ -229,7 +324,7 @@ async fn parent_windows_follow_the_published_layout_and_each_request_grant() -> 
                 RelationshipKind::Alliance,
                 vec![actor.clone(), other.clone()],
             )?;
-            profile.memory = Arc::new(DeclaredMemory {
+            let policy = DeclaredMemory {
                 stores: ["common", "child_only"]
                     .map(|name| SharedStore {
                         name: name.into(),
@@ -238,7 +333,8 @@ async fn parent_windows_follow_the_published_layout_and_each_request_grant() -> 
                     })
                     .into(),
                 ..Default::default()
-            });
+            };
+            profile.memory = Arc::new(policy.clone());
             let published = PublishedLayout {
                 layout: MemoryLayout::Grouped {
                     history: "journal".into(),
@@ -259,6 +355,18 @@ async fn parent_windows_follow_the_published_layout_and_each_request_grant() -> 
                 store
                     .append(&own.notes, "note", &format!("own-{ordinal}"))
                     .await?;
+            }
+            let staged = Box::pin(write_private_parent_rows(
+                &store,
+                &parent,
+                &parent_scope,
+                &published.layout,
+                &parts,
+            ))
+            .await;
+            if let Err(error) = staged {
+                store.close().await?;
+                return Err(error);
             }
             for (id, text) in [
                 (other, "other-note"),
@@ -337,6 +445,32 @@ async fn parent_windows_follow_the_published_layout_and_each_request_grant() -> 
             let issued: Arc<[_]> = vec![grant, bond, peer].into();
             let loaded = selected.read(&active, issued.clone()).await?;
             let rows = loaded.for_actor(&issued[0]);
+            let mut routed = profile.clone();
+            routed.memory = Arc::new(DeclaredMemory {
+                personal: Some(kuru_core::PersonalMemory {
+                    parts: [actor.clone()].into(),
+                    stores: ["common".into()].into(),
+                    relationships: vec![],
+                }),
+                ..policy
+            });
+            let personal = routed.grant(request)?;
+            let redirected = loaded.for_actor(&personal);
+            assert_eq!(
+                (
+                    rows.notes
+                        .iter()
+                        .any(|note| note.text_projection().contains("barred-parent-note")),
+                    redirected.notes.len(),
+                    redirected.summaries.len(),
+                ),
+                (false, 0, 1),
+                "classified, personal-routed, and separately granted parent sources"
+            );
+            let only_personal = selected
+                .read(&active, vec![routed.grant(request)?].into())
+                .await?;
+            assert!(only_personal.for_actor(&personal).notes.is_empty());
             assert_eq!(
                 (rows.notes.len(), rows.omitted_notes, rows.summaries.len()),
                 (17, 2, 1)
@@ -368,6 +502,9 @@ async fn parent_windows_follow_the_published_layout_and_each_request_grant() -> 
                 "parent_only",
                 "child_only",
                 "never-share-history",
+                "barred-parent-note",
+                "held-mail",
+                "carried-words",
             ] {
                 assert!(!text.contains(private));
             }

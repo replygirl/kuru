@@ -75,9 +75,32 @@ impl Harness {
             .flat_map(|conflict| conflict.endings.iter())
             .collect::<BTreeSet<_>>();
         if !endings.is_empty() {
-            tools.push(spec("end_conflict", "Record your own position on a listed conflict. Only the relationship voice can take a third position.",
-                json!({"relationship":{"type":"string"},"ending":{"type":"string","enum":endings}}),
-                &["relationship","ending"]));
+            let mut properties =
+                json!({"relationship":{"type":"string"},"ending":{"type":"string","enum":endings}});
+            let mut description = String::from(
+                "Record your own position on a listed conflict. Only the relationship voice can take a third position.",
+            );
+            let terms = edges
+                .0
+                .values()
+                .filter_map(|rule| rule.conflict.as_ref()?.terms)
+                .collect::<BTreeSet<_>>();
+            if !terms.is_empty() {
+                properties["terms"] = json!({
+                    "type":"object","required":["kind"],"additionalProperties":false,
+                    "properties":{"kind":{"type":"string","enum":terms},
+                        "condition":{"type":"string"},"aim":{"type":"string"},
+                        "limit":{"type":"string"},"open":{"type":"string"},
+                        "alternative":{"type":"string"},"check":{"type":"string"}}
+                });
+                description.push_str(" For a matter requiring terms, offer exact words each member agrees to share. Use kind condition with condition, compromise with aim, limit and open, or tested_alternative with alternative and check. For a test, offer it first, then perform one permitted file_read or shell check. Repeat your offer after receiving a successful result only if it supports the alternative.");
+            }
+            tools.push(spec(
+                "end_conflict",
+                &description,
+                properties,
+                &["relationship", "ending"],
+            ));
         }
         tools
     }

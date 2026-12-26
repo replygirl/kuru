@@ -233,6 +233,7 @@ impl EdgeRule {
             kind.member_limit()
         );
         if let Some(rule) = &self.conflict {
+            rule.check_terms()?;
             ensure!(
                 identifier(&rule.matter),
                 "a conflict needs a public matter identifier"

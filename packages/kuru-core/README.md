@@ -38,6 +38,22 @@ and omission accounting. A `visibility.withhold` rule with source
 `{"kind":"timeline"}` narrows this permission. Withholding cross-session
 summaries also withholds this cross-session source.
 
+`memory.digests` is optional. A participant still needs a notes grant.
+For example, `{"trigger":{"kind":"count","above":16},"substitute":true}`
+asks each eligible participant to condense older records when its own
+uncovered set exceeds 16. `above` accepts 1 through 256. To respond to a
+specific observation, use a trigger such as
+`{"kind":"findings","codes":["decision_settled","evidence_changed"]}`
+with 1 to 16 distinct identifiers. A participating part can report one
+of these codes through `record_finding` during ordinary work. The next
+successful digest consumes pending observations for that part in its
+session. Other development rules keep their own cursors.
+
+Always specify `substitute`. With `false`, the ordinary note window can
+include both the digest and its sources. With `true`, only the covered
+wording leaves that window. Both retain the originals. See the
+[source bounds and receipts](../../docs/memory.md#dream-digests).
+
 ## Who can speak
 
 Use the stable roster ID or the exact declared role in a voice reference.
@@ -160,7 +176,7 @@ The label accompanies the two digests even if the author reuses a label.
 | `peering.relationships` | Map of admitted kinds to edge rules, defaulting to all three reference kinds | Refuse relationships |
 | `peering.consent` | Steps requiring a peer's agreement and the consequence of refusal, empty by default | No invitations required |
 | `work.apparent_origin` | Map each speaker's own draft to a perceived source ID in its permitted speaking view, empty by default | Use true sources |
-| `flow.opening` | Optional invitation order and direct routes by reviewed request | Ordinary invitation |
+| `flow.opening` | Optional invitations, direct routes and bid weights from a reviewed request or an observed check | Ordinary invitation |
 | `flow.participation` | Initial `shape` and optional `change`. Defaults to the work order | Follow the work order |
 | `flow.contributions` | Include eligible own or member drafts, on by default | Omit shared drafts |
 | `flow.contributors` | Ordered list of distinct seed IDs for `all_contributions`, narrowed by eligibility and visibility | Use all eligible senders |
@@ -187,6 +203,7 @@ The label accompanies the two digests even if the author reuses a label.
 | `memory.timeline` | Identities allowed to read their own project state timeline, default empty | No timeline readers |
 | `memory.personal` | Personal durable notes for named seed `parts`, canonical `relationships`, and named `stores` with their existing grants | Keep durable notes and stores in the project |
 | `memory.consolidation` | Plan with participants, prompt, phase and proposal limit, default own history | Use the reference consolidation plan |
+| `memory.digests` | Optional private consolidation with a count or finding trigger and explicit substitution | No digests or substitution |
 | `memory.proposals` | Maximum suggestions per participant, zero to two. Defaults to the selected plan's limit or two. An explicit limit must agree with the plan and bound each stage. | Consolidate without membership suggestions |
 | `memory.items` | Per-holder kinds, initial standings, influence and ordered recall rules, default empty | Ordinary notes only |
 | `memory.development` | Named tracks, conditions, optional plans and ordered membership effects, default empty | No stage changes |
@@ -274,6 +291,7 @@ deliberating parts, including peer jobs. A skipped part stays held under
 `"addressed"` or becomes eligible again after the positive number of
 shortlist misses in `{"after": N}`. A target or active focus takes priority.
 Choose `none`, `mail`, `relationship` or `both` for later invitations.
+Choose `all` to include invitations from explicit task checks as well.
 Advisory consultations share the turn's action budget without taking a
 shortlist place. To switch on a saved pair in place of an invocation count,
 set `change` to, for example,
@@ -299,8 +317,9 @@ value with a two-place opening and `{"after":1}` returns.
 
 An explicit address always keeps its target in this opening. Set
 `direct_address` to skip that preliminary draft. On an undirected
-request the first matching cue wins. Use up to 16 cues with one to
-eight distinct literal phrases of up to 64 bytes each. Matching checks
+request the first matching phrase cue wins. Use up to 16 cues in all.
+Each phrase cue has one to eight distinct literal phrases of up to 64
+bytes each. Matching checks
 whole phrases after input hooks and ignores ASCII case. Requests over
 4 KiB take the ordinary route, avoiding repeated scans of large pastes.
 A direct cue must match the entire trimmed request apart from final
@@ -327,6 +346,40 @@ still applies to the current bids. A `bid` uses `state_report`
 and requires a nonblank note. A direct address counts as a current
 bid without creating a stored state report. Choose `before_text` to
 permit a fresh report to move the voice before any reply text.
+
+An opening may also respond to work this turn. For instance, use
+`"joins":"all"` with the following `flow.opening` to invite `c` after a
+blocked check.
+
+```json
+{
+  "cues": [
+    { "phrases": ["slow down"], "invite": ["c", "a"], "weights": { "b": 40 } },
+    { "observed": "blocked", "invite": ["c"], "weights": { "a": 50, "b": 30 } },
+    { "observed": "checked", "weights": { "c": 80 } }
+  ]
+}
+```
+
+Weights are percentages from 1 to 100 for named parts. Missing weights
+leave a bid alone. A cue can only adjust a current report for selection.
+It cannot create a bid, modify the saved report or carry a weight into
+another turn. A matching check replaces the active cue. In this example,
+a successful read restores the ordinary weight for `a` and `b`.
+
+Use each observed outcome once. A permitted `file_read` result or a
+successful `shell` exit counts as `checked`. A host error or denial counts
+as `blocked`. If an actor's batch contains both, `blocked` wins regardless
+of finish order. Neither outcome proves a conclusion about the work.
+The mode runs no extra tool. With `before_text` a check may change who
+answers while the reply is still empty.
+
+An observed cue has weights, a single invitation, or both. The invited
+part must be eligible for the original request and a later wave, with
+capacity, contact and an attributed path still available. The invitation
+shares no arguments or result. Activity shows the cue number in declaration
+order, its cause and any actual join. Headless status reports a `task`
+condition without the cue details.
 
 Each `roles.registers` entry adds one trimmed line of up to 768 UTF-8
 bytes to that peer’s ordinary requests after the shared prefix. The
@@ -756,6 +809,32 @@ stay fixed for this matter across focus changes. With `end_conflict`,
 `agreement` needs every member, `confrontation` needs the first side and
 at least one responder, `limit` needs one member and `third_position`
 requires the relationship voice. An empty `endings` holds the matter open.
+
+To require agreement on specific words, set `endings` to `["agreement"]`
+and add `terms` to that conflict. Every member submits the same terms
+with `end_conflict`. Each field is a single trimmed line of 1–256 bytes.
+
+| Conflict `terms` | Example `terms` argument |
+| --- | --- |
+| `condition` | `{"kind":"condition","condition":"Retain the original until the copy opens"}` |
+| `compromise` | `{"kind":"compromise","aim":"Keep shipping","limit":"No destructive changes","open":"Who maintains the copy?"}` |
+| `tested_alternative` | `{"kind":"tested_alternative","alternative":"Use the existing copy","check":"Read its version marker"}` |
+
+A member can revise its offer while the matter is open. Only a fingerprint
+of the latest offer per member remains on an open record. Use permitted
+contact to share a proposal. The settled record contains the agreed words
+and who confirmed them. Only members and their group can receive it in
+context while that relationship has focus. Offering and revisiting terms
+require current attributed routes to the group and any required consent.
+Public interaction notices and tool arguments omit the terms.
+
+For `tested_alternative`, one member must offer the alternative, run a
+permitted `file_read` or successful `shell` command and receive its result.
+That member must repeat the same offer after seeing the result while the
+offers match, in the same turn. Check one thing at a time. A new request
+from the person resets pending observations. Ordinary permissions and
+budgets apply. The record names the tool used and the member's judgment.
+It does not include the result or establish that the judgment is true.
 
 A `peering.consent` value such as `{"contact":"decline","work":"hold","join":"decline"}`
 requires an explicit `ask_consent` before sending a message, handing off

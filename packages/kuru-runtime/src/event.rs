@@ -328,6 +328,7 @@ pub enum ParticipationNotice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JoinCause {
+    Task,
     Exchange,
     Consent,
     Fallback,
@@ -1409,6 +1410,10 @@ mod tests {
                 json!({"text":"private","carry":"token","to":"b"}),
             ),
             ("peer_send", json!({"message":"private","to":"b"})),
+            (
+                "end_conflict",
+                json!({"relationship":"b","terms":{"condition":"private"}}),
+            ),
             (
                 "joint_bid",
                 json!({"statement":"private","relationship":"b","level":0.8}),

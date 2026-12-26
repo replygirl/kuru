@@ -328,3 +328,36 @@ A joint bid SHALL cost an admitted actor action and require an active member, cu
 - **WHEN** a bid is absent, contact is revoked, delivery is withheld or a member cannot complete a contribution
 - **THEN** that joint answer is unavailable even if the relationship answered earlier
 - **AND** a direct request to an unavailable relationship fails without a substitute provider request
+
+### Requirement: Evidence before settling a matter
+
+A typed agreement SHALL use the ordinary conflict publication boundary and authorized membership. A tested alternative MUST require the closing member to acknowledge a successful practical check it performed after offering that alternative in this turn. An observation from the same invocation as the acknowledgment, another actor, another offer or a prior turn SHALL NOT suffice.
+
+#### Scenario: A claim meets a failed check
+
+- **WHEN** an actor relies on a story, rejected operation, unsuccessful result or a proposed check it has yet to observe
+- **THEN** its agreement cannot settle a tested alternative
+- **AND** no new provider request, permission, or tool budget is granted to obtain a result
+
+#### Scenario: Deliberate agreement
+
+- **WHEN** authorized offers match under the active declaration and the last member provides any required evidence
+- **THEN** one checked publication records the terms in that relationship's scope
+- **AND** broadcasts, other peers and public receipts do not disclose private wording or result contents
+
+### Requirement: Actual checks affect only current work
+
+A cue from a file read or shell command SHALL require an admitted host result. The cue SHALL influence selection only for this turn. It MUST NOT raise an authority or participation limit, override a target, route private inputs, manufacture a report or replace an answer after public text has begun.
+
+#### Scenario: A blocked attempt and recovery
+
+- **WHEN** a batch includes a failed check and a successful one
+- **THEN** the failed check has priority regardless of return order
+- **AND** a later successful check can restore a different choice before speech within the declared passing rule
+- **AND** no transient weight alters the saved activation value
+
+#### Scenario: A later opening
+
+- **WHEN** a result invites another part before the last permitted deliberation wave
+- **THEN** the part can enter only through the explicit joining policy with current availability, opportunity, route, contact and ordinary capacity
+- **AND** the invitation conveys no result, tool argument or additional authority

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
+mod digest;
 mod personal;
 pub(crate) mod review;
 pub(crate) use personal::Companion;
@@ -55,6 +56,14 @@ enum DreamTrigger {
     Explicit,
     DuringTurn,
     Exit,
+}
+
+/// A provider's refusal costs one participant its part in a dream. Storage,
+/// accounting and cancellation settle the whole candidate.
+fn stops_dream(error: &anyhow::Error) -> bool {
+    error.is::<crate::actor::MemoryFailure>()
+        || error.is::<crate::actor::AccountingFailure>()
+        || turn_was_cancelled(error)
 }
 
 impl Harness {
@@ -157,14 +166,23 @@ impl Harness {
             let mut proposals = vec![];
             for ((id, dream_tools), reply) in ids.iter().cloned().zip(offers).zip(replies) {
                 match reply {
-                    Err(error) if error.is::<crate::actor::MemoryFailure>() || error.is::<crate::actor::AccountingFailure>() => return Err(error),
-                    Err(error) if turn_was_cancelled(&error) => return Err(error),
+                    Err(error) if stops_dream(&error) => return Err(error),
                     // An exit worker has no interactive recipient for a partial
                     // report. Preserve the failure and resolve the candidate.
                     Err(error) if trigger == DreamTrigger::Exit => return Err(error),
                     Err(error) => report.rejected.push(format!("{id}: {error:#}")),
                     Ok((reply, invocation_id, writer)) => {
                         let access = self.actor_memory(&memory, &id, ActorPhase::Dream).await?;
+                        // Capture only older records. This dream's reflection
+                        // and proposals cannot become their own evidence.
+                        if access.grant().digests().is_some() {
+                            match Box::pin(self.digest_notes(&access, &candidate, &snapshot.topology, cancellation)).await? {
+                                digest::Digested::Recorded => report.summaries += 1,
+                                digest::Digested::Unneeded => {}
+                                digest::Digested::Unavailable(error) if trigger == DreamTrigger::Exit => return Err(error),
+                                digest::Digested::Unavailable(error) => report.rejected.push(format!("{id}: digest: {error:#}")),
+                            }
+                        }
                         let summary = reply.text_projection();
                         if !summary.trim().is_empty() {
                             cancellation.check()?;

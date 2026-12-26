@@ -46,8 +46,8 @@ use crate::{
     store,
 };
 pub use actor::{
-    ActiveTransfer, ActorMemory, ItemNote, ItemNotes, RecordedReflection, addition_rewrite_key,
-    pre_turn_rewrite_key,
+    ActiveTransfer, ActorMemory, DigestDraft, ItemNote, ItemNotes, RecordedReflection,
+    addition_rewrite_key, pre_turn_rewrite_key,
 };
 pub use driver::{DriverPresence, SessionDriver};
 
@@ -3370,19 +3370,37 @@ impl MemoryStore {
         }
     }
 
-    pub async fn forget_note(&self, namespace: &str, sequence: i64) -> Result<()> {
+    /// Return the exact surviving digests that may still reflect the removed row.
+    pub async fn forget_note(&self, namespace: &str, sequence: i64) -> Result<Vec<i64>> {
         match &self.backend {
-            Backend::Local(store) => store.forget_note(namespace, sequence).await,
+            Backend::Local(store) => {
+                let expected = store.digest_dependents(namespace, sequence).await?;
+                store
+                    .forget_note_if(namespace, sequence, expected.clone())
+                    .await?;
+                Ok(expected)
+            }
             Backend::Remote(remote) => {
                 remote.ensure_writable()?;
+                let ServiceValue::DigestDependents(expected) = remote
+                    .call(ViewOperation::DigestDependents {
+                        namespace: namespace.into(),
+                        sequence,
+                    })
+                    .await?
+                else {
+                    bail!("wrong digest dependents response")
+                };
                 unit(
                     remote
                         .call(ViewOperation::ForgetNote {
                             namespace: namespace.into(),
                             sequence,
+                            expected: expected.clone(),
                         })
                         .await?,
-                )
+                )?;
+                Ok(expected)
             }
         }
     }
@@ -3967,15 +3985,22 @@ impl MemoryStore {
     }
 
     pub async fn revert_revision(&self, request: &crate::RevertRequest) -> Result<String> {
+        Ok(self.revert_evidence(request).await?.revision)
+    }
+
+    pub async fn revert_evidence(
+        &self,
+        request: &crate::RevertRequest,
+    ) -> Result<crate::RevertEvidence> {
         match &self.backend {
-            Backend::Local(store) => store.revert_revision(request).await,
+            Backend::Local(store) => store.revert_evidence(request).await,
             Backend::Remote(remote) => match remote
                 .call(ViewOperation::RevertRevision {
                     request: Box::new(request.clone()),
                 })
                 .await?
             {
-                ServiceValue::Revision(revision) => Ok(revision),
+                ServiceValue::RevertEvidence(evidence) => Ok(evidence),
                 _ => bail!("memory service returned the wrong revert receipt"),
             },
         }

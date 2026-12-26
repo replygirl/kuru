@@ -13,6 +13,7 @@ pub(crate) const CANDIDATE_PAGE_LIMIT: usize = 16;
 pub(crate) enum CommandId {
     Auth,
     Clear,
+    Clients,
     Compact,
     Condition,
     Config,
@@ -91,6 +92,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         name: "/clear",
         usage: "/clear",
         summary: "Clear this visible conversation view",
+    },
+    CommandSpec {
+        id: CommandId::Clients,
+        name: "/clients",
+        usage: "/clients [allow|revoke ID]",
+        summary: "See connected clients and control their prompt access",
     },
     CommandSpec {
         id: CommandId::Compact,
@@ -445,7 +452,7 @@ impl CommandRequest<'_> {
     pub(crate) fn while_busy(self) -> BusyAction {
         use CommandId::*;
         match self.id {
-            Theme => BusyAction::Now,
+            Theme | Clients => BusyAction::Now,
             Metrics if matches!(self.args, "" | "json") => BusyAction::Now,
             Metrics => BusyAction::Refuse("Usage: /metrics [json]"),
             Exercise if self.args == "exit" => BusyAction::Now,

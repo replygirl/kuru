@@ -1,7 +1,9 @@
 //! One actor's restricted view of an already checked live or candidate store.
 //! Keep privileged inspection and service operations on MemoryStore.
 
+mod digest;
 mod transfer;
+pub use digest::DigestDraft;
 pub use transfer::ActiveTransfer;
 
 use std::sync::Arc;
@@ -60,7 +62,40 @@ pub struct ActorMemory {
     grant: Arc<NamespaceGrant>,
 }
 
+impl From<store::items::Window> for HistoryWindow {
+    fn from(window: store::items::Window) -> Self {
+        Self {
+            messages: window.notes.into_iter().map(|n| n.message).collect(),
+            total_rows: window.total_rows,
+        }
+    }
+}
+
 impl MemoryStore {
+    pub(crate) async fn recall_notes(
+        &self,
+        namespace: &str,
+        selector: Option<&kuru_core::items::Selector>,
+        limit: usize,
+        substitute: bool,
+    ) -> Result<store::items::Window> {
+        match &self.backend {
+            Backend::Local(store) => store.recall(namespace, selector, limit, substitute).await,
+            Backend::Remote(remote) => match remote
+                .call(ViewOperation::RecallNotes {
+                    namespace: namespace.into(),
+                    selector: selector.cloned().map(Box::new),
+                    limit,
+                    substitute,
+                })
+                .await?
+            {
+                ServiceValue::Recalled(window) => Ok(window),
+                _ => bail!("memory service returned the wrong private recall response"),
+            },
+        }
+    }
+
     /// Inspection reads the last published layout without constructing or
     /// changing the selected mode. Older projects have no descriptor.
     pub async fn mode_layout(&self, scope: &str, mode: Mode) -> Result<MemoryLayout> {
@@ -372,11 +407,7 @@ impl ActorMemory {
     }
 
     pub async fn notes(&self, limit: usize) -> Result<HistoryWindow> {
-        let recalled = self.recall(limit).await?;
-        Ok(HistoryWindow {
-            messages: recalled.notes.into_iter().map(|n| n.message).collect(),
-            total_rows: recalled.total_rows,
-        })
+        Ok(self.recall(limit).await?.into())
     }
 
     pub async fn item_notes(&self, limit: usize) -> Result<ItemNotes> {
@@ -407,20 +438,11 @@ impl ActorMemory {
         );
         let namespace = self.grant.notes_namespace();
         let selector = self.grant.items();
-        let mut window = match &self.store.backend {
-            Backend::Local(store) => store.recall(namespace, selector, limit).await?,
-            Backend::Remote(remote) => match remote
-                .call(ViewOperation::RecallNotes {
-                    namespace: namespace.into(),
-                    selector: selector.cloned().map(Box::new),
-                    limit,
-                })
-                .await?
-            {
-                ServiceValue::Recalled(window) => window,
-                _ => bail!("memory service returned the wrong private recall response"),
-            },
-        };
+        let substitute = self.grant.digests().is_some_and(|policy| policy.substitute);
+        let mut window = self
+            .store
+            .recall_notes(namespace, selector, limit, substitute)
+            .await?;
         if selector.is_some() || self.grant.can_revise_notes() || self.grant.notify_on_correction()
         {
             let mut markers = Vec::new();
@@ -511,6 +533,15 @@ impl ActorMemory {
         let location = self.personal_location(store, false)?;
         let personal = access.checked_view(&self.store)?;
         access.check().await?;
+        if store.is_none() && self.grant.digests().is_some_and(|policy| policy.substitute) {
+            ensure!((1..=16).contains(&limit), crate::MessageRefusal::Limit);
+            let namespace = personal.namespace(self.grant.mode(), location).await?;
+            return Ok(personal
+                .store
+                .recall_notes(&namespace, None, limit, true)
+                .await?
+                .into());
+        }
         personal.window(self.grant.mode(), location, limit).await
     }
 

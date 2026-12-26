@@ -208,25 +208,30 @@ pub async fn apply_revert(
     {
         return Err(error);
     }
-    let revision = operator.revert_revision(&request).await.context(
+    let mut evidence = operator.revert_evidence(&request).await.context(
         "revert accepted but the revision could not be verified, inspect memory history",
     )?;
     let forget_receipts = request
         .decisions
         .iter()
         .filter(|row| row.outcome == RevertOutcome::Forgotten)
-        .map(|row| ForgetNoteResult {
-            mode: request.owner.mode,
-            identity: request.owner.identity.clone(),
-            sequence: row.sequence,
-            history_retained: true,
+        .map(|row| {
+            ForgetNoteResult::retained(
+                request.owner.mode,
+                request.owner.identity.clone(),
+                row.sequence,
+                evidence
+                    .remaining_digests
+                    .remove(&row.sequence)
+                    .unwrap_or_default(),
+            )
         })
         .collect();
     Ok(RevertReceipt {
         owner: request.owner,
         target: request.target,
         previous: request.current,
-        revision,
+        revision: evidence.revision,
         decisions: request.decisions,
         forget_receipts,
         history_retained: true,

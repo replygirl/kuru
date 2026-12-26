@@ -5,6 +5,12 @@ use super::*;
 
 type Versions = BTreeMap<String, u64>;
 
+pub(crate) struct DigestObservation {
+    pub code: String,
+    pub cursor: String,
+    pub after: Value,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Receipt {
@@ -91,6 +97,70 @@ impl Harness {
         );
         let row = json!({"scope":self.scope,"mode":self.profile.mode,"session":session,"finding":finding});
         (key, row)
+    }
+
+    /// A digest consumes its own participant's pending findings only after
+    /// a successful write. Other development rules retain their own cursor.
+    pub(crate) async fn digest_observation(
+        &self,
+        memory: &MemoryStore,
+        actor: &str,
+    ) -> Result<Option<DigestObservation>> {
+        let codes = self.digest_codes(actor);
+        if codes.is_empty() {
+            return Ok(None);
+        }
+        let session = &self.session.id;
+        let key = format!(
+            "{}/digest/{actor}",
+            cursor(&self.scope, self.profile.mode, session)
+        );
+        let mut rows = BTreeMap::new();
+        for code in codes {
+            let finding = Finding {
+                actor: actor.to_owned(),
+                code: code.clone(),
+            };
+            let (address, expected) = self.finding_row(session, &finding);
+            rows.insert(address, (code, expected));
+        }
+        let mut keys: Vec<_> = rows.keys().cloned().collect();
+        keys.push(key.clone());
+        let mut batch = memory.get_many_versioned(&keys).await?;
+        let (found, prior) = batch.pop().context("missing digest cursor")?;
+        ensure!(
+            found == key && batch.len() == rows.len(),
+            "incomplete digest observations"
+        );
+        let mut seen: Versions = prior
+            .map(|v| serde_json::from_value(v.value))
+            .transpose()?
+            .unwrap_or_default();
+        let mut trigger = None;
+        for (address, evidence) in batch {
+            let (code, expected) = rows
+                .remove(&address)
+                .context("unknown digest observation")?;
+            let previous = seen.get(code).copied();
+            let Some(evidence) = evidence else {
+                ensure!(previous.is_none(), "missing digest observation");
+                continue;
+            };
+            ensure!(
+                evidence.value == expected && previous.is_none_or(|v| v <= evidence.version),
+                "invalid digest observation"
+            );
+            if previous != Some(evidence.version) {
+                seen.insert(code.clone(), evidence.version);
+                trigger = Some(code.clone());
+            }
+        }
+        let Some(code) = trigger else { return Ok(None) };
+        Ok(Some(DigestObservation {
+            code,
+            cursor: key,
+            after: serde_json::to_value(seen)?,
+        }))
     }
 
     /// Check the exact same version set when staging and on reopening a

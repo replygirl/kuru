@@ -109,6 +109,70 @@ async fn scoped_tool_review_uses_the_same_evaluator_and_returns_required_on_depa
     .await
 }
 
+/// A scope the terminal cannot show in full can still be allowed once
+/// there. No other connection sees it, and nobody can remember it.
+#[tokio::test]
+async fn only_the_terminal_decides_a_request_whose_scope_is_incomplete() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        use Decision::*;
+        let (host, mut owner) = Host::start("reviews".into(), State::default())?;
+        let input = owner.open_composer()?;
+        let mut other = host.attach()?;
+        owner.set_drive(other.id, true)?;
+        other.configure_reviews(ReviewAuthority::default(), 4096)?;
+        input.queue("first".into(), None)?;
+        input.take_turn().unwrap();
+        let project = tempfile::tempdir()?;
+        let config = Config {
+            allow_write: true,
+            permissions: vec![PermissionRule {
+                action: PermissionAction::Ask,
+                selector: PermissionSelector::native(NativeTool::FileWrite),
+                path: None,
+            }],
+            ..Config::default()
+        };
+        let tools = ToolHost::new(project.path(), &config)?;
+        let permissions = tools.permission_service();
+        let path = format!("{0}/{0}/{0}.txt", "a".repeat(200));
+        let args = json!({"path":path,"content":"fixture"});
+        let invocation = PermissionInvocation::new(
+            PermissionSelector::native(NativeTool::FileWrite),
+            Some(kuru_core::ProjectRelativeTarget::parse(&path)?),
+            &args,
+        )?;
+        let (tx, mut rx) = mpsc::channel(1);
+        let sender = ApprovalSender::new(tx);
+        for (answer, outcome) in [
+            (Once, PermissionOutcome::OnceAuthorized),
+            (Deny, PermissionOutcome::Denied),
+        ] {
+            let mut pending = Box::pin(permissions.authorize(&invocation, Some(&sender)));
+            let request = tokio::select! {
+                result=&mut pending=>anyhow::bail!("unexpected early answer {result:?}"),
+                Some(request)=rx.recv()=>request,
+            };
+            host.review(Request::Tool(request));
+            let q = open(&mut owner)?;
+            ensure!(q.choices == [Once, Deny]);
+            ensure!(matches!(
+                &q.scope,
+                Scope::Tool { remember_disabled_reason: Some(reason), whole_tool: false, .. }
+                    if reason.contains("cannot be shown")
+            ));
+            ensure!(!owner.decide(q.request, Session) && !owner.decide(q.request, Always));
+            ensure!(!owner.delegate_tool(q.request, other.id) && other.reviews.try_recv().is_err());
+            ensure!(!other.snapshot().to_string().contains("aaaa"));
+            ensure!(owner.decide(q.request, answer));
+            ensure!(pending.await? == outcome);
+            closed(&mut owner, q.request)?;
+        }
+        ensure!(permissions.inspect()?.session.is_empty());
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test]
 async fn manifest_authority_capacity_and_cancel_are_independent_of_tool_drive() -> Result<()> {
     kuru_memory::test_support::closing(async {

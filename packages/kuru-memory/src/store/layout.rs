@@ -92,7 +92,7 @@ struct Membership {
 }
 
 pub(super) async fn read_layout(
-    tx: &mut Transaction<'_, MySql>,
+    tx: &mut MySqlConnection,
     scope: &str,
     mode: Mode,
 ) -> Result<PublishedLayout> {
@@ -165,7 +165,7 @@ pub(super) async fn check_transfer(
         .resolve(scope, mode, to)
 }
 
-pub(super) async fn check_notes(tx: &mut Transaction<'_, MySql>, namespace: &str) -> Result<()> {
+pub(super) async fn check_notes(tx: &mut MySqlConnection, namespace: &str) -> Result<()> {
     if let Some((scope, mode, actor)) = private_owner(namespace) {
         let layout = read_layout(tx, scope, mode).await?;
         ensure!(

@@ -10,7 +10,7 @@ pub(super) const LIMIT: usize = 64;
 pub(super) struct Connection {
     pub(super) drive: bool,
     pub(super) reviewer: review::Reviewer,
-    pub(super) replies: mpsc::Sender<Value>,
+    pub(super) replies: mpsc::Sender<Receipt>,
 }
 
 #[derive(Clone)]
@@ -26,14 +26,214 @@ struct Waiting {
     ticket: Option<InputTicket>,
     // Reserve on submission. Even a client which stops draining cannot
     // stall settlement or cause us to silently lose another client's draft.
-    reply: mpsc::OwnedPermit<Value>,
+    reply: mpsc::OwnedPermit<Receipt>,
 }
 
 impl Waiting {
-    fn finish(self, status: &str) -> Work {
-        self.reply
-            .send(json!({"id":self.work.turn,"status":status}));
+    fn finish(self, disposition: Disposition) -> Work {
+        self.reply.send(Receipt {
+            id: self.work.turn,
+            disposition,
+        });
         self.work
+    }
+}
+
+/// A clone may submit or recover this composer's drafts, but cannot keep
+/// the terminal connection alive. Drop the Client to end its authority.
+#[derive(Clone)]
+pub struct Composer {
+    host: Host,
+    owner: Uuid,
+    receipts: Arc<Mutex<mpsc::Receiver<Receipt>>>,
+}
+
+impl std::fmt::Debug for Composer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Composer")
+            .field("owner", &self.owner)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PendingInput {
+    pub id: Uuid,
+    pub sender: Uuid,
+    pub addition: bool,
+}
+
+#[derive(Debug)]
+pub enum Disposition {
+    Admitted,
+    Added,
+    Returned(Option<String>),
+}
+
+#[derive(Debug)]
+pub struct Receipt {
+    pub id: Uuid,
+    pub disposition: Disposition,
+}
+
+impl Receipt {
+    pub(super) fn wire(self) -> Value {
+        let status = match self.disposition {
+            Disposition::Admitted => "admitted",
+            Disposition::Added => "added",
+            Disposition::Returned(_) => "returned",
+        };
+        json!({"id":self.id, "status":status})
+    }
+}
+
+impl Client {
+    /// The original surface requests typed receipts before starting the
+    /// listener. Observers and replacement connections never gain this role.
+    pub fn open_composer(&mut self) -> Result<Composer> {
+        let mut state = self.host.state();
+        self.check_idle(&state, true)?;
+        ensure!(state.terminal.is_none(), "terminal already attached");
+        let (sender, rx) = mpsc::channel(LIMIT);
+        let Some(connection) = state.schedule.clients.get_mut(&self.id) else {
+            anyhow::bail!("terminal unavailable")
+        };
+        connection.replies = sender;
+        state.terminal = Some(self.id);
+        drop(state);
+        self.configure_reviews(
+            review::ReviewAuthority {
+                tools: review::ToolReview::Grants,
+                instructions: true,
+            },
+            usize::MAX,
+        )?;
+        Ok(Composer {
+            host: self.host.clone(),
+            owner: self.id,
+            receipts: Arc::new(Mutex::new(rx)),
+        })
+    }
+}
+
+impl Composer {
+    pub fn owner(&self) -> Uuid {
+        self.owner
+    }
+
+    pub fn queue(&self, text: String, during: Option<Uuid>) -> Result<Uuid> {
+        let (id, _) = self.host.submit_for(self.owner, text, during, true)?;
+        Ok(id)
+    }
+
+    pub fn waiting(&self) -> Vec<PendingInput> {
+        self.host
+            .state()
+            .schedule
+            .waiting
+            .iter()
+            .map(|entry| PendingInput {
+                id: entry.work.turn,
+                sender: entry.work.client,
+                addition: entry.ticket.is_some(),
+            })
+            .collect()
+    }
+
+    pub fn try_receipt(&self) -> Option<Receipt> {
+        self.receipts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .try_recv()
+            .ok()
+    }
+
+    pub fn withdraw(&self, id: Uuid) -> bool {
+        let mut state = self.host.state();
+        let queue = &mut state.schedule;
+        let Some(index) = queue
+            .waiting
+            .iter()
+            .position(|row| row.work.turn == id && row.work.client == self.owner)
+        else {
+            return false;
+        };
+        if let Some(ticket) = queue.waiting[index].ticket
+            && let Some(active) = &queue.active
+            && !active.inbox.withdraw(ticket)
+        {
+            return false;
+        }
+        if let Some(entry) = queue.waiting.remove(index) {
+            entry.finish(Disposition::Returned(None));
+            self.host.order(&mut state);
+            return true;
+        }
+        false
+    }
+
+    /// Only the UI can identify a local slash command. Remove its own
+    /// leading draft without admitting it as a conversation turn. A remote
+    /// submission can never pass this test, even with command-like text.
+    pub fn take_command(&self, id: Uuid) -> bool {
+        let mut state = self.host.state();
+        if state.terminal != Some(self.owner)
+            || state.closed
+            || state.managing
+            || state.schedule.active.is_some()
+            || !state.schedule.waiting.front().is_some_and(|entry| {
+                entry.work.client == self.owner
+                    && entry.work.turn == id
+                    && entry.work.prompt.starts_with('/')
+            })
+        {
+            return false;
+        }
+        state.schedule.waiting.pop_front();
+        self.host.order(&mut state);
+        true
+    }
+
+    /// A terminal may need to update a picker or return an unsent draft
+    /// between turns. Wait for its explicit next dispatch before admission.
+    pub fn take_turn(&self) -> Option<Admitted> {
+        let mut state = self.host.state();
+        if state.terminal != Some(self.owner) || state.closed || state.managing {
+            return None;
+        }
+        if state.schedule.active.is_none()
+            && let Some(entry) = state.schedule.waiting.pop_front()
+        {
+            self.host
+                .admit(&mut state, entry.finish(Disposition::Admitted));
+            self.host.order(&mut state);
+        }
+        self.host.take_pending(&mut state)
+    }
+
+    /// Run the stored submission again as this client's turn. Attached
+    /// clients observe it and find the same turn ID and answer as before.
+    pub fn take_retry(&self, stored: Submission) -> Result<Admitted> {
+        let mut state = self.host.state();
+        ensure!(
+            state.terminal == Some(self.owner)
+                && !state.closed
+                && !state.managing
+                && state.schedule.active.is_none(),
+            "session unavailable"
+        );
+        let work = Work {
+            client: self.owner,
+            turn: stored.id().parse().unwrap_or_else(|_| Uuid::new_v4()),
+            prompt: stored.prompt().to_owned(),
+        };
+        self.host.admit(&mut state, work);
+        let mut admitted = self
+            .host
+            .take_pending(&mut state)
+            .ok_or_else(|| anyhow::anyhow!("session unavailable"))?;
+        admitted.retry = Some(stored);
+        Ok(admitted)
     }
 }
 
@@ -74,7 +274,7 @@ impl Schedule {
                 keep.push_back(entry);
                 continue;
             }
-            withdrawn.push(entry.finish("returned").turn);
+            withdrawn.push(entry.finish(Disposition::Returned(None)).turn);
         }
         self.waiting = keep;
         withdrawn
@@ -87,8 +287,10 @@ impl Schedule {
         let mut changed = false;
         for outcome in active.inbox.take_outcomes() {
             let (ticket, status) = match outcome {
-                InputOutcome::Added(ticket) => (ticket, "added"),
-                InputOutcome::Denied(ticket, _) => (ticket, "returned"),
+                InputOutcome::Added(ticket) => (ticket, Disposition::Added),
+                InputOutcome::Denied(ticket, reason) => {
+                    (ticket, Disposition::Returned(Some(reason)))
+                }
             };
             if let Some(index) = self
                 .waiting
@@ -155,12 +357,14 @@ impl Host {
             for row in &mut schedule.waiting {
                 row.ticket = None;
             }
-            if let Some(entry) = schedule.waiting.pop_front() {
-                self.admit(state, entry.finish("admitted"));
+            if state.terminal.is_none()
+                && let Some(entry) = schedule.waiting.pop_front()
+            {
+                self.admit(state, entry.finish(Disposition::Admitted));
             }
         } else {
             for entry in schedule.waiting.drain(..) {
-                entry.finish("returned");
+                entry.finish(Disposition::Returned(None));
             }
         }
         self.order(state);
@@ -214,24 +418,43 @@ impl Client {
     /// Returns the proposed ID and whether its sender must retain a draft.
     /// Added input uses that same ID if it becomes the next ordinary turn.
     pub fn submit(&self, prompt: String, during: Option<Uuid>) -> Result<(Uuid, bool)> {
+        self.host.submit_for(self.id, prompt, during, false)
+    }
+}
+
+impl Host {
+    fn submit_for(
+        &self,
+        client: Uuid,
+        prompt: String,
+        during: Option<Uuid>,
+        queued: bool,
+    ) -> Result<(Uuid, bool)> {
         ensure!(
             !prompt.trim().is_empty() && prompt.len() <= kuru_memory::MAX_COMPOSER_INPUT_BYTES,
             "invalid prompt"
         );
-        let mut state = self.host.state();
-        ensure!(!state.closed && !state.managing, "session unavailable");
+        let mut state = self.state();
+        ensure!(
+            !state.closed && (!state.managing || queued),
+            "session unavailable"
+        );
+        ensure!(
+            !queued || state.terminal == Some(client),
+            "terminal unavailable"
+        );
         let queue = &mut state.schedule;
-        let Some(connection) = queue.clients.get(&self.id).filter(|c| c.drive) else {
+        let Some(connection) = queue.clients.get(&client).filter(|c| c.drive) else {
             anyhow::bail!("drive access required")
         };
         let turn = Uuid::new_v4();
         let work = Work {
             turn,
-            client: self.id,
+            client,
             prompt,
         };
-        if during.is_none() && queue.active.is_none() {
-            self.host.admit(&mut state, work);
+        if !queued && during.is_none() && queue.active.is_none() && queue.waiting.is_empty() {
+            self.admit(&mut state, work);
             return Ok((turn, false));
         }
         ensure!(queue.waiting.len() < LIMIT, "waiting list full");
@@ -274,8 +497,29 @@ impl Client {
                 reply,
             },
         );
-        self.host.order(&mut state);
+        self.order(&mut state);
         Ok((turn, true))
+    }
+}
+
+impl Client {
+    /// Honor an explicit terminal quit only for its own operation, while
+    /// alone. Bind that decision to admission so a new client cannot
+    /// arrive between the ownership check and cancellation.
+    pub fn quit_terminal(&self, turn: Option<Uuid>) -> bool {
+        let mut state = self.host.state();
+        if state.terminal != Some(self.id) || state.schedule.clients.len() != 1 || state.closed {
+            return false;
+        }
+        if let Some(active) = &state.schedule.active {
+            if active.client != self.id || Some(active.turn) != turn {
+                return false;
+            }
+            active.stop.cancel();
+            state.close_reviews();
+        }
+        state.closed = true;
+        true
     }
 
     pub fn cancel(&self, turn: Uuid) -> Result<bool> {
@@ -337,11 +581,13 @@ mod tests {
                     && remote.cancel(first).is_err()
                     && !active.stop.is_cancelled()
             );
-            ensure!(remote.replies.try_recv()? == json!({"id":later,"status":"returned"}));
+            ensure!(remote.replies.try_recv()?.wire() == json!({"id":later,"status":"returned"}));
             ensure!(remote.replies.try_recv().is_err() && original.replies.try_recv().is_err());
             ensure!(original.cancel(first)? && active.stop.is_cancelled());
-            host.settle(Err(anyhow::anyhow!("stopped")));
-            ensure!(original.replies.try_recv()? == json!({"id":addition,"status":"returned"}));
+            host.settle(&Err(anyhow::anyhow!("stopped")));
+            ensure!(
+                original.replies.try_recv()?.wire() == json!({"id":addition,"status":"returned"})
+            );
             ensure!(original.snapshot()["queue"] == json!([]));
             let id = remote.id;
             drop(remote);
@@ -359,7 +605,7 @@ mod tests {
                 ids.push(id);
             }
             ensure!(original.submit("overflow".into(), None).is_err());
-            host.settle(Err(anyhow::anyhow!("failed")));
+            host.settle(&Err(anyhow::anyhow!("failed")));
             original.submit("admitted".into(), None)?;
             ensure!(
                 original
@@ -367,7 +613,9 @@ mod tests {
                     .is_err()
             );
             for id in ids {
-                ensure!(original.replies.try_recv()? == json!({"id":id,"status":"returned"}));
+                ensure!(
+                    original.replies.try_recv()?.wire() == json!({"id":id,"status":"returned"})
+                );
             }
             ensure!(original.submit("room again".into(), None)?.1);
             Ok(())
@@ -427,7 +675,7 @@ mod tests {
             host.advance(&mut host.state(), true);
             let (work, _) = host.next().await.unwrap();
             ensure!(work.turn == pending && work.prompt == "next" && work.client == second.id);
-            ensure!(second.replies.try_recv()? == json!({"id":pending,"status":"admitted"}));
+            ensure!(second.replies.try_recv()?.wire() == json!({"id":pending,"status":"admitted"}));
             drop(second);
             let next = first.snapshot();
             ensure!(

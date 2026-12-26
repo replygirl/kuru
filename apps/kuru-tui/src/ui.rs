@@ -13,7 +13,7 @@ use crossterm::{
 };
 use futures::{Stream, StreamExt};
 use kuru_connectors::{
-    InstructionReviewAnswer, InstructionReviewRequest, InstructionReviewSender,
+    InstructionReviewAnswer,
     permissions::{
         ApprovalAnswer, ApprovalRequest, ApprovalSender, GrantScope, PermissionDisplay,
         PermissionService,
@@ -67,6 +67,7 @@ mod models;
 mod notes;
 mod palette;
 use palette::CommandCompletion;
+mod control;
 mod pointer;
 mod queue;
 mod render;
@@ -308,13 +309,15 @@ pub(crate) enum DispatchOutcome {
         cut: Option<kuru_memory::StateReadCut>,
     },
     Turn(ControlledTurnOutput),
+    /// Found, and still to be admitted by the session host.
+    Retry(kuru_runtime::Submission),
 }
 
 impl DispatchOutcome {
     fn keeps_queue(&self, session: &str) -> bool {
         match self {
             Self::Turn(turn) => turn.output.session == session,
-            Self::Command(_) | Self::Report { .. } => true,
+            Self::Command(_) | Self::Report { .. } | Self::Retry(_) => true,
             Self::Account(feedback) => feedback.keep_queue,
             Self::Shell(result) => result.as_ref().is_some_and(|r| r.exit_code == Some(0)),
             Self::Session { .. }
@@ -913,6 +916,10 @@ impl View {
                 }
                 ("item".into(), actor, label)
             }
+            Event::Condition {
+                actor,
+                notice: notice @ kuru_runtime::ConditionNotice::Task { .. },
+            } => (notice.summary(), actor, String::new()),
             Event::Condition { actor, notice } => ("condition".into(), actor, notice.summary()),
             Event::Conversation { actor, notice } => {
                 ("conversation".into(), actor, notice.summary())
@@ -950,6 +957,7 @@ impl View {
                     }
                     ParticipationNotice::Joined(cause) => {
                         let cause = match cause {
+                            JoinCause::Task => "task check",
                             JoinCause::Consent => "consent",
                             JoinCause::Fallback => "tier fallback",
                             JoinCause::Mail => "mail",
@@ -2141,14 +2149,19 @@ fn revoke_selected_permission(service: &PermissionService, view: &mut View) -> R
 /// Read the initial TUI presentation from the runtime at the adapter boundary.
 /// `View` itself remains a synchronous owned value.
 pub async fn project_initial_view(harness: &Harness) -> Result<InitialViewData> {
+    let page = harness
+        .memory()
+        .public_transcript_page(&harness.session.id, None, transcript::PAGE_RECORDS)
+        .await?;
+    initial_from_page(harness, page).await
+}
+
+async fn initial_from_page(
+    harness: &Harness,
+    page: PublicTranscriptPage,
+) -> Result<InitialViewData> {
     let runtime = project_runtime_snapshot(harness);
-    let transcript = transcript_from_public_page(
-        harness
-            .memory()
-            .public_transcript_page(&harness.session.id, None, transcript::PAGE_RECORDS)
-            .await?,
-        &runtime,
-    );
+    let transcript = transcript_from_public_page(page, &runtime);
     Ok(InitialViewData {
         transcript,
         session: harness.session.id.clone(),
@@ -2754,6 +2767,7 @@ pub(crate) async fn run_with_notice_and_commands(
     run_session(
         harness,
         crate::cli::session::Controls {
+            local: None,
             models,
             notice,
             registry,
@@ -2775,6 +2789,7 @@ pub(crate) async fn run_session(
     exit_sender: Option<crate::exit_dream::Sender>,
 ) -> Result<()> {
     let crate::cli::session::Controls {
+        local,
         models,
         notice,
         registry,
@@ -2800,6 +2815,7 @@ pub(crate) async fn run_session(
         color_depth == ColorDepth::Ansi16,
     )))?;
     signals.switches = switches;
+    signals.local = local;
     signals.directory = directory;
     signals.separate = separate;
     #[cfg(windows)]
@@ -3000,7 +3016,6 @@ enum LoopWake {
     History(std::result::Result<history::Loaded, tokio::task::JoinError>),
     Mention(Option<mentions::Finished>),
     Approval(Option<ApprovalRequest>),
-    Instruction(Option<InstructionReviewRequest>),
     Context(Result<(), watch::error::RecvError>),
     ToolCards(Result<kuru_runtime::ToolCardUpdate, broadcast::error::RecvError>),
     ToolPreview(String, kuru_connectors::ShellPreviewSnapshot),
@@ -3454,6 +3469,10 @@ async fn apply_completion(
             );
             view.completion_locked = true;
         }
+        Ok(DispatchOutcome::Retry(stored)) => {
+            view.queue.retry = Some(stored);
+            view.status = "Retrying the last submission".into();
+        }
         Ok(DispatchOutcome::Turn(result)) if result.reused => {
             view.notify("Stored result reused · no new provider or tool work");
             view.status = "Complete · stored result reused".into();
@@ -3623,7 +3642,14 @@ where
     S: Stream<Item = io::Result<TerminalEvent>> + Unpin,
 {
     let mut input = streams.next().context("open terminal input")?;
-    let initial = project_initial_view(&harness).await?;
+    let page = harness
+        .memory()
+        .public_transcript_page(&harness.session.id, None, transcript::PAGE_RECORDS)
+        .await?;
+    let opening = kuru_runtime::control::Host::from_page(&page)?;
+    let initial = initial_from_page(&harness, page).await?;
+    let mut surface = control::Surface::start(opening, terminal_signals.local.as_ref()).await?;
+    let mut detach = false;
     let mut public_source = crate::public_transcript::Source::capture(&harness);
     let mut view = View::from_initial(initial, models).with_command_registry(registry);
     if let Some(directory) = terminal_signals.directory.take() {
@@ -3682,8 +3708,6 @@ where
     let mut cancellation: Option<CancellationToken> = None;
     let mut approval_rx: Option<mpsc::Receiver<ApprovalRequest>> = None;
     let mut pending_approval: Option<ApprovalRequest> = None;
-    let mut instruction_rx: Option<mpsc::Receiver<InstructionReviewRequest>> = None;
-    let mut pending_instruction: Option<InstructionReviewRequest> = None;
     let mut quit_pending = false;
     let mut closing_notice = None;
     let mut generation = 0u64;
@@ -3703,6 +3727,7 @@ where
         loop {
             cancel_stale_public_read(&mut public_read, &mut public_read_tag,
                 &view.session, &public_source.view, view.transcript_navigation.epoch).await;
+            view.queue.composer.get_or_insert_with(||surface.composer.clone());
             dirty |= view.drain_inputs();
             if dirty {
                 scanner.update(&view);
@@ -3804,13 +3829,71 @@ where
                 if dirty { continue; }
             }
 
-            // After settlement, the next queued entry precedes any fresh
-            // terminal input. Both paths use the submission block below.
-            let wake = if let Some(text) = view.next_queued_input() {
+            // A relay submits plain text, even if it looks exactly like a local
+            // command. Only this surface can dequeue a native command.
+            let queued = if view.queue.retry.is_none() { view.next_queued_input() } else { None };
+            if queued.is_none() && !quit_pending && view.ready_for_input()
+                && let Some(turn)=match view.queue.retry.take() {
+                    None=>surface.composer.take_turn(),
+                    Some(stored)=>match surface.composer.take_retry(stored) {
+                        Ok(turn)=>Some(turn),
+                        Err(_)=>{
+                            view.notify("Wait for the current submission");
+                            dirty=true;
+                            continue;
+                        }
+                    },
+                } {
+                let retry=turn.is_retry();
+                let local=turn.sender()==surface.client.id() && !retry;
+                let expanded=if local{
+                    view.command_registry.custom(turn.text()).map(|(entry,args)|commands::expand_custom(entry,args))
+                }else{None};
+                view.drain_inputs();
+                // The conversation already has the text of a stored submission.
+                if !retry { view.transcript.push(("user".into(),turn.text().to_owned())); }
+                view.show_scene=false;
+                view.scroll=0;
+                view.transcript_navigation.follow();
+                view.begin_operation();
+                view.status="Listening to the parts".into();
+                view.part_activity.clear();
+                view.routes.clear();
+                generation=generation.wrapping_add(1);
+                let id=turn.id().to_string();
+                let recorded=turn.recorded();
+                if !retry {
+                    // A retry repeats exact input. Enter queues instead.
+                    view.queue.start(turn.id());
+                    view.transcript.bind_user(&view.session,&id,&public_source.view);
+                }
+                view.active_source_view=(id==recorded).then(||public_source.view.clone());
+                view.active_operation_id=Some(id);
+                view.request_context=None;
+                view.facing_context=None;
+                preview_fence.start(generation,Some(recorded));
+                preview_paint.clear();
+                // The host alone owns cancellation for an admitted turn.
+                // Local reader cleanup and terminal detach may stop local jobs.
+                cancellation=None;
+                let harness=harness.clone();
+                let tx=tx.clone();
+                job=Some(tokio::spawn(async move {
+                    let result=turn.run(&mut *harness.lock().await,expanded.as_deref()).await.map(DispatchOutcome::Turn);
+                    let _=tx.send((generation,result)).await;
+                }));
+                dirty=true;
+                continue;
+            }
+            let wake = if let Some(text) = queued {
                 LoopWake::Regular(Wake::Queued(text))
             } else { tokio::select! {
+                Some(event)=surface.client.observe(),if !quit_pending=>{
+                    dirty|=surface.observe(&mut view,event);
+                    continue;
+                },
+                ()=surface.host.ready(), if !quit_pending && view.ready_for_input()=>continue,
                 request = async { approval_rx.as_mut().expect("guarded approval receiver").recv().await }, if approval_rx.is_some() => LoopWake::Approval(request),
-                request = async { instruction_rx.as_mut().expect("guarded instruction receiver").recv().await }, if instruction_rx.is_some() => LoopWake::Instruction(request),
                 update = context.changed(), if context_open => LoopWake::Context(update),
                 update = tool_updates.recv(), if tool_cards_open => LoopWake::ToolCards(update),
                 (id, preview) = tool_cards::next_preview(&view.tool_cards) => LoopWake::ToolPreview(id, preview),
@@ -3852,25 +3935,6 @@ where
                 }
                 LoopWake::Approval(None) => {
                     approval_rx = None;
-                    continue;
-                }
-                LoopWake::Instruction(Some(request)) => {
-                    if view.busy && pending_instruction.is_none() && !request.reply.is_closed() {
-                        view.notification_pending = !view.focused;
-                        view.dismiss_theme_preview();
-                        view.close_busy_roster();
-                        view.instruction_prompt = Some(InstructionPrompt {
-                            display: request.display.clone(),
-                            persistent_allowed: request.persistent_allowed,
-                            scroll: 0,
-                        });
-                        pending_instruction = Some(request);
-                        dirty = true;
-                    }
-                    continue;
-                }
-                LoopWake::Instruction(None) => {
-                    instruction_rx = None;
                     continue;
                 }
                 LoopWake::Context(Ok(())) => {
@@ -4004,13 +4068,16 @@ where
                 Wake::Completion(Some(mut completion)) => {
                     scheduler.served(WakeSource::Completion);
                     if completion.0 == generation {
-                        public_source = crate::public_transcript::Source::capture(&*harness.lock().await);
+                        {
+                            let active=harness.lock().await;
+                            public_source = crate::public_transcript::Source::capture(&active);
+                            surface.settled(&active,terminal_signals.local.as_ref()).await?;
+                            view.queue.composer=Some(surface.composer.clone());
+                        }
                         view.accept_context(context.borrow_and_update().clone());
                         pending_approval = None;
                         approval_rx = None;
                         view.permission_prompt = None;
-                        pending_instruction = None;
-                        instruction_rx = None;
                         view.instruction_prompt = None;
                         cancellation = None;
                         preview_fence.clear();
@@ -4191,11 +4258,7 @@ where
                     "/instruction-deny" => Some(InstructionReviewAnswer::Deny),
                     _ => None,
                 } {
-                    if let Some(request) = pending_instruction.take() {
-                        let _ = request.reply.send(answer);
-                        view.instruction_prompt = None;
-                        dirty = true;
-                    }
+                    if surface.answer_instructions(answer){view.instruction_prompt=None;dirty=true;}
                 } else if let Some(answer) = match command.as_str() {
                     "/approval-once" => Some(ApprovalAnswer::Once),
                     "/approval-session" => Some(ApprovalAnswer::Session),
@@ -4203,7 +4266,8 @@ where
                     "/approval-deny" => Some(ApprovalAnswer::Deny),
                     _ => None,
                 } {
-                    if let Some(request) = pending_approval.take() {
+                    if surface.answer_tool(answer){view.permission_prompt=None;dirty=true;}
+                    else if let Some(request) = pending_approval.take() {
                         let _ = request.reply.send(answer);
                         view.permission_prompt = None;
                         dirty = true;
@@ -4225,6 +4289,9 @@ where
                     dirty = true;
                 } else if command == "/cancel" || exiting.is_some() {
                     let exit = exiting.map(|program| (program, view.session.clone(), view.mode.clone()));
+                    if let Some(id)=view.active_operation_id.as_deref().and_then(|s|s.parse().ok()){
+                        surface.client.cancel(id)?;
+                    }
                     // Signal first so closing a pending approval cannot race
                     // cancellation and report an absent permission channel.
                     if let Some(token) = cancellation.take() {
@@ -4233,8 +4300,6 @@ where
                     pending_approval = None;
                     approval_rx = None;
                     view.permission_prompt = None;
-                    pending_instruction = None;
-                    instruction_rx = None;
                     view.instruction_prompt = None;
                     view.preview = None;
                     view.calling_tool.clear();
@@ -4258,17 +4323,32 @@ where
                     // user's stop still applies to every waiting entry and
                     // the terminal should stay quiet.
                     view.notification_pending = false;
+                    if view.queue.retry.take().is_some() {
+                        view.status = "Cancelled · nothing was retried".into();
+                    }
+                    {
+                        // The operation may have selected another session
+                        // before it could stop. Follow it as on completion.
+                        let active=harness.lock().await;
+                        public_source = crate::public_transcript::Source::capture(&active);
+                        surface.settled(&active,terminal_signals.local.as_ref()).await?;
+                    }
                     view.withdraw_queue();
+                    view.queue.composer=Some(surface.composer.clone());
                     if let Some((program,session,mode)) = exit {
                         Box::pin(conversation::leave(&mut view, &harness, program, Some((&session,&mode)))).await;
                     }
                     dirty = true;
                 } else if command_id == Some(CommandId::Quit) && no_args {
+                    let turn=view.active_operation_id.as_deref().and_then(|id|id.parse().ok());
+                    if !surface.client.quit_terminal(turn){
+                        detach=true;
+                        return Ok(());
+                    }
+                    surface.stop_listening().await?;
                     pending_approval = None;
                     approval_rx = None;
                     view.permission_prompt = None;
-                    pending_instruction = None;
-                    instruction_rx = None;
                     view.instruction_prompt = None;
                     view.preview = None;
                     view.calling_tool.clear();
@@ -4313,6 +4393,12 @@ where
                     }));
                 } else if let Some(request) = registered.filter(|request| request.id == CommandId::Theme) {
                     view.theme_command(request.args);
+                } else if let Some(request)=registered.filter(|request|request.id==CommandId::Clients){
+                    let line=surface.clients(request.args).unwrap_or_else(|error|error.to_string());
+                    view.transcript.push(("kuru".into(),line));
+                    view.show_scene=false;
+                    view.scroll=0;
+                    dirty=true;
                 } else if command_id == Some(CommandId::Copy) {
                     if no_args {
                         view.request_copy(&mut io::stdout(), terminal_signals.clipboard);
@@ -4400,40 +4486,31 @@ where
                     }
                     let prompt = !direct_shell && (!command.starts_with('/') || custom_prompt.is_some());
                     if prompt {
-                        view.transcript.push(("user".into(), command.clone()));
-                        view.show_scene = false;
-                        view.scroll = 0;
-                        view.transcript_navigation.follow();
+                        view.enqueue_prompt(command);
+                        dirty=true;
+                        continue;
+                    }
+                    let selection=matches!(command_id,Some(CommandId::New|CommandId::Resume|CommandId::SessionFork));
+                    match surface.client.local_operation(selection){
+                        Ok(guard)=>surface.operation=Some(guard),
+                        Err(_)=>{
+                            view.notify(if selection {"Detach other clients before changing sessions"}else{"Wait for the current submission"});
+                            dirty=true;
+                            continue;
+                        }
                     }
                     view.begin_operation();
-                    view.status = if direct_shell {
-                        "Running shell · Esc cancels"
-                    } else if prompt {
-                        "Listening to the parts"
-                    } else {
-                        "Updating session"
-                    }
-                    .into();
+                    view.status=if direct_shell {"Running shell · Esc cancels"}else{"Updating session"}.into();
                     view.part_activity.clear();
                     view.routes.clear();
-                    generation = generation.wrapping_add(1);
-                    let turn_id = prompt.then(|| uuid::Uuid::new_v4().to_string());
-                    let inbox = turn_id.as_deref().map(|turn| view.queue.start(&view.session, turn));
-                    view.active_operation_id = turn_id.clone();
-                    view.active_source_view = turn_id.as_ref().map(|_| public_source.view.clone());
-                    if let Some(turn) = &turn_id {
-                        view.transcript.bind_user(&view.session, turn, &public_source.view);
-                    }
-                    if turn_id.is_some() {
-                        view.request_context = None;
-                        view.facing_context = None;
-                    }
-                    preview_fence.start(generation, turn_id.clone());
+                    generation=generation.wrapping_add(1);
+                    view.active_operation_id=None;
+                    view.active_source_view=None;
+                    preview_fence.start(generation,None);
                     preview_paint.clear();
                     let harness = harness.clone();
                     let tx = tx.clone();
                     let models = view.models.clone();
-                    let command_registry = view.command_registry.clone();
                     let boundary_cut = view.boundary_cut.take();
                     let note_update = (command_id == Some(CommandId::Notes)).then(|| view.notes.take()).flatten();
                     let inspection = view.review.take().and_then(|panel| panel.request);
@@ -4442,8 +4519,6 @@ where
                     cancellation = Some(operation_cancellation.clone());
                     let (approval_tx, receiver) = mpsc::channel(1);
                     approval_rx = Some(receiver);
-                    let (instruction_tx, receiver) = mpsc::channel(1);
-                    instruction_rx = Some(receiver);
                     job = Some(tokio::spawn(async move {
                         let approval = ApprovalSender::new(approval_tx);
                         let result = if direct_shell {
@@ -4455,17 +4530,13 @@ where
                                 &mut *harness.lock().await,
                                 &models,
                                 &command,
-                                &command_registry,
                                 &operation_cancellation,
-                                turn_id.as_deref(),
                                 DispatchReviews {
                                     personal_recipient,
-                                    inbox,
                                     boundary_cut,
                                     note_update,
                                     inspection,
                                     permission: Some(approval),
-                                    instructions: Some(InstructionReviewSender::new(instruction_tx)),
                                 },
                             ).await
                         };
@@ -4479,9 +4550,6 @@ where
     // Blocking checked reads retain private directory handles. Await the one
     // owned read before final shutdown can release the fixture/project root.
     if let Some(read) = public_read.take() {
-        if let Some(token) = &cancellation {
-            token.cancel();
-        }
         read.abort();
         let _ = read.await;
     }
@@ -4495,8 +4563,32 @@ where
     }
     drop(pending_approval);
     drop(approval_rx);
-    drop(pending_instruction);
-    drop(instruction_rx);
+    if detach || result.is_err() {
+        // Dropping the original connection closes its review offers. Do so
+        // before awaiting the owned work, which may be waiting on a reviewer.
+        let restored = if terminal_signals.session.is_some() {
+            terminal_signals.suspend()
+        } else {
+            Ok(())
+        };
+        if let Some(token) = cancellation.take() {
+            token.cancel();
+        }
+        let detached = surface.detach(&harness, job.take()).await;
+        let cleanup = if detach {
+            crate::exit_dream::shutdown(
+                &mut *harness.lock().await,
+                view.account.ready(),
+                exit_sender.take(),
+                &CancellationToken::new(),
+            )
+            .await
+        } else {
+            harness.lock().await.shutdown(false).await
+        };
+        return result.and(restored).and(detached).and(cleanup);
+    }
+    surface.stop_listening().await?;
     if result.is_ok()
         && terminal_signals
             .switches
@@ -4520,17 +4612,34 @@ pub(crate) async fn dispatch(
     models: &[ModelInfo],
     command: &str,
 ) -> Result<DispatchOutcome> {
-    let cancellation = CancellationToken::new();
-    dispatch_controlled(
+    if !command.starts_with('/') {
+        // Slash-command tests also dispatch real turns between commands.
+        // Avoid retaining a separate driver startup in each debug call site.
+        let (_, mut client) = Box::pin(kuru_runtime::control::Host::new(harness)).await?;
+        let input = client.open_composer()?;
+        client.configure_reviews(Default::default(), 0)?;
+        input.queue(command.into(), None)?;
+        let turn = input.take_turn().context("test turn admission")?;
+        return Box::pin(turn.run(harness, None))
+            .await
+            .map(DispatchOutcome::Turn);
+    }
+    let outcome = dispatch_controlled(
         harness,
         models,
         command,
-        &commands::Registry::default(),
-        &cancellation,
-        None,
+        &CancellationToken::new(),
         DispatchReviews::default(),
     )
-    .await
+    .await?;
+    let DispatchOutcome::Retry(stored) = outcome else {
+        return Ok(outcome);
+    };
+    let (_, mut client) = Box::pin(kuru_runtime::control::Host::new(harness)).await?;
+    let turn = client.open_composer()?.take_retry(stored)?;
+    Box::pin(turn.run(harness, None))
+        .await
+        .map(DispatchOutcome::Turn)
 }
 
 #[derive(Default)]
@@ -4538,19 +4647,15 @@ struct DispatchReviews {
     personal_recipient: bool,
     inspection: Option<inspection::Request>,
     note_update: Option<Box<notes::Panel>>,
-    inbox: Option<kuru_runtime::TurnInbox>,
     boundary_cut: Option<kuru_memory::StateReadCut>,
     permission: Option<ApprovalSender>,
-    instructions: Option<InstructionReviewSender>,
 }
 
 async fn dispatch_controlled(
     harness: &mut Harness,
     models: &[ModelInfo],
     command: &str,
-    registry: &commands::Registry,
     cancellation: &CancellationToken,
-    turn_id: Option<&str>,
     reviews: DispatchReviews,
 ) -> Result<DispatchOutcome> {
     // Runtime command branches retain large async states. Keep that state on
@@ -4559,9 +4664,7 @@ async fn dispatch_controlled(
         harness,
         models,
         command,
-        registry,
         cancellation,
-        turn_id,
         reviews,
     ))
     .await
@@ -4727,104 +4830,24 @@ async fn dispatch_controlled_inner(
     harness: &mut Harness,
     models: &[ModelInfo],
     command: &str,
-    registry: &commands::Registry,
     cancellation: &CancellationToken,
-    turn_id: Option<&str>,
     reviews: DispatchReviews,
 ) -> Result<DispatchOutcome> {
-    // Poll turns outside the slash command dispatcher. Its many unrelated
-    // operations otherwise retain a large frame through every tool call.
-    let registered = commands::parse(command);
-    if let Some(request) = registered
-        && request.id != CommandId::Retry
-    {
-        return Box::pin(dispatch_command(
-            harness,
-            models,
-            request,
-            cancellation,
-            reviews,
-        ))
-        .await;
-    }
-    let DispatchReviews {
-        inbox,
-        permission: approval,
-        instructions: instruction_approval,
-        ..
-    } = reviews;
-    if registered.is_some() {
+    // Only the lookup belongs to this command. The session host admits the
+    // turn, so attached clients see a retry like any other submission.
+    let request = commands::parse(command).context("unknown command; use /help")?;
+    if request.id == CommandId::Retry {
         harness.reconcile().await?;
-        return Ok(DispatchOutcome::Turn(
-            if let (Some(approval), Some(instruction_approval)) =
-                (approval.clone(), instruction_approval)
-            {
-                harness
-                    .retry_last_with_reviews(cancellation, approval, instruction_approval)
-                    .await?
-            } else if let Some(approval) = approval {
-                harness
-                    .retry_last_with_approval(cancellation, approval)
-                    .await?
-            } else {
-                harness.retry_last(cancellation).await?
-            },
-        ));
+        return Ok(DispatchOutcome::Retry(harness.last_submission().await?));
     }
-    let custom_prompt = registry
-        .custom(command)
-        .map(|(entry, args)| commands::expand_custom(entry, args));
-    if command.starts_with('/') && custom_prompt.is_none() {
-        anyhow::bail!("unknown command; use /help");
-    }
-    harness.reconcile().await?;
-    // Only an actual composer dispatch carries a turn identity here.
-    // Waiting entries, /retry and headless calls do not write history.
-    if turn_id.is_some() {
-        harness
-            .memory()
-            .append_composer_prompt(&harness.session.id, command)
-            .await
-            .context("save the submitted project prompt")?;
-    }
-    let prompt = custom_prompt.as_deref().unwrap_or(command);
-    let generated;
-    let turn_id = if let Some(turn_id) = turn_id {
-        turn_id
-    } else {
-        generated = uuid::Uuid::new_v4().to_string();
-        &generated
-    };
-    Ok(DispatchOutcome::Turn(
-        if let (Some(approval), Some(instruction_approval)) =
-            (approval.clone(), instruction_approval)
-        {
-            if let Some(inbox) = inbox {
-                harness
-                    .run_interactive(prompt, &inbox, cancellation, approval, instruction_approval)
-                    .await?
-            } else {
-                harness
-                    .run_local_controlled_with_reviews(
-                        prompt,
-                        None,
-                        turn_id,
-                        cancellation,
-                        approval,
-                        instruction_approval,
-                    )
-                    .await?
-            }
-        } else if let Some(approval) = approval {
-            harness
-                .run_local_controlled_with_approval(prompt, None, turn_id, cancellation, approval)
-                .await?
-        } else {
-            harness
-                .run_local_controlled(prompt, None, turn_id, cancellation)
-                .await?
-        },
+    Box::pin(dispatch_command(
+        harness,
+        models,
+        request,
+        cancellation,
+        reviews,
     ))
+    .await
 }
 
 async fn dispatch_command(
@@ -4842,6 +4865,7 @@ async fn dispatch_command(
         permission: approval,
         ..
     } = reviews;
+    use kuru_runtime::control::catalog::{Operation, Outcome};
     if matches!(
         request.id,
         CommandId::Parts | CommandId::Relationships | CommandId::Dreams | CommandId::UndoDream
@@ -5136,7 +5160,9 @@ async fn dispatch_command(
         }
         CommandId::New => {
             ensure!(args.is_empty(), "/new takes no arguments");
-            let session = harness.new_session().await?;
+            let Outcome::Selected(session) = Operation::Create {}.apply(harness).await? else {
+                anyhow::bail!("session not created")
+            };
             let initial = Box::new(project_initial_view(harness).await?);
             return Ok(DispatchOutcome::Session {
                 initial,
@@ -5151,11 +5177,16 @@ async fn dispatch_command(
                 !args.chars().any(char::is_whitespace),
                 "session ID cannot contain whitespace"
             );
-            if let Some(selected) = harness.resume_or_redirect(args).await? {
+            if let Outcome::Workspace(selected) = (Operation::Resume {
+                session: args.into(),
+            })
+            .apply(harness)
+            .await?
+            {
                 let destination = crate::cli::session::Destination::resolve(
                     harness.memory(),
                     harness.workspace_project(),
-                    selected,
+                    *selected,
                 )
                 .await?;
                 return Ok(DispatchOutcome::Workspace(destination));
@@ -5171,7 +5202,12 @@ async fn dispatch_command(
                 .split_once(' ')
                 .context("usage: /session-rename SESSION LABEL")?;
             ensure!(!label.trim().is_empty(), "session label cannot be empty");
-            harness.rename_session(session, label.trim()).await?;
+            Operation::Rename {
+                session: session.into(),
+                label: label.trim().into(),
+            }
+            .apply(harness)
+            .await?;
             return Ok(DispatchOutcome::Sessions(harness.all_sessions().await?));
         }
         CommandId::SessionBoundaries => {
@@ -5244,7 +5280,11 @@ async fn dispatch_command(
                 !args.chars().any(char::is_whitespace),
                 "session ID cannot contain whitespace"
             );
-            harness.remove_session(args).await?;
+            Operation::Remove {
+                session: args.into(),
+            }
+            .apply(harness)
+            .await?;
             return Ok(DispatchOutcome::Sessions(harness.all_sessions().await?));
         }
         CommandId::SessionRestore => {
@@ -5253,7 +5293,11 @@ async fn dispatch_command(
                 !args.chars().any(char::is_whitespace),
                 "session ID cannot contain whitespace"
             );
-            harness.restore_session(args).await?;
+            Operation::Restore {
+                session: args.into(),
+            }
+            .apply(harness)
+            .await?;
             return Ok(DispatchOutcome::Sessions(harness.all_sessions().await?));
         }
         CommandId::SessionFork => {
@@ -5267,7 +5311,16 @@ async fn dispatch_command(
                 .filter(|value| !value.is_empty())
                 .context("usage: /session-fork SESSION NODE [LABEL]")?;
             let label = fields.next().unwrap_or_default().trim();
-            let child = harness.fork_session(session, node, label).await?;
+            let Outcome::Selected(child) = (Operation::Fork {
+                session: session.into(),
+                node: node.into(),
+                label: label.into(),
+            })
+            .apply(harness)
+            .await?
+            else {
+                anyhow::bail!("session not forked")
+            };
             let initial = Box::new(project_initial_view(harness).await?);
             return Ok(DispatchOutcome::Session {
                 initial,
@@ -5307,6 +5360,7 @@ async fn dispatch_command(
         | CommandId::Help
         | CommandId::Permissions
         | CommandId::Quit
+        | CommandId::Clients
         | CommandId::Status => {
             anyhow::bail!("this command requires the interactive view")
         }
@@ -6272,7 +6326,7 @@ mod tests {
         let alt = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT);
         let mut view = fixture();
         view.begin_operation();
-        let _inbox = view.queue.start(&view.session, "prompt-1");
+        view.queue.start(uuid::Uuid::new_v4());
         view.insert("separate");
         view.key(key(KeyCode::F(9)));
         let paste = "first\nsecond\nthird\n猫";
@@ -8648,6 +8702,7 @@ mod tests {
             "{frame}"
         );
         for (cause, label) in [
+            (JoinCause::Task, "task check"),
             (JoinCause::Fallback, "tier fallback"),
             (JoinCause::Mail, "mail"),
             (JoinCause::Relationship, "relationship"),

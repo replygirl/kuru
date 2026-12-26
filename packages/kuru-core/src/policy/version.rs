@@ -109,6 +109,7 @@ impl ModeProfile {
                 self.memory.timeline_readers(),
                 self.memory.development(),
                 self.memory.consolidation_plan(&ids),
+                self.memory.digests(),
             ),
             revisions,
         ))
@@ -175,8 +176,16 @@ const REVISIONS: &[(&str, &str)] = &[
         "f183a638cb19b76a1219d4d6bbd17605470cac9b68e89af23468062d2b66b7f6",
     ),
     (
+        "agreement",
+        "a096f4759a03b35677916e8ef93596f5ded717fe739b88eb6205f078825ce00b",
+    ),
+    (
         "joint",
         "712d7a0f0f5541c5b6520fa3fc41ab6c3d139426620eaa3dc8e10be789dba30f",
+    ),
+    (
+        "task_cues",
+        "c6b466a93cb5ab3f3794360638dc82d66b98658974a609e3763fe8eb009ff94c",
     ),
     (
         "opening",

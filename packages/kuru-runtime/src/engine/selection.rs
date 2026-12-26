@@ -17,11 +17,14 @@ pub(super) struct TurnActivation {
     pub(super) opportunity: Option<Box<arrangement::Opportunity>>,
     pub(super) edge: edges::Change,
     pub(super) direct: bool,
+    pub(super) task: Option<Box<observation::Task>>,
+    pub(super) batch: Option<kuru_core::opening::Observation>,
     pub(super) reports: BTreeMap<String, f64>,
     prior_reports: BTreeMap<String, Vec<f64>>,
     pub(super) joint: BTreeMap<String, kuru_core::edges::JointBid>,
     /// Members who have yet to hear that their joint bid no longer counts.
     pub(super) withdrawn: BTreeSet<String>,
+    pub(super) trials: BTreeMap<String, trial::Trial>,
     /// An unavailable draft is different from a deliberate choice not to ask.
     pub(super) failed_drafts: BTreeSet<String>,
     pub(super) changed: bool,
@@ -129,7 +132,15 @@ impl Harness {
             .collect::<BTreeSet<_>>();
         let drafted = !self.activation.direct;
         let mut activation = self.activation_levels(&candidates, true);
+        let cue = self.current_cue();
         for (id, current) in &mut activation {
+            // History records the original report. Only this selection
+            // weighs a fresh bid by the temporary task state.
+            if let Some(cue) = cue
+                && self.activation.reports.contains_key(id)
+            {
+                *current = cue.weighted_bid(id, *current);
+            }
             if let Some(recent) = self.activation.prior_reports.get(id)
                 && self.activation.reports.contains_key(id)
             {

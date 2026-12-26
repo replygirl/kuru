@@ -297,6 +297,15 @@ impl MemoryStore {
                 }
                 self.check_session_claim(&write.reflection.session)
             }
+            Mutation::Digest(write) => {
+                if self.shared.project_scope.starts_with("personal/") {
+                    return crate::personal::check_namespace(
+                        &self.shared.project_scope,
+                        &write.namespace,
+                    );
+                }
+                self.check_session_claim(&write.session)
+            }
             Mutation::WriteItem(write) => {
                 ensure!(
                     proof.is_some_and(|proof| proof.session_id == write.session),

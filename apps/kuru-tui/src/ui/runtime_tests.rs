@@ -174,6 +174,7 @@ fn command_text(outcome: DispatchOutcome) -> String {
         | DispatchOutcome::Sessions(_)
         | DispatchOutcome::Workspace(_)
         | DispatchOutcome::SessionBoundaries { .. }
+        | DispatchOutcome::Retry(_)
         | DispatchOutcome::Turn(_) => {
             panic!("expected command feedback")
         }
@@ -436,6 +437,7 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
             | DispatchOutcome::Command(_)
             | DispatchOutcome::Report { .. }
             | DispatchOutcome::Notes(_)
+            | DispatchOutcome::Retry(_)
             | DispatchOutcome::Review(_)
             | DispatchOutcome::Shell(_)
             | DispatchOutcome::Session { .. }
@@ -474,6 +476,7 @@ async fn slash_commands_change_real_runtime_state_and_validate_errors() {
             | DispatchOutcome::Command(_)
             | DispatchOutcome::Report { .. }
             | DispatchOutcome::Notes(_)
+            | DispatchOutcome::Retry(_)
             | DispatchOutcome::Review(_)
             | DispatchOutcome::Shell(_)
             | DispatchOutcome::Session { .. }
@@ -838,6 +841,9 @@ async fn retry_without_a_local_submission_is_narrowly_rejected() {
 struct BlockingProvider {
     started: AtomicUsize,
     dropped: AtomicUsize,
+    released: AtomicUsize,
+    detached: tokio::sync::watch::Sender<bool>,
+    stopped: Notify,
     wake: Notify,
 }
 
@@ -846,6 +852,9 @@ impl BlockingProvider {
         Arc::new(Self {
             started: AtomicUsize::new(0),
             dropped: AtomicUsize::new(0),
+            released: AtomicUsize::new(0),
+            detached: tokio::sync::watch::channel(false).0,
+            stopped: Notify::new(),
             wake: Notify::new(),
         })
     }
@@ -872,39 +881,35 @@ impl Provider for BlockingProvider {
         Ok(vec![])
     }
 
-    async fn stream(&self, _: CompletionRequest, _: &mut dyn ProviderSink) -> anyhow::Result<()> {
-        struct Dropped<'a>(&'a AtomicUsize);
+    async fn stream(
+        &self,
+        _: CompletionRequest,
+        sink: &mut dyn ProviderSink,
+    ) -> anyhow::Result<()> {
+        struct Dropped<'a>(&'a BlockingProvider);
         impl Drop for Dropped<'_> {
             fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::SeqCst);
+                self.0.dropped.fetch_add(1, Ordering::SeqCst);
+                self.0.stopped.notify_one();
             }
         }
 
-        let _dropped = Dropped(&self.dropped);
+        let _dropped = Dropped(self);
         self.started.fetch_add(1, Ordering::SeqCst);
         self.wake.notify_one();
-        std::future::pending::<anyhow::Result<()>>().await
+        let mut detached = self.detached.subscribe();
+        tokio::time::timeout(TURN_SETTLEMENT, detached.wait_for(|ready| *ready))
+            .await
+            .map_err(|_| anyhow::anyhow!("terminal did not detach after injected failure"))??;
+        self.released.fetch_add(1, Ordering::SeqCst);
+        sink.emit(ProviderEvent::Completed(Completion::from_legacy(
+            "settled after terminal detach",
+            vec![],
+            0,
+            0,
+        )))
+        .await
     }
-}
-
-async fn blocking_fixture(provider: Arc<BlockingProvider>) -> (tempfile::TempDir, Harness) {
-    let directory = tempfile::tempdir().unwrap();
-    let harness = Harness::new(
-        Config {
-            provider: "demo".into(),
-            model: "demo".into(),
-            dream_every: 0,
-            dream_on_exit: false,
-            ..Config::default()
-        },
-        directory.path(),
-        temporary_memory().await,
-        provider,
-        None,
-    )
-    .await
-    .unwrap();
-    (directory, harness)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -912,6 +917,7 @@ enum Failure {
     Eof,
     Read,
     Draw,
+    Escape,
 }
 
 fn controlled_input(
@@ -937,6 +943,12 @@ fn controlled_input(
                     return Some((Ok(event), (provider, failure, released)));
                 }
                 if released {
+                    if matches!(failure, Failure::Escape) {
+                        // Keep the stream open until cancellation drops the active call.
+                        tokio::time::timeout(TURN_SETTLEMENT, provider.stopped.notified())
+                            .await
+                            .expect("Escape did not stop the active provider");
+                    }
                     return None;
                 }
                 if let Err(error) = provider.wait_started().await {
@@ -944,6 +956,13 @@ fn controlled_input(
                 }
                 match failure {
                     Failure::Eof => None,
+                    Failure::Escape => Some((
+                        Ok(TerminalEvent::Key(crossterm::event::KeyEvent::new(
+                            crossterm::event::KeyCode::Esc,
+                            crossterm::event::KeyModifiers::NONE,
+                        ))),
+                        (provider, failure, true),
+                    )),
                     Failure::Read => Some((
                         Err(io::Error::other("injected terminal read failure")),
                         (provider, failure, true),
@@ -1430,40 +1449,46 @@ async fn notice_text_never_reaches_the_provider_request_for_a_real_tui_turn() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn real_loop_eof_read_and_draw_failures_abort_the_owned_provider_before_returning() {
+async fn real_loop_detach_settles_owned_provider_unless_explicitly_cancelled() {
     kuru_memory::test_support::closing(async {
-        for failure in [Failure::Eof, Failure::Read, Failure::Draw] {
+        for failure in [Failure::Eof, Failure::Read, Failure::Draw, Failure::Escape] {
+            let (data_root, project, options, store) = persistent_store().await;
             let provider = BlockingProvider::new();
-            let (_directory, harness) = blocking_fixture(provider.clone()).await;
+            let (project, harness, models) = Box::pin(harness_with_provider_in(
+                project,
+                store.clone(),
+                provider.clone(),
+            ))
+            .await;
+            let session = harness.session.id.clone();
+            let config = harness.config.clone();
             let input = controlled_input(provider.clone(), failure);
-            // The turn reaches the provider within its budget (the inner
-            // `wait_started` bound), then the injected failure cancels it and it
-            // settles; the Local store's shutdown reconciles make no statement.
-            // Strictly above `wait_started`'s bound, so that failure reports first.
-            let error = tokio::time::timeout(TURN_BUDGET + TURN_SETTLEMENT, async {
-                match failure {
-                    Failure::Eof | Failure::Read => {
-                        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-                        run_loop_with_stream(&mut terminal, harness, vec![], input).await
+            let driving =
+                super::control::TERMINAL_DETACHED.scope(provider.detached.clone(), async {
+                    match failure {
+                        Failure::Eof | Failure::Read | Failure::Escape => {
+                            let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+                            run_loop_with_stream(&mut terminal, harness, models, input).await
+                        }
+                        Failure::Draw => {
+                            let mut terminal =
+                                Terminal::new(FailingBackend::new(provider.clone())).unwrap();
+                            run_loop_with_stream(&mut terminal, harness, models, input).await
+                        }
                     }
-                    Failure::Draw => {
-                        let mut terminal =
-                            Terminal::new(FailingBackend::new(provider.clone())).unwrap();
-                        run_loop_with_stream(&mut terminal, harness, vec![], input).await
-                    }
-                }
-            })
-            .await
-            .unwrap_or_else(|_| {
-                panic!(
-                    "{failure:?} loop timeout: provider started={}, dropped={}",
-                    provider.started.load(Ordering::SeqCst),
-                    provider.dropped.load(Ordering::SeqCst)
-                )
-            })
-            .unwrap_err();
+                });
+            let error = tokio::time::timeout(TURN_BUDGET + TURN_SETTLEMENT, Box::pin(driving))
+                .await
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "{failure:?} loop timeout: provider started={}, dropped={}",
+                        provider.started.load(Ordering::SeqCst),
+                        provider.dropped.load(Ordering::SeqCst)
+                    )
+                })
+                .unwrap_err();
             let expected = match failure {
-                Failure::Eof => "terminal input closed",
+                Failure::Eof | Failure::Escape => "terminal input closed",
                 Failure::Read => "terminal input: injected terminal read failure",
                 Failure::Draw => "terminal draw: injected backend failure",
             };
@@ -1471,11 +1496,113 @@ async fn real_loop_eof_read_and_draw_failures_abort_the_owned_provider_before_re
             let started = provider.started.load(Ordering::SeqCst);
             let dropped = provider.dropped.load(Ordering::SeqCst);
             assert!(started > 0, "{expected} returned before provider entry");
-            assert!(
-                dropped >= started,
-                "{expected} returned before every active provider future dropped: started={started}, dropped={dropped}"
+            assert!(*provider.detached.borrow(), "{failure:?} did not detach");
+            assert_eq!(dropped, started, "{failure:?} returned before cleanup");
+            let settled = !matches!(failure, Failure::Escape);
+            assert_eq!(
+                provider.released.load(Ordering::SeqCst),
+                if settled { started } else { 0 },
+                "{failure:?}"
             );
+
+            store.close().await.unwrap();
+            let reopened = reopen_store(options).await;
+            let mut resumed = Box::pin(Harness::new(
+                config,
+                project.path(),
+                reopened.clone(),
+                Arc::new(DemoProvider),
+                Some(&session),
+            ))
+            .await
+            .unwrap();
+            assert_eq!(resumed.session.id, session);
+            let history = resumed.history().await.unwrap();
+            assert_eq!(
+                history
+                    .iter()
+                    .filter(|message| message.role == "assistant"
+                        && message
+                            .text_projection()
+                            .contains("settled after terminal detach"))
+                    .count(),
+                usize::from(settled),
+                "{failure:?} on resume: {history:?}"
+            );
+            resumed.shutdown(false).await.unwrap();
+            reopened.close().await.unwrap();
+            drop(project);
+            drop(data_root);
         }
+    })
+    .await
+}
+
+/// Esc can arrive after `/new` was accepted. The command still completes,
+/// and the composer has to follow it into the session it selected.
+#[tokio::test]
+async fn a_prompt_reaches_the_new_session_after_escape_during_the_switch() {
+    kuru_memory::test_support::closing(async {
+        let (data_root, project, _options, store) = persistent_store().await;
+        let provider = CapturingProvider::new();
+        let (project, harness, models) = Box::pin(harness_with_provider_in(
+            project,
+            store.clone(),
+            provider.clone(),
+        ))
+        .await;
+        let first = harness.session.id.clone();
+        let key = |code| {
+            Ok(TerminalEvent::Key(crossterm::event::KeyEvent::new(
+                code,
+                crossterm::event::KeyModifiers::NONE,
+            )))
+        };
+        let line = |text: &str| {
+            text.chars()
+                .map(crossterm::event::KeyCode::Char)
+                .chain([crossterm::event::KeyCode::Enter])
+                .collect::<Vec<_>>()
+        };
+        let events = line("/new")
+            .into_iter()
+            .chain([crossterm::event::KeyCode::Esc])
+            .chain(line("after the switch"))
+            .map(key)
+            .collect::<Vec<_>>();
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        // The end of input detaches, and that settles the accepted prompt.
+        let error = Box::pin(run_loop_with_stream(
+            &mut terminal,
+            harness,
+            models,
+            stream::iter(events),
+        ))
+        .await
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("terminal input closed"));
+        assert!(provider.requests().iter().any(|request| {
+            request
+                .messages
+                .iter()
+                .any(|message| message.plain_text() == Some("after the switch"))
+        }));
+        let sessions = store
+            .session_catalog_page(None, None, None, 8)
+            .await
+            .unwrap()
+            .records;
+        assert_eq!(sessions.len(), 2);
+        for session in sessions {
+            let page = store
+                .public_transcript_page(&session.session_id, None, 4)
+                .await
+                .unwrap();
+            assert_eq!(page.records.len(), usize::from(session.session_id != first));
+        }
+        store.close().await.unwrap();
+        drop(project);
+        drop(data_root);
     })
     .await
 }

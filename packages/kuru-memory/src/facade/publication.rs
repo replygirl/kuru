@@ -67,6 +67,20 @@ impl PersonalAccess {
 }
 
 impl PersonalCandidate {
+    pub(super) fn checked_view(
+        &self,
+        personal: &PersonalStore,
+        project_branch: &str,
+    ) -> Result<MemoryStore> {
+        ensure!(self.project_branch == project_branch, CHANGED);
+        let view = self.candidate.view();
+        ensure!(
+            view.store_instance(personal.scope())? == personal.instance()?,
+            CHANGED
+        );
+        Ok(view)
+    }
+
     pub(super) async fn append(
         &mut self,
         personal: &PersonalStore,
@@ -76,7 +90,6 @@ impl PersonalCandidate {
         writes: &crate::WriteProvenance,
         text: &str,
     ) -> Result<()> {
-        ensure!(self.project_branch == project_branch, CHANGED);
         ensure!(
             !text.trim().is_empty() && text.len() <= 8192,
             "invalid personal summary"
@@ -87,18 +100,24 @@ impl PersonalCandidate {
             &reflection.session,
             Some(writes),
         )?;
-        let view = self.candidate.view().with_provenance(writes.clone());
-        ensure!(
-            view.store_instance(personal.scope())? == personal.instance()?,
-            CHANGED
-        );
-        if let Err(error) = view
+        let view = self
+            .checked_view(personal, project_branch)?
+            .with_provenance(writes.clone());
+        let result = view
             .write_reflection(store::episodes::Write {
                 reflection,
                 note: Some((namespace.into(), text.into())),
             })
-            .await
-        {
+            .await;
+        self.resolve(personal, result).await
+    }
+
+    pub(super) async fn resolve(
+        &mut self,
+        personal: &PersonalStore,
+        result: Result<()>,
+    ) -> Result<()> {
+        if let Err(error) = result {
             let recovery = personal
                 .store
                 .recover_candidate_unit()
@@ -108,6 +127,11 @@ impl PersonalCandidate {
             ensure!(recovery.committed, "personal summary was not recorded");
         }
         Ok(())
+    }
+
+    /// Nothing was recorded on this branch since it was opened.
+    pub async fn is_empty(&self) -> Result<bool> {
+        Ok(self.candidate.view().revision().await? == self.candidate.base())
     }
 
     pub async fn seal(

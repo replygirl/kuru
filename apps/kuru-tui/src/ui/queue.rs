@@ -1,7 +1,8 @@
-//! Unsent terminal input. An entry has no turn ID or review scope until dispatch.
+//! Local draft contents stay editable until the driver admits their proposal.
 
-use kuru_runtime::{InputOutcome, InputTicket, TurnInbox};
+use kuru_runtime::control::{Composer, Disposition};
 use std::collections::VecDeque;
+use uuid::Uuid;
 
 use super::{
     KeyCode, KeyEvent, KeyEventKind, Picker, SavedDraft, TerminalEvent, View, commands::BusyAction,
@@ -27,8 +28,12 @@ pub(super) struct Queue {
     entries: VecDeque<SavedDraft>,
     /// Drafts with tickets form the prefix. If a turn ends before accepting
     /// them, they already precede every explicitly queued submission.
-    waiting: VecDeque<InputTicket>,
-    inbox: Option<TurnInbox>,
+    waiting: usize,
+    ids: VecDeque<Uuid>,
+    active: Option<Uuid>,
+    pub(super) composer: Option<Composer>,
+    /// `/retry` found this submission. It runs before any waiting draft.
+    pub(super) retry: Option<kuru_runtime::Submission>,
     accepted: usize,
     selected: usize,
     /// One byte after each entry reserves a newline before the next draft.
@@ -40,24 +45,51 @@ impl Queue {
         self.entries.len()
     }
 
-    pub(super) fn start(&mut self, session: &str, turn: &str) -> TurnInbox {
-        let inbox = TurnInbox::new(session, turn);
-        self.inbox = Some(inbox.clone());
+    pub(super) fn start(&mut self, turn: Uuid) {
+        self.active = Some(turn);
         self.accepted = 0;
-        inbox
     }
 
     pub(super) fn joining(&self) -> bool {
-        self.inbox.is_some()
+        self.active.is_some()
     }
-
     pub(super) fn waiting(&self) -> usize {
-        self.waiting.len()
+        self.waiting
+    }
+    pub(super) fn settled(&mut self) {
+        self.active = None;
+        self.waiting = 0;
     }
 
-    pub(super) fn settled(&mut self) {
-        self.inbox = None;
-        self.waiting.clear();
+    /// The public queue conveys IDs and order. Never render a remote draft.
+    pub(super) fn shared_order(&self) -> Option<String> {
+        let composer = self.composer.as_ref()?;
+        let rows = composer.waiting();
+        rows.iter()
+            .any(|row| row.sender != composer.owner())
+            .then(|| {
+                rows.iter()
+                    .enumerate()
+                    .map(|(i, row)| {
+                        let label = if row.sender == composer.owner() {
+                            "you".into()
+                        } else {
+                            row.sender.to_string()[..8].to_owned()
+                        };
+                        let mark = if row.addition { "+" } else { "" };
+                        format!("{mark}{} {label}", i + 1)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            })
+    }
+
+    pub(super) fn has_rows(&self) -> bool {
+        self.len() > 0
+            || self
+                .composer
+                .as_ref()
+                .is_some_and(|c| !c.waiting().is_empty())
     }
 
     pub(super) fn fits(&self, draft_bytes: usize) -> bool {
@@ -84,27 +116,26 @@ impl Queue {
         })
     }
 
-    fn push(&mut self, draft: SavedDraft, ticket: Option<InputTicket>) {
+    fn push(&mut self, draft: SavedDraft, id: Uuid, addition: bool) {
         self.reserved += draft.0.len() + 1;
-        if let Some(ticket) = ticket {
-            self.selected = self.waiting.len();
-            self.entries.insert(self.selected, draft);
-            self.waiting.push_back(ticket);
-        } else {
-            self.selected = self.len();
-            self.entries.push_back(draft);
-        }
+        self.selected = if addition { self.waiting } else { self.len() };
+        self.entries.insert(self.selected, draft);
+        self.ids.insert(self.selected, id);
+        self.waiting += usize::from(addition);
     }
 
     fn withdraw(&self, index: usize) -> bool {
-        self.waiting
-            .get(index)
-            .is_none_or(|id| self.inbox.as_ref().is_some_and(|inbox| inbox.withdraw(*id)))
+        self.composer
+            .as_ref()
+            .is_none_or(|input| input.withdraw(self.ids[index]))
     }
 
     fn remove(&mut self, index: usize) -> Option<SavedDraft> {
         let draft = self.entries.remove(index)?;
-        self.waiting.remove(index);
+        self.ids.remove(index);
+        if index < self.waiting {
+            self.waiting -= 1;
+        }
         self.reserved -= draft.0.len() + 1;
         if self.selected > index || self.selected == self.len() {
             self.selected = self.selected.saturating_sub(1);
@@ -158,52 +189,76 @@ impl View {
             self.notify(reason);
             return None;
         }
-        let ticket = if join
-            && action == BusyAction::Queue
-            && !self.input.starts_with('/')
-            && let Some(inbox) = &self.queue.inbox
-        {
-            let Some(ticket) = inbox.offer(&self.input) else {
-                self.notify("Turn input limit reached · F9 queues a separate turn");
-                return None;
-            };
-            Some(ticket)
-        } else {
-            None
-        };
-        let draft = self.take_draft();
         if action == BusyAction::Queue {
-            self.queue.push(draft, ticket);
+            let during = self
+                .queue
+                .active
+                .filter(|_| join && !self.input.starts_with('/'));
+            self.enqueue(during);
             None
         } else {
-            Some(draft.0)
+            Some(self.take_draft().0)
         }
     }
 
-    /// Drain receipts independently of the bounded activity broadcast.
-    /// The original draft stays intact until the exact checkpoint is known.
-    pub(super) fn drain_inputs(&mut self) -> bool {
-        if self.queue.waiting.is_empty() {
-            return false;
+    fn enqueue(&mut self, during: Option<Uuid>) {
+        let id = if let Some(composer) = &self.queue.composer {
+            let Ok(id) = composer.queue(self.input.clone(), during) else {
+                self.notify(if during.is_some() {
+                    "Turn input limit reached · F9 queues a separate turn"
+                } else {
+                    "Queue unavailable · draft kept"
+                });
+                return;
+            };
+            id
+        } else {
+            // An isolated view, before a session has been connected.
+            Uuid::new_v4()
+        };
+        let draft = self.take_draft();
+        self.queue.push(draft, id, during.is_some());
+    }
+
+    pub(super) fn enqueue_prompt(&mut self, command: String) {
+        // Idle Enter already removed this text from the editor. Keep it
+        // local if another surface filled the queue before submission.
+        let Some(input) = self.queue.composer.as_ref() else {
+            return;
+        };
+        let cursor = command.len();
+        match input.queue(command.clone(), None) {
+            Ok(id) => self
+                .queue
+                .push((command, cursor, Default::default()), id, false),
+            Err(_) => {
+                self.prepend_draft((command, cursor, Default::default()));
+                self.notify("Queue unavailable · draft kept");
+            }
         }
-        let Some(inbox) = &self.queue.inbox else {
+    }
+
+    /// Drain private receipts before applying the result of a turn.
+    pub(super) fn drain_inputs(&mut self) -> bool {
+        let Some(input) = self.queue.composer.clone() else {
             return false;
         };
-        let updates = inbox.take_outcomes();
-        let dirty = !updates.is_empty();
+        let mut dirty = false;
         let mut refused = VecDeque::new();
-        for outcome in updates {
-            let id = match outcome {
-                InputOutcome::Added(id) | InputOutcome::Denied(id, _) => id,
-            };
-            let Some(index) = self.queue.waiting.iter().position(|item| *item == id) else {
+        while let Some(receipt) = input.try_receipt() {
+            let Some(index) = self.queue.ids.iter().position(|id| *id == receipt.id) else {
                 continue;
             };
+            if matches!(receipt.disposition, Disposition::Returned(None)) {
+                // Group stopped drafts in composer order on settlement.
+                continue;
+            }
             let Some(draft) = self.queue.remove(index) else {
                 continue;
             };
-            match outcome {
-                InputOutcome::Added(_) => {
+            dirty = true;
+            match receipt.disposition {
+                Disposition::Added => {
                     if let Some(turn) = self.active_operation_id.as_ref() {
                         self.transcript.push_addition(
                             &self.session,
@@ -213,14 +268,16 @@ impl View {
                         );
                     }
                     self.queue.accepted += 1;
+                    self.show_scene = false;
                 }
-                InputOutcome::Denied(_, reason) => {
+                Disposition::Returned(Some(reason)) => {
                     refused.push_back(draft);
                     self.transcript
                         .push(("kuru".into(), format!("Message declined · {reason}")));
+                    self.show_scene = false;
                 }
+                Disposition::Admitted | Disposition::Returned(None) => {}
             }
-            self.show_scene = false;
         }
         if !refused.is_empty() {
             self.restore_entries(refused, "Declined text returned to draft");
@@ -281,21 +338,38 @@ impl View {
 
     /// Called before reading another terminal event. Successful turns and
     /// commands have already refreshed the session, model and review handles.
-    pub(super) fn next_queued_input(&mut self) -> Option<String> {
-        if self.busy
+    pub(super) fn ready_for_input(&self) -> bool {
+        !(self.busy
             || self.account.reviewing
             || self.picker.is_some_and(|picker| picker != Picker::Themes)
             || self.permission_prompt.is_some()
             || self.instruction_prompt.is_some()
-            || self.permission_rows.is_some()
-        {
+            || self.permission_rows.is_some())
+    }
+
+    pub(super) fn next_queued_input(&mut self) -> Option<String> {
+        if !self.ready_for_input() {
             return None;
+        }
+        if let Some(input) = &self.queue.composer {
+            let text = &self.queue.entries.front()?.0;
+            if !text.starts_with('/')
+                || self.command_registry.custom(text).is_some()
+                || !input.take_command(*self.queue.ids.front()?)
+            {
+                return None;
+            }
         }
         self.queue.remove(0).map(|(text, ..)| text)
     }
 
     pub(super) fn withdraw_queue(&mut self) {
         if self.queue.len() > 0 {
+            if let Some(input) = &self.queue.composer {
+                for &id in &self.queue.ids {
+                    input.withdraw(id);
+                }
+            }
             let entries = std::mem::take(&mut self.queue).entries;
             self.restore_entries(entries, "Queue stopped · unsent messages returned to draft");
         }

@@ -3,6 +3,7 @@
 use super::*;
 use kuru_core::{
     condition::{Ability, Conditions, Level, Reading, Sample, Scope, Zone},
+    opening::{MAX_CUES, Observation},
     visibility::identifier,
 };
 
@@ -35,6 +36,10 @@ struct Inputs {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ConditionNotice {
+    Task {
+        cue: u8,
+        observed: Option<Observation>,
+    },
     Signal {
         reading: Reading,
     },
@@ -63,6 +68,14 @@ impl ConditionNotice {
         let bounded = |v: f64| (-1e6..=1e6).contains(&v);
         let normalized = |v: f64| (0.0..=1.0).contains(&v);
         match self {
+            Self::Task { cue, observed } => {
+                (1..=MAX_CUES).contains(&usize::from(*cue))
+                    && if observed.is_none() {
+                        actor == "pool"
+                    } else {
+                        actor != "pool" && identifier(actor)
+                    }
+            }
             Self::Signal { reading } => {
                 actor == "pool"
                     && identifier(&reading.name)
@@ -102,6 +115,14 @@ impl ConditionNotice {
 
     pub fn summary(&self) -> String {
         match self {
+            Self::Task { cue, observed } => {
+                let cause = match observed {
+                    None => "current request",
+                    Some(Observation::Checked) => "successful check",
+                    Some(Observation::Blocked) => "blocked check",
+                };
+                format!("Task cue {cue} · {cause}")
+            }
             Self::Signal { reading: r } => format!(
                 "Modeled {:?} · {}{} · input {:.3} · estimate {:.3} · confidence {:.3}",
                 r.source,

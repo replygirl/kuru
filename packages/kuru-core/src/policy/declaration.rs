@@ -470,6 +470,17 @@ impl Reader<'_> {
         let stores = self.choice("memory.stores", "private_only", vec![], Some(vec![]));
         let consolidation: Option<ConsolidationPlan> =
             self.choice("memory.consolidation", "own_history", None, Some(None));
+        let digests: Option<DigestPolicy> =
+            self.choice("memory.digests", "no_digests", None, Some(None));
+        if let Some(policy) = &digests
+            && let Err(error) = policy.validate()
+        {
+            self.errors.push(Refusal::new(
+                "memory.digests",
+                "runtime.consolidation",
+                &error.to_string(),
+            ));
+        }
         let development: Vec<development::DevelopmentTrack> =
             self.choice("memory.development", "no_tracks", vec![], Some(vec![]));
         let experience: Vec<development::Parameter> =
@@ -544,6 +555,7 @@ impl Reader<'_> {
             items,
             stores,
             consolidation,
+            digests,
             development,
             experience,
             proposal_limit: Some(proposals),
@@ -656,7 +668,7 @@ fn departure_applies(key: &str, rule: &str) -> bool {
         "flow.contributors" => rule == "runtime.isolation",
         "work.handoffs" => rule == "runtime.available_workers",
         "work.workspace" | "work.results" | "work.speaker_inputs" => rule == "runtime.equal_peers",
-        "memory.consolidation" => rule == "runtime.consolidation",
+        "memory.consolidation" | "memory.digests" => rule == "runtime.consolidation",
         "peering.direct" | "peering.consent" => rule == "runtime.equal_peers",
         "flow.contributions" => matches!(rule, "runtime.equal_peers" | "runtime.truthful_record"),
         "work.apparent_origin" => rule == "runtime.truthful_record",

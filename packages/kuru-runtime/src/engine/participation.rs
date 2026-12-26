@@ -8,6 +8,7 @@ pub(super) struct Plan {
     pub(super) shape: Shape,
     pub(super) asked: BTreeSet<String>,
     previous_focus: Option<String>,
+    task_candidates: Vec<String>,
 }
 
 impl Harness {
@@ -51,9 +52,18 @@ impl Harness {
         // Opening cues are preferences among the ordinary authorized peers.
         // They cannot lift a tier, revive an unavailable actor or defeat a hold.
         let opening = self.profile.flow.opening();
-        let invitation = opening
+        let task_candidates = opening
+            .filter(|_| target.is_none() && shape.admits_observation())
+            .into_iter()
+            .flat_map(|opening| &opening.cues)
+            .filter(|cue| cue.observed.is_some())
+            .flat_map(|cue| &cue.invite)
+            .filter(|id| initial.contains(id) && eligible.contains(*id))
+            .cloned()
+            .collect();
+        let (invitation, cue) = opening
             .map(|rule| {
-                rule.invite(
+                rule.plan(
                     request,
                     target.is_some(),
                     self.session.missed_deliberations.is_empty(),
@@ -153,6 +163,9 @@ impl Harness {
         } else {
             initial.iter().cloned().collect()
         };
+        if let Some(index) = cue {
+            self.apply_task(index, None);
+        }
         self.emit_event(Event::Participation {
             actor: "pool".into(),
             notice: ParticipationNotice::Plan {
@@ -166,6 +179,7 @@ impl Harness {
             shape,
             asked,
             previous_focus: self.topology.focus.as_ref().map(|f| f.id.clone()),
+            task_candidates,
         })
     }
 }
@@ -200,7 +214,7 @@ impl Plan {
         &mut self,
         harness: &mut Harness,
         pending: &dispatch::Mail,
-    ) -> Result<BTreeSet<String>> {
+    ) -> Result<(BTreeSet<String>, Option<String>)> {
         let mut available = pending
             .keys()
             .filter(|id| self.can_read_mail(harness, id))
@@ -235,7 +249,27 @@ impl Plan {
                 }
             }
         }
-        Ok(available)
+        let mut observation = None;
+        if let Some((sender, id)) = harness.task_invitation()
+            && self.shape.admits_observation()
+            && self.task_candidates.iter().any(|candidate| candidate == id)
+            && !self.asked.contains(id)
+            && !available.contains(id)
+            && self.has_place(id)
+            && self.shape.admits_automatic(
+                harness
+                    .session
+                    .missed_deliberations
+                    .get(id)
+                    .copied()
+                    .unwrap_or_default(),
+            )
+            && harness.permits_task_invitation(sender, id)
+        {
+            available.insert(id.to_owned());
+            observation = Some(id.to_owned());
+        }
+        Ok((available, observation))
     }
 
     pub(super) fn later(
@@ -243,7 +277,7 @@ impl Plan {
         harness: &mut Harness,
         pending: &dispatch::Mail,
     ) -> Result<Vec<String>> {
-        let mut available = self.available(harness, pending)?;
+        let (mut available, observation) = self.available(harness, pending)?;
         // A member can offer withdrawn words again without other mail.
         available.extend(
             harness
@@ -266,6 +300,8 @@ impl Plan {
             if self.has_place(&id) {
                 let cause = if pending.contains_key(&id) && self.can_read_mail(harness, &id) {
                     JoinCause::Mail
+                } else if observation.as_ref() == Some(&id) {
+                    JoinCause::Task
                 } else {
                     JoinCause::Relationship
                 };

@@ -49,6 +49,7 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/resume`, `/sessions` | Open the session picker. ↵ resumes, Delete removes, Ctrl+R restores, Ctrl+L renames, and Ctrl+F opens settled fork boundaries |
 | `/resume SESSION_ID` | Resume one exact active session |
 | `/export PATH` | Export the current public session as Markdown |
+| `/clients [allow\|revoke ID]` | Show this session’s ID, connected clients and shared queue, or change one client’s input access |
 | `/status` | Show local session, project, memory directory, selections, turns, and known usage without a provider call |
 | `/tools` | Inspect filtered tools and disabled/live/stale/degraded MCP aliases without a provider call |
 | `/mcp login [--device\|--no-browser] ALIAS` | Sign in to one OAuth-enabled MCP alias |
@@ -88,7 +89,7 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | `/dream` | Run consolidation and show the published counts |
 | `/dreams [BRANCH]` | Read published changes or inspect a retained dream candidate |
 | `/undo-dream` | Review and confirm undo of the latest membership, stage or learned value change |
-| `/quit` | End the session |
+| `/quit` | End a solo session or detach while other clients are connected |
 
 Ctrl+P preserves an idle draft. Tab switches between the parts and
 relationship lists. Select with ↑ or ↓ and press **t** for that
@@ -218,7 +219,8 @@ same turn ID, exact prompt and target. A completed turn returns its stored resul
 without another provider or tool call and without adding another displayed pair.
 An interruption before possible dispatch can finish safely under the same ID;
 its earlier marker remains visible. If external dispatch may have occurred, Kuru
-refuses the retry and explains that entering a new prompt starts new work. Kuru
+refuses the retry and explains that entering a new prompt starts new work.
+Clients attached to the session follow a retry under its original turn ID. Kuru
 never retries automatically and does not provide an arbitrary turn-history
 browser.
 
@@ -232,7 +234,7 @@ While a message is waiting, take it back to edit before your draft or discard
 it. Take back a command only into an empty draft. The queue and draft share
 128 KiB. Wait for any review prompt to clear before submitting text.
 
-`/help`, `/auth`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
+`/help`, `/auth`, `/clients`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
 Session changes, `/login`, `/logout`, `/parents`, `/personal` and pickers including `/relationships`,
 `/dreams` and `/undo-dream` require idle submission. Other commands join the queue.
 Each result, even a limited answer, starts the next entry with its
@@ -865,7 +867,24 @@ bytes causes undo to conflict instead of overwriting it.
 
 ## Attach to a running session
 
-For an editor or script, start `kuru control host` and exchange newline-delimited
+In a running terminal, type `/clients`. From the same project and data
+directory, an editor or script can run `kuru control attach SESSION_ID`
+with the session ID shown there. It can see public activity immediately.
+Compare its `control.hello` client ID with the list before giving it access.
+
+- Use `/clients allow ID` to let that connection send prompts, add input and
+  cancel a turn. Use `/clients revoke ID` to return it to watching. A unique
+  prefix of at least eight characters works. A reconnect has a new ID.
+- Check `/clients` for the order and sender of waiting entries. Edit only
+  your own drafts. Prompts from a relay never run terminal commands.
+- Keep the terminal open for tool and workspace trust questions. Prompt
+  access does not include authority to answer either question.
+- Use `/quit` to detach while others are connected. The terminal returns
+  to normal immediately. Kuru can keep running in that process until
+  the other clients leave and accepted work settles. When alone, explicit
+  quit stops your own ongoing turn and reports unsent messages.
+
+For an editor or script without a terminal, start `kuru control host` and exchange newline-delimited
 JSON-RPC on its standard streams. The first response to `control.hello` names
 the session. From the same project, `kuru control attach SESSION_ID` gives
 a second client the same public activity. The original client can grant

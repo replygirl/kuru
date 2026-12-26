@@ -9,6 +9,9 @@ use tokio::time::{Duration, timeout};
 mod catalog;
 #[path = "control/review.rs"]
 mod review;
+#[cfg(unix)]
+#[path = "control/terminal.rs"]
+mod terminal;
 
 struct Surface {
     worker: rpc::Worker,

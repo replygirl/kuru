@@ -3,7 +3,7 @@
 mod effects;
 mod experience;
 pub use effects::{StageDetails, StageEffect};
-pub(crate) use experience::Consumption;
+pub(crate) use experience::{Consumption, DigestObservation};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
@@ -127,17 +127,43 @@ impl Harness {
         Ok(record)
     }
 
+    // Like experience findings, these are observations an admitted part
+    // can make during work. A dream cannot supply its own trigger.
+    fn digest_codes(&self, actor: &str) -> &[String] {
+        if let Some(kuru_core::DigestTrigger::Findings { codes }) =
+            self.profile.memory.digests().map(|policy| &policy.trigger)
+            && !self.is_agent_conversation()
+            && !self.session.id.starts_with("mcp-")
+            && self.profile.units.voiced(actor)
+            && self
+                .topology
+                .parts
+                .iter()
+                .any(|part| part.active && part.id == actor)
+        {
+            codes
+        } else {
+            &[]
+        }
+    }
+
     pub(crate) fn finding_tools<'a>(
         &self,
         actor: &str,
         base: &'a [ToolSpec],
         dream: bool,
     ) -> Cow<'a, [ToolSpec]> {
-        let codes = self
+        let digest_codes = self.digest_codes(actor);
+        let mut codes = self
             .offered_findings(dream)
-            .filter(|finding| finding.actor == actor)
+            .filter(|finding| {
+                finding.actor == actor && !(dream && digest_codes.contains(&finding.code))
+            })
             .map(|finding| &finding.code)
             .collect::<BTreeSet<_>>();
+        if !dream {
+            codes.extend(digest_codes);
+        }
         let mut tools = Cow::Borrowed(base);
         if self.profile.memory.note_revision().is_some_and(|policy| {
             self.session.turns >= policy.after_turns && policy.parts.contains(actor)
@@ -167,6 +193,16 @@ impl Harness {
     ) -> Result<(String, Value)> {
         let Report { code } = serde_json::from_value(arguments)
             .map_err(|_| anyhow::anyhow!("a finding accepts only a code"))?;
+        if self.digest_codes(actor).contains(&code) {
+            ensure!(!dream, "a dream cannot produce its consolidation trigger");
+            return Ok(self.finding_row(
+                &self.session.id,
+                &Finding {
+                    actor: actor.to_owned(),
+                    code,
+                },
+            ));
+        }
         let finding = self
             .offered_findings(dream)
             .find(|finding| finding.actor == actor && finding.code == code)

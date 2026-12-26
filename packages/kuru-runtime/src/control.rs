@@ -1,12 +1,18 @@
 //! An attached surface observes a single session driver. No transport holds a
 //! harness lock or a memory handle. The driver always owns admitted work.
 pub mod catalog;
+mod driver;
+pub use driver::Admitted;
+pub use queue::{Composer, Disposition, PendingInput, Receipt};
 pub mod public;
 mod queue;
 pub mod review;
 use tokio::sync::mpsc;
 
-use crate::{CancellationToken, ControlledTurnOutput, FacingProgress, Harness, turn_was_cancelled};
+use crate::{
+    CancellationToken, ControlledTurnOutput, FacingProgress, Harness, Submission,
+    turn_was_cancelled,
+};
 use anyhow::{Result, ensure};
 use public::{TEXT_LIMIT, public_status, public_text};
 use serde_json::{Value, json};
@@ -24,13 +30,14 @@ struct Work {
 }
 
 enum Dispatch {
-    Turn(Work, queue::Active),
+    Turn(Admitted),
     Catalog(catalog::Request),
 }
 
 #[derive(Default)]
 struct State {
     managing: bool,
+    terminal: Option<Uuid>,
     catalog: Option<catalog::Request>,
     schedule: queue::Schedule,
     closed: bool,
@@ -60,7 +67,7 @@ pub struct Client {
     id: Uuid,
     reviews: mpsc::Receiver<review::ReviewEvent>,
     initial: bool,
-    replies: mpsc::Receiver<Value>,
+    replies: mpsc::Receiver<Receipt>,
     events: broadcast::Receiver<Arc<Value>>,
 }
 
@@ -74,12 +81,18 @@ pub enum Observation {
 impl Host {
     /// Seed recovery from the latest public turn only. Never use actor history.
     pub async fn new(harness: &Harness) -> Result<(Self, Client)> {
-        use kuru_memory::{PublicTranscriptEntry, PublicTurnSettlement};
         let session = harness.session.id.clone();
         let page = harness
             .memory()
             .public_transcript_page(&session, None, 1)
             .await?;
+        Self::from_page(&page)
+    }
+
+    /// The terminal has already read this page for the initial frame.
+    pub fn from_page(page: &kuru_memory::PublicTranscriptPage) -> Result<(Self, Client)> {
+        use kuru_memory::{PublicTranscriptEntry, PublicTurnSettlement};
+        let session = page.session_id.clone();
         let mut state = State::default();
         if let Some(PublicTranscriptEntry::Turn { record }) = page.records.first()
             && record.settlement == PublicTurnSettlement::Completed
@@ -181,22 +194,22 @@ impl Host {
         self.emit(&mut state, "snapshot", detail);
     }
 
-    fn settle(&self, result: Result<ControlledTurnOutput>) {
+    fn settle(&self, result: &Result<ControlledTurnOutput>) {
         let mut state = self.state();
         state.close_reviews();
         state.progress = None;
         let success = result.is_ok();
         let mut detail = match result {
             Ok(turn) => {
-                let output = turn.output;
+                let output = &turn.output;
                 state.answer = Some(answer(&output.text));
                 json!({"status":"completed","answer":state.answer,"input_tokens":output.input_tokens,
                        "output_tokens":output.output_tokens,"limited":output.limited,"reused":turn.reused})
             }
             Err(error) => {
-                let status = if turn_was_cancelled(&error) {
+                let status = if turn_was_cancelled(error) {
                     "cancelled"
-                } else if kuru_connectors::is_permission_denied(&error) {
+                } else if kuru_connectors::is_permission_denied(error) {
                     "denied"
                 } else {
                     "failed"
@@ -217,9 +230,34 @@ impl Host {
     #[cfg(test)]
     async fn next(&self) -> Option<(Work, queue::Active)> {
         match self.next_action().await? {
-            Dispatch::Turn(work, active) => Some((work, active)),
+            Dispatch::Turn(turn) => Some((turn.work, turn.active)),
             Dispatch::Catalog(_) => panic!("expected a turn"),
         }
+    }
+
+    /// Wait without claiming a remote turn. A concurrent terminal wake
+    /// leaves the work available for the next pass through the loop.
+    pub async fn ready(&self) {
+        loop {
+            let wake = self.0.wake.notified();
+            if self.state().pending.is_some() {
+                return;
+            }
+            wake.await;
+        }
+    }
+
+    fn take_pending(&self, state: &mut State) -> Option<Admitted> {
+        let active = state.schedule.active.clone()?;
+        let work = state.pending.take()?;
+        self.emit(state, "started", json!({"client":work.client}));
+        Some(Admitted {
+            host: self.clone(),
+            local: state.terminal == Some(work.client),
+            retry: None,
+            work,
+            active,
+        })
     }
 
     async fn next_action(&self) -> Option<Dispatch> {
@@ -230,14 +268,8 @@ impl Host {
                 if let Some(request) = state.catalog.take() {
                     return Some(Dispatch::Catalog(request));
                 }
-                if let Some(work) = state.pending.take() {
-                    let active = state
-                        .schedule
-                        .active
-                        .clone()
-                        .expect("admitted work owns an active turn");
-                    self.emit(&mut state, "started", json!({"client":work.client}));
-                    return Some(Dispatch::Turn(work, active));
+                if let Some(turn) = self.take_pending(&mut state) {
+                    return Some(Dispatch::Turn(turn));
                 }
                 if state.schedule.clients.is_empty() {
                     state.closed = true;
@@ -251,8 +283,8 @@ impl Host {
     /// Poll every accepted turn to completion even if every connection departs.
     pub async fn drive(&self, harness: &mut Harness) -> Result<Option<catalog::Selection>> {
         while let Some(action) = self.next_action().await {
-            let (work, active) = match action {
-                Dispatch::Turn(work, active) => (work, active),
+            let turn = match action {
+                Dispatch::Turn(turn) => turn,
                 Dispatch::Catalog(request) => {
                     if let Some(selection) = request.perform(self, harness).await? {
                         return Ok(Some(selection));
@@ -260,45 +292,9 @@ impl Host {
                     continue;
                 }
             };
-            let id = work.turn.to_string();
-            let mut events = harness.subscribe();
-            let mut progress = harness.subscribe_progress();
-            let (approvals, mut tools) = mpsc::channel(1);
-            let (manifests, mut instructions) = mpsc::channel(1);
-            let mut task = Box::pin(harness.run_interactive(
-                &work.prompt,
-                &active.inbox,
-                &active.stop,
-                kuru_connectors::ApprovalSender::new(approvals),
-                kuru_connectors::InstructionReviewSender::new(manifests),
-            ));
-            let result = loop {
-                tokio::select! {
-                    result=&mut task=>break result,
-                    Some(request)=tools.recv()=>self.review(review::Request::Tool(request)),
-                    Some(request)=instructions.recv()=>self.review(review::Request::Instructions(request)),
-                    event=events.recv()=>match event {
-                        Ok(event)=>self.event(event),
-                        Err(broadcast::error::RecvError::Lagged(n))=>self.emit(&mut self.state(),"gap",json!({"broadcast_omitted":n})),
-                        Err(broadcast::error::RecvError::Closed)=>break task.await,
-                    },
-                    Ok(())=progress.changed()=>self.progress(progress.borrow_and_update().clone(),&id),
-                }
-            };
-            loop {
-                match events.try_recv() {
-                    Ok(event) => self.event(event),
-                    Err(broadcast::error::TryRecvError::Lagged(n)) => {
-                        self.emit(&mut self.state(), "gap", json!({"broadcast_omitted":n}))
-                    }
-                    Err(_) => break,
-                }
-            }
-            if progress.has_changed().unwrap_or(false) {
-                self.progress(progress.borrow_and_update().clone(), &id);
-            }
-            self.input_outcomes();
-            self.settle(result);
+            // Errors are terminal outcomes on the public stream. A refused
+            // or interrupted turn does not terminate the attachment service.
+            let _ = Box::pin(turn.run(harness, None)).await;
         }
         Ok(None)
     }
@@ -320,7 +316,7 @@ impl Client {
     pub async fn observe(&mut self) -> Option<Observation> {
         let observation = tokio::select! {
             Some(review)=self.reviews.recv()=>return Some(Observation::Review(review)),
-            Some(status)=self.replies.recv()=>return Some(Observation::Disposition(status)),
+            Some(status)=self.replies.recv()=>return Some(Observation::Disposition(status.wire())),
             next=self.events.recv()=>next,
         };
         match observation {
@@ -340,6 +336,12 @@ impl Drop for Client {
         let mut state = self.host.state();
         state.reviewer_left(self.id);
         state.schedule.clients.remove(&self.id);
+        if state.terminal == Some(self.id) {
+            state.terminal = None;
+            if state.schedule.active.is_none() {
+                self.host.advance(&mut state, true);
+            }
+        }
         if state.schedule.clients.is_empty() {
             self.host.0.wake.notify_one();
         }
@@ -378,7 +380,7 @@ mod tests {
             ensure!(
                 snapshot["seq"] == EVENT_DEPTH + 6 && !snapshot.to_string().contains("private")
             );
-            host.settle(Err(anyhow::anyhow!("private error")));
+            host.settle(&Err(anyhow::anyhow!("private error")));
             let Some(Observation::Event(event)) = slow.observe().await else {
                 anyhow::bail!("missing terminal event")
             };
