@@ -252,7 +252,7 @@ mod bounded_unix {
             let length = self
                 .reader
                 .as_mut()
-                .expect("capture is only read while active")
+                .ok_or_else(|| io::Error::other("tool capture is already closed"))?
                 .read(&mut chunk)
                 .await?;
             if length == 0 {

@@ -397,12 +397,10 @@ impl OwnedProcessGroup {
     /// The root is observed again immediately before either signal. Interrupted
     /// observation sends nothing and leaves an anchored caller able to retry.
     pub fn terminate_before_reap(&mut self) -> Termination {
-        if !matches!(self.phase, Phase::Anchored) {
-            return match self.phase {
-                Phase::Disarmed(reason) => Termination::Disarmed(reason),
-                Phase::Anchored => unreachable!(),
-                Phase::PostSignal | Phase::Reaped(_) => Termination::InvalidPhase,
-            };
+        match self.phase {
+            Phase::Anchored => {}
+            Phase::Disarmed(reason) => return Termination::Disarmed(reason),
+            Phase::PostSignal | Phase::Reaped(_) => return Termination::InvalidPhase,
         }
         // A listing started for pipe observation predates this signal.
         // Keep its worker for the ordinary join, discarding its evidence.
@@ -506,14 +504,14 @@ impl OwnedProcessGroup {
         &mut self,
         deadline: Instant,
     ) -> Result<Vec<snapshot::GroupMember>, PreReap> {
-        if let Some(job) = &self.membership {
-            if !job.worker.is_finished() {
-                return Err(PreReap::Pending);
-            }
-            let job = self
-                .membership
-                .take()
-                .expect("finished membership job is retained");
+        if self
+            .membership
+            .as_ref()
+            .is_some_and(|job| !job.worker.is_finished())
+        {
+            return Err(PreReap::Pending);
+        }
+        if let Some(job) = self.membership.take() {
             let result = join_membership(job);
             if Instant::now() >= deadline {
                 return Err(PreReap::Expired);
@@ -594,12 +592,11 @@ impl OwnedProcessGroup {
     }
 
     fn cancel_membership(&mut self) {
-        if let Some(job) = &self.membership {
+        if let Some(job) = self.membership.take_if(|job| {
             job.cancelled.store(true, Ordering::Release);
-            if job.worker.is_finished() {
-                let _ =
-                    join_membership(self.membership.take().expect("membership job is retained"));
-            }
+            job.worker.is_finished()
+        }) {
+            let _ = join_membership(job);
         }
     }
 
@@ -704,7 +701,10 @@ impl OwnedProcessGroup {
     }
 
     fn reap_observed(&mut self) -> Reap {
-        debug_assert!(self.observed_exit);
+        // Never block in wait without the retained non-reaping observation.
+        if !self.observed_exit {
+            return Reap::NotExited;
+        }
         self.record_syscalls(1);
         match self.child.wait() {
             Ok(status) => {
