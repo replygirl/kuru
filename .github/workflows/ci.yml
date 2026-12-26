@@ -274,6 +274,16 @@ jobs:
         env:
           KURU_EMBEDDED_TEST_BINARY: ${{ github.workspace }}/target/${{ matrix.target }}/release/kuru
         run: mise run //apps/kuru-tui:test:embedded-runtime
+      - name: Prepare pinned npm tools
+        run: mise run //packages/kuru-delivery:setup:npm
+      - name: Exercise interrupted npm publishing on loopback
+        run: mise run //packages/kuru-delivery:test:npm:publish
+      - name: Accept the native package through npm
+        env:
+          KURU_NPM_TEST_BINARY: ${{ github.workspace }}/target/${{ matrix.target }}/release/kuru
+        run: mise run //packages/kuru-delivery:test:npm:native
+      - name: Verify the npm tool lock
+        run: git diff --exit-code -- packages/kuru-delivery/mise.npm.lock
       - name: Set up native Homebrew acceptance
         uses: Homebrew/actions/setup-homebrew@e99025eb970cfa124b8284a35463d87426917478 # 2026.09.28.1
         with:

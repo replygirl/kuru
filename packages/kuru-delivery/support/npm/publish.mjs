@@ -1,0 +1,224 @@
+// GitHub Release only. No installed launcher imports release code.
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createReadStream, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
+
+const registry = "https://registry.npmjs.org/";
+const name = "@replygirl/kuru";
+const npm = join(process.env.KURU_NPM_TOOL_ROOT, "node_modules/npm/bin/npm-cli.js");
+// Match the comparator of the exact pinned client, including prereleases.
+const semver = createRequire(npm)("semver");
+
+function check(ok, message) {
+  if (!ok) throw new Error(message);
+}
+
+function inventory(version) {
+  check(semver.valid(version) === version && /^\d+\.\d+\.\d+$/.test(version), "Invalid npm release version");
+  return ["darwin-arm64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64", null].map(id => {
+    const selected = id ? version + "-" + id : version;
+    return { version: selected, tag: id ? "native-" + id : "latest", file: "kuru-" + selected + ".tgz" };
+  });
+}
+
+export async function packages(directory, version, digest) {
+  const manifest = join(directory, "SHA512SUMS");
+  const files = inventory(version);
+  const names = readdirSync(directory);
+  check(names.length === files.length + 1 && names.includes("SHA512SUMS"), "Unexpected npm archive count");
+  const info = lstatSync(manifest);
+  check(info.isFile() && info.size <= 4096, "Invalid npm manifest");
+  const bytes = readFileSync(manifest);
+  check(createHash("sha256").update(bytes).digest("hex") === digest, "Changed npm manifest");
+  const lines = bytes.toString("utf8").trimEnd().split("\n");
+  check(lines.length === files.length, "Incomplete npm manifest");
+  for (const entry of files) {
+    check(names.includes(entry.file), "Missing npm archive " + entry.file);
+    const path = join(directory, entry.file);
+    const stat = lstatSync(path);
+    check(stat.isFile() && stat.size > 0 && stat.size <= 160 * 1024 * 1024, "Invalid npm archive");
+    const hash = createHash("sha512");
+    for await (const chunk of createReadStream(path)) hash.update(chunk);
+    const actual = hash.digest();
+    check(lines.includes(actual.toString("hex") + "  " + entry.file), "Changed npm archive " + entry.file);
+    entry.integrity = "sha512-" + actual.toString("base64");
+    entry.path = path;
+  }
+  return files;
+}
+
+export async function publicMetadata(base, timeout = 30_000) {
+  // Like npm's own pre-write checks, ask for the registry's current revision.
+  const response = await fetch(new URL("@replygirl%2fkuru?write=true", base), {
+    redirect: "error", signal: AbortSignal.timeout(timeout),
+    headers: { accept: "application/json", "cache-control": "no-cache" }
+  });
+  check(response.ok, "Cannot read " + name + " (HTTP " + response.status +
+    "). Check public npm registration and owner setup.");
+  const bytes = [];
+  let length = 0;
+  for await (const chunk of response.body) {
+    length += chunk.length;
+    check(length <= 16 * 1024 * 1024, "npm metadata exceeded the release check limit");
+    bytes.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(bytes));
+  } catch {
+    throw new Error("Invalid JSON in public npm registration for " + name);
+  }
+}
+
+export function inspect(doc, version, files) {
+  inventory(version);
+  check(doc?.name === name && Array.isArray(doc.maintainers) &&
+    doc.maintainers.some(user => user?.name === "replygirl"), "Confirm replygirl owns " + name);
+  const versions = doc.versions;
+  const current = doc["dist-tags"]?.latest;
+  check(versions && typeof versions === "object" && !Array.isArray(versions) &&
+    Object.keys(versions).length > 0 && doc["dist-tags"] && !Array.isArray(doc["dist-tags"]) &&
+    typeof doc["dist-tags"] === "object", "Incomplete npm registration");
+  for (const key of Object.keys(versions)) {
+    check(semver.valid(key) === key && semver.lte(key, version), "Invalid or newer version already present on npm");
+  }
+  check(current === undefined || (semver.valid(current) && Object.hasOwn(versions, current)), "Invalid npm latest tag");
+  if (!files) return;
+
+  const known = new Set();
+  for (const entry of files) {
+    if (!Object.hasOwn(versions, entry.version)) continue;
+    const published = versions[entry.version];
+    check(published?.name === name && published.version === entry.version &&
+      published.dist?.integrity === entry.integrity, "Existing npm bytes differ for " + entry.version);
+    known.add(entry.version);
+  }
+  if (known.has(version)) {
+    check(known.size === files.length && current === version,
+      "Published launcher has missing carriers or an unexpected latest tag. Check npm before retrying.");
+  }
+  return known;
+}
+
+// Never forward npm's raw output. Registry responses and OIDC request logs
+// may contain secrets. Return only a recognized status and fixed advice.
+function advice(code) {
+  if (["ENEEDAUTH", "E401", "E403", "E404"].includes(code)) {
+    return code + ". Check trusted npm publisher setup and package access.";
+  }
+  if (["E409", "EPUBLISHCONFLICT"].includes(code)) {
+    return code + ". Check for an existing or previously removed version.";
+  }
+  if (["ETIMEDOUT", "ECONNRESET", "ECONNREFUSED", "EAI_AGAIN", "ENOTFOUND"].includes(code)
+      || /^E5\d\d$/.test(code)) {
+    return code + ". Check runner connectivity and registry availability.";
+  }
+  if (/^E4\d\d$/.test(code)) return code + ". Check the package and registry limits.";
+  return "Check the pinned npm client and release inputs.";
+}
+
+// Publish a tarball with no project config. The dispatch SHA may differ from the
+// signed build, so use Release's own source and archive attestations. Give each
+// stage longer than the pinned npm client's five-minute HTTP request budget.
+export function client(base, work, entry, env, silence = 360_000) {
+  return new Promise(resolve => {
+    const child = spawn(process.execPath, [
+      npm, "publish", entry.path, "--ignore-scripts", "--access=public", "--tag=" + entry.tag,
+      "--registry=" + base, "--provenance=false", "--fetch-retries=0", "--logs-max=0", "--loglevel=http",
+    ], {
+      cwd: work, stdio: ["ignore", "ignore", "pipe"], env: {
+        HOME: work, CI: "true", npm_config_cache: join(work, "cache"),
+        npm_config_userconfig: join(work, "user.npmrc"),
+        npm_config_globalconfig: join(work, "global.npmrc"),
+        npm_config_update_notifier: "false",
+        GITHUB_ACTIONS: env.GITHUB_ACTIONS,
+        ACTIONS_ID_TOKEN_REQUEST_URL: env.ACTIONS_ID_TOKEN_REQUEST_URL,
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: env.ACTIONS_ID_TOKEN_REQUEST_TOKEN,
+      }
+    });
+    let tail = "";
+    let reason;
+    let stopped = false;
+    let launchError;
+    const idle = setTimeout(() => { stopped = child.kill("SIGKILL"); }, silence);
+    child.stderr?.setEncoding("utf8").on("data", chunk => {
+      idle.refresh();
+      const text = tail + chunk;
+      reason ??= /^npm error code (\w{1,32})\r?\n/m.exec(text)?.[1];
+      tail = text.slice(-128);
+    });
+    child.once("error", error => {
+      launchError = ["ENOENT", "EACCES", "EAGAIN", "EMFILE"].includes(error.code) ? error.code : "launch error";
+    });
+    child.once("close", (code, signal) => {
+      clearTimeout(idle);
+      if (stopped) return resolve("npm inactivity timeout (SIGKILL).");
+      if (launchError) return resolve("Could not run npm (" + launchError + "). Check the runner and pinned client.");
+      if (signal) return resolve("npm terminated by " + signal + ".");
+      resolve(code === 0 ? null : "npm exit " + code + ". " + advice(reason));
+    });
+  });
+}
+
+export async function reconcile(version, files, read, publish, pause = wait) {
+  let known = inspect(await read(), version, files);
+  for (const entry of files) {
+    if (known.has(entry.version)) continue;
+    const failure = await publish(entry);
+    const unconfirmed = "Cannot confirm " + entry.version + ". " +
+      (failure ?? "npm reported success.") + " Check registry state before rerunning the failed job.";
+    // Publication can outlive a disconnected client. Retry only the read,
+    // and never act on a view that lost a previously confirmed version.
+    for (const delay of [0, 1000, 2000, 4000, 8000]) {
+      if (delay) {
+        console.log("Waiting " + delay / 1000 + "s for npm to confirm " + entry.version);
+        await pause(delay);
+      }
+      let doc;
+      try {
+        doc = await read();
+      } catch {
+        throw new Error(unconfirmed + " Registry metadata unavailable.");
+      }
+      const observed = inspect(doc, version, files);
+      if (observed.has(entry.version) && known.isSubsetOf(observed)) {
+        known = observed;
+        break;
+      }
+    }
+    check(known.has(entry.version), unconfirmed);
+  }
+}
+
+async function workflow() {
+  const env = process.env;
+  check(env.GITHUB_ACTIONS === "true" && env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
+    env.GITHUB_WORKFLOW_REF === "replygirl/kuru/.github/workflows/release.yml@refs/heads/main" &&
+    env.RUNNER_ENVIRONMENT === "github-hosted", "npm delivery requires GitHub-hosted Release on main");
+  const version = env.RELEASE_VERSION;
+  const read = () => publicMetadata(registry);
+  if (env.GITHUB_JOB === "plan") {
+    inspect(await read(), version);
+    return;
+  }
+  check(env.GITHUB_JOB === "publish-npm" &&
+    env.ACTIONS_ID_TOKEN_REQUEST_URL && env.ACTIONS_ID_TOKEN_REQUEST_TOKEN,
+    "Use the dedicated trusted npm publisher job");
+  const files = await packages(env.KURU_NPM_PACKAGES, version, env.KURU_NPM_MANIFEST);
+  const work = mkdtempSync(join(tmpdir(), "kuru-npm-"));
+  try {
+    await reconcile(version, files, read, entry => client(registry, work, entry, env));
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+if (import.meta.main) {
+  workflow().catch(error => {
+    console.error("npm delivery:", error.message);
+    process.exitCode = 1;
+  });
+}

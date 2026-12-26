@@ -213,6 +213,12 @@ jobs:
         env:
           BUMP: ${{ inputs.bump }}
         run: mise run release:tool -- plan --bump "$BUMP"
+      - name: Prepare pinned npm tools
+        run: mise run //packages/kuru-delivery:setup:npm
+      - name: Verify public npm prerequisites
+        env:
+          RELEASE_VERSION: ${{ steps.plan.outputs.version }}
+        run: mise run //packages/kuru-delivery:release:npm
 
   bump:
     needs: plan
@@ -603,6 +609,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       artifact_name: ${{ steps.artifact.outputs.name }}
+      npm_artifact: ${{ steps.npm-packages.outputs.artifact-id }}
+      npm_manifest: ${{ steps.npm-manifest.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -636,6 +644,22 @@ jobs:
           mise run release:tool -- provenance --version "$RELEASE_VERSION" \
             --dispatch "$GITHUB_SHA" --sha "$COMPILED_SHA" --engine-origin "$ENGINE_ORIGIN" \
             prepare release-predicate.json
+      - name: Package the authenticated native images for npm
+        id: npm-manifest
+        env:
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          mise run release:tool -- npm --version "$RELEASE_VERSION" --directory dist --output npm-packages
+          cd npm-packages
+          sha512sum -- *.tgz > SHA512SUMS
+          printf 'sha256=%s\n' "$(sha256sum SHA512SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        id: npm-packages
+        with:
+          name: npm-packages-${{ github.run_attempt }}
+          path: npm-packages/
+          compression-level: 0
+          if-no-files-found: error
       - name: Select this candidate's artifact
         id: artifact
         env:
@@ -856,6 +880,16 @@ jobs:
           $archive = Join-Path $env:RUNNER_TEMP 'bundle-input/dolt-windows-arm64.zip'
           mise run //packages/kuru-memory:bundle:prepare -- --target aarch64-pc-windows-msvc --archive $archive --offline
           if ($LASTEXITCODE -ne 0) { throw 'Windows arm64 engine import failed' }
+      - name: Prepare pinned npm tools
+        run: mise run //packages/kuru-delivery:setup:npm
+      - name: Accept the native package through npm
+        env:
+          KURU_NPM_RELEASE_DIR: ${{ github.workspace }}/candidate/dist
+          KURU_NPM_VERSION: ${{ needs.plan.outputs.version }}
+          KURU_NPM_TARGET: ${{ matrix.target }}
+        run: mise run //packages/kuru-delivery:test:npm:native
+      - name: Verify the npm tool lock
+        run: git diff --exit-code -- packages/kuru-delivery/mise.npm.lock
       - name: Verify the exact staged package
         if: runner.os == 'Windows'
         env:
@@ -960,6 +994,47 @@ jobs:
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
           RELEASE_SHA: ${{ needs.bump.outputs.sha }}
         run: mise run release:tool -- publish --version "$RELEASE_VERSION" --sha "$RELEASE_SHA" --directory dist --notes RELEASE_NOTES.md
+
+  publish-npm:
+    name: Publish verified npm packages
+    needs: [plan, bump, assemble-candidate, publish]
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MISE_NO_HOOKS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.bump.outputs.sha }}
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          experimental: true
+          version: 2026.9.18
+          install_args: -C packages/kuru-delivery -E npm --locked node npm
+      - name: Require one selected npm artifact
+        env:
+          ARTIFACT_ID: ${{ needs.assemble-candidate.outputs.npm_artifact }}
+          COMPILED_SHA: ${{ needs.bump.outputs.sha }}
+          MANIFEST_SHA: ${{ needs.assemble-candidate.outputs.npm_manifest }}
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$MANIFEST_SHA" =~ ^[0-9a-f]{64}$ ]]
+          test "$(git rev-parse HEAD)" = "$COMPILED_SHA"
+          git diff --exit-code -- packages/kuru-delivery/mise.npm.lock
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ needs.assemble-candidate.outputs.npm_artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/npm-packages
+      - name: Reconcile immutable npm versions
+        env:
+          KURU_NPM_PACKAGES: ${{ runner.temp }}/npm-packages
+          KURU_NPM_MANIFEST: ${{ needs.assemble-candidate.outputs.npm_manifest }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+        run: mise run //packages/kuru-delivery:release:npm
 
   publish-homebrew:
     name: Update Homebrew tap

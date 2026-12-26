@@ -330,6 +330,10 @@ Follow [release operations](docs/release.md) for the
 conventional version calculation, signed app commit, exact-SHA checks, verified
 archives and Communiqué notes. Keep [artifact signing](docs/release.md#signed-candidate-evidence)
 separate from compilation and verify both final statements before staging.
+Keep [npm publication](docs/release.md#npm-publication-and-recovery) inside
+Release after GitHub publication. Prepare npm packages without publishing
+authority. The dedicated npm job reconciles immutable versions under its own
+trusted environment. Local registry tests use only isolated fixtures.
 Preserve the scoped credential names documented
 there; no credentials belong in source or generated artifacts.
 
