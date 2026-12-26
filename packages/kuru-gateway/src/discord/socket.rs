@@ -2,14 +2,11 @@
 //! checked resume endpoint. Never reflect remote close reasons or errors.
 use super::*;
 use crate::socket::Stream;
-use futures::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio::time::{Instant, sleep_until, timeout};
-use tokio_tungstenite::tungstenite::{Error as SocketError, Message};
+use tokio_tungstenite::tungstenite::Message;
 
 const INTENTS: u32 = (1 << 9) | (1 << 12); // Guild messages and direct messages.
-const HANDSHAKE: Duration = Duration::from_secs(15);
-
 pub(super) struct Session {
     link: Link,
     id: String,
@@ -40,18 +37,20 @@ fn gateway(value: &Value) -> Result<String> {
     Ok(host.to_owned())
 }
 
+fn decode(message: Message) -> Result<Value> {
+    match message {
+        Message::Text(text) => serde_json::from_str(&text).map_err(|_| Issue::Invalid),
+        Message::Close(Some(frame)) => Err(closed(frame.code.into())),
+        Message::Close(None) => Err(Issue::Unavailable),
+        _ => Err(Issue::Invalid),
+    }
+}
+
 async fn receive(stream: &mut Stream) -> Result<Value> {
     loop {
-        match stream.next().await {
-            Some(Ok(Message::Text(text))) => {
-                return serde_json::from_str(&text).map_err(|_| Issue::Invalid);
-            }
-            Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-            Some(Ok(Message::Close(Some(frame)))) => return Err(closed(frame.code.into())),
-            Some(Err(SocketError::Capacity(_))) => return Err(Issue::TooLarge),
-            Some(Err(SocketError::Utf8(_))) => return Err(Issue::Invalid),
-            Some(Ok(Message::Close(None))) | None | Some(Err(_)) => return Err(Issue::Unavailable),
-            _ => return Err(Issue::Invalid),
+        match stream.next().await? {
+            Message::Ping(_) | Message::Pong(_) => continue,
+            other => return decode(other),
         }
     }
 }
@@ -68,16 +67,11 @@ fn closed(code: u16) -> Issue {
 
 impl Link {
     async fn open(host: &str, bot: &Bot, payload: Value) -> Result<Self> {
-        let mut stream = timeout(
-            HANDSHAKE,
-            bot.transport
-                .connect(host, "/?v=10&encoding=json", ENVELOPE),
-        )
-        .await
-        .map_err(|_| Issue::Unavailable)??;
-        let hello = timeout(HANDSHAKE, receive(&mut stream))
-            .await
-            .map_err(|_| Issue::Unavailable)??;
+        let mut stream = bot
+            .transport
+            .connect(host, "/?v=10&encoding=json", ENVELOPE)
+            .await?;
+        let hello = decode(stream.greeting().await?)?;
         if hello["op"] != 10 {
             return Err(Issue::Invalid);
         }
@@ -98,13 +92,13 @@ impl Link {
     }
 
     async fn send(&mut self, payload: Value) -> Result<()> {
+        // A slow transfer cannot postpone the service's heartbeat deadline.
         timeout(
-            self.interval.min(HANDSHAKE),
+            self.interval,
             self.stream.send(Message::text(payload.to_string())),
         )
         .await
         .map_err(|_| Issue::Unavailable)?
-        .map_err(|_| Issue::Unavailable)
     }
 
     async fn heartbeat(&mut self, last: Option<u64>) -> Result<()> {
