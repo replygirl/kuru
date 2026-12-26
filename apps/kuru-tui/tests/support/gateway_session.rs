@@ -466,8 +466,8 @@ fn clip(id: u64, sender: i64, caption: &str) -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gateway_voice_requires_access_and_sends_only_new_public_replies_after_text() -> Result<()>
 {
-    use kuru_connectors::speech::{Synthesizer, Voice};
     kuru_memory::test_support::closing(async {
+        use kuru_connectors::speech::{Synthesizer, Voice};
         let f = fixture("deny").await?;
         let env = &f.sandbox;
         let bot = Bot::start().await?;
@@ -475,7 +475,6 @@ async fn gateway_voice_requires_access_and_sends_only_new_public_replies_after_t
             Synthesizer::load()?.attachment(Voice::Slt, "Save this for later.", &|| false)
         })
         .await??;
-        let request = message(7, 90, 90, "ordinary text");
         during_voice(env, &bot, Some("both"), async {
             bot.expect(clip(1, 92, "PRIVATE_CAPTION"), 92, "Pairing code: ")
                 .await?;
@@ -518,6 +517,7 @@ async fn gateway_voice_requires_access_and_sends_only_new_public_replies_after_t
             ensure!(!sent.contains("PRIVATE_CAPTION") && !sent.contains("audio/wav"));
             // A lost text receipt suppresses audio. A later replay can return
             // its original public answer but never sends another recording.
+            let request = message(7, 90, 90, "ordinary text");
             bot.state.lock().unwrap().lose_reply = true;
             bot.expect(request.clone(), 90, "PUBLIC_HTTP_ANSWER")
                 .await?;
