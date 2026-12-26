@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Overlapping commands share storage. The final detach retires it before restart.
 
 use anyhow::{Context as _, Result, ensure};

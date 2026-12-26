@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![cfg(unix)]
 // Native Windows loaded-image CLI acceptance lives in embedded_runtime.rs and
 // windows_cli.rs; these independent script payloads exercise Unix execution.

@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![cfg(windows)]
 use anyhow::{Context, Result, ensure};
 use kuru_memory::{

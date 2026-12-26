@@ -1332,6 +1332,10 @@ fn presence(result: rustix::io::Result<()>) -> GroupPresence {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unreachable,
+    reason = "unexpected fixture branches must fail the test"
+)]
 mod tests {
     use super::*;
     use std::io::Read as _;

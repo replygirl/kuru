@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![cfg(feature = "tooling")]
 
 use kuru_delivery::command::BlockingCommand as Command;
@@ -24,7 +25,11 @@ struct Repository(tempfile::TempDir);
 impl Repository {
     fn new() -> Self {
         let repo = Self(tempfile::tempdir().unwrap());
-        repo.write("Cargo.toml", "[workspace]\nmembers = [\"apps/kuru-tui\", \"packages/kuru-core\"]\n[workspace.dependencies]\nserde = \"=1.0.229\"\nkuru-core = { path = \"packages/kuru-core\" }\n");
+        repo.write("Cargo.toml", concat!(
+            "[workspace]\nmembers = [\"apps/kuru-tui\", \"packages/kuru-core\"]\n",
+            "[workspace.dependencies]\nserde = \"=1.0.229\"\nkuru-core = { path = \"packages/kuru-core\" }\n",
+            "[workspace.lints.clippy]\n", include_str!("support/panic-lints.toml")
+        ));
         repo.write("mise.toml", "monorepo_root = true\n[tools]\nrust = \"1.98.1\"\n[monorepo]\nconfig_roots = [\"apps/*\", \"packages/*\"]\n");
         repo.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.98.1\"\n");
         repo.write("AGENTS.md", "# Kuru\nCanonical instructions.\n");
@@ -32,7 +37,7 @@ impl Repository {
         repo.write("clippy.toml", ROOT_CLIPPY);
         repo.write(
             "apps/kuru-tui/Cargo.toml",
-            "[package]\nname = \"kuru\"\n[dependencies]\nserde.workspace = true\n",
+            "[package]\nname = \"kuru\"\n[lints]\nworkspace = true\n[dependencies]\nserde.workspace = true\n",
         );
         repo.write(
             "apps/kuru-tui/mise.toml",
@@ -40,7 +45,7 @@ impl Repository {
         );
         repo.write(
             "packages/kuru-core/Cargo.toml",
-            "[package]\nname = \"kuru-core\"\n",
+            "[package]\nname = \"kuru-core\"\n[lints]\nworkspace = true\n",
         );
         repo.write(
             "packages/kuru-core/mise.toml",
@@ -1310,13 +1315,18 @@ fn crate_and_module_allowances_of_the_ban_are_rejected_but_statements_are_not() 
 #[test]
 fn cargo_lint_tables_cannot_lower_the_ban() {
     let repo = Repository::new();
-    repo.write(
+    repo.replace(
         "Cargo.toml",
-        "[workspace]\nmembers = [\"apps/kuru-tui\", \"packages/kuru-core\"]\n[workspace.dependencies]\nserde = \"=1.0.229\"\nkuru-core = { path = \"packages/kuru-core\" }\n[workspace.lints.clippy]\nstyle = { level = \"allow\", priority = -1 }\npedantic = \"allow\"\n",
+        "[workspace.lints.clippy]\n",
+        "[workspace.lints.clippy]\nstyle = { level = \"allow\", priority = -1 }\npedantic = \"allow\"\n",
     );
     repo.write(
         "packages/kuru-core/Cargo.toml",
-        "[package]\nname = \"kuru-core\"\n[lints.clippy]\ndisallowed-methods = \"expect\"\n[lints.rust]\nwarnings = \"allow\"\ndead_code = \"allow\"\n",
+        concat!(
+            "[package]\nname = \"kuru-core\"\n[lints.clippy]\ndisallowed-methods = \"expect\"\n",
+            include_str!("support/panic-lints.toml"),
+            "[lints.rust]\nwarnings = \"allow\"\ndead_code = \"allow\"\n"
+        ),
     );
     assert_eq!(
         repo.lint_errors(),
@@ -1326,6 +1336,80 @@ fn cargo_lint_tables_cannot_lower_the_ban() {
             "packages/kuru-core/Cargo.toml: [lints.rust] warnings switches off every disallowed-methods ban; expect clippy::disallowed_methods on the reviewed statement instead",
         ]
     );
+}
+
+#[test]
+fn panic_lints_require_six_denies_or_inheritance_and_reject_local_overrides() {
+    let repo = Repository::new();
+    let package = "packages/kuru-core/Cargo.toml";
+    repo.write(
+        package,
+        concat!(
+            "[package]\nname = \"kuru-core\"\n[lints.clippy]\n",
+            include_str!("support/panic-lints.toml")
+        ),
+    );
+    assert!(repo.lint_errors().is_empty());
+    repo.replace(
+        "Cargo.toml",
+        "expect_used = \"deny\"",
+        "expect_used = \"warn\"",
+    );
+    repo.replace(
+        package,
+        "panic = \"deny\"",
+        "restriction = { level = \"allow\", priority = -1 }",
+    );
+    repo.replace("apps/kuru-tui/Cargo.toml", "[lints]\nworkspace = true", "");
+    repo.write(".cargo/config.toml", "[build]\nrustflags = ['--force-warn=clippy::todo','-Wclippy::panic','-A','clippy::unwrap-used']\n");
+    repo.write(
+        "scripts/check.sh",
+        "cargo clippy -- --warn=clippy::restriction; echo done\n",
+    );
+    repo.replace(
+        "clippy.toml",
+        "allow-unwrap-in-consts = false",
+        "allow-unwrap-in-consts = true",
+    );
+    repo.write(
+        "packages/kuru-core/src/lib.rs",
+        r#"
+#![allow(clippy::restriction)]
+#[warn(clippy::expect_used)]
+mod nested {
+    #[cfg_attr(unix, allow(clippy::unreachable))]
+    fn quiet() {
+        #[expect(clippy::expect_used)]
+        let missing_reason = value.expect("missing");
+        #[expect(clippy::expect_used, reason = "too broad")]
+        let bundled = { second(); value.expect("missing") };
+        #[expect(clippy::expect_used, reason = "selected profile is required")]
+        let reviewed = selected.expect("required");
+    }
+}
+#[cfg(feature="test-support")]
+#[allow(clippy::unwrap_used)]
+mod fixtures;
+"#,
+    );
+    let errors = repo.lint_errors();
+    let count = |prefix: &str| {
+        errors
+            .iter()
+            .filter(|error| error.starts_with(prefix))
+            .count()
+    };
+    for manifest in ["Cargo.toml", package, "apps/kuru-tui/Cargo.toml"] {
+        assert!(count(manifest) > 0, "{errors:?}");
+    }
+    assert_eq!(count(".cargo/config.toml:"), 3, "{errors:?}");
+    assert_eq!(
+        count("scripts/check.sh: weakens clippy::restriction"),
+        1,
+        "{errors:?}"
+    );
+    assert_eq!(count("clippy.toml:"), 1, "{errors:?}");
+    assert_eq!(count("packages/kuru-core/src/lib.rs:"), 5, "{errors:?}");
 }
 
 #[test]

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use anyhow::Result;
 use kuru_core::{
     Mode, ModeProfile,

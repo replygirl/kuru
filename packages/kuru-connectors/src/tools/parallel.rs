@@ -252,6 +252,10 @@ struct ParallelReadTestGateInner {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+#[allow(
+    clippy::expect_used,
+    reason = "an interrupted fixture gate must fail the test"
+)]
 impl ParallelReadTestGate {
     pub fn new(expected: usize) -> Self {
         assert!(expected > 0, "parallel test gate needs an expected caller");

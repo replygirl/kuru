@@ -119,7 +119,7 @@ pub(super) fn check(path: &str, text: &str, errors: &mut BTreeSet<String>) -> Re
     Ok(())
 }
 
-fn test_only(attrs: &[Attribute]) -> bool {
+pub(super) fn test_only(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
         attr.path()
             .segments
