@@ -386,6 +386,7 @@ impl ModeProfile {
         self.peering.edges().validate_voices(&peers)?;
         self.interactions.validate(&peers)?;
         self.eligible.validate(&peers)?;
+        self.expression.check_exchanges(&peers, &self.eligible)?;
         self.attention
             .check_order(&peers, &self.eligible, self.facing.designation().is_some())?;
         self.attention.check_procedure()?;

@@ -413,12 +413,10 @@ async fn hidden_member_mail_reaches_a_peer_anonymously_but_no_route_reaches_the_
         assert_eq!(remembers(sender_request)["enum"], json!(["ledger"]));
         assert!(remembers(recipient_request).is_null());
         assert!(!body.contains(sender) && !body.contains("Planner"));
-        assert!(
-            requests
-                .iter()
-                .any(|request| request.actor.ends_with(recipient)
-                    && request.instructions.contains("Phase: peer consultation"))
-        );
+        assert!(requests.iter().any(|request| {
+            request.actor.ends_with(&format!("{recipient}#consult"))
+                && request.instructions.contains("Phase: peer consultation")
+        }));
         let speakers = requests
             .iter()
             .filter(|request| request.actor.ends_with(&relation.id))

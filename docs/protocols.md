@@ -23,6 +23,9 @@ preserving earlier receipts as history even when a bounded projection omits an
 assistant record. Current peer messages may appear between receipts and remain
 in the native request. Direct callers that omit the boundary get a fresh request;
 the connector does not infer a native continuation from historical content.
+A continuation belongs to the request's `actor` key. Consultations and
+compactions use separate keys, so neither one disturbs a part that is still
+waiting for its own tool results.
 
 ## OpenAI authentication and models
 

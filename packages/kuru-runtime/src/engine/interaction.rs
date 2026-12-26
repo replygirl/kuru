@@ -248,11 +248,17 @@ impl Harness {
             turn.participation
                 .join(self, holder, crate::JoinCause::Consent)?;
             let prompt = json!({"requester":requester,"step":step});
-            let reply = self.ask_controlled(
-                holder, vec![user(&format!("Consent request for this turn: {prompt}"))],
-                "peer consultation: accept or decline this step. Reply with exactly accept or decline.",
-                ActorPhase::Consult, vec![], turn.cancellation, turn.public_input_override,
-            ).await;
+            let reply = self
+                .ask_controlled(
+                    holder,
+                    vec![user(&prompts::consent_request(&prompt.to_string()))],
+                    prompts::CONSENT,
+                    ActorPhase::Consult,
+                    vec![],
+                    turn.cancellation,
+                    turn.public_input_override,
+                )
+                .await;
             match reply {
                 Ok(answer) => {
                     turn.charge(&answer);

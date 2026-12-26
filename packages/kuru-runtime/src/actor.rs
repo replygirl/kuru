@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -671,9 +672,14 @@ impl WorkerSource {
                         required
                             .iter()
                             .filter(|message| message.role == "tool")
-                            .count()
+                            .flat_map(|message| &message.blocks)
+                            .filter_map(|block| match block {
+                                ContentBlock::ToolResult { call_id, .. } => Some(call_id.as_str()),
+                                _ => None,
+                            })
+                            .collect()
                     } else {
-                        0
+                        BTreeSet::new()
                     };
                     let (
                         mut retained_summary,
@@ -688,7 +694,7 @@ impl WorkerSource {
                             read_private_context(
                                 &work.memory,
                                 older_limit,
-                                saved_receipts,
+                                &saved_receipts,
                                 &work.cancellation,
                             )
                             .await?;
@@ -816,7 +822,7 @@ impl WorkerSource {
                                 read_private_context(
                                     &work.memory,
                                     older_limit,
-                                    saved_receipts,
+                                    &saved_receipts,
                                     &work.cancellation,
                                 )
                                 .await?;
@@ -1653,7 +1659,7 @@ async fn provider_user_entry(
 async fn read_private_context(
     memory: &ActorMemory,
     limit: usize,
-    saved_receipts: usize,
+    saved_receipts: &BTreeSet<&str>,
     cancellation: &CancellationToken,
 ) -> Result<(
     Option<Message>,
@@ -1723,7 +1729,7 @@ async fn read_private_context(
         // Mandatory receipts are carried separately, even when their durable
         // copies fill the store's entire bounded history window.
         limit
-            .saturating_add(saved_receipts)
+            .saturating_add(saved_receipts.len())
             .min(kuru_memory::MAX_SESSION_SOURCE_ROWS),
         cancellation,
     )
@@ -1749,11 +1755,18 @@ async fn read_private_context(
         .collect();
     // A continuation carries its own mandatory receipts in proposal order.
     // Their durable copies may be in settlement order, interleaved with hook
-    // annotations. Only this assistant's suffix belongs to the continuation.
-    if saved_receipts != 0 {
+    // annotations or a consultation this actor answered in the meantime. Only
+    // the suffix of the message that proposed them belongs to the continuation.
+    if !saved_receipts.is_empty() {
         let start = messages
             .iter()
-            .rposition(|message| message.role == "assistant")
+            .rposition(|message| {
+                message.role == "assistant"
+                    && message.blocks.iter().any(|block| {
+                        matches!(block, ContentBlock::ToolUse { id, .. }
+                            if saved_receipts.contains(id.as_str()))
+                    })
+            })
             .map_or(0, |index| index + 1);
         let mut index = 0;
         messages.retain(|message| {
@@ -1859,9 +1872,17 @@ fn ordinary_request(
         required,
         &tools,
     )?;
+    // A provider keeps a native tool continuation per request actor. Like a
+    // compaction, a consultation is outside its recipient's own exchange and
+    // must neither use nor end the continuation that recipient waits on.
+    let actor = if work.invocation.phase == UsagePhase::Consult {
+        format!("{namespace}#consult")
+    } else {
+        namespace.into()
+    };
     Ok((
         CompletionRequest {
-            actor: namespace.into(),
+            actor,
             instructions,
             shared_instruction_prefix_bytes: Some(work.shared_instruction_prefix_bytes),
             messages,

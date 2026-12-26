@@ -368,13 +368,16 @@ impl Arrangement {
             .recovery
             .filter(|r| r.remaining > 0)
             .map_or(0, |r| r.tier);
-        let tier = available
-            .iter()
-            .map(|id| self.tier(id))
+        let tiers = available.iter().map(|id| self.tier(id));
+        let tier = tiers
+            .clone()
             .filter(|tier| failed_tier.is_none_or(|failed| *tier > failed))
             // If all remaining alternatives disappeared, do not permanently
             // strand a session whose recovery counts completed turns.
-            .min_by_key(|tier| (*tier < floor, *tier))?;
+            .min_by_key(|tier| (*tier < floor, *tier))
+            // The same holds when they fail. The tiers this recovery passed
+            // over have not had an opportunity in this turn.
+            .or_else(|| tiers.filter(|tier| *tier < floor).min())?;
         let reason = if failed_tier.is_some() {
             Reason::Failed
         } else if progress.recovery.is_some_and(|r| tier < r.tier) {

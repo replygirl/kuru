@@ -51,7 +51,9 @@ pub(super) async fn open(
 }
 
 pub(super) fn actor(r: &CompletionRequest) -> &str {
-    r.actor.rsplit('/').next().unwrap()
+    let id = r.actor.rsplit('/').next().unwrap();
+    // A consultation keeps its own provider slot beside its recipient's.
+    id.strip_suffix("#consult").unwrap_or(id)
 }
 
 pub(super) fn drafting(r: &CompletionRequest) -> bool {
