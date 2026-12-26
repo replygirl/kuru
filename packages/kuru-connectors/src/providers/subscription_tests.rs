@@ -46,7 +46,10 @@ impl ProviderSink for EventSink {
     }
 }
 
+mod dictation;
+
 struct Recorded {
+    raw: Bytes,
     uri: Uri,
     method: Method,
     headers: HeaderMap,
@@ -100,6 +103,7 @@ async fn handle(
         method,
         headers,
         body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        raw: bytes,
     });
     let reply = state
         .replies

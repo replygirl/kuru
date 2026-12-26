@@ -1,5 +1,6 @@
-//! Offline English speech processing. The caller owns devices, visibility,
-//! source selection and cancellation. Run CPU work on a blocking worker.
+//! Bounded speech processing with local English recognition and synthesis.
+//! The caller owns devices, visibility, source selection and cancellation.
+//! Run CPU work on a blocking worker.
 use anyhow::{Result, bail, ensure};
 use flite_rs::Flow;
 use kuru_platform::fs::{Directory, NameRetention, Privacy};
@@ -49,6 +50,30 @@ fn check_recording(samples: &[i16]) -> Result<()> {
     Ok(())
 }
 
+/// Serialize 16 kHz, signed mono PCM with no metadata or original file name.
+pub fn wav(samples: &[i16]) -> Result<Vec<u8>> {
+    check_recording(samples)?;
+    let size = u32::try_from(std::mem::size_of_val(samples))?;
+    let rate = SAMPLE_RATE as u32;
+    let mut bytes = Vec::with_capacity(44 + size as usize);
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + size).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16_u32.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes()); // PCM
+    bytes.extend_from_slice(&1_u16.to_le_bytes()); // one channel
+    bytes.extend_from_slice(&rate.to_le_bytes());
+    bytes.extend_from_slice(&(rate * 2).to_le_bytes());
+    bytes.extend_from_slice(&2_u16.to_le_bytes());
+    bytes.extend_from_slice(&16_u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&size.to_le_bytes());
+    for sample in samples {
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    Ok(bytes)
+}
+
 impl Recognizer {
     /// Only the fixed public weights cross the engine's file-only API. Keep the
     /// private directory and the written file open through loading and remove
@@ -94,7 +119,7 @@ impl Recognizer {
     }
 }
 
-fn checked_transcript(text: &str, samples: usize) -> Result<String> {
+pub(crate) fn checked_transcript(text: &str, samples: usize) -> Result<String> {
     let text = text.trim();
     // Very short or noisy clips can cause the decoder to repeat a phrase.
     // Recheck its speech rate against the actual recording, excluding padding.
