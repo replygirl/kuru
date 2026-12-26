@@ -307,7 +307,7 @@ impl<'a> ApprovalStore<'a> {
                     StoredRecord::Current(record) => {
                         ReviewGeneration::Current(record.generation.clone())
                     }
-                    StoredRecord::Invalid => unreachable!("guarded by structural validity"),
+                    StoredRecord::Invalid => return (ApprovalState::Invalid, None),
                 };
                 if !checked
                     .record

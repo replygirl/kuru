@@ -242,17 +242,13 @@ impl View {
                 return true;
             }
             Cut => {
-                let text = &self.input;
-                let cursor = self.cursor;
                 if key.kind == KeyEventKind::Press
-                    && self.paste_chips.get_at(text, cursor).is_some()
+                    && let Some(chip) = self.paste_chips.get_at(&self.input, self.cursor)
                 {
+                    let span = chip.start..chip.end;
                     self.record_edit(Edit::Single, false);
-                    let chip = self
-                        .paste_chips
-                        .remove_at(&self.input, cursor)
-                        .expect("present chip");
-                    self.apply_edit(chip.start..chip.end, "");
+                    // apply_edit drops every chip intersecting the replaced range.
+                    self.apply_edit(span, "");
                     self.notify("Selected paste removed · surrounding draft retained");
                 }
                 return true;

@@ -114,8 +114,7 @@ fn update_transcript_cache(cache: &mut TranscriptCache, view: &View, width: u16)
         let footer = (index + 1 == view.transcript.len()
             && (!view.tool_cards.is_empty() || view.tool_cards_omitted > 0))
             .then_some(view.tool_cards_omitted);
-        let current = cache.items.get(&item.id);
-        let same = current.is_some_and(|old| {
+        let current = cache.items.get(&item.id).filter(|old| {
             old.projection == item.projection
                 && old.metadata.as_ref() == metadata
                 && old.footer == footer
@@ -126,7 +125,9 @@ fn update_transcript_cache(cache: &mut TranscriptCache, view: &View, width: u16)
                         && old.expanded == new.expanded
                 })
         });
-        if !same {
+        if let Some(layout) = current {
+            cache.heights.push(layout.height);
+        } else {
             let mut cards = cards
                 .into_iter()
                 .map(|card| CardLayout {
@@ -139,6 +140,7 @@ fn update_transcript_cache(cache: &mut TranscriptCache, view: &View, width: u16)
             let height = layout_with_cards(view, index, width, Capture::Count, None, &mut cards)
                 .0
                 .row;
+            cache.heights.push(height);
             cache.items.insert(
                 item.id.clone(),
                 ItemLayout {
@@ -150,7 +152,6 @@ fn update_transcript_cache(cache: &mut TranscriptCache, view: &View, width: u16)
                 },
             );
         }
-        cache.heights.push(cache.items[&item.id].height);
     }
 }
 
@@ -390,7 +391,7 @@ pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mu
         } else {
             area
         };
-        draw_picker(frame, view, bounds);
+        draw_picker(frame, view, bounds, picker);
     }
     let overlay = Rect::new(
         area.x.saturating_add(1),
@@ -919,6 +920,7 @@ fn draw_conversation(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &m
                         && active.resume.row <= offset
                 })
                 .map(|active| active.resume);
+            #[expect(clippy::expect_used, reason="update_transcript_cache builds each layout and height in one pass over this same borrowed view")]
             let layout = cache.items.get_mut(&item.id).expect("cached item");
             let (flow, remembered, body_end) = layout_with_cards(
                 view,
@@ -2080,7 +2082,10 @@ fn draw_mentions(
     for row in offset..offset + count {
         let active = row == picker.selected;
         let mark = if active { '›' } else { ' ' };
-        let path = picker.path(row).expect("matched path");
+        let Some(path) = picker.path(row) else {
+            lines.push(("Path unavailable".into(), style(theme, AMBER), false));
+            continue;
+        };
         let kind = if path.ends_with('/') { "dir " } else { "file" };
         let text = format!("{mark} {kind} {path}");
         let fg = if active {
@@ -2738,13 +2743,13 @@ fn version_caption(view: &View, selected: &str, width: u16) -> Option<String> {
     Some(clipped(&text, usize::from(width)))
 }
 
-fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
+fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect, picker: Picker) {
     let theme = &view.theme;
     let options = view.options();
-    let modes = view.picker == Some(Picker::Modes);
+    let modes = picker == Picker::Modes;
     let width = area.width.saturating_sub(4).clamp(
         1,
-        if modes || view.picker == Some(Picker::Sessions) {
+        if modes || picker == Picker::Sessions {
             96
         } else {
             72
@@ -2764,13 +2769,13 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
         height,
     );
     frame.render_widget(Clear, popup);
-    let (title, color) = match view.picker {
-        Some(Picker::Models) => ("Models".into(), BLUE),
-        Some(Picker::Efforts) => ("Efforts".into(), AMBER),
-        Some(Picker::Modes) => ("Modes".into(), LILAC),
-        Some(Picker::Themes) => ("Themes · live preview".into(), MINT),
-        Some(Picker::NoteOwners) => ("Notes · choose an identity".into(), MINT),
-        Some(Picker::SessionBoundaries) => (
+    let (title, color) = match picker {
+        Picker::Models => ("Models".into(), BLUE),
+        Picker::Efforts => ("Efforts".into(), AMBER),
+        Picker::Modes => ("Modes".into(), LILAC),
+        Picker::Themes => ("Themes · live preview".into(), MINT),
+        Picker::NoteOwners => ("Notes · choose an identity".into(), MINT),
+        Picker::SessionBoundaries => (
             if view.session_boundaries_next.is_some() {
                 legend!(view.keys, "Settled boundaries · ", PickerAccept => "↵", " name fork · ", PickerOlder => "PageDown", " older")
             } else {
@@ -2778,11 +2783,10 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
             },
             MINT,
         ),
-        Some(Picker::Sessions) => (
+        Picker::Sessions => (
             legend!(view.keys, "Sessions · ", PickerAccept => "↵", " resume · ", Fork => "Ctrl+F", " fork"),
             MINT,
         ),
-        None => unreachable!("picker rendering requires an active picker"),
     };
     let title = if let Some(part) = &view.model_target {
         format!(" {title} · {} ", part.description())
@@ -2830,19 +2834,18 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
     let items = options
         .iter()
         .map(|label| {
-            let current = match view.picker {
-                Some(Picker::Models) => label == view.picker_model(),
-                Some(Picker::Efforts) => label == view.picker_effort(),
-                Some(Picker::Modes) => label == &view.mode,
-                Some(Picker::Themes) => label == view.presentation.theme.as_str(),
-                Some(Picker::NoteOwners | Picker::SessionBoundaries) => false,
-                Some(Picker::Sessions) => label.starts_with(&view.session),
-                None => false,
+            let current = match picker {
+                Picker::Models => label == view.picker_model(),
+                Picker::Efforts => label == view.picker_effort(),
+                Picker::Modes => label == &view.mode,
+                Picker::Themes => label == view.presentation.theme.as_str(),
+                Picker::NoteOwners | Picker::SessionBoundaries => false,
+                Picker::Sessions => label.starts_with(&view.session),
             };
             let compact;
             let value = if modes {
                 scene::identity(view, label).title
-            } else if view.picker == Some(Picker::Sessions)
+            } else if picker == Picker::Sessions
                 && columns[0].width < 70
                 && let Some((id, rest)) = label.split_once(" · ")
             {

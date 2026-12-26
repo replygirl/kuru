@@ -39,6 +39,14 @@ const ACTOR_NOTICE_LIMIT: usize = 256;
 /// One signal subscription survives input, setup, work and final delivery.
 pub(crate) type RunSignal = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 
+// Used only inside select. A consumed signal no longer races delivery.
+async fn retained_signal(signal: &mut Option<RunSignal>) -> Result<()> {
+    match signal {
+        Some(signal) => signal.await,
+        None => std::future::pending().await,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum OutputFormat {
     StreamJson,
@@ -695,11 +703,15 @@ pub(crate) async fn drive(
             observation = intake(&mut events, &mut progress, events_open, progress_open, prefer_progress),
                 if events_open || progress_open => {
                 prefer_progress = !prefer_progress;
+                let Some(encoder) = &mut encoder else {
+                    output_error = Some(anyhow::anyhow!("stream encoder unavailable"));
+                    cancellation.cancel();
+                    break operation.await;
+                };
                 match observation {
                     Intake::Event(event) => match event {
-                    Ok(event) => encoder.as_mut().expect("stream encoder").event(event),
+                    Ok(event) => encoder.event(event),
                     Err(broadcast::error::RecvError::Lagged(count)) => {
-                        let encoder = encoder.as_mut().expect("stream encoder");
                         encoder.broadcast_omitted = encoder.broadcast_omitted.saturating_add(count);
                     },
                     Err(broadcast::error::RecvError::Closed) => events_open = false,
@@ -707,7 +719,7 @@ pub(crate) async fn drive(
                     Intake::Progress(changed) => {
                 if changed.is_err() {progress_open = false;}
                 else if let Some(update) = progress.borrow_and_update().clone() {
-                    encoder.as_mut().expect("stream encoder").progress(update);
+                    encoder.progress(update);
                 }
                     },
                 }
@@ -789,7 +801,7 @@ impl Delivery {
             tokio::select! {
                 biased;
                 result = &mut shutdown => break result,
-                signal = async { self.signal.as_mut().expect("retained signal").await }, if self.signal.is_some() => {
+                signal = retained_signal(&mut self.signal) => {
                     self.signal = None;
                     self.cancellation.cancel();
                     let cleanup = shutdown.await;
@@ -905,16 +917,12 @@ impl Delivery {
         if self.writer.acknowledgement.is_some() {
             self.wait_write().await?;
         }
-        if self.encoder.is_some() {
-            while let Some(record) = self.encoder.as_mut().and_then(Encoder::next) {
-                let bytes = self
-                    .encoder
-                    .as_mut()
-                    .expect("stream encoder")
-                    .encode(record)?;
-                self.writer.submit(bytes)?;
-                self.wait_write().await?;
-            }
+        while let Some(encoder) = &mut self.encoder {
+            let Some(record) = encoder.next() else {
+                break;
+            };
+            self.writer.submit(encoder.encode(record)?)?;
+            self.wait_write().await?;
         }
         let final_bytes = if self.encoder.is_some() {
             let terminal = self.terminal();
@@ -969,7 +977,7 @@ impl Delivery {
         tokio::select! {
             biased;
             result = self.writer.acknowledge() => result,
-            signal = async { self.signal.as_mut().expect("retained signal").await }, if self.signal.is_some() => {
+            signal = retained_signal(&mut self.signal) => {
                 self.signal = None;
                 signal?;
                 Err(RunExit(130).into())

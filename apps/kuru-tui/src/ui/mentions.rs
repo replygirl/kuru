@@ -160,7 +160,12 @@ impl Picker {
 
     pub fn path(&self, row: usize) -> Option<&str> {
         let index = *self.matches.get(row)?;
-        Some(self.names.as_ref()?.listing.paths[index].as_str())
+        self.names
+            .as_ref()?
+            .listing
+            .paths
+            .get(index)
+            .map(String::as_str)
     }
 
     pub fn status(&self) -> String {
@@ -271,7 +276,11 @@ impl View {
                     .chars()
                     .any(|c| c.is_whitespace() || !c.is_ascii() || matches!(c, '"' | '\'' | '\\'))
                 {
-                    serde_json::to_string(path).expect("a path string is JSON-encodable")
+                    let Ok(text) = serde_json::to_string(path) else {
+                        self.notify("Unable to quote this path");
+                        return true;
+                    };
+                    text
                 } else {
                     path.to_owned()
                 };

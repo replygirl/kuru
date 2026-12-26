@@ -1714,15 +1714,8 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     // Login and logout are fixed ChatGPT account operations. In particular,
     // they neither parse workspace-selected Responses configuration nor read
     // its environment variable.
-    if matches!(cli.command, Some(Command::Login { .. } | Command::Logout)) {
-        return crate::authentication::run(
-            cli.command
-                .as_ref()
-                .expect("matched authentication command"),
-            None,
-            exclusion.clone(),
-        )
-        .await;
+    if let Some(command @ (Command::Login { .. } | Command::Logout)) = &cli.command {
+        return crate::authentication::run(command, None, exclusion.clone()).await;
     }
 
     if let Some(Command::Canary { model }) = &cli.command {
@@ -1867,7 +1860,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 println!("Complete workspace authority manifest approved.");
             }
             TrustCommand::Revoke => {
-                unreachable!("revocation returned before configuration parsing")
+                bail!("workspace revocation requires the dedicated trust command")
             }
         }
         return Ok(());
@@ -2417,22 +2410,19 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                             )
                             .await?
                     }
-                    SessionCommand::Export { .. } | SessionCommand::Workers { .. } | SessionCommand::WorkerExport { .. } | SessionCommand::Share(_) => unreachable!("session inspection returned above"),
+                    SessionCommand::Export { .. } | SessionCommand::Workers { .. } | SessionCommand::WorkerExport { .. } | SessionCommand::Share(_) => bail!("session inspection cannot modify the catalog"),
                 };
                 println!("{}", serde_json::to_string_pretty(&outcome)?);
                 return Ok(());
             }
             Some(Command::Memory { command, .. }) => {
                 report_project(&project).await?;
-                if matches!(command, MemoryCommand::Inventory | MemoryCommand::Import { .. } | MemoryCommand::Parents { .. }) {
-                    unreachable!("independent memory command returned before ordinary memory open")
-                }
                 let memory = existing_memory
                     .as_ref()
                     .context("this project has no memory yet; start a conversation first")?;
                 match command {
                     MemoryCommand::Inventory | MemoryCommand::Import { .. } | MemoryCommand::Parents { .. } | MemoryCommand::Profile { .. } => {
-                        unreachable!("independent memory command returned before ordinary memory open")
+                        bail!("independent memory command cannot use a live project session")
                     }
                     MemoryCommand::Backup { target } => {
                         let cancellation = kuru_memory::BackupCancellation::default();
@@ -2445,7 +2435,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                         println!("{}", serde_json::to_string_pretty(&result)?);
                     }
                     MemoryCommand::Seal { .. } | MemoryCommand::Verify { .. } | MemoryCommand::Restore { .. } => {
-                        unreachable!("offline maintenance returned before opening project memory")
+                        bail!("memory maintenance requires an offline project")
                     }
                     MemoryCommand::Status => {
                         println!("{}", serde_json::to_string_pretty(&memory.status().await?)?)
@@ -2579,7 +2569,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                         memory_json(result).await?;
                     }
                     MemoryCommand::Purge { .. } => {
-                        unreachable!("purge returned before opening memory")
+                        bail!("memory purge requires exclusive access")
                     }
                 }
                 return Ok(());
@@ -2615,7 +2605,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                     }
                     FileCommand::List { .. }
                     | FileCommand::Inspect { .. }
-                    | FileCommand::Prune { .. } => unreachable!("inspection returned before configuration"),
+                    | FileCommand::Prune { .. } => bail!("file inspection cannot run as a mutation"),
                 }
                 return Ok(());
             }
@@ -2711,16 +2701,19 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 turn_id,
                 ..
             }) => {
+                let (Some(prompt), Some(signal)) = (prompt.as_deref(), invocation_signal.take()) else {
+                    return finish(Err(anyhow::anyhow!("run is missing its input or interrupt listener")),harness.shutdown(false).await,"harness");
+                };
                 let mut events = harness.subscribe();
                 let turn_id = turn_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
                 let mut delivery = crate::headless::drive(
                     &mut harness,
-                    prompt.as_deref().expect("Run input was validated before authority"),
+                    prompt,
                     &turn_id,
                     json,
                     output_format,
                     input,
-                    invocation_signal.take().expect("Run retains its input-registered signal"),
+                    signal,
                 ).await;
                 let succeeded = delivery.as_ref().is_ok_and(|delivery| {
                     delivery.result.as_ref().is_ok_and(|turn| !turn.reused)
@@ -2821,7 +2814,6 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 });
                 finish(printed, cleanup, "harness")?;
             }
-            Some(Command::UndoDream | Command::File { .. }) => unreachable!("local control returned before provider construction"),
             Some(Command::Control { command: ControlCommand::Host { review_tools, review_instructions } }) => {
                 use kuru_runtime::control::review::{ReviewAuthority, ToolReview};
                 let authority = ReviewAuthority {
@@ -2862,7 +2854,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             }
             None => {
                 let mut switches = crate::ui::WorkspaceSwitch::new(launcher, keys);
-                let mut controls = controls.context("missing interactive controls")?;
+                let Some(mut controls) = controls else { return finish(Err(anyhow::anyhow!("missing interactive controls")),harness.shutdown(false).await,"harness"); };
                 loop {
                     let update_notice = if harness.config.update.notice
                         && io::stdin().is_terminal()
@@ -2912,13 +2904,12 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                     exit_rx = rx;
                 }
             }
-            Some(Command::Mcp { .. }) => unreachable!("MCP command returned before memory setup"),
-            _ => unreachable!("early-return commands handled above"),
+            _ => return finish(Err(anyhow::anyhow!("command cannot run through a conversation")),harness.shutdown(false).await,"harness"),
         }
         if let Ok(plan) = exit_rx.try_recv() {
             let generation = memory_to_close
                 .as_ref()
-                .expect("retained foreground memory")
+                .context("exit handoff lost its foreground memory")?
                 .handoff_generation()?;
             background = plan.launch(&root, &retained_data, login_provider.login_binding(), generation).await?;
         }

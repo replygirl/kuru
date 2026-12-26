@@ -63,7 +63,7 @@ pub async fn export(
         .with_state_read_cut(async |cut| capture(cut, session_id, &mut spool).await)
         .await?;
     render(
-        staged.file_mut(),
+        staged.file_mut()?,
         &mut spool,
         format,
         &Manifest {
@@ -315,7 +315,7 @@ mod tests {
         };
         {
             let mut bounded = CapacityWriter {
-                inner: staged.file_mut(),
+                inner: staged.file_mut().unwrap(),
                 remaining: 8,
             };
             let error = render(

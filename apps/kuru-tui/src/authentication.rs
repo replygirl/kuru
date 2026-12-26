@@ -74,7 +74,7 @@ pub(crate) async fn run(
             )
             .await?;
         }
-        _ => unreachable!("only authentication commands are routed here"),
+        _ => bail!("expected a login, logout or authentication status command"),
     }
     Ok(())
 }
