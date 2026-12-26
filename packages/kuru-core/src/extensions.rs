@@ -26,6 +26,49 @@ const MAX_INSTALLED: usize = 32;
 const MAX_CONTRIBUTIONS: usize = 64;
 const STORE_LIMIT: usize = 2 * 1024 * 1024;
 
+pub const COLLECTION: &str = "kuru-collection.toml";
+pub const INDEX_LIMIT: usize = 16 * 1024;
+
+/// A collection selects one immediate child by a validated package name.
+/// The index supplies neither filesystem paths nor alternate addresses.
+pub fn select_member(bytes: &[u8], requested: Option<&str>) -> Result<String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Collection {
+        format: String,
+        packages: Vec<String>,
+    }
+    ensure!(
+        bytes.len() <= INDEX_LIMIT,
+        "package collection exceeds 16 KiB"
+    );
+    let index: Collection = toml::from_str(std::str::from_utf8(bytes)?)
+        .map_err(|_| anyhow::anyhow!("invalid package collection"))?;
+    let mut seen = BTreeSet::new();
+    ensure!(
+        index.format == "1.0.0"
+            && (1..=MAX_INSTALLED).contains(&index.packages.len())
+            && index
+                .packages
+                .iter()
+                .all(|name| prompt_sources::valid_name(name) && seen.insert(name)),
+        "expected a format 1.0.0 collection of 1 to 32 unique package names"
+    );
+    if let Some(name) = requested {
+        ensure!(
+            index.packages.iter().any(|entry| entry == name),
+            "package is absent from the collection"
+        );
+        return Ok(name.into());
+    }
+    ensure!(
+        index.packages.len() == 1,
+        "choose one package with --select NAME from {}",
+        index.packages.join(", ")
+    );
+    Ok(index.packages[0].clone())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Skill {

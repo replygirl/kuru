@@ -3,15 +3,18 @@
 use super::*;
 use crate::trust::{lock, private_child, publish};
 use kuru_core::extensions::{DIRECTORY, FILENAME, INVENTORY, Inventory, MAX_BYTES, Package};
-use kuru_platform::fs::regular_file_info;
+mod source;
 use std::io::{BufRead, ErrorKind};
 
 #[derive(Debug, Subcommand)]
 pub enum PackageCommand {
-    /// Review and install the package in a local directory.
+    /// Review a package directory, tar.gz file, HTTPS archive or github:OWNER/REPO@COMMIT.
     Install {
         /// Local directory containing the package manifest.
         source: PathBuf,
+        /// Choose one named member of a package collection.
+        #[arg(long, value_name = "NAME")]
+        select: Option<String>,
         /// Confirm the exact SHA-256 shown in a prior review.
         #[arg(long, value_name = "SHA256")]
         approve: Option<String>,
@@ -43,38 +46,6 @@ pub enum PackageCommand {
         /// Installed package name shown by `kuru package list`.
         name: String,
     },
-}
-
-fn read_package(source: &Path, excluded: &DirectoryExclusion) -> Result<Package> {
-    ensure!(
-        std::fs::symlink_metadata(source)?.is_dir(),
-        "expected a package directory"
-    );
-    let path = source.canonicalize()?;
-    let root = Directory::open(&path, Privacy::Inherited, NameRetention::Pinned)?;
-    ensure!(
-        !excluded.excludes_directory(&root)? && !excluded.excludes_path(&path.join(FILENAME))?,
-        "package source overlaps private state"
-    );
-    let file = root
-        .read(FILENAME.as_ref())
-        .context("could not safely open kuru-package.toml")?;
-    ensure!(
-        regular_file_info(&file)?.links == 1,
-        "linked package manifest"
-    );
-    let mut text = String::new();
-    (&file)
-        .take((MAX_BYTES + 1) as u64)
-        .read_to_string(&mut text)?;
-    root.verify(FILENAME.as_ref(), &file)?;
-    Package::prepare(
-        path.to_str()
-            .context("package source must be UTF-8")?
-            .to_owned(),
-        text,
-        &crate::commands::built_in_names(),
-    )
 }
 
 fn summary(package: &Package, status: &str) -> String {
@@ -164,7 +135,7 @@ pub(super) fn run(cli: &Cli, command: &PackageCommand) -> Result<()> {
         "package directory must be outside private state"
     );
     let saved = Inventory::read(&root)?;
-    let (source, approval, previous) = match command {
+    let (source, selection, approval, previous) = match command {
         List => {
             let lines = saved
                 .packages()
@@ -199,7 +170,11 @@ pub(super) fn run(cli: &Cli, command: &PackageCommand) -> Result<()> {
                 summary(entry, if disabling { "disabled" } else { "removed" }).as_bytes(),
             );
         }
-        Install { source, approve } => (source.as_path(), approve, None),
+        Install {
+            source,
+            select,
+            approve,
+        } => (source.as_path(), select.as_deref(), approve, None),
         Update {
             name,
             source,
@@ -210,12 +185,13 @@ pub(super) fn run(cli: &Cli, command: &PackageCommand) -> Result<()> {
                 source
                     .as_deref()
                     .unwrap_or_else(|| Path::new(entry.source())),
+                Some(entry.name()),
                 approve,
                 Some(entry),
             )
         }
     };
-    let candidate = read_package(source, &excluded)?;
+    let candidate = source::read(source, selection, &excluded)?;
     if let Some(prior) = previous {
         ensure!(
             candidate.name() == prior.name(),

@@ -56,6 +56,7 @@ usage-cli.workspace = true
 usage-argv.workspace = true
 crossterm = { workspace = true, features = ["event-stream", "osc52", "use-dev-tty"] }
 futures.workspace = true
+kuru-archive.workspace = true
 kuru-core.workspace = true
 kuru-platform.workspace = true
 kuru-memory.workspace = true
