@@ -469,6 +469,96 @@ async fn late_input() -> Result<()> {
     memory.close().await
 }
 
+/// Input accepted once the reply has begun keeps the chosen speaker, and a
+/// later handoff cannot select a group on words agreed before that input.
+#[tokio::test]
+async fn input_during_a_reply_withdraws_an_agreement_from_a_later_handoff() -> Result<()> {
+    kuru_memory::test_support::closing(Box::pin(input_during_reply())).await
+}
+
+async fn input_during_reply() -> Result<()> {
+    let memory = MemoryStore::temporary().await?;
+    let edge = alliance()?;
+    // A stronger individual passes the voice on, or the group is chosen first.
+    for (prompt, corrected, speakers) in [
+        ("handoff", false, ["c", edge.id.as_str()]),
+        ("handoff", true, ["c", "c"]),
+        ("together", true, [edge.id.as_str(), edge.id.as_str()]),
+    ] {
+        let case = format!("{prompt} {corrected}");
+        let root = tempfile::tempdir()?;
+        let inbox = Arc::new(OnceLock::<TurnInbox>::new());
+        let fake = Fake::new({
+            let (group, inbox) = (edge.id.clone(), inbox.clone());
+            let added = AtomicBool::new(!corrected);
+            move |r| {
+                let input = current(r);
+                let report = |level: f64| {
+                    vec![call(
+                        "state_report",
+                        json!({"activation":level,"note":"Current view"}),
+                    )]
+                };
+                if !drafting(r) {
+                    return if actor(r) == "c" && input.contains("User request: handoff") {
+                        answer("").with_calls(report(0.2))
+                    } else {
+                        answer("public result")
+                    };
+                }
+                let calls = match actor(r) {
+                    "a" | "b" if input == prompt => vec![joint(&group, OFFER, 0.6)],
+                    "c" if input == "handoff" => report(0.7),
+                    // A has only its receipt left to read. No round follows,
+                    // so the input waits for the first speaking request.
+                    "a" if !added.swap(true, Ordering::SeqCst) => {
+                        inbox.get().unwrap().offer("correction").unwrap();
+                        vec![]
+                    }
+                    _ => vec![],
+                };
+                answer("SECRET-DRAFT").with_calls(calls)
+            }
+        });
+        let policy = mode("joint", &[("facing.passing", json!("before_text"))])?;
+        let mut h = open(&root, &memory, policy, fake.clone(), None).await?;
+        h.relate(edge.kind, edge.members.clone()).await?;
+        h.focus(None).await?;
+        let inbox = inbox.get_or_init(|| TurnInbox::new(&h.session.id, "during"));
+        let result = h
+            .run_interactive(
+                prompt,
+                inbox,
+                &CancellationToken::new(),
+                ApprovalSender::new(mpsc::channel(1).0),
+                InstructionReviewSender::new(mpsc::channel(1).0),
+            )
+            .await?
+            .output;
+        let requests = take(&fake);
+        let (drafts, spoken): (Vec<_>, Vec<_>) = requests.iter().partition(|r| drafting(r));
+        assert!(drafts.iter().all(|r| !current(r).contains("correction")));
+        assert_eq!(
+            current(spoken[0]).contains("correction"),
+            corrected,
+            "{case}"
+        );
+        assert_eq!(actor(spoken[0]), speakers[0], "{case}");
+        assert_eq!(actor(spoken[spoken.len() - 1]), speakers[1], "{case}");
+        assert_eq!(result.speaker, speakers[1], "{case}");
+        // Nobody can offer again in this turn, and the next starts afresh.
+        h.run("next").await?;
+        assert!(
+            requests
+                .iter()
+                .chain(&take(&fake))
+                .all(|r| notified(r) == 0)
+        );
+        h.shutdown(false).await?;
+    }
+    memory.close().await
+}
+
 /// A path's new instructions replace the view that a proposal was made
 /// under. With no round left, the notice ends with the turn.
 #[tokio::test]

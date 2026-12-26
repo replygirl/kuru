@@ -717,6 +717,9 @@ receives the explicitly offered words. The members keep their own drafts.
 An earlier answer, silence or a partial agreement cannot authorize another.
 Added input or newly activated project instructions withdraw all proposals.
 Each affected member is told and can offer again in a remaining round.
+Input that arrives once a reply has begun leaves the chosen speaker in place.
+No round remains by then, so a later handoff in that turn cannot select a
+group on its earlier agreement.
 
 For example, a mode with voiced peers `a`, `b` and `c` could replace the
 reference kinds with this value for `peering.relationships`.

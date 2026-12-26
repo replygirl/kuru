@@ -6378,9 +6378,6 @@ impl Harness {
                         cancellation,
                     )
                     .await?;
-                if !messages.is_empty() {
-                    self.withdraw_joint_bids();
-                }
                 for id in recipients {
                     let inputs = batch.get_mut(&id).expect("checked input recipient");
                     inputs.extend_from_slice(&messages);

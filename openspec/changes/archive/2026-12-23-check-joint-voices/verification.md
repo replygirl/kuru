@@ -15,6 +15,7 @@
 
 - [x] 3.2 @regression (agent) rank the members of a joint voice and let them agree -> A review found that a group could never answer an undirected ranked turn, because a relationship has no tier of its own. A new real-store case failed with an individual speaker before the correction. A group whose members share the open tier now answers at their agreed level, also after a reopened session. A group with one member in a later tier stays silent.
 - [x] 3.3 @regression (agent) withdraw recorded proposals by late input and by new path instructions -> A review found that both events dropped every proposal without telling its member. Two new cases captured no notice before the correction. Now each member receives one notice without the proposed words, including a member with no other mail, and the renewed agreement speaks. With no round left the notice is not kept for the next turn.
+- [x] 3.4 @regression (agent) add input at the first speaking request, before a handoff -> A review found that input accepted by a speaking request left the proposals in place. In a new real-store case under `before_text` a chosen peer lowered its bid after such input, and before the correction the group then answered with the words agreed earlier. The peer now keeps the reply. Without added input the same handoff still selects the group, and a group that was already chosen still answers. No withdrawal notice reached any request in that turn or the next.
 
 
 ### Verification boundary
