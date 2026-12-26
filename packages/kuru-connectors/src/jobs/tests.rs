@@ -507,13 +507,13 @@ fn output_lag_and_occupancy_never_replace_a_running_owner() -> Result<()> {
     let mut stream = crate::redaction::StreamingProjection::new(4096);
     stream.push("ππ".as_bytes())?;
     stream.push(&[0xf0, 0x9f])?;
-    job.publish(ShellStream::Stdout, stream.recent(false)?);
+    job.publish(ShellStream::Stdout, stream.recent());
     assert_eq!(job.read(None)?.stdout, "ππ");
     stream.push(&[0x92, 0x9a])?;
-    job.publish(ShellStream::Stdout, stream.recent(false)?);
+    job.publish(ShellStream::Stdout, stream.recent());
     assert_eq!(job.read(None)?.stdout, "💚");
     stream.push("ø".repeat(9000).as_bytes())?;
-    job.publish(ShellStream::Stdout, stream.recent(true)?);
+    job.publish(ShellStream::Stdout, stream.finish_recent()?);
     let late = job.read(None)?;
     assert!(late.skipped_bytes > 0 && late.stdout.len() <= crate::MAX_SHELL_PREVIEW_BYTES);
     assert!(late.stdout.chars().all(|c| c == 'ø'));
@@ -760,6 +760,28 @@ async fn abandoning_an_unadopted_start_fences_worker_registration() -> Result<()
         .context("abandoned registration did not drain")??;
     assert!(token.upgrade().is_none());
     assert!(!root.path().join("started").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn interrupted_output_position_refuses_reads_but_keeps_job_cleanup() -> Result<()> {
+    let jobs = Jobs::default();
+    let job = jobs.reserve(&origin("north"), &scope(), None)?;
+    let runner = Runner(job.clone());
+    let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut positions = job.positions.lock().unwrap();
+        positions.entry(None).or_default()[0] = 1;
+        panic!("interrupted between output streams");
+    }));
+    assert!(interrupted.is_err());
+    for actor in [None, Some("north")] {
+        let error = job.read(actor).unwrap_err().to_string();
+        assert!(error.contains("output position is uncertain"), "{error}");
+    }
+    assert!(jobs.find("active", &job.handle).is_ok());
+    drop(runner);
+    jobs.close(None).await?;
+    assert!(jobs.find("active", &job.handle).is_err());
     Ok(())
 }
 

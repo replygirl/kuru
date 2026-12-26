@@ -369,25 +369,14 @@ impl ToolHost {
             {
                 return ParallelReadAdmission::Serial;
             }
+            let Ok(pattern) = string(&prepared.args, "pattern").and_then(bounded_search_pattern)
+            else {
+                return ParallelReadAdmission::Serial;
+            };
             let pattern = match kind {
-                ReadKind::Glob => {
-                    match string(&prepared.args, "pattern").and_then(bounded_search_pattern) {
-                        Ok(pattern) => Some(pattern),
-                        Err(_) => return ParallelReadAdmission::Serial,
-                    }
-                }
-                ReadKind::Grep => {
-                    let Ok(pattern) =
-                        string(&prepared.args, "pattern").and_then(bounded_search_pattern)
-                    else {
-                        return ParallelReadAdmission::Serial;
-                    };
-                    if RegexMatcher::new_line_matcher(&pattern).is_err() {
-                        return ParallelReadAdmission::Serial;
-                    }
-                    None
-                }
-                _ => unreachable!(),
+                ReadKind::Glob => Some(pattern),
+                ReadKind::Grep if RegexMatcher::new_line_matcher(&pattern).is_ok() => None,
+                _ => return ParallelReadAdmission::Serial,
             };
             let Ok(candidates) = self
                 .discover_targets(&prepared.args, pattern.as_deref(), &mut prepared.omissions)
