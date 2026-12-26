@@ -149,6 +149,14 @@ Before dispatch the runtime SHALL resolve the mode's shape and validate its init
 - **WHEN** a turn makes no shortlist decision and a later turn resumes one
 - **THEN** only missed shortlist decisions count toward the declared return rule. A no-draft turn can neither put the entire pool on hold before the first shortlist nor release held actors.
 
+#### Scenario: A person addresses one participant
+- **WHEN** a turn is addressed directly to a part or relationship
+- **THEN** no other part's count of missed decisions changes, and the addressed part's own count is cleared.
+
+#### Scenario: An invited member has waiting mail
+- **WHEN** a relationship formed during deliberation admits a member that was skipped and has unread mail
+- **THEN** the member receives the person's request and then its mail, in one request.
+
 #### Scenario: Late mail, relationships and explicit peer work
 - **WHEN** another actor is addressed or its relationship becomes active during deliberation
 - **THEN** only authorized invitations run. An initial bound can admit a late actor. A whole-turn bound includes every distinct deliberating actor, even on a peer task. Advisory consultation takes no place and consumes its normal budget.
@@ -164,6 +172,10 @@ The runtime SHALL validate the mode's contribution selection against genuine dra
 #### Scenario: A restricted set of senders
 - **WHEN** a declaration selects two contributors, one anonymous, while other actors supply drafts and private notes
 - **THEN** the speaker sees only authorized items with permitted attribution, the runtime records both real senders and malformed selections are refused.
+
+#### Scenario: A draft that does not fit
+- **WHEN** the remaining space cannot hold a meaningful part of a selected draft
+- **THEN** the draft is left out, and the turn record names its sender and recipient without its text.
 
 ### Requirement: Reproducible condition snapshots
 The runtime SHALL apply one admitted state to participation, framing and tool availability for the turn. A state MAY reduce capabilities and workload. It SHALL NOT confer permissions, bypass limits or modify authored contributions. Recorded observations SHALL distinguish signal, estimate, confidence and effective rule. Pacing SHALL use recorded inputs, with the same outcome on replay.

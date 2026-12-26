@@ -1192,13 +1192,18 @@ impl View {
                     return;
                 }
                 let action = match route.movement {
-                    WorkMovement::Task(_) => "task",
-                    WorkMovement::Result(_) => "result",
-                    WorkMovement::Advice(_) => "advice",
-                    WorkMovement::Contribution => "contribution",
+                    WorkMovement::Task(_) => Some("task"),
+                    WorkMovement::Result(_) => Some("result"),
+                    WorkMovement::Advice(_) => Some("advice"),
+                    WorkMovement::Contribution => Some("contribution"),
+                    // Nothing arrived, so this draws no route.
+                    WorkMovement::Omitted => None,
                 };
-                let to = self.route_to(&actor, &route.recipient);
-                ("peer".into(), actor, format!("{action} {to}"))
+                let detail = action.map_or_else(
+                    || "contribution did not fit".into(),
+                    |action| format!("{action} {}", self.route_to(&actor, &route.recipient)),
+                );
+                ("peer".into(), actor, detail)
             }
             Event::Peer { actor, envelope } => {
                 // Show routing, never the private message contained in the envelope.
@@ -9018,6 +9023,22 @@ mod tests {
             assert_eq!(view.routes.last(), Some(&(to.clone(), from.clone())));
             assert_eq!(view.routes.len(), 6);
         }
+        // Nothing arrived, so the pool view shows no new route.
+        let routes = view.routes.clone();
+        view.event(Event::PeerWork {
+            actor: from.clone(),
+            route: kuru_runtime::WorkRoute {
+                recipient: to.clone(),
+                movement: WorkMovement::Omitted,
+            },
+        });
+        assert!(
+            view.activity
+                .last()
+                .unwrap()
+                .contains("contribution did not fit")
+        );
+        assert_eq!(view.routes, routes);
         let activity = view.activity.clone();
         view.event(Event::PeerWork {
             actor: from.clone(),

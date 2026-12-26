@@ -522,6 +522,7 @@ impl Harness {
                 }
                 shared.push_str(&exact);
             } else if !append_contribution(&mut shared, item, &drafts[&sender])? {
+                self.record_delivery(&sender, &speaker, WorkMovement::Omitted);
                 continue;
             }
             self.record_delivery(&sender, &speaker, WorkMovement::Contribution);
@@ -562,18 +563,22 @@ fn append_contribution(shared: &mut String, mut item: Value, text: &str) -> Resu
     if text.len() > available && available < kuru_connectors::MIN_EXCERPT_BYTES {
         return Ok(false);
     }
-    item["text"] = Value::String(kuru_connectors::truncate_tool_output(text, available));
-    let mut encoded = serde_json::to_string(&item)?;
-    if encoded.len() > remaining {
-        // Account for expansion of JSON escapes. One UTF-8 byte can
-        // require at most six bytes on this second, conservative pass.
-        let safe = available / 6;
-        if safe < kuru_connectors::MIN_EXCERPT_BYTES {
+    // JSON escapes expand the text. Scale the excerpt by the expansion it
+    // measured until the encoded item fits. One UTF-8 byte needs at most six
+    // bytes, so a sixth of the space always does.
+    let mut budget = available;
+    let encoded = loop {
+        item["text"] = Value::String(kuru_connectors::truncate_tool_output(text, budget));
+        let encoded = serde_json::to_string(&item)?;
+        if encoded.len() <= remaining {
+            break encoded;
+        }
+        let scaled = budget * available / (encoded.len() - overhead);
+        budget = scaled.min(budget - 1).max(available / 6);
+        if budget < kuru_connectors::MIN_EXCERPT_BYTES {
             return Ok(false);
         }
-        item["text"] = Value::String(kuru_connectors::truncate_tool_output(text, safe));
-        encoded = serde_json::to_string(&item)?;
-    }
+    };
     if comma {
         shared.push(',');
     }
@@ -616,6 +621,27 @@ mod tests {
         let rows = serde_json::from_str::<Value>(&shared)?;
         let text = rows[1]["text"].as_str().unwrap();
         assert!(text.starts_with(redaction) && text.ends_with(redaction));
+        Ok(())
+    }
+
+    #[test]
+    fn an_excerpt_with_escapes_still_fills_its_share() -> Result<()> {
+        let item = json!({"text":"","sender":"real"});
+        let prose = "An ordinary line of an answer, with \"one quotation\" in it.\n";
+        let code = "\t\"path\": \"C:\\\\work\",\n";
+        for unit in [prose, code] {
+            for size in [7_990, 8_100, 9_000, 100_000] {
+                let text = unit.repeat(size / unit.len() + 1);
+                let mut shared = "[".to_owned();
+                assert!(append_contribution(&mut shared, item.clone(), &text)?);
+                let used = shared.len() - 1;
+                assert!((7_900..=8_192).contains(&used), "{size}: {used}");
+                shared.push(']');
+                let rows: Vec<Value> = serde_json::from_str(&shared)?;
+                let sent = rows[0]["text"].as_str().unwrap();
+                assert!(sent.starts_with(unit) && sent.ends_with(unit), "{size}");
+            }
+        }
         Ok(())
     }
 

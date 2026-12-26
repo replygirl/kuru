@@ -353,7 +353,8 @@ straight to speaking.
 Declare `scope` as `initial` for an opening limit or `turn` for all distinct
 deliberating parts, including peer jobs. A skipped part stays held under
 `"addressed"` or becomes eligible again after the positive number of
-shortlist misses in `{"after": N}`. A target or active focus takes priority.
+shortlist misses in `{"after": N}`. An addressed turn is not a miss. A target
+or active focus takes priority.
 Choose `none`, `mail`, `relationship` or `both` for later invitations.
 Choose `all` to include invitations from explicit task checks as well.
 Advisory consultations share the turn's action budget without taking a
@@ -469,6 +470,7 @@ that set or outside it, and a `direct` flag that defaults to false.
 Each member belongs to at most one inner set. Cycles are invalid. Every
 enclosing set must allow an outside sender's direct contact. The holder
 and its members still need ordinary routing and visibility permission.
+A relationship reaches a protected member only if all of its own members do.
 The centre and holder have no supervisory power.
 
 ### Changing the set in a live session

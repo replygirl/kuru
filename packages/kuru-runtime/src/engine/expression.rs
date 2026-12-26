@@ -183,10 +183,11 @@ impl TurnOutput {
                 Event::PeerWork { actor, route }
                     if route.recipient == self.speaker && actor != &self.speaker =>
                 {
-                    lines.push(format!(
-                        "{actor} · {:?} to {}",
-                        route.movement, route.recipient
-                    ))
+                    lines.push(if route.movement == WorkMovement::Omitted {
+                        format!("{actor} · contribution to {} did not fit", route.recipient)
+                    } else {
+                        format!("{actor} · {:?} to {}", route.movement, route.recipient)
+                    })
                 }
                 Event::SpeakerSelection {
                     actor,
@@ -573,7 +574,11 @@ impl Harness {
                 let mut choices = 0;
                 for event in &reply.events {
                     match event {
-                        Event::PeerWork { .. } => movements += 1,
+                        Event::PeerWork { route, .. }
+                            if route.movement != WorkMovement::Omitted =>
+                        {
+                            movements += 1
+                        }
                         Event::SpeakerSelection { .. } => choices += 1,
                         _ => {}
                     }

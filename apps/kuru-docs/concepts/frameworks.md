@@ -62,8 +62,9 @@ Use `/drivers` when idle to inspect the latest recorded reply or
 contributions, modeled conditions, frames and wordless influences. An
 image, mood, pressure, disturbance or inhibition can change another
 unit’s activation without sending it a message. The record shows the
-source, strength and effect, without private drafts or notes. A reply
-that predates recording has no reconstructed history.
+source, strength and effect, without private drafts or notes. It also
+names a contributor whose draft did not fit. A reply that predates
+recording has no reconstructed history.
 
 Use `/face` to see any declared faces and their settings. For a unit
 with a face, `/face ID wear` adopts it, `/face ID identify` treats it as
