@@ -4,7 +4,7 @@ fn request(method: &str, params: Value) -> Value {
     json!({"jsonrpc":"2.0","id":"probe","method":method,"params":params})
 }
 
-async fn call(app: &axum::Router, method: &str, params: Value) -> Value {
+pub(super) async fn call(app: &axum::Router, method: &str, params: Value) -> Value {
     let (status, reply) = timeout(
         TURN_SETTLEMENT,
         rpc(app.clone(), request(method, params), BEARER, "1.0"),
@@ -218,6 +218,148 @@ async fn a2a_task_list_handles_ties_filters_history_and_a_local_lookalike() -> R
         let mut h = shared.lock().await;
         h.shutdown(false).await?;
         h.memory.clone().close().await
+    })
+    .await
+}
+
+pub(super) async fn lose_binding_reply(
+    shared: &tokio::sync::Mutex<Harness>,
+    app: &axum::Router,
+) -> Result<()> {
+    let (mut committed, release) = shared.lock().await.pause_after_next_memory_write();
+    drop(release);
+    let failed = rpc(app.clone(), message("binding"), BEARER, "1.0").await.1;
+    assert_eq!(failed["error"]["code"], -32603);
+    committed.try_recv()?;
+    assert!(!shared.lock().await.is_agent_conversation());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a2a_retry_reconciles_the_committed_conversation_binding() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let provider = Fake::new(|_| answer("recovered binding"));
+        let (_project, harness) = fixture(Mode::Freudian, provider.clone()).await;
+        let shared = Arc::new(tokio::sync::Mutex::new(harness));
+        let app = crate::server::router(shared.clone(), "http://localhost", TOKEN)?;
+        lose_binding_reply(&shared, &app).await?;
+        assert!(provider.requests.lock().unwrap().is_empty());
+        let retry = rpc(app, message("binding"), BEARER, "1.0").await.1;
+        let mut harness = shared.lock().await;
+        harness.shutdown(false).await?;
+        harness.memory.clone().close().await?;
+        assert_eq!(
+            retry["result"]["message"]["contextId"], "lifetime",
+            "{retry}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a2a_restart_settles_only_the_matching_pending_public_turn_without_replay() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        use crate::engine::ingress::{AgentMessage, AgentRole, tasks::TaskStore};
+        let project = tempfile::tempdir()?;
+        let data = kuru_memory::test_support::tempdir()?;
+        let (config, options) = restart_options(project.path(), data.path()).await?;
+        let provider = Arc::new(TurnProvider {
+            hold_first: true,
+            ..Default::default()
+        });
+        let mut prior = Harness::new(
+            config.clone(),
+            project.path(),
+            MemoryStore::open(options.clone()).await?,
+            provider.clone(),
+            None,
+        )
+        .await?;
+        let message_id = "abandoned";
+        let incoming = AgentMessage {
+            context: "lifetime".into(),
+            id: message_id.into(),
+            role: AgentRole::User,
+            target: None,
+            prompt: message_id.into(),
+            admitted: None,
+        };
+        let store = TaskStore::new(&prior);
+        let id = store.id(&incoming);
+        // Drop the driver future during real provider work, then close the
+        // old harness before its in-memory abort marker can be consumed.
+        let cancellation = CancellationToken::new();
+        let turn = prior.run_agent(&incoming, &cancellation, &store);
+        tokio::select! {
+            started = timeout(turn_admission_deadline(), provider.started.notified()) => started?,
+            result = turn => anyhow::bail!("provider ended early: {result:?}"),
+        }
+        let session = prior.session.id.clone();
+        revise_journals(&prior, |row| {
+            assert_eq!(row["possible_dispatch"], true);
+            assert_eq!(row["interruption_marker"], false);
+            row["ingress"]["context"] = json!("foreign");
+        })
+        .await?;
+        prior.shutdown(false).await?;
+        prior.memory.clone().close().await?;
+        drop(store);
+        drop(prior);
+
+        let memory = MemoryStore::open(options).await?;
+        let harness = Harness::new(
+            config,
+            project.path(),
+            memory.clone(),
+            provider.clone(),
+            None,
+        )
+        .await?;
+        let shared = Arc::new(tokio::sync::Mutex::new(harness));
+        let app = crate::server::router(shared.clone(), "http://localhost", TOKEN)?;
+        let denied = rpc(app.clone(), message("next"), BEARER, "1.0").await.1;
+        assert_eq!(denied["error"]["code"], -32603);
+        let pending = memory
+            .public_transcript_page(&session, None, 1)
+            .await?
+            .pending
+            .unwrap();
+        assert_eq!(pending.turn_id, message_id);
+        {
+            let harness = shared.lock().await;
+            revise_journals(&harness, |row| {
+                row["ingress"]["context"] = json!("lifetime")
+            })
+            .await?;
+        }
+        let fresh = rpc(app.clone(), message("next"), BEARER, "1.0").await.1;
+        let old = call(&app, "GetTask", json!({"id":id})).await;
+        let retry = rpc(app, message(message_id), BEARER, "1.0").await.1;
+        let page = memory.public_transcript_page(&session, None, 2).await?;
+        shared.lock().await.shutdown(false).await?;
+        memory.close().await?;
+        assert_eq!(
+            fresh["result"]["message"]["contextId"], "lifetime",
+            "{fresh}"
+        );
+        assert!(page.pending.is_none());
+        let kuru_memory::PublicTranscriptEntry::Turn { record } = &page.records[1] else {
+            anyhow::bail!("interrupted turn disappeared");
+        };
+        assert_eq!(record.node_id, pending.node_id);
+        assert_eq!(
+            record.settlement,
+            kuru_memory::PublicTurnSettlement::Interrupted
+        );
+        assert_eq!(old["result"]["status"]["state"], "TASK_STATE_FAILED");
+        assert!(old.to_string().contains("may have been delivered"));
+        assert_eq!(
+            retry["error"]["message"],
+            "turn may have reached external work"
+        );
+        assert_eq!(provider.speaking.load(Ordering::SeqCst), 2);
+        Ok(())
     })
     .await
 }

@@ -1026,8 +1026,9 @@ async fn own_history_admits_only_typed_same_actor_cross_session_summaries() {
             prompt: "inbound-only".into(),
             admitted: None,
         };
+        let tasks = crate::engine::ingress::tasks::TaskStore::new(&harness);
         harness
-            .run_agent(&incoming, &crate::CancellationToken::new())
+            .run_agent(&incoming, &crate::CancellationToken::new(), &tasks)
             .await
             .unwrap();
         assert!(

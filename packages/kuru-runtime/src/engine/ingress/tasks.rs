@@ -4,7 +4,7 @@ use super::*;
 use kuru_memory::StateReadCut;
 
 pub(crate) struct TaskStore {
-    pub(crate) memory: MemoryStore,
+    memory: tokio::sync::watch::Sender<MemoryStore>,
     scope: String,
 }
 
@@ -63,9 +63,21 @@ fn valid(id: &str) -> bool {
 impl TaskStore {
     pub(crate) fn new(harness: &Harness) -> Self {
         Self {
-            memory: harness.memory.clone(),
+            memory: tokio::sync::watch::Sender::new(harness.memory.clone()),
             scope: harness.scope.clone(),
         }
+    }
+
+    // Called under the turn lock before admission. Independent readers
+    // take one snapshot and never hold the slot across an await.
+    pub(super) fn refresh(&self, harness: &Harness) -> Result<()> {
+        ensure!(self.scope == harness.scope, "agent task project changed");
+        self.memory.send_replace(harness.memory.clone());
+        Ok(())
+    }
+
+    pub(crate) fn memory(&self) -> MemoryStore {
+        self.memory.borrow().clone()
     }
 
     pub(crate) fn id(&self, message: &AgentMessage) -> String {
