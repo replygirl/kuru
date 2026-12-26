@@ -1035,51 +1035,36 @@ async fn validate_schema_on(
     if found >= 2 {
         validate_receipts(registry, connection, found).await?;
     }
-    if found >= 3 {
-        bounded_query(
-            sqlx::query("SELECT content_format FROM messages LIMIT 0").fetch_all(&mut *connection),
-        )
-        .await?;
-        let columns = bounded_query(
-            sqlx::query("SELECT data_type, is_nullable, column_default, character_maximum_length, character_set_name, collation_name FROM information_schema.columns WHERE table_schema = DATABASE() AND BINARY table_name = BINARY 'messages' AND BINARY column_name = BINARY 'content_format'")
-                .fetch_all(&mut *connection),
-        )
-        .await?;
-        ensure!(
-            columns.len() == 1,
-            "typed message format column is missing or ambiguous"
-        );
-        let column = &columns[0];
-        // Dolt's information_schema preserves uppercase protocol labels for
-        // some fields even when the SELECT text is lowercase.
-        let default: String = column.try_get(2)?;
-        ensure!(
-            column
-                .try_get::<String, _>(0)?
-                .eq_ignore_ascii_case("varchar")
-                && column.try_get::<String, _>(1)? == "NO"
-                && default.trim_matches('\'') == "text-v1"
-                && column.try_get::<i64, _>(3)? == 16
-                && column
-                    .try_get::<String, _>(4)?
-                    .eq_ignore_ascii_case("ascii")
-                && column
-                    .try_get::<String, _>(5)?
-                    .eq_ignore_ascii_case("ascii_bin"),
-            "typed message format column differs from schema v3"
-        );
+    if found < 3 {
+        return Ok(());
     }
+    bounded_query(
+        sqlx::query("SELECT content_format FROM messages LIMIT 0").fetch_all(&mut *connection),
+    )
+    .await?;
+    let columns = SchemaColumns::read(connection, found).await?;
+    let column = columns
+        .message_field("content_format")
+        .context("typed message format column is missing or ambiguous")?;
+    ensure!(
+        column.data_type.eq_ignore_ascii_case("varchar")
+            && column.nullable == "NO"
+            && column.has_default("text-v1")
+            && column.length == Some(16)
+            && column.ascii_binary(),
+        "typed message format column differs from schema v3"
+    );
     if found >= 4 {
-        validate_operation_receipt_shape(connection).await?;
+        validate_operation_receipt_shape(connection, &columns).await?;
     }
     if found >= 5 {
-        validate_session_provenance_shape(connection, found).await?;
+        validate_session_provenance_shape(connection, &columns, found).await?;
     }
     if found >= 7 {
-        validate_session_lifecycle_shape(connection, found).await?;
+        validate_session_lifecycle_shape(connection, &columns, found).await?;
     }
     if found >= PUBLICATION_VERSION {
-        validate_publication_shape(connection).await?;
+        validate_publication_shape(connection, &columns).await?;
     }
     if found >= STATE_VERSION {
         let row = bounded_query(sqlx::query("SELECT data_type, column_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = DATABASE() AND BINARY table_name = BINARY 'state' AND BINARY column_name = BINARY 'version'").fetch_one(&mut *connection)).await?;
@@ -1139,12 +1124,14 @@ async fn validate_schema_on(
                 "message {name} differs from schema v13"
             );
         }
-        validate_index(
+        validate_indexes(
             connection,
-            "messages",
-            "messages_origin_turn",
-            false,
-            &["namespace", "session_id", "origin_turn", "sequence"],
+            &[(
+                "messages",
+                "messages_origin_turn",
+                false,
+                &["namespace", "session_id", "origin_turn", "sequence"],
+            )],
         )
         .await?;
     }
@@ -1171,20 +1158,22 @@ async fn validate_schema_on(
                 "digest column {name} differs from schema v14"
             );
         }
-        validate_index(
+        validate_indexes(
             connection,
-            "digest_sources",
-            "PRIMARY",
-            true,
-            &["source_sequence", "digest_sequence"],
-        )
-        .await?;
-        validate_index(
-            connection,
-            "digest_sources",
-            "digest_sources_reverse",
-            false,
-            &["digest_sequence", "source_sequence"],
+            &[
+                (
+                    "digest_sources",
+                    "PRIMARY",
+                    true,
+                    &["source_sequence", "digest_sequence"],
+                ),
+                (
+                    "digest_sources",
+                    "digest_sources_reverse",
+                    false,
+                    &["digest_sequence", "source_sequence"],
+                ),
+            ],
         )
         .await?;
     }
@@ -1199,14 +1188,16 @@ async fn validate_schema_on(
     Ok(())
 }
 
-async fn validate_publication_shape(connection: &mut MySqlConnection) -> Result<()> {
+async fn validate_publication_shape(
+    connection: &mut MySqlConnection,
+    columns: &SchemaColumns,
+) -> Result<()> {
     bounded_query(
         sqlx::query("SELECT version, branch, base, operation, definition_digest, record_format FROM kuru_migration_publications LIMIT 0")
             .fetch_all(&mut *connection),
     )
     .await?;
-    validate_columns(
-        connection,
+    columns.check(
         "kuru_migration_publications",
         &[
             ("version", "int", None, false),
@@ -1216,28 +1207,20 @@ async fn validate_publication_shape(connection: &mut MySqlConnection) -> Result<
             ("definition_digest", "char", Some(64), false),
             ("record_format", "tinyint", None, false),
         ],
-    )
-    .await?;
-    validate_index(
+    )?;
+    validate_indexes(
         connection,
-        "kuru_migration_publications",
-        "PRIMARY",
-        true,
-        &["version"],
-    )
-    .await?;
-    validate_index(
-        connection,
-        "kuru_migration_publications",
-        "branch",
-        true,
-        &["branch"],
+        &[
+            ("kuru_migration_publications", "PRIMARY", true, &["version"]),
+            ("kuru_migration_publications", "branch", true, &["branch"]),
+        ],
     )
     .await
 }
 
 async fn validate_session_lifecycle_shape(
     connection: &mut MySqlConnection,
+    columns: &SchemaColumns,
     found: i32,
 ) -> Result<()> {
     bounded_query(
@@ -1276,9 +1259,8 @@ async fn validate_session_lifecycle_shape(
     if found >= SESSION_WORKSPACE_VERSION {
         catalog.push(("workspace_origin", "longtext", None, true));
     }
-    validate_columns(connection, "session_catalog", &catalog).await?;
-    validate_columns(
-        connection,
+    columns.check("session_catalog", &catalog)?;
+    columns.check(
         "session_public_turns",
         &[
             ("node_id", "char", Some(64), false),
@@ -1293,62 +1275,43 @@ async fn validate_session_lifecycle_shape(
             ("terminal_entries", "longtext", None, true),
             ("record_format", "varchar", Some(32), false),
         ],
-    )
-    .await?;
-    validate_index(
+    )?;
+    validate_indexes(
         connection,
-        "session_catalog",
-        "PRIMARY",
-        true,
-        &["session_id"],
-    )
-    .await?;
-    validate_index(
-        connection,
-        "session_catalog",
-        "session_catalog_created_order",
-        true,
-        &["created_order", "session_id"],
-    )
-    .await?;
-    validate_index(
-        connection,
-        "session_catalog",
-        "session_catalog_lifecycle_order",
-        false,
-        &["lifecycle_state", "updated_order", "session_id"],
-    )
-    .await?;
-    validate_index(
-        connection,
-        "session_public_turns",
-        "PRIMARY",
-        true,
-        &["node_id"],
-    )
-    .await?;
-    validate_index(
-        connection,
-        "session_public_turns",
-        "session_public_turn_identity",
-        true,
-        &["origin_session_id", "turn_id", "record_kind"],
-    )
-    .await?;
-    validate_index(
-        connection,
-        "session_public_turns",
-        "session_public_turn_predecessor",
-        false,
-        &["predecessor_node_id"],
-    )
-    .await?;
-    validate_index(
-        connection,
-        "session_public_turns",
-        "session_public_turn_continuation",
-        false,
-        &["continuation_of_node_id"],
+        &[
+            ("session_catalog", "PRIMARY", true, &["session_id"]),
+            (
+                "session_catalog",
+                "session_catalog_created_order",
+                true,
+                &["created_order", "session_id"],
+            ),
+            (
+                "session_catalog",
+                "session_catalog_lifecycle_order",
+                false,
+                &["lifecycle_state", "updated_order", "session_id"],
+            ),
+            ("session_public_turns", "PRIMARY", true, &["node_id"]),
+            (
+                "session_public_turns",
+                "session_public_turn_identity",
+                true,
+                &["origin_session_id", "turn_id", "record_kind"],
+            ),
+            (
+                "session_public_turns",
+                "session_public_turn_predecessor",
+                false,
+                &["predecessor_node_id"],
+            ),
+            (
+                "session_public_turns",
+                "session_public_turn_continuation",
+                false,
+                &["continuation_of_node_id"],
+            ),
+        ],
     )
     .await?;
     Ok(())
@@ -1356,24 +1319,19 @@ async fn validate_session_lifecycle_shape(
 
 async fn validate_session_provenance_shape(
     connection: &mut MySqlConnection,
+    columns: &SchemaColumns,
     version: i32,
 ) -> Result<()> {
     bounded_query(
         sqlx::query("SELECT session_id FROM messages LIMIT 0").fetch_all(&mut *connection),
     )
     .await?;
-    let columns = bounded_query(
-        sqlx::query("SELECT data_type, is_nullable, character_maximum_length FROM information_schema.columns WHERE table_schema = DATABASE() AND BINARY table_name = BINARY 'messages' AND BINARY column_name = BINARY 'session_id'")
-            .fetch_all(&mut *connection),
-    )
-    .await?;
     ensure!(
-        columns.len() == 1
-            && columns[0]
-                .try_get::<String, _>(0)?
-                .eq_ignore_ascii_case("varbinary")
-            && columns[0].try_get::<String, _>(1)? == "YES"
-            && columns[0].try_get::<i64, _>(2)? == 128,
+        columns
+            .message_field("session_id")
+            .is_some_and(|column| column.data_type.eq_ignore_ascii_case("varbinary")
+                && column.nullable == "YES"
+                && column.length == Some(128)),
         "message session identity column differs from schema v5"
     );
     let summary_projection = if version >= 6 {
@@ -1410,9 +1368,8 @@ async fn validate_session_provenance_shape(
         ("record_format", "varchar", Some(32), false),
         ("summary", "longtext", None, false),
     ]);
-    validate_columns(connection, "context_summaries", &summary_columns).await?;
-    validate_columns(
-        connection,
+    columns.check("context_summaries", &summary_columns)?;
+    columns.check(
         "context_summary_cursors",
         &[
             ("actor_namespace", "varbinary", Some(1024), false),
@@ -1423,111 +1380,204 @@ async fn validate_session_provenance_shape(
             ("source_view", "varchar", Some(64), false),
             ("source_revision", "char", Some(64), false),
         ],
-    )
-    .await?;
-    validate_index(
+    )?;
+    validate_indexes(
         connection,
-        "messages",
-        "messages_namespace_session_sequence",
-        false,
-        &["namespace", "session_id", "sequence"],
-    )
-    .await?;
-    validate_index(
-        connection,
-        "context_summaries",
-        "PRIMARY",
-        true,
-        &["summary_id"],
-    )
-    .await?;
-    validate_index(
-        connection,
-        "context_summaries",
-        "context_summary_source_range",
-        true,
         &[
-            "actor_namespace",
-            "session_id",
-            "source_namespace",
-            "through_sequence",
+            (
+                "messages",
+                "messages_namespace_session_sequence",
+                false,
+                &["namespace", "session_id", "sequence"],
+            ),
+            ("context_summaries", "PRIMARY", true, &["summary_id"]),
+            (
+                "context_summaries",
+                "context_summary_source_range",
+                true,
+                &[
+                    "actor_namespace",
+                    "session_id",
+                    "source_namespace",
+                    "through_sequence",
+                ],
+            ),
+            (
+                "context_summary_cursors",
+                "PRIMARY",
+                true,
+                &["actor_namespace", "session_id", "source_namespace"],
+            ),
         ],
     )
     .await?;
-    validate_index(
-        connection,
-        "context_summary_cursors",
-        "PRIMARY",
-        true,
-        &["actor_namespace", "session_id", "source_namespace"],
-    )
-    .await?;
     Ok(())
 }
 
-async fn validate_columns(
-    connection: &mut MySqlConnection,
-    table: &str,
-    expected: &[(&str, &str, Option<i64>, bool)],
-) -> Result<()> {
-    let rows = bounded_query(
-        sqlx::query("SELECT column_name, data_type, is_nullable, character_maximum_length FROM information_schema.columns WHERE table_schema = DATABASE() AND BINARY table_name = BINARY ? ORDER BY ordinal_position")
-            .bind(table)
-            .fetch_all(&mut *connection),
-    )
-    .await?;
-    ensure!(
-        rows.len() == expected.len(),
-        "{table} columns differ from schema v5"
-    );
-    for (row, (name, data_type, length, nullable)) in rows.into_iter().zip(expected) {
-        // Dolt may preserve uppercase protocol labels for information-schema
-        // projections, so use the checked SELECT order rather than label case.
-        let observed_name: String = row.try_get(0)?;
-        let observed_type: String = row.try_get(1)?;
-        let observed_nullable: String = row.try_get(2)?;
-        let observed_length: Option<i64> = row.try_get(3)?;
-        ensure!(
-            observed_name == *name
-                && observed_type.eq_ignore_ascii_case(data_type)
-                && observed_nullable == if *nullable { "YES" } else { "NO" }
-                && length.is_none_or(|length| observed_length == Some(length)),
-            "{table} column {name} differs from schema v5"
-        );
+// Read only the column definitions used by these checks. Keep the result
+// private to one schema check: even two revisions of the same database can
+// have different columns. Dolt can uppercase field labels in the result, so
+// decode by projection order.
+#[derive(Default)]
+struct SchemaColumns(BTreeMap<String, Vec<SchemaColumn>>);
+
+struct SchemaColumn {
+    name: String,
+    data_type: String,
+    nullable: String,
+    default: Option<String>,
+    length: Option<i64>,
+    charset: Option<String>,
+    collation: Option<String>,
+}
+
+impl SchemaColumn {
+    fn ascii_binary(&self) -> bool {
+        self.charset
+            .as_deref()
+            .is_some_and(|name| name.eq_ignore_ascii_case("ascii"))
+            && self
+                .collation
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case("ascii_bin"))
     }
-    Ok(())
+
+    fn has_default(&self, value: &str) -> bool {
+        self.default
+            .as_deref()
+            .is_some_and(|v| v.trim_matches('\'') == value)
+    }
 }
 
-async fn validate_index(
-    connection: &mut MySqlConnection,
-    table: &str,
-    index: &str,
-    unique: bool,
-    expected_columns: &[&str],
-) -> Result<()> {
-    let rows = bounded_query(
-        sqlx::query("SELECT column_name, non_unique FROM information_schema.statistics WHERE table_schema = DATABASE() AND BINARY table_name = BINARY ? AND BINARY index_name = BINARY ? ORDER BY seq_in_index")
-            .bind(table)
-            .bind(index)
+impl SchemaColumns {
+    async fn read(connection: &mut MySqlConnection, version: i32) -> Result<Self> {
+        let rows = bounded_query(
+            sqlx::query(
+                "SELECT table_name, column_name, data_type, is_nullable, column_default,
+                        character_maximum_length, character_set_name, collation_name
+                 FROM information_schema.columns
+                 WHERE table_schema = DATABASE() AND (
+                    (BINARY table_name = BINARY 'messages' AND BINARY column_name = BINARY 'content_format')
+                    OR (? >= 4 AND BINARY table_name = BINARY 'operations'
+                        AND BINARY column_name IN (BINARY 'receipt_format', BINARY 'method', BINARY 'request_digest', BINARY 'result_ref'))
+                    OR (? >= 5 AND (
+                        (BINARY table_name = BINARY 'messages' AND BINARY column_name = BINARY 'session_id')
+                        OR BINARY table_name IN (BINARY 'context_summaries', BINARY 'context_summary_cursors')))
+                    OR (? >= 7 AND BINARY table_name IN (BINARY 'session_catalog', BINARY 'session_public_turns'))
+                    OR (? >= ? AND BINARY table_name = BINARY 'kuru_migration_publications')
+                 ) ORDER BY ordinal_position",
+            )
+            .bind(version)
+            .bind(version)
+            .bind(version)
+            .bind(version)
+            .bind(PUBLICATION_VERSION)
             .fetch_all(&mut *connection),
-    )
-    .await?;
-    ensure!(
-        rows.len() == expected_columns.len(),
-        "{table} index {index} differs from schema v5"
-    );
-    for (row, expected_column) in rows.into_iter().zip(expected_columns) {
-        let column: String = row.try_get(0)?;
-        let non_unique: i64 = row.try_get(1)?;
+        ).await?;
+        let mut columns = Self::default();
+        for row in rows {
+            columns
+                .0
+                .entry(row.try_get(0)?)
+                .or_default()
+                .push(SchemaColumn {
+                    name: row.try_get(1)?,
+                    data_type: row.try_get(2)?,
+                    nullable: row.try_get(3)?,
+                    default: row.try_get(4)?,
+                    length: row.try_get(5)?,
+                    charset: row.try_get(6)?,
+                    collation: row.try_get(7)?,
+                });
+        }
+        Ok(columns)
+    }
+
+    fn table(&self, name: &str) -> &[SchemaColumn] {
+        self.0.get(name).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    fn message_field(&self, name: &str) -> Option<&SchemaColumn> {
+        let mut matches = self.table("messages").iter().filter(|c| c.name == name);
+        let column = matches.next()?;
+        matches.next().is_none().then_some(column)
+    }
+
+    fn check(&self, table: &str, expected: &[(&str, &str, Option<i64>, bool)]) -> Result<()> {
+        let rows = self.table(table);
         ensure!(
-            column == *expected_column && (non_unique == 0) == unique,
+            rows.len() == expected.len(),
+            "{table} columns differ from schema v5"
+        );
+        for (row, (name, data_type, length, nullable)) in rows.iter().zip(expected) {
+            ensure!(
+                row.name == *name
+                    && row.data_type.eq_ignore_ascii_case(data_type)
+                    && row.nullable == if *nullable { "YES" } else { "NO" }
+                    && length.is_none_or(|length| row.length == Some(length)),
+                "{table} column {name} differs from schema v5"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Read the indexes needed by one schema check together, on the connection
+/// already pinned to the revision being inspected. Extra indexes are allowed.
+async fn validate_indexes(
+    connection: &mut MySqlConnection,
+    expected: &[(&str, &str, bool, &[&str])],
+) -> Result<()> {
+    let mut query = sqlx::QueryBuilder::<MySql>::new(
+        "SELECT table_name, index_name, column_name, non_unique FROM information_schema.statistics
+         WHERE table_schema = DATABASE() AND (",
+    );
+    let mut count = 0;
+    for (i, &(table, index, _, columns)) in expected.iter().enumerate() {
+        if i != 0 {
+            query.push(" OR ");
+        }
+        query
+            .push("(BINARY table_name = BINARY ")
+            .push_bind(table)
+            .push(" AND BINARY index_name = BINARY ")
+            .push_bind(index)
+            .push(")");
+        count += columns.len();
+    }
+    // One excess column is sufficient to disprove the required shape.
+    query
+        .push(") ORDER BY seq_in_index LIMIT ")
+        .push_bind(u64::try_from(count + 1)?);
+    let rows = bounded_query(query.build().fetch_all(&mut *connection)).await?;
+
+    // The result can interleave keys. Preserve the order within each key.
+    let mut indexes = BTreeMap::<(&str, &str), Vec<(&str, bool)>>::new();
+    for row in &rows {
+        let name = (row.try_get(0)?, row.try_get(1)?);
+        indexes
+            .entry(name)
+            .or_default()
+            .push((row.try_get(2)?, row.try_get::<i64, _>(3)? == 0));
+    }
+    for &(table, index, unique, columns) in expected {
+        ensure!(
+            indexes.get(&(table, index)).is_some_and(|actual| {
+                actual
+                    .iter()
+                    .copied()
+                    .eq(columns.iter().map(|&column| (column, unique)))
+            }),
             "{table} index {index} differs from schema v5"
         );
     }
     Ok(())
 }
 
-async fn validate_operation_receipt_shape(connection: &mut MySqlConnection) -> Result<()> {
+async fn validate_operation_receipt_shape(
+    connection: &mut MySqlConnection,
+    columns: &SchemaColumns,
+) -> Result<()> {
     bounded_query(
         sqlx::query(
             "SELECT receipt_format, method, request_digest, result_ref FROM operations LIMIT 0",
@@ -1535,63 +1585,41 @@ async fn validate_operation_receipt_shape(connection: &mut MySqlConnection) -> R
         .fetch_all(&mut *connection),
     )
     .await?;
-    let rows = bounded_query(
-        sqlx::query("SELECT column_name, data_type, is_nullable, column_default, character_maximum_length, character_set_name, collation_name FROM information_schema.columns WHERE table_schema = DATABASE() AND BINARY table_name = BINARY 'operations' AND BINARY column_name IN (BINARY 'receipt_format', BINARY 'method', BINARY 'request_digest', BINARY 'result_ref')")
-            .fetch_all(&mut *connection),
-    )
-    .await?;
+    let rows = columns.table("operations");
     ensure!(
         rows.len() == 4,
         "retained operation receipt columns are missing or ambiguous"
     );
     let mut seen = BTreeSet::new();
     for row in rows {
-        // Dolt may return uppercase information_schema field labels even when
-        // the SELECT uses lowercase names; match the selected column order.
-        let name: String = row.try_get(0)?;
+        let name = row.name.as_str();
         ensure!(
-            seen.insert(name.clone()),
+            seen.insert(name),
             "retained operation receipt column is duplicated"
         );
-        let data_type: String = row.try_get(1)?;
-        let nullable: String = row.try_get(2)?;
-        let default: Option<String> = row.try_get(3)?;
-        let length: Option<i64> = row.try_get(4)?;
-        let charset: Option<String> = row.try_get(5)?;
-        let collation: Option<String> = row.try_get(6)?;
-        let ascii_bin = || {
-            charset
-                .as_deref()
-                .is_some_and(|value| value.eq_ignore_ascii_case("ascii"))
-                && collation
-                    .as_deref()
-                    .is_some_and(|value| value.eq_ignore_ascii_case("ascii_bin"))
-        };
-        let valid = match name.as_str() {
+        let valid = match name {
             "receipt_format" => {
-                data_type.eq_ignore_ascii_case("tinyint")
-                    && nullable == "NO"
-                    && default
-                        .as_deref()
-                        .is_some_and(|value| value.trim_matches('\'') == "0")
+                row.data_type.eq_ignore_ascii_case("tinyint")
+                    && row.nullable == "NO"
+                    && row.has_default("0")
             }
             "method" => {
-                data_type.eq_ignore_ascii_case("varchar")
-                    && nullable == "YES"
-                    && length == Some(64)
-                    && ascii_bin()
+                row.data_type.eq_ignore_ascii_case("varchar")
+                    && row.nullable == "YES"
+                    && row.length == Some(64)
+                    && row.ascii_binary()
             }
             "request_digest" => {
-                data_type.eq_ignore_ascii_case("char")
-                    && nullable == "YES"
-                    && length == Some(64)
-                    && ascii_bin()
+                row.data_type.eq_ignore_ascii_case("char")
+                    && row.nullable == "YES"
+                    && row.length == Some(64)
+                    && row.ascii_binary()
             }
             "result_ref" => {
-                data_type.eq_ignore_ascii_case("varchar")
-                    && nullable == "YES"
-                    && length == Some(256)
-                    && ascii_bin()
+                row.data_type.eq_ignore_ascii_case("varchar")
+                    && row.nullable == "YES"
+                    && row.length == Some(256)
+                    && row.ascii_binary()
             }
             _ => false,
         };
@@ -3343,6 +3371,52 @@ pub(super) mod template_shape;
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn schema_catalog_requires_exact_columns_and_index_identity() -> Result<()> {
+        let store = super::super::MemoryStore::temporary_cold().await?;
+        let checked = async {
+            let main = store.pool.as_ref();
+            let original_head = revision(main).await?;
+            bounded_query(
+                sqlx::query("ALTER TABLE session_catalog ADD COLUMN unexpected INT NULL")
+                    .execute(main),
+            ).await?;
+            assert_eq!(
+                validate_supported(main).await.unwrap_err().to_string(),
+                "session_catalog columns differ from schema v5",
+            );
+            bounded_query(
+                sqlx::query("ALTER TABLE session_catalog DROP COLUMN unexpected").execute(main),
+            ).await?;
+
+            // An unrelated index, even one carrying the required name on
+            // another table, cannot stand in for the session catalog's key.
+            bounded_query(
+                sqlx::query("CREATE INDEX session_catalog_created_order ON session_public_turns (turn_id)")
+                    .execute(main),
+            ).await?;
+            assert_eq!(validate_supported(main).await?, CURRENT_VERSION);
+            for replacement in [
+                "CREATE INDEX session_catalog_created_order ON session_catalog (created_order, session_id)",
+                "CREATE UNIQUE INDEX session_catalog_created_order ON session_catalog (session_id, created_order)",
+                "CREATE UNIQUE INDEX session_catalog_created_order ON session_catalog (created_order, session_id, mode)",
+                "CREATE UNIQUE INDEX SESSION_CATALOG_CREATED_ORDER ON session_catalog (created_order, session_id)",
+            ] {
+                bounded_query(sqlx::query("DROP INDEX session_catalog_created_order ON session_catalog").execute(main)).await?;
+                bounded_query(sqlx::query(replacement).execute(main)).await?;
+                let error = validate_supported(main).await.unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    "session_catalog index session_catalog_created_order differs from schema v5",
+                    "{replacement}"
+                );
+            }
+            assert_eq!(revision(main).await?, original_head);
+            Ok(())
+        }.await;
+        after_cleanup(checked, store.close().await)
+    }
 
     struct AbortOnDrop(tokio::task::AbortHandle);
 
