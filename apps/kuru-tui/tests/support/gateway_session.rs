@@ -2,6 +2,8 @@
 //! fixtures own synthetic installation and provider endpoints on loopback.
 #[path = "gateway_session/discord.rs"]
 mod discord;
+#[path = "gateway_session/slack.rs"]
+mod slack;
 
 use super::super::gateway_commands::invoke;
 use super::{Fixture, Reply, Sandbox};
@@ -325,6 +327,9 @@ async fn during_service<T>(
     for private in [
         SYNTHETIC,
         discord::TOKEN,
+        slack::BOT,
+        slack::APP,
+        slack::TICKET,
         "synthetic-canary-",
         "SECRET_",
         "PRIVATE_",
