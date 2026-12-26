@@ -65,6 +65,7 @@ use startup::{BootstrapPhase, Startup};
 pub(crate) const OPENING_POOL_FLOOR: Duration = Duration::from_secs(2);
 const DATA_DIRECTORY_MISMATCH: &str = "memory server data directory mismatch";
 const IDENTITY_MISMATCH: &str = "memory SQL project/instance identity mismatch";
+const VERIFICATION_IO: &str = "verification I/O failure";
 const RECORD_LIMIT: usize = 64 * 1024;
 const LOG_LIMIT: usize = 32 * 1024;
 /// Stalled pool drain or no progress after graceful shutdown was requested.
@@ -2617,7 +2618,7 @@ impl ConnectionObservation {
             }
             sqlx::Error::Protocol(_) => "SQL protocol failure",
             sqlx::Error::Database(_) => "database rejected verification query",
-            sqlx::Error::Io(_) => "verification I/O failure",
+            sqlx::Error::Io(_) => VERIFICATION_IO,
             sqlx::Error::RowNotFound => "verification row missing",
             sqlx::Error::ColumnNotFound(_) => "verification column missing",
             _ => "SQL verification failure",
@@ -2636,6 +2637,26 @@ impl ConnectionObservation {
             ));
         }
         diagnostic
+    }
+
+    /// Whether `error` says only that connections were lost, never opened or
+    /// ran out of time. False if the last thing a server did was to answer
+    /// with a failure, and for good once one named another identity.
+    fn only_lost_connections(&self, error: &anyhow::Error) -> bool {
+        let Ok(progress) = self.0.progress.lock() else {
+            return false;
+        };
+        self.0.identity_rejection.borrow().is_none()
+            && progress
+                .last_failure
+                .is_none_or(|(_, cause)| cause == VERIFICATION_IO)
+            && error.chain().any(|cause| {
+                cause.is::<crate::pool::BudgetElapsed>()
+                    || matches!(
+                        cause.downcast_ref::<sqlx::Error>(),
+                        Some(sqlx::Error::PoolTimedOut | sqlx::Error::Io(_))
+                    )
+            })
     }
 
     fn is_pre_callback_connection_reset(&self, error: &sqlx::Error) -> bool {
@@ -3060,6 +3081,34 @@ async fn live_endpoint(
     identity: &Identity,
     read_only: bool,
 ) -> Result<Option<Endpoint>> {
+    live_endpoint_with(
+        directory,
+        identity,
+        read_only,
+        PoolAttemptOptions::ordinary(),
+    )
+    .await
+}
+
+/// Whether the system refuses connections to a published port. The server
+/// listens there from before its endpoint is published until it stops, so a
+/// refusal proves that it has gone. An answer or silence proves nothing.
+async fn refuses_connections(port: u16) -> bool {
+    // A full backlog can leave a connection unanswered. Windows reports a
+    // refusal only after attempts of its own.
+    const SILENCE: Duration = Duration::from_secs(5);
+    matches!(
+        timeout(SILENCE, TcpStream::connect(("127.0.0.1", port))).await,
+        Ok(Err(error)) if error.kind() == std::io::ErrorKind::ConnectionRefused
+    )
+}
+
+async fn live_endpoint_with(
+    directory: &Path,
+    identity: &Identity,
+    read_only: bool,
+    attempt: PoolAttemptOptions,
+) -> Result<Option<Endpoint>> {
     let Some(endpoint): Option<Endpoint> = read_record(&directory.join("endpoint.json"))? else {
         return Ok(None);
     };
@@ -3079,32 +3128,37 @@ async fn live_endpoint(
         _ => return Ok(None),
     }
     let (result, observation) = connect_pool_attempt(
-        identity,
-        &endpoint,
-        directory,
-        "main",
-        read_only,
-        1,
-        PoolAttemptOptions::ordinary(),
+        identity, &endpoint, directory, "main", read_only, 1, attempt,
     )
     .await
     .context("authenticate published memory endpoint")?;
-    let pool = match result {
-        Ok(pool) => pool,
-        Err(error) if observation.is_pre_callback_connection_reset(&error) => return Ok(None),
-        Err(error) => {
-            return Err(connection_error(error, &observation))
-                .context("authenticate published memory endpoint");
+    let checked = match result {
+        Ok(pool) => {
+            let verified = verify_identity(&pool, directory, identity, OPENING_POOL_FLOOR, None)
+                .await
+                .context("verify published memory endpoint identity");
+            // The endpoint probe has only one connection to close.
+            let closed = timeout(CLOSE_GRACE, pool.close()).await;
+            verified
+                .and_then(|()| closed.context("published memory endpoint probe stalled closing"))
         }
+        Err(error) if observation.is_pre_callback_connection_reset(&error) => return Ok(None),
+        Err(error) => Err(connection_error(error, &observation))
+            .context("authenticate published memory endpoint"),
     };
-    let verified = verify_identity(&pool, directory, identity, OPENING_POOL_FLOOR, None)
-        .await
-        .context("verify published memory endpoint identity");
-    // The endpoint probe has only one connection to close.
-    let closed = timeout(CLOSE_GRACE, pool.close()).await;
-    verified?;
-    closed.context("published memory endpoint probe stalled closing")?;
-    Ok(Some(endpoint))
+    match checked {
+        Ok(()) => Ok(Some(endpoint)),
+        // The first connection above is not the last word: the server can
+        // stop at any later point. SQLx takes a refused connection for a
+        // server that is still starting and reports only its own timeout.
+        Err(error)
+            if observation.only_lost_connections(&error)
+                && refuses_connections(endpoint.port).await =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 async fn read_frame<R: AsyncRead + Unpin, T: DeserializeOwned>(reader: &mut R) -> Result<T> {
@@ -4229,6 +4283,9 @@ mod stale_endpoint_tests {
 #[cfg(test)]
 #[path = "server/branch_procedure_tests.rs"]
 mod branch_procedure_tests;
+#[cfg(test)]
+#[path = "server/departed_endpoint_tests.rs"]
+mod departed_endpoint_tests;
 #[cfg(test)]
 #[path = "server/startup_budget_tests.rs"]
 mod startup_budget_tests;
