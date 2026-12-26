@@ -68,7 +68,7 @@ if [[ ! "$fingerprint" =~ ^[[:xdigit:]]{40}$ ]]; then
   exit 1
 fi
 codesign --force --options runtime --timestamp --keychain "$keychain" \
-  --sign "$fingerprint" "$KURU_SIGNING_BINARY"
+  --sign "$fingerprint" --entitlements "$(dirname "$0")/macos.entitlements" "$KURU_SIGNING_BINARY"
 codesign --verify --strict --verbose=2 "$KURU_SIGNING_BINARY"
 ditto -c -k --keepParent "$KURU_SIGNING_BINARY" "$signing_tmp/notarization.zip"
 xcrun notarytool submit "$signing_tmp/notarization.zip" \
