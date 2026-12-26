@@ -273,6 +273,7 @@ fn decisions(p: &ModeProfile) -> Result<Vec<(&'static str, String)>> {
                 scope: Scope::Session,
                 endings: [Ending::Agreement].into(),
                 terms: Some(TermsKind::TestedAlternative),
+                single_exchange: false,
             };
             let terms = Terms::TestedAlternative {
                 alternative: "Save".into(),

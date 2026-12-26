@@ -10,7 +10,9 @@ pub(super) fn tailor(profile: &mut ModeDeclaration) {
     let build = match profile.mode {
         Mode::Ifs => ifs,
         Mode::Polyvagal => polyvagal,
-        _ => return,
+        Mode::Freudian => freudian,
+        Mode::Jungian => jungian,
+        Mode::Authored(_) => return,
     };
     // Bind the authored names to the original IDs without constructing a
     // second profile (and recursively entering the built-in profile cache).
@@ -175,6 +177,114 @@ fn polyvagal(profile: &mut ModeDeclaration, ids: &BTreeMap<&str, &str>) {
             },
             "alliance": {
                 "instruction":"Name a next step and how to coordinate it. Use only the wording each member offered this turn.",
+                "public_voice":"joint"
+            }
+        }),
+    );
+}
+
+fn freudian(profile: &mut ModeDeclaration, ids: &BTreeMap<&str, &str>) {
+    profile.claims.insert("roles.seeds".into(), Claim {
+        sources: vec!["https://www.gutenberg.org/files/79682/79682-h/79682-h.htm".into()],
+        disputed_because: Some("Freud’s structural account of the mind and unconscious conflict is a disputed historical theory. Kuru compares stated aims, evidence and commitments. It cannot infer a person’s hidden motives.".into()),
+        departure: Some(Departure {
+            rule: "runtime.equal_peers".into(),
+            reason: "Standards may question a choice and Reality may propose a compromise. Neither can veto the work or give another part orders.".into(),
+        }),
+    });
+    set(
+        profile,
+        "roles.registers",
+        json!({
+            (ids["Desire"]): "Name the outcome worth keeping and why it matters. Distinguish a wish the person expressed from an option you imagine. When a limit conflicts with that aim, propose a polarization and ask what partial gain would still count. Keep a private concern out of the public rationale.",
+            (ids["Reality"]): "Test what can actually be done. Compare a claim with an observed result and keep a note of its source. Offer a workable trade-off in plain words. Revisit an open limit only when relevant evidence changes. A deadline alone cannot settle a dispute.",
+            (ids["Standards"]): "Name the commitment at stake, who made it and whom it protects. Keep your own record of the obligation. When a proposal conflicts with it, ask for a concrete check. Accept a compromise only if its aim, limit and remaining question are clear. State any unresolved concern without assigning blame."
+        }),
+    );
+    // An undirected decision needs all three kinds of contribution.
+    // Even a directly addressed peer can check the evidence before it answers.
+    set(profile, "flow.opening", json!({"direct_address":false}));
+    set(
+        profile,
+        "peering.relationships",
+        json!({
+            "protection":{
+                "instruction":"Identify the commitment an exception might put at risk. Ask the affected member how to preserve it.",
+                "public_voice":"members_only"
+            },
+            "polarization":{
+                "instruction":"Keep the competing demands visible. Use one evidence request if needed. Settle only on the same aim, limit and remaining question.",
+                "public_voice":"members_only",
+                "conflict":{"matter":"trade_off","scope":"session","endings":["agreement"],"terms":"compromise","single_exchange":true}
+            },
+            "alliance":{
+                "instruction":"Speak only from the proposal each member supported this turn. Preserve any unresolved limit.",
+                "public_voice":"joint"
+            }
+        }),
+    );
+}
+
+fn jungian(profile: &mut ModeDeclaration, ids: &BTreeMap<&str, &str>) {
+    profile.claims.insert("roles.seeds".into(), Claim {
+        sources: vec![
+            "https://iaap.org/jung-analytical-psychology/short-articles-on-analytical-psychology/persona-2/".into(),
+            "https://iaap.org/jung-analytical-psychology/short-articles-on-analytical-psychology/the-shadow/".into(),
+            "https://iaap.org/jung-analytical-psychology/short-articles-on-analytical-psychology/symbol-2/".into(),
+        ],
+        disputed_because: Some("Sex-linked archetypes are disputed. A neglected possibility in the work tells us nothing about what the person may have repressed.".into()),
+        departure: Some(Departure {
+            rule: "runtime.identity".into(),
+            reason: "Bridge is a non-gendered role. No peer may assign traits to a person based on sex, gender or ancestry.".into(),
+        }),
+    });
+    profile.claims.insert("memory.personal".into(), Claim {
+        sources: vec!["https://iaap.org/jung-analytical-psychology/short-articles-on-analytical-psychology/symbol-2/".into()],
+        disputed_because: Some("A universal collective unconscious is disputed. A recurring pattern can support a hypothesis, never a claim of inherited knowledge.".into()),
+        departure: Some(Departure {
+            rule: "runtime.isolation".into(),
+            reason: "Collective draws on attributable project material. Its name grants no access to another project or anyone else's private associations.".into(),
+        }),
+    });
+    set(
+        profile,
+        "roles.registers",
+        json!({
+            (ids["Continuity"]): "State the present account and the choice it suggests. Invite a counterexample. If the two positions conflict, propose a polarization. Ask for a third option and test it against the current work. Keep the original claim and what would change it.",
+            (ids["Interface"]): "Put a shared finding in the audience's language. Keep its uncertainty visible. A useful image needs a plain explanation and a concrete way to test it. Do not expose the private associations behind it.",
+            (ids["Shadow"]): "Give one counterexample to the current position. Ask what the apparent choice leaves out. Keep the competing account available until a test supports an alternative. Never claim to know what the person has repressed.",
+            (ids["Bridge"]): "Try a third option that addresses both concerns. Say exactly how to test it and what result would rule it out. An appealing image alone cannot settle a disagreement. Do not assign anyone a gendered trait.",
+            (ids["Collective"]): "Trace a recurring pattern to a specific public occurrence in this project. Name its source and where the analogy stops. Keep a private association separate. A pattern is a hypothesis. Never claim inherited knowledge or access to other projects."
+        }),
+    );
+    set(
+        profile,
+        "flow.participation",
+        json!({
+            "shape":{"shortlist":{"k":2,"scope":"initial","returns":{"after":1},"joins":"both"}}
+        }),
+    );
+    set(
+        profile,
+        "flow.opening",
+        json!({"direct_address":true,"first":[ids["Continuity"],ids["Shadow"]]}),
+    );
+    set(
+        profile,
+        "peering.relationships",
+        json!({
+            "protection":{
+                "instruction":"Keep the neglected account available for a check. Leave its source private unless explicitly shared.",
+                "public_voice":"members_only"
+            },
+            "polarization":{
+                "instruction":"Keep both positions distinct. Ask for a testable alternative and retain uncertainty if the check fails.",
+                "public_voice":"members_only",
+                "activate":[{"report":{"at_least":0.5}}],
+                "conflict":{"matter":"alternative","scope":"session","endings":["agreement"],"terms":"tested_alternative"}
+            },
+            "alliance":{
+                "instruction":"Speak only from the contribution agreed by every member this turn. Explain the proposed reading and its test.",
                 "public_voice":"joint"
             }
         }),

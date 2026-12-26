@@ -28,7 +28,8 @@ fn shortlist(k: u16, scope: Scope, returns: ReturnRule, joins: Joins) -> Shape {
 }
 
 fn profile(shape: Shape, change: Option<Change>) -> Result<ModeProfile> {
-    let mut declaration = ModeDeclaration::builtin(Mode::Freudian);
+    // Vary the dispatch shape alone, keeping focus and report precedence fixed.
+    let mut declaration = ModeDeclaration::reference(Mode::Freudian);
     declaration.statements.insert(
         "flow.participation".into(),
         Statement::Value(json!(Participation { shape, change })),

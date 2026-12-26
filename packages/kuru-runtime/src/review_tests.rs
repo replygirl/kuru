@@ -2180,11 +2180,11 @@ async fn different_actors_share_leading_instructions_before_private_identity() {
         let second = harness.topology.parts[1].id.clone();
         harness.run_for("First task", Some(&first)).await.unwrap();
         harness.run_for("Second task", Some(&second)).await.unwrap();
-        fn before_identity(instructions: &str) -> &str {
-            instructions
-                .split_once("\nYou are ")
-                .expect("actor identity follows common rules")
-                .0
+        fn shared(request: &CompletionRequest) -> &str {
+            let end = request.shared_instruction_prefix_bytes.unwrap();
+            let (common, personal) = request.instructions.split_at(end);
+            assert!(personal.contains("You are "));
+            common
         }
         let common = {
             let requests = provider.requests.lock().unwrap();
@@ -2196,14 +2196,8 @@ async fn different_actors_share_leading_instructions_before_private_identity() {
                 .iter()
                 .find(|request| request.actor.ends_with(&second))
                 .unwrap();
-            assert_eq!(
-                before_identity(&first_request.instructions),
-                before_identity(&second_request.instructions)
-            );
-            assert!(
-                before_identity(&first_request.instructions)
-                    .contains("Shared synthetic project rule")
-            );
+            assert_eq!(shared(first_request), shared(second_request));
+            assert!(shared(first_request).contains("Shared synthetic project rule"));
             assert!(first_request.instructions.contains(&format!("ID {first}")));
             assert!(
                 second_request
@@ -2215,8 +2209,13 @@ async fn different_actors_share_leading_instructions_before_private_identity() {
                     .instructions
                     .find(&format!("ID {first}"))
                     .unwrap()
-                    > before_identity(&first_request.instructions).len()
+                    > shared(first_request).len()
             );
+            for (request, id) in [(first_request, &first), (second_request, &second)] {
+                let register = &harness.profile.roles.registers()[id];
+                assert!(!shared(request).contains(register));
+                assert!(request.instructions[shared(request).len()..].contains(register));
+            }
             assert_eq!(first_request.tools, second_request.tools);
             let first_actor_phases = requests
                 .iter()
@@ -2233,12 +2232,9 @@ async fn different_actors_share_leading_instructions_before_private_identity() {
                     .any(|request| request.instructions.contains("Phase: speak"))
             );
             for request in first_actor_phases {
-                assert_eq!(
-                    before_identity(&request.instructions),
-                    before_identity(&first_request.instructions)
-                );
+                assert_eq!(shared(request), shared(first_request));
             }
-            before_identity(&first_request.instructions).to_owned()
+            shared(first_request).to_owned()
         };
         harness.topology.parts[0].name.push_str(" renamed");
         harness
@@ -2253,7 +2249,7 @@ async fn different_actors_share_leading_instructions_before_private_identity() {
         {
             let requests = provider.requests.lock().unwrap();
             let renamed = requests.last().unwrap();
-            assert_eq!(before_identity(&renamed.instructions), common);
+            assert_eq!(shared(renamed), common);
             assert!(renamed.instructions.contains(" renamed"));
         }
     })
@@ -2637,12 +2633,22 @@ async fn visible_truncation_respects_small_limits_and_utf8_boundaries() {
 }
 
 #[tokio::test]
-async fn a_models_relationship_proposal_selects_the_temporary_group_as_speaker() {
+async fn a_models_relationship_proposal_needs_current_support_to_speak() {
     kuru_memory::test_support::closing(async {
+        let alliance = Arc::new(std::sync::OnceLock::new());
+        let group = alliance.clone();
         let identities = Arc::new(Mutex::new(Vec::<String>::new()));
         let configured = identities.clone();
         let provider = RecordingProvider::new(move |request| {
             let ids = configured.lock().unwrap();
+            if let Some(offer) = crate::tests::joint_offer(request, group.get())
+                && request
+                    .messages
+                    .last()
+                    .is_some_and(|m| m.text_projection() == "Do you both agree?")
+            {
+                return reply("I support it.").with_calls(vec![offer]);
+            }
             if request.instructions.contains("Phase: deliberate")
                 && request.actor.ends_with(&ids[0])
                 && !request
@@ -2674,11 +2680,16 @@ async fn a_models_relationship_proposal_selects_the_temporary_group_as_speaker()
             .run("Combine practical and creative ideas")
             .await
             .unwrap();
-        let relation = output.relationship.unwrap();
+        assert!(output.relationship.is_none());
+        let proposed = harness.topology.relationships[0].clone();
+        alliance.set(proposed.clone()).unwrap();
+        let accepted = harness.run("Do you both agree?").await.unwrap();
+        let relation = accepted.relationship.unwrap();
+        assert_eq!(relation.id, proposed.id);
         assert_eq!(relation.kind, RelationshipKind::Alliance);
         assert_eq!(relation.members.len(), 2);
         assert!(relation.members.contains(&ids[0]) && relation.members.contains(&ids[1]));
-        assert_eq!(output.speaker, relation.id);
+        assert_eq!(accepted.speaker, relation.id);
         assert!(
             output
                 .events

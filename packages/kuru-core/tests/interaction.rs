@@ -119,6 +119,56 @@ fn named_membership_round_trips_beside_stable_reference_kinds() -> Result<()> {
 }
 
 #[test]
+fn single_exchange_is_opt_in_and_an_ordinary_conflict_keeps_its_encoding() -> Result<()> {
+    let key = "peering.relationships";
+    let reference = mode()?;
+    let configured = |field: &str, value| {
+        let mut selected = reference.clone();
+        let Statement::Value(edges) = selected.statements.get_mut(key).unwrap() else {
+            unreachable!()
+        };
+        edges["chorus"]["conflict"][field] = value;
+        selected
+    };
+    let original = reference.resolve(16)?;
+    let kind = original.peering.edges().kind("chorus")?;
+    let unchanged = &original.peering.edges().rule(kind)?.conflict;
+    assert!(json!(unchanged).get("single_exchange").is_none());
+    for enabled in [true, false] {
+        let mode = configured("single_exchange", json!(enabled));
+        let profile = serde_json::from_value::<ModeDeclaration>(json!(mode))?.resolve(16)?;
+        assert_eq!(profile.inspection.declaration, mode);
+        let rule = profile
+            .peering
+            .edges()
+            .rule(kind)?
+            .conflict
+            .as_ref()
+            .unwrap();
+        assert_eq!(rule.single_exchange, enabled);
+        if enabled {
+            assert_eq!(json!(rule)["single_exchange"], true);
+            assert_ne!(profile.version([0; 32]), original.version([0; 32]));
+        } else {
+            assert_eq!(json!(rule), json!(unchanged));
+        }
+    }
+    for (name, value) in [
+        ("single_exchange", json!("true")),
+        ("single_exchange", json!(1)),
+        ("single_exchange", json!(null)),
+        ("single_exchange_per_member", json!(true)),
+    ] {
+        let errors = configured(name, value)
+            .resolve(16)
+            .err()
+            .expect("bad exchange option");
+        assert!(errors.0.iter().any(|issue| issue.statement == key));
+    }
+    Ok(())
+}
+
+#[test]
 fn only_witnessed_endings_settle_the_open_matter() -> Result<()> {
     let profile = mode()?.resolve(16)?;
     let edges = profile.peering.edges();

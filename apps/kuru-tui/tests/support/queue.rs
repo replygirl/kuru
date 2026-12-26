@@ -665,6 +665,34 @@ async fn native_polyvagal_coordinates_on_return_after_a_blocked_request() -> Res
     .await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_freudian_uses_the_requested_outcome_after_returning() -> Result<()> {
+    kuru_memory::test_support::closing(mode_round_trip(ModeCase {
+        mode: "freudian",
+        title: "Freudian F4",
+        first: ("Desire", "id"),
+        register: "outcome worth keeping",
+        followup: "Which part can we still ship?",
+        returning: ("Desire", "id"),
+    }))
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_jungian_restarts_the_opening_pair_after_switching_back() -> Result<()> {
+    kuru_memory::test_support::closing(mode_round_trip(ModeCase {
+        mode: "jungian",
+        title: "Jungian F4",
+        first: ("Continuity", "ego"),
+        register: "present account",
+        followup: "What should we tell the team?",
+        // Changing mode resets shortlist counters, so with no bids the
+        // ordinary opening pair starts again in authored order.
+        returning: ("Continuity", "ego"),
+    }))
+    .await
+}
+
 struct ModeCase {
     mode: &'static str,
     title: &'static str,
@@ -683,6 +711,11 @@ async fn mode_round_trip(case: ModeCase) -> Result<()> {
     let title = case.title;
     let speaker = |(name, role)| format!("You are {name} (role {role},");
     let choose = format!("/mode {}\r", case.mode);
+    if case.mode == "freudian" {
+        // The queue fixture starts here. Exercise an actual transition.
+        terminal.send(b"/mode ifs\r")?;
+        frame(&mut terminal, &["IFS F4", "↵ send"])?;
+    }
     terminal.send(choose.as_bytes())?;
     frame(
         &mut terminal,

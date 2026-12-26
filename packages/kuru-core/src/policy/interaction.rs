@@ -94,6 +94,10 @@ pub struct ConflictRule {
     pub endings: BTreeSet<Ending>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terms: Option<TermsKind>,
+    /// Share one job or request for advice among members of this open
+    /// conflict for the turn. Ordinary one-way contributions are unaffected.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub single_exchange: bool,
 }
 
 /// The first side is fixed when this matter opens. Later changes of speaking

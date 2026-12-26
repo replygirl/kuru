@@ -132,9 +132,19 @@ impl Controller {
             dream_on_exit: false,
             ..Config::default()
         };
-        let harness = Harness::new(config, project, memory, provider.clone(), None)
-            .await
-            .unwrap();
+        // Saturation and worker loss here require all five peers to draft
+        // and an independently addressable relationship.
+        let profile = crate::mode_baseline_tests::reference(config.mode);
+        let harness = Harness::new_with_test_profile(
+            config,
+            project,
+            memory,
+            provider.clone(),
+            None,
+            profile,
+        )
+        .await
+        .unwrap();
         let ids = harness
             .topology
             .parts

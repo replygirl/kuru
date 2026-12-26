@@ -80,7 +80,7 @@ impl Harness {
     }
 
     pub(super) fn queue_work(
-        &self,
+        &mut self,
         turn: &mut Dispatch<'_>,
         sender: &str,
         call: &ToolCall,
@@ -114,8 +114,10 @@ impl Harness {
                 .context("mode denied peer visibility")?;
         }
         self.require_consent(sender, &actor, Step::Work)?;
+        let charges = self.activation.exchange_charges(sender, &actor)?;
         turn.participation
             .join(self, &actor, crate::JoinCause::Work)?;
+        self.activation.charge_exchange(charges);
         let index = turn.used;
         turn.jobs.push(Assignment {
             sender: sender.into(),
