@@ -91,6 +91,10 @@ fn checkin_two_handles_and_a_restart_never_repeat_or_forget_a_send() -> Result<(
     let history = c.history(None)?;
     assert_eq!(history[0].outcome, Outcome::Uncertain);
     assert_eq!(history[0].charged_at, Some(501));
+    let page = crate::cli::gateway::checkins::history(&history[..1])?;
+    assert!(page.contains("same command") && page.contains("--before 2"));
+    assert!(!page.contains("kuru gateway"));
+    assert!(!crate::cli::gateway::checkins::history(&history[1..])?.contains("--before"));
     assert_eq!(c.history(Some(2))?, history[1..]);
     assert!(c.history(Some(0)).is_err());
     assert!(c.history(Some(1))?.is_empty());
