@@ -530,6 +530,13 @@ jobs:
       - name: Prepare the package-owned bundle fixtures
         if: runner.os == 'Windows'
         run: mise run //packages/kuru-memory:bundle:test-fixtures
+      # Reuse the prepared archive and Cargo cache. The release workflow
+      # consumes a CI-checked commit and runs its own native acceptance.
+      - name: Lint native macOS Rust
+        if: runner.os == 'macOS' && inputs.artifact-prefix == 'ci'
+        run: |
+          rustup component add clippy --toolchain 1.99.0
+          mise run lint:rust
       - name: Install package-owned test tools
         run: mise run //packages/kuru-delivery:setup:test-tools
       - name: Source install smoke

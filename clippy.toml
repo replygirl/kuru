@@ -6,6 +6,14 @@
 # site individually with
 # `#[expect(clippy::disallowed_methods, reason = "...")]` on its statement.
 
+# These exceptions apply to test code. Keep production code linted even when
+# the enclosing target also contains unit tests.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-unwrap-in-consts = false
+allow-expect-in-consts = false
+
 disallowed-methods = [
   # A thread-scoped subscriber cannot observe a callsite that another thread,
   # holding no subscriber, registered first: tracing-core caches callsite
