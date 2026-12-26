@@ -1030,6 +1030,14 @@ an explicit caller input. The [standing instructions](#standing-instructions)
 you place in Kuru’s own user configuration directory have separate authority.
 The trust subject is the exact canonical `-C` directory and its current native
 directory identity. Approval does not inherit to parent or child directories.
+
+On macOS, Kuru uses the volume UUID and file number when the filesystem
+provides both. A new mount number after a restart then preserves the same
+workspace and instruction identities. Other filesystems keep mount-specific
+identities. When upgrading from mount-specific records, review the workspace
+and permission grants again. Kuru cannot verify an older record by file
+number alone. For MCP sign-in, see [account recovery](protocols.md#mcp-account-recovery).
+
 User defaults, managed policy, the untracked project-local file, an explicit
 `--config` file and CLI flags are deliberate caller inputs. Their effective
 values normally carry their own authority. A configured [language server](#language-servers)
