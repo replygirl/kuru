@@ -3422,13 +3422,15 @@ mod tests {
     async fn api_key_completion_bounds_startup() {
         use tokio::io::AsyncReadExt;
 
+        let (release, released) = tokio::sync::oneshot::channel();
+
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = [0; 4096];
             assert_ne!(socket.read(&mut request).await.unwrap(), 0);
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            released.await.unwrap();
         });
         let mut provider = ResponsesProvider::new(&url, "").unwrap();
         provider.start_timeout = Duration::from_millis(80);
@@ -3436,6 +3438,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap_err();
+        release.send(()).unwrap();
         let diagnostic = format!("{error:#}");
         assert!(
             diagnostic.contains("transport timed out")
@@ -4428,7 +4431,7 @@ mod tests {
 
     #[tokio::test]
     async fn accepted_transport_disconnect_is_never_replayed() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::AsyncReadExt;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -4461,7 +4464,7 @@ mod tests {
                     break;
                 }
             }
-            socket.shutdown().await.unwrap();
+            drop(socket);
             assert!(
                 tokio::time::timeout(Duration::from_secs(1), listener.accept())
                     .await
