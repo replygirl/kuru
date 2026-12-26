@@ -104,15 +104,14 @@ impl View {
     }
 
     pub(super) fn accept_history(&mut self, id: Uuid, result: Result<ComposerHistory>) {
-        if self.history_request() != Some(id) {
+        let Some(mut recall) = self.recall.take_if(|r| r.id == id && r.page.is_none()) else {
             return;
-        }
+        };
         let Ok(page) = result else {
-            self.cancel_recall();
+            (self.input, self.cursor, self.paste_chips) = recall.saved;
             self.notify("Project prompt history unavailable · try again");
             return;
         };
-        let mut recall = self.recall.take().expect("matched recall request");
         if page.prompts.is_empty() && !recall.searching() {
             self.notify("No submitted project prompts");
             return;
@@ -189,15 +188,14 @@ impl View {
                 self.recall = Some(recall);
                 return false;
             }
-            _ if !recall.searching() => {
-                let pending_enter =
-                    recall.page.is_none() && self.keys.matches(KeyAction::Send, key);
-                self.recall = Some(recall);
-                self.accept_recall();
-                return pending_enter;
-            }
             _ => {
-                let query = recall.query.as_mut().expect("search mode");
+                let Some(query) = &mut recall.query else {
+                    let pending_enter =
+                        recall.page.is_none() && self.keys.matches(KeyAction::Send, key);
+                    self.recall = Some(recall);
+                    self.accept_recall();
+                    return pending_enter;
+                };
                 match key.code {
                     _ if action == KeyAction::RecallErase => {
                         query.truncate(composer::previous_grapheme(query, query.len()))

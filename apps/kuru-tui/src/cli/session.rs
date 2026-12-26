@@ -58,7 +58,7 @@ pub(super) async fn inspect(
             tokio::task::spawn_blocking(move || {
                 let target = OutputTarget::open(&output, &cwd)?;
                 let mut staged = StagedExport::new(target.directory())?;
-                serde_json::to_writer_pretty(staged.file_mut(), &transcript)?;
+                serde_json::to_writer_pretty(staged.file_mut()?, &transcript)?;
                 staged.complete()?;
                 staged.publish(target)
             })

@@ -126,12 +126,6 @@ impl PasteChips {
         true
     }
 
-    pub(super) fn remove_at(&mut self, input: &str, cursor: usize) -> Option<PasteChip> {
-        let chip = self.chip_at_cursor(input, cursor)?;
-        let index = self.chips.iter().position(|candidate| candidate == chip)?;
-        Some(self.chips.remove(index))
-    }
-
     pub(super) fn expand_before_edit(&mut self, start: usize, end: usize) -> bool {
         let mut expanded = false;
         for chip in &mut self.chips {
@@ -396,7 +390,7 @@ mod tests {
         assert!(chips.toggle_at(&input, end));
         let (expanded, _) = chips.project(&input, end);
         assert_eq!(expanded, input);
-        let removed = chips.remove_at(&input, end).unwrap();
+        let removed = chips.get_at(&input, end).unwrap().clone();
         chips.apply_edit(removed.start, removed.end, 0);
         let mut remainder = input.clone();
         remainder.replace_range(removed.start..removed.end, "");
@@ -416,8 +410,10 @@ mod tests {
         assert_eq!(after_joined_grapheme, end);
         assert!(chips.get_at(&input, after_joined_grapheme).is_some());
         assert!(chips.toggle_at(&input, after_joined_grapheme));
-        let removed = chips.remove_at(&input, after_joined_grapheme).unwrap();
+        let removed = chips.get_at(&input, after_joined_grapheme).unwrap().clone();
         assert_eq!((removed.start, removed.end), (start, end));
+        chips.apply_edit(removed.start, removed.end, 0);
+        assert!(chips.get_at(&input, after_joined_grapheme).is_none());
         let mut remainder = input;
         remainder.replace_range(removed.start..removed.end, "");
         assert_eq!(remainder, "etail");
