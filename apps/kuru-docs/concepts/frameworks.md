@@ -152,6 +152,12 @@ When a rule withholds something, Kuru identifies the part, source and rule
 beside the answer. The notice contains no withheld content and stays out of
 the conversation. Each built-in keeps its private sources separate.
 
+If you enable the [personal profile](./memory#personal-profile) for
+this project and approve the recipient, each active part in IFS and
+Polyvagal can use entries you've confirmed. Any of them can suggest a
+correction. Check the source and wording in `/personal profile` before
+confirming a change. Private notes stay in the project.
+
 ## Who can act
 
 In every built-in framework a part can use [permitted workspace tools](../reference/tools)
@@ -182,12 +188,12 @@ who may send messages or choose when another relationship takes over.
 
 ## Who speaks
 
-An explicit target takes priority. In IFS, a part can bid to speak by
-reporting how relevant it is to this request and why. The highest current
-bid wins. Active focus breaks a tie at the top. A new report can change the
-speaker until the answer starts.
+An explicit target takes priority. In IFS and Polyvagal, each part can
+report how relevant it is to this request and why. The highest current
+bid wins after any task weighting. Active focus breaks a tie at the top.
+New evidence can change the speaker until the answer starts.
 
-The other frameworks currently give an active focus priority. They use
+Freudian and Jungian currently give an active focus priority. They use
 current reports next and favor the previous speaker in a tie at the top.
 A reported zero counts. A silent peer has no score in any framework.
 
@@ -300,12 +306,6 @@ originals remain available. A dream may suggest a roster change while
 keeping each role represented. A shared decision never opens another
 part's history.
 
-If you enable the [personal profile](./memory#personal-profile) for
-this project and approve the recipient, each active IFS part can use
-entries you've confirmed. Any part can suggest a correction. Check the
-source and wording in `/personal profile` before confirming a change.
-Private notes stay in the project.
-
 The [IFS Institute's outline](https://ifs-institute.com/resources/articles/internal-family-systems-model-outline)
 informs these roles and relationships. The literal existence of inner parts
 and their universality are disputed. Here Self brings curiosity to a
@@ -318,7 +318,8 @@ roles imply that you have experienced trauma.
 kuru --mode polyvagal
 ```
 
-Three flowing traces accompany three modeled tendencies. The framework can bring engagement, urgency, and conservation into the same discussion.
+Three flowing traces represent responses that can overlap. One part can
+ask who needs an update while another checks a recovery step.
 
 | Part         | Role          | Tendency                                           |
 | ------------ | ------------- | -------------------------------------------------- |
@@ -326,7 +327,46 @@ Three flowing traces accompany three modeled tendencies. The framework can bring
 | Mobilization | sympathetic   | Bring alertness and purposeful action              |
 | Conservation | dorsal_vagal  | Notice overload and suggest simpler recovery paths |
 
-These are computational roles, not measurements of anyone's nervous system.
+### How a checkpoint changes the work
+
+Say a migration failed halfway through and you need to decide whether
+to roll back. On a fresh discussion, Mobilization looks for a reversible
+step. Conservation can question the cost of another change. A successful
+check can bring Connection in to coordinate a decision. The check shows
+what ran. The parts still need evidence that the copy is complete.
+
+Kuru usually asks two voices first. An address, active relationship,
+waiting message or a part due to return can change the starting pair.
+An exact request such as “List the current directory” can go straight
+to Mobilization. Mentioning that action in a longer request keeps the
+ordinary discussion.
+
+- “Slow down” or “keep it simple” invites Conservation and Connection.
+  A request for less work takes priority over a blocker in the same
+  message. Every required check and permission still applies.
+- A blocker such as “failed” invites Mobilization and Conservation.
+  Asking for “more detail” invites Connection and Mobilization.
+- A blocked file read or shell command can invite Conservation. A
+  successful one can invite Connection. The usual contact and budget
+  limits apply. The invitation carries no file or command output.
+
+These cues adjust only current bids. A request to slow down halves
+Mobilization's score. A blocker in the request halves Connection's, and
+a request for more detail halves Conservation's. A blocked check halves
+both other scores relative to Conservation. A successful check restores
+full weight for everyone. Each cue replaces the previous one. The weights
+expire with the turn. Each part can keep a private record of what it
+checked, which response helped and where the evidence came from.
+
+To hear the group, focus an alliance. A member that had no place in the
+first round joins a later one under the same budget. Every member has to
+propose the same wording. For a direct answer, address a member.
+
+[Stephen Porges's account](https://pmc.ncbi.nlm.nih.gov/articles/PMC9216697/)
+inspired the three roles. An [independent assessment](https://pmc.ncbi.nlm.nih.gov/articles/PMC12937499/)
+disputes central physiological and evolutionary claims. Kuru uses this
+as a metaphor for the current work. It receives no physiological signal
+and draws no conclusions about your nervous system from your writing.
 
 ## Freudian {#freudian}
 

@@ -1011,9 +1011,9 @@ entry or discards a pending suggestion. Earlier wording can survive in
 revisions, backups and exports. Personal backup, restore and purge include
 the profile. Export includes current entries and pending suggestions.
 
-In IFS, each eligible active part can read confirmed entries and suggest
-additions or corrections. You decide what to confirm. Even a direct
-addition from another mode stays out of IFS prompts until you confirm it.
+In IFS and Polyvagal, each eligible active part can read confirmed entries
+and suggest additions or corrections. Even a direct addition from another
+mode stays out of these prompts until you confirm it.
 
 Modes grant reading and direct writing separately. Omitting
 `memory.profile` grants neither permission. An approved reader receives
