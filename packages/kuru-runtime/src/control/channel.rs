@@ -77,6 +77,8 @@ pub struct Reply {
     pub text: String,
     pub truncated: bool,
     pub reused: bool,
+    /// One-based roster position of a fresh speaker. No private names or actor IDs.
+    pub speaker_number: Option<usize>,
     pub permission_required: bool,
     pub denied: bool,
 }
@@ -149,16 +151,18 @@ impl Turn<'_> {
     }
 
     pub async fn run(self, images: Option<&Attachments>) -> Result<Reply> {
-        let result = self.execute(images).await?;
-        Ok(reply(&result))
+        self.execute(images).await.map(|(reply, _)| reply)
     }
 
-    async fn execute(self, images: Option<&Attachments>) -> Result<crate::ControlledTurnOutput> {
+    async fn execute(self, images: Option<&Attachments>) -> Result<(Reply, crate::TurnOutput)> {
         self.harness.channel_turn = true;
         let scope = ChannelScope(self.harness);
-        self.admitted
+        let result = self
+            .admitted
             .run_with_attachments(scope.0, None, images, None)
-            .await
+            .await?;
+        let reply = reply(&result, &scope.0.topology);
+        Ok((reply, result.output))
     }
 
     /// Tests compare the public projection and local actor behavior while
@@ -166,17 +170,27 @@ impl Turn<'_> {
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub async fn run_observed(self) -> Result<(Reply, crate::TurnOutput)> {
-        let result = self.execute(None).await?;
-        Ok((reply(&result), result.output))
+        self.execute(None).await
     }
 }
 
-fn reply(result: &crate::ControlledTurnOutput) -> Reply {
+fn reply(result: &crate::ControlledTurnOutput, topology: &crate::Topology) -> Reply {
     let (text, truncated) = public_text(&result.output.text, TEXT_LIMIT);
     let mut reply = Reply {
         text,
         truncated,
         reused: result.reused,
+        speaker_number: if result.reused {
+            None
+        } else {
+            topology
+                .parts
+                .iter()
+                .map(|part| &part.id)
+                .chain(topology.relationships.iter().map(|pair| &pair.id))
+                .position(|id| id == &result.output.speaker)
+                .map(|index| index + 1)
+        },
         permission_required: false,
         denied: false,
     };
