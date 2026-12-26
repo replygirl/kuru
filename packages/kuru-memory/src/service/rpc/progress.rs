@@ -222,6 +222,19 @@ pub(super) async fn observe<S: AsyncRead + AsyncWrite + Unpin, T>(
     .await
 }
 
+/// Wait for something the owner has not started, only while its client is
+/// connected.
+pub(super) async fn while_attached<S: AsyncRead + Unpin, T>(
+    client: &mut S,
+    waiting: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::select! {
+        biased;
+        result = waiting => result,
+        reason = departure(client) => Err(reason.into()),
+    }
+}
+
 /// Serve progress only for unpublished preparation. A blocked final progress
 /// frame must settle before the caller can make an exclusive publication.
 pub(super) async fn prepare_backup<S: AsyncRead + AsyncWrite + Unpin, T>(
