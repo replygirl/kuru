@@ -27,13 +27,14 @@ pub use activation::{
     PriorActivation, SilentChoice, SpeakerPassing,
 };
 pub use config::{
-    AuthorityClaim, AuthorityClaimCategory, AuthorityManifest, ClaimDigest, CodexPartModels,
-    Config, ConfigDisplayBounds, ConfigDisplayProjection, ConfigDisplayRow, ConfigSnapshot,
-    HookCommand, HookEvent, InvocationOverrides, LanguageServerConfig, LifecycleHooks,
-    ManifestDigest, McpConfig, McpOAuthConfig, MemoryConfig, ModelOrigin, ModelPreference,
-    ModelSettings, PartModels, ProjectPreferences, ResponsesRouteConfig, SafeClaimDisplay,
-    SafeManifest, SafeSource, SelectionOverrides, ThemeCatalog, ToolHookMatcher, UiConfig,
-    UiNotifications, UiThemeName, UpdateConfig, load_instructions,
+    AuthorityClaim, AuthorityClaimCategory, AuthorityManifest, ChoiceEdit, ChoiceTarget,
+    ClaimDigest, CodexPartModels, Config, ConfigChoice, ConfigDisplayBounds,
+    ConfigDisplayProjection, ConfigDisplayRow, ConfigSnapshot, HookCommand, HookEvent,
+    InvocationOverrides, LanguageServerConfig, LifecycleHooks, ManifestDigest, McpConfig,
+    McpOAuthConfig, MemoryConfig, ModelOrigin, ModelPreference, ModelSettings, PartModels,
+    ProjectPreferences, ResponsesRouteConfig, SafeClaimDisplay, SafeManifest, SafeSource,
+    SelectionOverrides, ThemeCatalog, ToolHookMatcher, UiConfig, UiNotifications, UiThemeName,
+    UnavailableAliases, UpdateConfig, UserPrompts, instruction_heading, load_instructions,
 };
 pub use context::{
     ContextBudget, ContextCompactionPolicy, ContextEstimate, ContextSizing, ContextSourceKind,

@@ -78,7 +78,7 @@ pub(crate) async fn provision_observed(
 ) -> Result<PathBuf> {
     config.validate()?;
     if let Some(binary) = &config.dolt_binary {
-        checked_regular(binary, true)?;
+        check_configured_executable(binary)?;
         // blocking-review: Resolve the just-checked configured executable before its startup probe.
         let binary = binary
             .canonicalize()
@@ -1897,9 +1897,20 @@ pub(crate) fn private_directory(path: &Path) -> Result<()> {
     files::private_dir(path).context("inspect private Dolt directory")
 }
 
+pub(crate) fn check_configured_executable(binary: &Path) -> Result<()> {
+    checked_regular(binary, true).context("check configured Dolt executable")?;
+    Ok(())
+}
+
 fn checked_regular(path: &Path, executable: bool) -> Result<fs::Metadata> {
-    let (_parent, file) = files::read(path, Privacy::Inherited)
-        .with_context(|| format!("inspect Dolt file {}", path.display()))?;
+    let (_parent, file) = files::read(path, Privacy::Inherited).map_err(|error| {
+        // The source may contain an expanded value. Keep the failure kind
+        // without carrying the path or the underlying error chain.
+        let kind = error
+            .downcast_ref::<std::io::Error>()
+            .map_or(std::io::ErrorKind::InvalidInput, std::io::Error::kind);
+        anyhow::anyhow!("cannot inspect Dolt file ({kind})")
+    })?;
     let metadata = file.metadata()?;
     #[cfg(unix)]
     ensure!(

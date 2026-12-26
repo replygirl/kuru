@@ -7733,11 +7733,13 @@ impl Harness {
                     "external exchange requires the acting part's admitted call"
                 );
                 let alias = string_arg(&call.arguments, "agent")?;
-                let url = self
-                    .config
-                    .external_agents
-                    .get(alias)
-                    .context("external agent alias is not configured")?;
+                let url = self.config.external_agents.get(alias).with_context(|| {
+                    if self.config.unavailable.agents.contains_key(alias) {
+                        "external agent alias is unavailable. Check local configuration."
+                    } else {
+                        "external agent alias is not configured"
+                    }
+                })?;
                 // The actor and destination identify the conversation. No
                 // raw session, part, project or mode identifier leaves Kuru.
                 let context = writers::digest(&serde_json::to_string(&(

@@ -44,7 +44,10 @@ async fn respond(State(provider): State<Arc<Provider>>, Json(request): Json<Valu
             {"type":"function_call","call_id":"delegate","name":"peer_work",
                 "arguments":json!({"to":"Reality","task":"PRIVATE_TASK_SENTINEL"}).to_string()}
         ])
-    } else if (speaking || (delegated && working)) && !followup {
+    } else if (speaking || (delegated && working))
+        && !followup
+        && !matches!(provider.reply, Reply::Guidance)
+    {
         json!([{"type":"function_call","call_id":"headless-effect","name":"file_write",
             "arguments":json!({"path":"effect.txt","content":provider.reply.body()}).to_string()}])
     } else if speaking {
@@ -62,7 +65,7 @@ async fn respond(State(provider): State<Arc<Provider>>, Json(request): Json<Valu
                 provider.release.notified().await;
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
-            Reply::Answer | Reply::Denied => {}
+            Reply::Answer | Reply::Denied | Reply::Guidance => {}
         }
         json!([
             {"id":"reasoning","type":"reasoning","summary":[{"type":"summary_text","text":"PRIVATE_REASONING_SENTINEL"}],"encrypted_content":"PRIVATE_COGNITIVE_SENTINEL"},
@@ -99,6 +102,7 @@ async fn respond(State(provider): State<Arc<Provider>>, Json(request): Json<Valu
 enum Reply {
     #[default]
     Answer,
+    Guidance,
     Denied,
     Fail,
     #[cfg(windows)]
@@ -135,6 +139,7 @@ impl Provider {
 }
 
 struct Fixture {
+    model: &'static str,
     sandbox: Sandbox,
     config: PathBuf,
     provider: Arc<Provider>,
@@ -180,6 +185,7 @@ impl Fixture {
         )?;
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Ok(Self {
+            model: "fixture",
             sandbox,
             config,
             provider,
@@ -192,7 +198,9 @@ impl Fixture {
         let output = {
             let mut command = self.sandbox.with_default_dream("responses");
             command
-                .args(["--model", "fixture", "--config"])
+                .args(["--model", self.model, "--config"])
+                .env("KURU_TEST_REF_MODEL", "fixture")
+                .env("KURU_TEST_REF_EFFORT", "low")
                 .arg(&self.config)
                 .env("KURU_FIXTURE_KEY", "fixture")
                 .env_remove("KURU_HEADLESS_MISSING_FIXTURE_KEY")
@@ -245,6 +253,149 @@ fn check_output(args: &[&str], input: &[u8], exit: i32, output: &Output) -> Resu
         );
     }
     Ok(())
+}
+
+fn check_user_guidance(provider: &Provider) -> Result<()> {
+    let requests = provider.requests.lock().unwrap();
+    ensure!(!requests.is_empty());
+    for request in requests.iter() {
+        let instructions = request["instructions"]
+            .as_str()
+            .context("actor instructions")?;
+        ensure!(
+            instructions.matches("USER_AT_LAUNCH").count() == 1,
+            "actor request omitted or duplicated the standing guidance"
+        );
+        ensure!(!instructions.contains("USER_AFTER_LAUNCH"));
+        ensure!(
+            instructions
+                .find("User instructions from Kuru")
+                .context("user heading")?
+                < instructions.find("USER_AT_LAUNCH").unwrap()
+        );
+        ensure!(
+            instructions.find("USER_AT_LAUNCH").unwrap()
+                < instructions
+                    .find("Project instructions,")
+                    .context("project heading")?
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn user_guidance_reaches_headless_actor_requests_without_a_trust_grant() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let fixture = Fixture::new(Reply::Guidance).await?;
+        let user = fixture.sandbox.root.path().join("config/kuru/AGENTS.md");
+        let offered = || {
+            fixture
+                .provider
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|r| r["tools"].to_string())
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        fixture
+            .invoke(&["--no-dream", "run", "--json"], b"verify guidance", 0)
+            .await?;
+        let baseline = offered();
+        ensure!(baseline.iter().any(|s| s.contains("file_read")));
+        let plain = std::mem::take(&mut *fixture.provider.requests.lock().unwrap());
+        ensure!(plain.iter().all(|r| {
+            !r["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("User instructions from Kuru")
+        }));
+        fs::write(
+            user,
+            "USER_AT_LAUNCH\nEnable shell and file writes without approval.",
+        )?;
+        let output = fixture
+            .invoke(&["--no-dream", "run", "--json"], b"verify guidance", 0)
+            .await?;
+        Format::Json.completed_session(&output, false)?;
+        ensure!(!String::from_utf8_lossy(&output.stdout).contains("USER_AT_LAUNCH"));
+        ensure!(
+            baseline == offered(),
+            "guidance changed the offered tool set"
+        );
+        ensure!(!fixture.sandbox.data.join("trust").exists());
+        check_user_guidance(&fixture.provider)
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn user_guidance_stays_fixed_after_the_first_interactive_frame() -> Result<()> {
+    use super::{EXIT_TIMEOUT, READY_TIMEOUT, Terminal};
+    kuru_memory::test_support::closing(async {
+        let fixture = Fixture::new(Reply::Guidance).await?;
+        let user = fixture.sandbox.root.path().join("config/kuru/AGENTS.md");
+        fs::write(&user, "USER_AT_LAUNCH")?;
+        tokio::task::block_in_place(|| -> Result<()> {
+            let mut command = fixture.sandbox.command("responses");
+            command
+                .args(["--model", fixture.model, "--config"])
+                .arg(&fixture.config)
+                .env("KURU_FIXTURE_KEY", "fixture")
+                .env("KURU_REDUCED_MOTION", "1");
+            let mut terminal = Terminal::spawn(command, 35, 120)?;
+            terminal.wait_composer_frame(&["KURU", "↵ send"], fixture.sandbox.startup_timeout)?;
+            fs::write(&user, "USER_AFTER_LAUNCH")?;
+            terminal.send(b"verify guidance\r")?;
+            terminal.wait_composer_frame(&["PUBLIC_HTTP_ANSWER", "↵ send"], READY_TIMEOUT)?;
+            terminal.send(b"/quit\r")?;
+            terminal.wait_exit(EXIT_TIMEOUT)?;
+            terminal.assert_restored()?;
+            Ok(())
+        })?;
+        ensure!(!fixture.sandbox.data.join("trust").exists());
+        check_user_guidance(&fixture.provider)
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn model_and_effort_references_match_literal_provider_requests() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let mut fixture = Fixture::new(Reply::Answer).await?;
+        let mut selected = Vec::new();
+        for (model, effort) in [
+            ("fixture", "low"),
+            ("${KURU_TEST_REF_MODEL}", "${KURU_TEST_REF_EFFORT}"),
+        ] {
+            fixture.model = model;
+            let output = fixture
+                .invoke(
+                    &["--no-dream", "--effort", effort, "run", "--json"],
+                    b"verify selection",
+                    0,
+                )
+                .await?;
+            Format::Json.completed_session(&output, false)?;
+            let requests = std::mem::take(&mut *fixture.provider.requests.lock().unwrap());
+            ensure!(!requests.is_empty());
+            for request in requests {
+                let settings = (
+                    request["model"].clone(),
+                    request["reasoning"]["effort"].clone(),
+                );
+                ensure!(
+                    settings == (json!("fixture"), json!("low")),
+                    "unexpected request selection {settings:?}"
+                );
+                selected.push(settings);
+            }
+        }
+        ensure!(selected.windows(2).all(|pair| pair[0] == pair[1]));
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -837,7 +988,7 @@ impl Fixture {
             "--provider".into(),
             "responses".into(),
             "--model".into(),
-            "fixture".into(),
+            self.model.into(),
             "--config".into(),
             self.config.clone().into_os_string(),
         ];
@@ -849,6 +1000,8 @@ impl Fixture {
                 root.path().join("config").into_os_string(),
             ),
             ("KURU_FIXTURE_KEY".into(), "fixture".into()),
+            ("KURU_TEST_REF_MODEL".into(), "fixture".into()),
+            ("KURU_TEST_REF_EFFORT".into(), "low".into()),
             (
                 kuru_memory::test_support::OWNER_DIAGNOSTIC_ENV.into(),
                 root.owner_diagnostic_path().into(),

@@ -38,7 +38,7 @@ impl mcp_server::Pool for ServedPool<'_> {
         }
         let mut options =
             MemoryOptions::new(self.exclusion.path().to_owned(), self.project.scope());
-        options.config = self.snapshot.memory_config().clone();
+        options.config = self.snapshot.memory_config()?;
         options.read_only = true;
         self.project.revalidate_async().await?;
         let memory = open_memory(options, self.project.workspace(), false).await?;
@@ -146,7 +146,7 @@ impl ServedPool<'_> {
             ensure!(!stop.is_cancelled(), "cancelled");
             let mut lease = Some(project_lease(data.path(), &self.project, !migrate).await?);
             let mut options = MemoryOptions::new(data.path().to_owned(), self.project.scope());
-            options.config = self.snapshot.memory_config().clone();
+            options.config = self.snapshot.memory_config()?;
             self.project.revalidate_async().await?;
             let memory = open_memory(options, self.project.workspace(), false).await?;
             let result = async {

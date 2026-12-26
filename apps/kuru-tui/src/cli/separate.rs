@@ -45,7 +45,7 @@ pub(super) async fn run(
     })
     .await??;
     let mut options = MemoryOptions::new(data.path().to_owned(), scope.clone());
-    options.config = snapshot.memory_config().clone();
+    options.config = snapshot.memory_config()?;
     match command {
         Command::Memory {
             command: MemoryCommand::Purge { yes },

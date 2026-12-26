@@ -63,7 +63,7 @@ const MAX_STATIC_HEADERS_BYTES: usize = 64 * 1024;
 
 pub(crate) struct McpHosts {
     clients: BTreeMap<String, Arc<McpClient>>,
-    disabled: BTreeSet<String>,
+    unavailable: BTreeMap<String, Option<String>>,
     routes: Arc<RwLock<BTreeMap<String, (String, String)>>>,
     admission: Arc<Admission>,
     cache: OnceLock<Arc<McpCatalogStore>>,
@@ -479,7 +479,7 @@ impl McpHosts {
         root_guard.revalidate()?;
         let root = root_guard.path().to_path_buf();
         let mut clients = BTreeMap::new();
-        let mut disabled = BTreeSet::new();
+        let mut unavailable = BTreeMap::new();
         let admission = Arc::new(Admission::new());
         for (name, config) in configs {
             ensure!(
@@ -494,7 +494,7 @@ impl McpHosts {
                 http::endpoint(url)?;
             }
             if !config.enabled {
-                disabled.insert(name.clone());
+                unavailable.insert(name.clone(), None);
                 continue;
             }
             clients.insert(
@@ -513,12 +513,17 @@ impl McpHosts {
         }
         Ok(Self {
             clients,
-            disabled,
+            unavailable,
             routes: Arc::new(RwLock::new(BTreeMap::new())),
             admission,
             cache: OnceLock::new(),
             credentials: OnceLock::new(),
         })
+    }
+
+    pub(crate) fn with_unavailable(mut self, aliases: &BTreeMap<String, Option<String>>) -> Self {
+        self.unavailable.extend(aliases.clone());
+        self
     }
 
     pub(crate) fn install_exclusion(&self, exclusion: Arc<DirectoryExclusion>) -> Result<()> {
@@ -597,14 +602,22 @@ impl McpHosts {
     }
 
     pub(crate) async fn oauth_status(&self, alias: &str) -> Result<McpOAuthAliasStatus> {
-        if self.disabled.contains(alias) {
+        if let Some(reason) = self.unavailable.get(alias) {
             return Ok(McpOAuthAliasStatus {
                 alias: alias.to_owned(),
-                state: "disabled",
-                availability: McpAvailability::Disabled,
+                state: if reason.is_some() {
+                    "unavailable"
+                } else {
+                    "disabled"
+                },
+                availability: if reason.is_some() {
+                    McpAvailability::Degraded
+                } else {
+                    McpAvailability::Disabled
+                },
                 expires_at: None,
                 scopes: Vec::new(),
-                diagnostic: None,
+                diagnostic: reason.clone(),
             });
         }
         let (client, store) = self.oauth_client_and_store(alias)?;
@@ -742,6 +755,9 @@ impl McpHosts {
         alias: &str,
     ) -> Result<(Arc<McpClient>, Arc<McpCredentialStore>)> {
         ensure_open(&self.admission)?;
+        if let Some(Some(reason)) = self.unavailable.get(alias) {
+            bail!("configured MCP alias {alias} is unavailable. {reason}");
+        }
         let client = self
             .clients
             .get(alias)
@@ -992,19 +1008,23 @@ impl McpHosts {
         let mut specs = Vec::new();
         let mut selectors = BTreeMap::new();
         let mut statuses = self
-            .disabled
+            .unavailable
             .iter()
-            .filter(|alias| match listing {
+            .filter(|(alias, _)| match listing {
                 Listing::All => true,
                 Listing::Alias(selected) => alias.as_str() == selected,
                 Listing::Changed(_) => false,
             })
-            .map(|alias| McpStatus {
+            .map(|(alias, reason)| McpStatus {
                 alias: alias.clone(),
-                availability: McpAvailability::Disabled,
+                availability: if reason.is_some() {
+                    McpAvailability::Degraded
+                } else {
+                    McpAvailability::Disabled
+                },
                 content: Content::default(),
                 names_only: false,
-                diagnostic: None,
+                diagnostic: reason.clone(),
             })
             .collect::<Vec<_>>();
         for result in join_all(discoveries).await {

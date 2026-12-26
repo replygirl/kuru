@@ -221,7 +221,8 @@ impl View {
             && !crate::commands::parse(&self.input).is_some_and(|request| {
                 matches!(
                     request.id,
-                    crate::commands::CommandId::Model
+                    crate::commands::CommandId::Config
+                        | crate::commands::CommandId::Model
                         | crate::commands::CommandId::Effort
                         | crate::commands::CommandId::Mode
                         | crate::commands::CommandId::Modes

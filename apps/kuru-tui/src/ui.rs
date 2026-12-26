@@ -57,6 +57,7 @@ mod arrangement;
 mod attachments;
 mod background;
 mod composer;
+mod config;
 mod conversation;
 mod edit;
 mod external_editor;
@@ -123,7 +124,7 @@ type SavedDraft = (String, usize, composer::PasteChips);
 /// A cross-worktree selection changes every workspace-bound part of the
 /// terminal. Only unsent user input follows the session across that boundary.
 pub(crate) struct WorkspaceSwitch {
-    launcher: crate::cli::session::Launcher,
+    launcher: Arc<crate::cli::session::Launcher>,
     pub(crate) next: Option<Box<crate::cli::session::Ready>>,
     carry: Option<queue::WorkspaceDraft>,
 }
@@ -131,7 +132,7 @@ pub(crate) struct WorkspaceSwitch {
 impl WorkspaceSwitch {
     pub(crate) fn new(launcher: crate::cli::session::Launcher) -> Self {
         Self {
-            launcher,
+            launcher: Arc::new(launcher),
             next: None,
             carry: None,
         }
@@ -293,6 +294,11 @@ fn session_picker_label(session: &SessionSummary) -> String {
 pub(crate) enum DispatchOutcome {
     Account(crate::authentication::session::Feedback),
     Command(String),
+    ConfigSaved {
+        report: String,
+        pins: crate::cli::session::ChoicePins,
+        switched: bool,
+    },
     Review(Box<inspection::Panel>),
     Report {
         text: String,
@@ -327,6 +333,7 @@ impl DispatchOutcome {
             Self::Turn(turn) => turn.output.session == session,
             Self::Command(_) | Self::Report { .. } | Self::Image(_) | Self::Retry(_) => true,
             Self::Account(feedback) => feedback.keep_queue,
+            Self::ConfigSaved { switched, .. } => *switched,
             Self::Shell(result) => result.as_ref().is_some_and(|r| r.exit_code == Some(0)),
             Self::McpInput(input) => input.as_ref().is_some_and(|i| i.session == session),
             Self::Session { .. }
@@ -401,6 +408,7 @@ pub struct View {
     pub model: String,
     pub effort: String,
     pub config_projection: Option<ConfigDisplayProjection>,
+    choice_pins: crate::cli::session::ChoicePins,
     pub session: String,
     pub parts: Vec<(String, String)>,
     pub activity: Vec<String>,
@@ -537,6 +545,7 @@ impl View {
             model: runtime.model,
             effort: runtime.effort,
             config_projection: None,
+            choice_pins: Default::default(),
             session,
             parts: runtime.parts,
             activity: vec![],
@@ -3516,13 +3525,39 @@ async fn apply_completion(
             view.status = "Inspecting notes".into();
             view.completion_locked = true;
         }
+        Ok(DispatchOutcome::ConfigSaved {
+            report,
+            pins,
+            switched,
+        }) => {
+            view.choice_pins = pins;
+            view.transcript.push(("config".into(), report));
+            view.scroll = 0;
+            view.show_scene = false;
+            view.status = if switched {
+                "Complete"
+            } else {
+                "Saved file only"
+            }
+            .into();
+            view.completion_locked = true;
+        }
         Ok(DispatchOutcome::Command(text)) => {
             if text.starts_with("Mode:")
                 || text.starts_with("Model:")
                 || text.starts_with("Profile:")
                 || text.starts_with("Effort:")
             {
-                view.notify(format!("{text} · saved for this project"));
+                if let Some(source) = config::pin_notice(&view.choice_pins, &text) {
+                    view.transcript.push((
+                        "kuru".into(),
+                        format!("{text} · saved for this project\n{source}"),
+                    ));
+                    view.show_scene = false;
+                    view.scroll = 0;
+                } else {
+                    view.notify(format!("{text} · saved for this project"));
+                }
             } else if !text.is_empty() {
                 view.transcript.push(("kuru".into(), text));
                 view.show_scene = false;
@@ -3740,7 +3775,7 @@ async fn run_loop_with_stream_and_notice<B, S>(
     mut streams: impl Iterator<Item = S>,
     mut notice: Option<MemoryNotice>,
     registry: commands::Registry,
-    config_projection: Option<ConfigDisplayProjection>,
+    config_projection: Option<(ConfigDisplayProjection, crate::cli::session::ChoicePins)>,
     mut terminal_signals: terminal_integration::Signals<'_>,
     mut exit_sender: Option<crate::exit_dream::Sender>,
 ) -> Result<()>
@@ -3785,7 +3820,10 @@ where
         view.transcript.push(("kuru".into(), notice));
         view.show_scene = false;
     }
-    view.config_projection = config_projection;
+    if let Some((projection, pins)) = config_projection {
+        view.config_projection = Some(projection);
+        view.choice_pins = pins;
+    }
     view.presentation = harness.config.ui.clone();
     view.theme = Theme::new(&view.presentation, terminal_signals.color_depth);
     view.hyperlinks = terminal_signals.hyperlinks;
@@ -4633,7 +4671,6 @@ where
                         command_id,
                         Some(
                             CommandId::Clear
-                                | CommandId::Config
                                 | CommandId::Help
                                 | CommandId::Permissions
                                 | CommandId::Quit
@@ -4724,6 +4761,9 @@ where
                     let note_update = (command_id == Some(CommandId::Notes)).then(|| view.notes.take()).flatten();
                     let inspection = view.review.take().and_then(|panel| panel.request);
                     let personal_recipient = view.targets.personal_recipient;
+                    let launcher = terminal_signals.switches.as_deref()
+                        .filter(|_| command_id == Some(CommandId::Config))
+                        .map(|switch| switch.launcher.clone());
                     let operation_cancellation = CancellationToken::new();
                     cancellation = Some(operation_cancellation.clone());
                     let (approval_tx, receiver) = mpsc::channel(1);
@@ -4750,6 +4790,7 @@ where
                                 &command,
                                 &operation_cancellation,
                                 DispatchReviews {
+                                    launcher,
                                     personal_recipient,
                                     boundary_cut,
                                     note_update,
@@ -4863,6 +4904,7 @@ pub(crate) async fn dispatch(
 
 #[derive(Default)]
 struct DispatchReviews {
+    launcher: Option<Arc<crate::cli::session::Launcher>>,
     personal_recipient: bool,
     inspection: Option<inspection::Request>,
     note_update: Option<Box<notes::Panel>>,
@@ -5077,6 +5119,7 @@ async fn dispatch_command(
     reviews: DispatchReviews,
 ) -> Result<DispatchOutcome> {
     let DispatchReviews {
+        launcher,
         personal_recipient,
         inspection,
         note_update,
@@ -5124,7 +5167,10 @@ async fn dispatch_command(
     let feedback = match request.id {
         CommandId::Theme => anyhow::bail!("/theme requires an interactive terminal"),
         CommandId::Copy => anyhow::bail!("/copy requires an interactive terminal"),
-        CommandId::Config => anyhow::bail!("/config is a local read-only TUI command"),
+        CommandId::Config => {
+            let launcher = launcher.context("/config requires an interactive terminal")?;
+            return Box::pin(config::save(harness, models, &launcher, args)).await;
+        }
         CommandId::Parts
         | CommandId::Relationships
         | CommandId::Dreams
@@ -5166,13 +5212,12 @@ async fn dispatch_command(
             .await?
         }
         CommandId::Mode => {
-            harness.set_mode(args.parse::<Mode>()?).await?;
-            let mode = harness.config.mode;
-            let label = harness.config.modes.composition_summary(mode).map_or_else(
-                || format!("Mode: {args}"),
-                |summary| format!("Mode: {args} · {summary}"),
-            );
-            models::opened(harness, models, label)?
+            config::select(
+                harness,
+                models,
+                kuru_core::ConfigChoice::Mode(args.parse()?),
+            )
+            .await?
         }
         command @ (CommandId::Model | CommandId::Effort)
             if args.starts_with('@') && harness.config.provider == "codex" =>
@@ -5182,12 +5227,12 @@ async fn dispatch_command(
         CommandId::Model => {
             let args = models::literal(args);
             ensure!(!args.is_empty(), "model ID required");
-            let effort = models
-                .iter()
-                .find(|m| m.id == args)
-                .and_then(|m| m.default_effort.clone());
-            harness.set_model(args, effort).await?;
-            format!("Model: {args}")
+            config::select(
+                harness,
+                models,
+                kuru_core::ConfigChoice::Model(args.to_owned()),
+            )
+            .await?
         }
         CommandId::Effort => {
             let effort = if args == "default" {
@@ -5197,9 +5242,12 @@ async fn dispatch_command(
                 ensure!(!args.is_empty(), "effort required");
                 Some(args)
             };
-            validate_effort(models, &harness.config.model, effort)?;
-            harness.set_effort(effort.map(str::to_owned)).await?;
-            format!("Effort: {args}")
+            config::select(
+                harness,
+                models,
+                kuru_core::ConfigChoice::Effort(effort.map(str::to_owned)),
+            )
+            .await?
         }
         CommandId::Focus => {
             harness

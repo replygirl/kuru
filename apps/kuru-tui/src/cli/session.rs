@@ -9,7 +9,7 @@ use kuru_memory::SessionCatalogRecord;
 #[derive(Clone)]
 pub(super) struct Sources {
     user: Option<PathBuf>,
-    user_prompt_root: Option<PathBuf>,
+    user_prompts: Option<kuru_core::UserPrompts>,
     managed: Option<PathBuf>,
 }
 
@@ -18,14 +18,13 @@ impl Sources {
         Self {
             user,
             managed: std::env::var_os("KURU_MANAGED_CONFIG").map(PathBuf::from),
-            user_prompt_root: std::env::var_os("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
-                .or_else(native_config_directory)
-                .map(|path| path.join("kuru")),
+            user_prompts: user_config_directory()
+                .as_deref()
+                .map(kuru_core::UserPrompts::new),
         }
     }
 
-    pub(super) async fn capture(
+    async fn read(
         &self,
         cli: &Cli,
         root: &Arc<Directory>,
@@ -37,10 +36,10 @@ impl Sources {
         let overrides = invocation_overrides(cli);
         let root = root.clone();
         let exclusion = exclusion.clone();
-        let snapshot = tokio::task::spawn_blocking(move || -> Result<_> {
-            let snapshot = ConfigSnapshot::parse_with_sources_excluding(
+        tokio::task::spawn_blocking(move || -> Result<_> {
+            let snapshot = ConfigSnapshot::parse_for_launch(
                 sources.user.as_deref(),
-                sources.user_prompt_root.as_deref(),
+                sources.user_prompts.as_ref(),
                 root.path(),
                 local
                     .as_ref()
@@ -55,14 +54,27 @@ impl Sources {
                 .context("workspace changed while configuration was being reviewed")?;
             Ok(snapshot)
         })
-        .await??;
+        .await?
+    }
+
+    pub(super) async fn capture(
+        &self,
+        cli: &Cli,
+        root: &Arc<Directory>,
+        exclusion: &Arc<DirectoryExclusion>,
+    ) -> Result<ConfigSnapshot> {
+        let snapshot = self.read(cli, root, exclusion).await?;
         for notice in snapshot.instruction_notices() {
             eprintln!("{notice}");
         }
         for notice in snapshot.prompt_catalog().notices() {
             eprintln!("{notice}");
         }
-        Ok(snapshot)
+        if matches!(cli.command, Some(Command::Config { .. })) {
+            Ok(snapshot)
+        } else {
+            snapshot.bind_workspace_targets()
+        }
     }
 }
 
@@ -132,7 +144,7 @@ pub(crate) struct Controls {
     pub local: Option<crate::control::Local>,
     pub models: Vec<ModelInfo>,
     pub registry: commands::Registry,
-    pub projection: Option<kuru_core::ConfigDisplayProjection>,
+    pub projection: Option<(kuru_core::ConfigDisplayProjection, ChoicePins)>,
     pub accounts: Option<Terminal>,
     pub notice: Option<MemoryNotice>,
     pub separate: Option<MemoryNotice>,
@@ -151,7 +163,30 @@ impl Ready {
     }
 }
 
+pub(crate) type ChoicePins = std::collections::BTreeMap<&'static str, String>;
+
 impl Launcher {
+    pub(crate) async fn save_choice(
+        &self,
+        harness: &Harness,
+        request: &SetChoice,
+    ) -> Result<(String, ChoicePins)> {
+        let root = harness.workspace_project().workspace_root();
+        // A save reviews fresh input for this edit alone. It never installs
+        // newly discovered commands, tools or providers into the session.
+        let snapshot = self.sources.read(&self.cli, &root, &self.exclusion).await?;
+        let mut pins = snapshot.choice_pins()?;
+        if request.is_local() {
+            pins.entry(request.choice()?.key())
+                .or_insert_with(|| ".kuru/config.local.toml".into());
+        }
+        let saved = Harness::load_preferences(harness.memory(), root.path()).await?;
+        let report = request
+            .save(&root, &self.exclusion, &snapshot, Some(&saved))
+            .await?;
+        Ok((report, pins))
+    }
+
     async fn check_destination(&self, project: &Project) -> Result<()> {
         let data = self.data.clone();
         let exclusion = self.exclusion.clone();
@@ -192,7 +227,8 @@ impl Launcher {
         preflight_workspace(&self.cli, &root, data, &snapshot, Some(&project)).await?;
         self.check_destination(&project).await?;
         let mut options = MemoryOptions::new(data.to_owned(), scope.clone());
-        options.config = snapshot.memory_config().clone();
+        let snapshot = snapshot.for_command(relevant_claims(&self.cli));
+        options.config = snapshot.memory_config()?;
         let memory = MemoryStore::attach_for_handoff(
             options,
             project.workspace().to_owned(),
@@ -207,6 +243,7 @@ impl Launcher {
             );
             let preferences = Harness::load_preferences(&memory, project.workspace()).await?;
             let config = snapshot.finalize(&preferences)?;
+            report_unavailable_agents(&config);
             let target = Workspace {
                 project,
                 snapshot,
@@ -378,15 +415,18 @@ impl Workspace {
                     separate,
                     directory: expected.map(|_| format!("Tools use {:?}", root.path())),
                     registry: commands::Registry::from_catalog(snapshot.prompt_catalog()),
-                    projection: Some(snapshot.display_projection(
-                        &preferences,
-                        ConfigDisplayBounds {
-                            max_layers: 32,
-                            max_rows: 64,
-                            max_value_bytes: 384,
-                            max_total_bytes: 48 * 1024,
-                        },
-                    )?),
+                    projection: Some((
+                        snapshot.display_projection(
+                            &preferences,
+                            ConfigDisplayBounds {
+                                max_layers: 32,
+                                max_rows: 64,
+                                max_value_bytes: 384,
+                                max_total_bytes: 48 * 1024,
+                            },
+                        )?,
+                        snapshot.choice_pins()?,
+                    )),
                 })
             } else {
                 None
