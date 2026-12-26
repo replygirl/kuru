@@ -808,6 +808,7 @@ pub struct Harness {
     pub config: Config,
     pub(crate) profile: ModeProfile,
     configured_profile: Option<ModeProfile>,
+    definitions: wording::SeenDefinitions,
     conversation_profiles: kuru_core::conversation::Profiles,
     pub topology: Topology,
     pub session: Session,
@@ -1443,6 +1444,7 @@ impl Harness {
         let memory = writers::selected(&memory, project, &profile, Some(&session.id));
         let keys = checked_state_keys(&scope, &profile)?;
         let session_key = format!("{scope}/session/{}", session.id);
+        let mut definitions = wording::SeenDefinitions::read(&memory, &scope, &config).await?;
         let snapshot =
             topology_state::load(&memory, &keys, &profile, Some(&session_key), None).await?;
         checked_transcript_key(&scope, &session.id, &profile)?;
@@ -1460,6 +1462,7 @@ impl Harness {
                 snapshot
             }
         };
+        definitions.adopted(profile.mode, &config);
         let topology = snapshot.topology;
         let actor_namespaces = prepared_actor_namespaces(&scope, &profile, &topology)?;
         ensure_layout(&memory, &scope, &profile, snapshot.expectation).await?;
@@ -1484,6 +1487,7 @@ impl Harness {
             config,
             profile,
             configured_profile: override_profile,
+            definitions,
             conversation_profiles: Default::default(),
             topology,
             session,
@@ -2167,7 +2171,9 @@ impl Harness {
         let selected = self.session_memory(profile.mode, &session.id)?;
         let snapshot =
             if matches!(profile.mode, Mode::Authored(_)) && profile.mode != self.profile.mode {
-                wording::launch(&selected, &keys, &profile, &config, &key, snapshot).await?
+                self.definitions
+                    .enter(&selected, &keys, &profile, &config, &key, snapshot)
+                    .await?
             } else {
                 snapshot
             };
@@ -4860,7 +4866,9 @@ impl Harness {
                 self.tools.revalidate_root()?;
                 let selected = self.session_memory(mode, &self.session.id)?;
                 let session_key = format!("{}/session/{}", self.scope, self.session.id);
-                next = wording::launch(&selected, &keys, &profile, &config, &session_key, next)
+                next = self
+                    .definitions
+                    .enter(&selected, &keys, &profile, &config, &session_key, next)
                     .await?;
             }
             if mode != self.profile.mode && !matches!(next.expectation, StateExpectation::Absent) {

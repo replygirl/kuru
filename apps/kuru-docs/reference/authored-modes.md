@@ -106,7 +106,10 @@ separately from the instructions sent to parts.
 Moving the file or editing a name, role or instruction preserves memory
 when the IDs stay the same. Reopen to use the new wording. If another
 launch has already applied a different definition, the older session stops
-before its next turn and asks you to reopen.
+before its next turn and asks you to reopen. The older launch cannot switch
+back to that mode or resume one of its sessions either, so the newer
+definition stays. If you start in another mode, Kuru applies your edited file
+when you switch to its mode, unless another launch has changed it first.
 
 Removing a part archives it with its notes. Restoring its ID restores the
 same part. An unrelated edit leaves dream additions and retirements in

@@ -389,3 +389,142 @@ async fn withdraw_links(memory: &MemoryStore, path: &Path) -> Result<()> {
     h.shutdown(false).await?;
     Ok(())
 }
+
+/// A launch keeps the files it reviewed at the start. Once a later launch has
+/// adopted an edited file, going back to that mode must not undo the edit.
+#[tokio::test]
+async fn an_older_launch_cannot_switch_back_over_a_later_definition() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let project = tempfile::tempdir()?;
+        let (memory, _, _data) = open_memory(project.path()).await;
+        let result = Box::pin(switch_back(&memory, project.path())).await;
+        memory.close().await?;
+        result
+    })
+    .await
+}
+
+async fn switch_back(memory: &MemoryStore, path: &Path) -> Result<()> {
+    let original = capture(path, EXAMPLE)?;
+    let mode = original.mode;
+    let (mut old, _) = open(memory, path, original, None).await?;
+    let edited = capture(path, &EXAMPLE.replace("Maker", "Designer"))?;
+    let (mut now, _) = open(memory, path, edited, None).await?;
+    old.set_mode(Mode::Ifs).await?;
+    refused(old.set_mode(mode).await)?;
+    ensure!(old.profile.mode == Mode::Ifs && old.session.mode == Mode::Ifs);
+    old.run("Carry on here").await?;
+    kept(memory, &mut now, "Designer").await?;
+    old.shutdown(false).await?;
+    now.shutdown(false).await
+}
+
+/// Resuming is the other way back into a mode that this launch is not using.
+#[tokio::test]
+async fn an_older_launch_cannot_resume_over_a_later_definition() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let project = tempfile::tempdir()?;
+        let (memory, _, _data) = open_memory(project.path()).await;
+        let result = Box::pin(resume_back(&memory, project.path())).await;
+        memory.close().await?;
+        result
+    })
+    .await
+}
+
+async fn resume_back(memory: &MemoryStore, path: &Path) -> Result<()> {
+    let original = capture(path, EXAMPLE)?;
+    let (mut first, _) = open(memory, path, original.clone(), None).await?;
+    let saved = first.session.id.clone();
+    first.shutdown(false).await?;
+    let elsewhere = Config {
+        mode: Mode::Ifs,
+        ..original
+    };
+    let (mut old, _) = open(memory, path, elsewhere, None).await?;
+    let current = old.session.id.clone();
+    let edited = capture(path, &EXAMPLE.replace("Maker", "Designer"))?;
+    let (mut now, _) = open(memory, path, edited.clone(), None).await?;
+    refused(old.resume_session(&saved).await)?;
+    ensure!(old.session.id == current && old.profile.mode == Mode::Ifs);
+    old.run("Carry on here").await?;
+    kept(memory, &mut now, "Designer").await?;
+    old.shutdown(false).await?;
+    now.shutdown(false).await?;
+    // The refusal leaves the saved session to a launch with the edited file.
+    let (mut again, _) = open(memory, path, edited, Some(&saved)).await?;
+    ensure!(part(&again, MAKER)?.name == "Designer");
+    again.shutdown(false).await
+}
+
+/// Starting elsewhere does not make a reviewed edit older. It is adopted on
+/// the way into its mode, until another launch adopts something else.
+#[tokio::test]
+async fn a_launch_in_another_mode_adopts_its_edit_once() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let project = tempfile::tempdir()?;
+        let (memory, _, _data) = open_memory(project.path()).await;
+        let result = Box::pin(adopt_on_switch(&memory, project.path())).await;
+        memory.close().await?;
+        result
+    })
+    .await
+}
+
+async fn adopt_on_switch(memory: &MemoryStore, path: &Path) -> Result<()> {
+    let original = capture(path, EXAMPLE)?;
+    let mode = original.mode;
+    let away = |config: &Config| Config {
+        mode: Mode::Ifs,
+        ..config.clone()
+    };
+    // Nothing is stored for this mode yet, and the switch creates it.
+    let (mut first, _) = open(memory, path, away(&original), None).await?;
+    first.set_mode(mode).await?;
+    let saved = first.session.id.clone();
+    first.shutdown(false).await?;
+    let edited = capture(path, &EXAMPLE.replace("Maker", "Designer"))?;
+    for resume in [false, true] {
+        let (mut back, _) = open(memory, path, original.clone(), None).await?;
+        ensure!(part(&back, MAKER)?.name == "Maker");
+        back.shutdown(false).await?;
+        let (mut launch, _) = open(memory, path, away(&edited), None).await?;
+        if resume {
+            launch.resume_session(&saved).await?;
+        } else {
+            launch.set_mode(mode).await?;
+        }
+        ensure!(part(&launch, MAKER)?.name == "Designer");
+        launch.run("Inspect").await?;
+        launch.set_mode(Mode::Ifs).await?;
+        launch.set_mode(mode).await?;
+        launch.set_mode(Mode::Ifs).await?;
+        // The earlier text is stored again, now by a later launch. This one
+        // saw it at the start, but has replaced it since.
+        let (mut later, _) = open(memory, path, original.clone(), None).await?;
+        refused(launch.set_mode(mode).await)?;
+        kept(memory, &mut later, "Maker").await?;
+        launch.shutdown(false).await?;
+        later.shutdown(false).await?;
+    }
+    Ok(())
+}
+
+fn refused(result: Result<()>) -> Result<()> {
+    let error = result.err().context("an older definition was adopted")?;
+    ensure!(error.is::<crate::SupersededDefinition>(), "{error:#}");
+    Ok(())
+}
+
+/// The stored pool still has the later launch's text, and that launch can run.
+async fn kept(memory: &MemoryStore, now: &mut Harness, name: &str) -> Result<()> {
+    let stored =
+        crate::engine::read_topology_with_profile(memory, &now.scope, &now.profile).await?;
+    let maker = stored.parts.iter().find(|p| p.id == MAKER);
+    ensure!(
+        maker.is_some_and(|p| p.name == name),
+        "an older definition replaced the stored one"
+    );
+    now.run("Inspect").await?;
+    Ok(())
+}

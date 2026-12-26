@@ -12,7 +12,7 @@ Kuru SHALL capture user and reviewed project definitions once per invocation. A 
 - **THEN** Kuru reports source, availability, defaults, contested claims and departures, and labels an authored profile with its own title.
 
 ### Requirement: Reconcile edited authored parts
-The memory owner MUST reconcile file membership by stable identity, preserve retirement and dream additions, archive missing parts reversibly and keep earlier memories and renamed modes separate. An active session MUST NOT consume an instruction it did not review. An incompatible stored definition MUST stop the next turn before inference.
+The memory owner MUST reconcile file membership by stable identity, preserve retirement and dream additions, archive missing parts reversibly and keep earlier memories and renamed modes separate. An active session MUST NOT consume an instruction it did not review. An incompatible stored definition MUST stop the next turn before inference. A launch MUST NOT replace a definition that another launch adopted after it started or last opened that mode.
 
 #### Scenario: Revision and dream undo
 - **WHEN** a file edits wording, adds or restores an identity or removes one after a dream
@@ -29,3 +29,8 @@ The memory owner MUST reconcile file membership by stable identity, preserve ret
 #### Scenario: Concurrent sessions
 - **WHEN** another launch reconciles different instructions for the same identity
 - **THEN** the earlier session detects the mismatch before running with any replacement instruction.
+
+#### Scenario: Returning to an edited mode
+- **WHEN** a launch switches or resumes into an authored mode whose stored definition another launch has changed
+- **THEN** it keeps its current session, adopts nothing and asks the person to reopen
+- **AND** a launch that finds the stored definition as it was at the start adopts its own reviewed edit.

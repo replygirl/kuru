@@ -215,6 +215,62 @@ pub(super) fn require_current(
     Ok(())
 }
 
+/// The definition each reviewed mode had in the store when this launch
+/// started or last opened it. Any other stored definition was adopted by
+/// another launch since then. Generations have no order of their own.
+#[derive(Default)]
+pub(super) struct SeenDefinitions(BTreeMap<Mode, String>);
+
+impl SeenDefinitions {
+    pub(super) async fn read(memory: &MemoryStore, scope: &str, config: &Config) -> Result<Self> {
+        let mut seen = Self::default();
+        for mode in config.modes.authored() {
+            if config.modes.generation(mode).is_none() {
+                continue;
+            }
+            let key = StateKeys::for_mode(scope, mode).membership;
+            // A damaged record is reported by the mode that opens it.
+            let stored = memory
+                .get(&key)
+                .await?
+                .and_then(|value| MembershipRecord::decode(value, false).ok());
+            if let Some(file) = stored.and_then(|members| members.file) {
+                seen.0.insert(mode, file.generation);
+            }
+        }
+        Ok(seen)
+    }
+
+    pub(super) fn adopted(&mut self, mode: Mode, config: &Config) {
+        if let Some(generation) = config.modes.generation(mode) {
+            self.0.insert(mode, generation.into());
+        }
+    }
+
+    /// Open a mode that this launch was not using. Its reviewed file is
+    /// adopted only over the definition that this launch knows about.
+    pub(super) async fn enter(
+        &mut self,
+        memory: &MemoryStore,
+        keys: &StateKeys,
+        profile: &ModeProfile,
+        config: &Config,
+        session: &str,
+        snapshot: TopologySnapshot,
+    ) -> Result<TopologySnapshot> {
+        let mode = profile.mode;
+        if let Some(file) = &snapshot.topology.file
+            && config.modes.generation(mode) != Some(file.generation.as_str())
+            && self.0.get(&mode) != Some(&file.generation)
+        {
+            return Err(SupersededDefinition(mode).into());
+        }
+        let current = launch(memory, keys, profile, config, session, snapshot).await?;
+        self.adopted(mode, config);
+        Ok(current)
+    }
+}
+
 pub(super) async fn launch(
     memory: &MemoryStore,
     keys: &StateKeys,
