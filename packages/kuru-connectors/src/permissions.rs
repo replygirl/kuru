@@ -350,14 +350,30 @@ pub trait PermissionGrantStore: Send + Sync {
 #[derive(Clone)]
 pub struct ApprovalSender {
     sender: mpsc::Sender<ApprovalRequest>,
+    worker: Option<Arc<str>>,
 }
 
 impl ApprovalSender {
     pub fn new(sender: mpsc::Sender<ApprovalRequest>) -> Self {
-        Self { sender }
+        Self {
+            sender,
+            worker: None,
+        }
     }
 
-    async fn ask(&self, display: PermissionDisplay, scope: GrantScope) -> PermissionOutcome {
+    /// Identify the caller to the reviewer without changing the scope that
+    /// gets authorized, stored or revoked.
+    pub fn for_worker(&self, part: &str, ordinal: u16) -> Self {
+        Self {
+            sender: self.sender.clone(),
+            worker: Some(format!("worker {ordinal} for {}", bounded_redacted(part)).into()),
+        }
+    }
+
+    async fn ask(&self, mut display: PermissionDisplay, scope: GrantScope) -> PermissionOutcome {
+        if let Some(worker) = &self.worker {
+            display.label = format!("{worker} · {}", display.label);
+        }
         let (reply, receive) = oneshot::channel();
         if self
             .sender
@@ -1428,6 +1444,33 @@ mod tests {
             service.authorize(&second, None).await.unwrap(),
             PermissionOutcome::PermissionRequired
         );
+        let (sender, mut reviews) = mpsc::channel(1);
+        let worker = ApprovalSender::new(sender).for_worker("reader", 2);
+        assert!(
+            tokio::time::timeout(crate::IO_TIMEOUT, service.authorize(&first, Some(&worker)))
+                .await
+                .expect("worker ignored existing grant")
+                .unwrap()
+                .is_authorized()
+        );
+        assert!(reviews.try_recv().is_err());
+        let reviewed = async {
+            let request = reviews.recv().await.unwrap();
+            assert_eq!(
+                request.display.label,
+                "worker 2 for reader · native file write"
+            );
+            assert_eq!(request.display.scope, "project file notes/two.md");
+            assert_eq!(request.scope.target().unwrap().as_str(), "notes/two.md");
+            request.reply.send(ApprovalAnswer::Deny).unwrap();
+        };
+        let (outcome, ()) = tokio::time::timeout(crate::IO_TIMEOUT, async {
+            tokio::join!(service.authorize(&second, Some(&worker)), reviewed)
+        })
+        .await
+        .expect("worker review did not settle");
+        assert_eq!(outcome.unwrap(), PermissionOutcome::Denied);
+        assert_eq!(service.inspect().unwrap().session.len(), 1);
         service.reset_session().unwrap();
         assert!(service.inspect().unwrap().session.is_empty());
     }

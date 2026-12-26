@@ -23,6 +23,8 @@ use std::{
 };
 use tokio::sync::watch;
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixture;
 #[cfg(test)]
 mod tests;
 
@@ -40,6 +42,9 @@ const READERS: usize = 128;
 pub struct JobScope {
     pub version: ModeVersion,
     pub policy: WorkPolicy,
+    /// A private worker can control only its own jobs, even when the
+    /// initiating part has permission to take over another part's job.
+    pub worker: Option<String>,
     pub shell_denied: bool,
     pub owner_loss: Pin<Box<dyn Future<Output = ()> + Send + Sync>>,
 }
@@ -89,6 +94,7 @@ pub(crate) struct Job {
     note: Option<&'static str>,
     session: String,
     actor: String,
+    worker: Option<String>,
     version: ModeVersion,
     owner: ShellRegistry,
     state: watch::Sender<State>,
@@ -220,7 +226,9 @@ impl Job {
         ensure!(
             !scope.shell_denied
                 && scope.version == self.version
-                && (context.actor_id == self.actor || access == BackgroundAccess::ActivePeers),
+                && scope.worker == self.worker
+                && (context.actor_id == self.actor
+                    || (self.worker.is_none() && access == BackgroundAccess::ActivePeers)),
             "shell job unavailable to this part"
         );
         Ok(())
@@ -300,7 +308,7 @@ impl Jobs {
     fn reserve(
         &self,
         context: &ToolInvocationContext,
-        version: ModeVersion,
+        scope: &JobScope,
         note: Option<&'static str>,
     ) -> Result<Arc<Job>> {
         let mut table = self.table();
@@ -318,7 +326,8 @@ impl Jobs {
             note,
             session: context.session_id.clone(),
             actor: context.actor_id.clone(),
-            version,
+            worker: scope.worker.clone(),
+            version: scope.version.clone(),
             owner: ShellRegistry::new(),
             state: watch::Sender::new(State::default()),
             stdout: watch::Sender::new(Recent::default()),
@@ -355,7 +364,7 @@ impl Jobs {
                 .try_acquire()
                 .context("shell owner capacity exhausted")?,
         ));
-        let job = self.reserve(context, scope.version, note)?;
+        let job = self.reserve(context, &scope, note)?;
         if let Some(flag) = effect {
             flag.store(true, Ordering::Release);
         }
@@ -427,7 +436,18 @@ impl Jobs {
     }
 
     pub(crate) async fn close(&self, session: Option<&str>) -> Result<()> {
-        let selected = |job: &&Arc<Job>| session.is_none_or(|session| session == job.session);
+        self.close_selected(session, None).await
+    }
+
+    pub(crate) async fn close_selected(
+        &self,
+        session: Option<&str>,
+        worker: Option<&str>,
+    ) -> Result<()> {
+        let selected = |job: &&Arc<Job>| {
+            session.is_none_or(|session| session == job.session)
+                && worker.is_none_or(|id| job.worker.as_deref() == Some(id))
+        };
         let jobs = {
             let mut table = self.table();
             table.closed |= session.is_none();
@@ -466,10 +486,16 @@ impl SessionJobs {
     }
 
     fn find(&self, handle: &str) -> Result<Arc<Job>> {
-        self.jobs
+        let job = self
+            .jobs
             .upgrade()
             .context("shell host closed")?
-            .find(&self.session, handle)
+            .find(&self.session, handle)?;
+        ensure!(
+            job.worker.is_none(),
+            "shell job unavailable in this session"
+        );
+        Ok(job)
     }
 
     pub fn list(&self) -> Vec<JobInfo> {
@@ -479,7 +505,7 @@ impl SessionJobs {
                 jobs.table()
                     .jobs
                     .iter()
-                    .filter(|job| job.session == self.session)
+                    .filter(|job| job.session == self.session && job.worker.is_none())
                     .map(|job| job.info())
                     .collect()
             })

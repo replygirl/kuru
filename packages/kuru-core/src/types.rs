@@ -16,8 +16,10 @@ pub enum TurnLimitReason {
     ToolCalls,
     PeerRounds,
     HandoffShare,
+    WorkerDepth,
     WorkerFanOut,
     WorkerRequests,
+    WorkerTranscript,
     LegacyUnspecified,
 }
 

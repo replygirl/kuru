@@ -130,7 +130,12 @@ impl Harness {
         }
     }
 
-    fn job_scope(&self, actor: &str, name: &str) -> Result<Option<Box<kuru_connectors::JobScope>>> {
+    fn job_scope(
+        &self,
+        actor: &str,
+        name: &str,
+        worker: Option<&kuru_memory::WorkerInfo>,
+    ) -> Result<Option<Box<kuru_connectors::JobScope>>> {
         use kuru_core::{NativeTool, PermissionAction, PermissionSelector};
         let tool = match name {
             "shell_start" => NativeTool::ShellStart,
@@ -154,6 +159,7 @@ impl Harness {
         Ok(Some(Box::new(kuru_connectors::JobScope {
             version,
             policy: self.profile.work,
+            worker: worker.map(|w| w.id.clone()),
             shell_denied: self
                 .config
                 .permission_decision(&PermissionSelector::native(tool), None)
@@ -162,6 +168,176 @@ impl Harness {
                 presence.lost().await;
             }),
         })))
+    }
+
+    pub(super) async fn run_workspace_call(
+        &mut self,
+        turn: &mut Dispatch<'_>,
+        (actor, invocation_id): (&str, &str),
+        call: &ToolCall,
+        card: Option<&ToolCardBinding>,
+        worker: Option<&kuru_memory::WorkerInfo>,
+        batch_images: Option<&mut kuru_connectors::images::Attachments>,
+    ) -> Result<(
+        Result<String>,
+        Option<kuru_connectors::images::PreparedImage>,
+    )> {
+        let turn_id = turn.turn_id;
+        let cancellation = turn.cancellation;
+        let reviews = turn.reviews;
+        let mut image = None;
+        let span = tracing::info_span!(
+            target: "kuru.tool",
+            "tool",
+            tool = "external",
+            operation = "external"
+        );
+        let started = tokio::time::Instant::now();
+        // A worker's outer delegation already owns the interrupted batch
+        // marker. An individual workspace tool needs its own effect boundary.
+        let serial = worker
+            .is_none()
+            .then(|| self.tool_batches.serial_effect(actor));
+        let nested = AtomicBool::new(false);
+        let effect = serial.as_deref().unwrap_or(&nested);
+        let asker = (call.name == "ask_user").then(|| self.question_requester(actor));
+        let mut tool_reviews = kuru_connectors::ToolReviews {
+            stop: Some(&cancellation.inner),
+            asker: asker.as_deref(),
+            ..reviews.tools
+        };
+        let scoped = worker.and_then(|w| {
+            tool_reviews
+                .permission
+                .map(|sender| sender.for_worker(actor, w.origin.ordinal))
+        });
+        if worker.is_some() {
+            tool_reviews.permission = scoped.as_ref();
+            tool_reviews.questions = None;
+        }
+        let slot = if call.name == "ask_user" && tool_reviews.questions.is_some() {
+            let slot = reviews.inbox.and_then(TurnInbox::reserve_question);
+            if slot.is_none() {
+                tool_reviews.questions = None;
+            }
+            slot
+        } else {
+            None
+        };
+        let mut result = async {
+            let execution = async {
+                Ok(self
+                    .tools
+                    .execute_for_actor_observed(
+                        &call.name,
+                        call.arguments.clone(),
+                        tool_reviews,
+                        &kuru_connectors::ToolInvocationContext {
+                            session_id: self.session.id.clone(),
+                            turn_id: turn_id.to_owned(),
+                            actor_id: actor.to_owned(),
+                            invocation_id: invocation_id.to_owned(),
+                            call_id: call.id.clone(),
+                        },
+                        card.and_then(|card| card.progress.as_ref()),
+                        Some(turn.native_hold.clone()),
+                        Some(effect),
+                        self.job_scope(actor, &call.name, worker)?,
+                    )
+                    .await)
+            };
+            tokio::pin!(execution);
+            // Prefer an answer already submitted to an interrupt
+            // arriving in the same wake. Persist it before stopping.
+            let outcome = if slot.is_some() {
+                tokio::select! {
+                    biased;
+                    done = &mut execution => done,
+                    () = cancellation.cancelled() => Err(TurnCancelled.into()),
+                }
+            } else {
+                cancellation.wait(&mut execution).await
+            };
+            // Permission prompts remain cancellable. Once a file
+            // mutation has been issued we can still obtain its
+            // actual outcome, including a committed checkpoint.
+            if outcome.is_err()
+                && effect.load(Ordering::Acquire)
+                && matches!(
+                    call.name.as_str(),
+                    "file_write" | "file_edit" | "file_delete"
+                )
+            {
+                execution.await
+            } else {
+                outcome
+            }
+        }
+        .instrument(span.clone())
+        .await;
+        if result.is_err() {
+            self.tools.drain_file_workers().await;
+        }
+        if let Ok(outcome) = &mut result
+            && let Some(batch_images) = batch_images
+            && outcome.result.is_ok()
+            && let Some(pixels) = &outcome.image
+        {
+            // The next request carries these pixels whether or not
+            // they fit. Let the part choose while it still can.
+            let mut with_this = batch_images.clone();
+            let room = match with_this.push(pixels.clone()) {
+                Ok(()) => {
+                    self.provider
+                        .check_tool_images(&self.namespace(actor), &with_this)
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            match room {
+                Ok(()) => *batch_images = with_this,
+                Err(error) => {
+                    outcome.image = None;
+                    outcome.result = Err(anyhow::anyhow!(
+                        "the image does not fit beside the images already in this request: {error}"
+                    ));
+                }
+            }
+        }
+        if let Ok(outcome) = &mut result
+            && let Some(exchange) = outcome.question.take()
+        {
+            let slot = slot.context("public question has no active turn")?;
+            Box::pin(self.checkpoint_question(slot, turn.next_request, actor, *exchange)).await?;
+        }
+        let result = result
+            .and_then(|outcome| {
+                if let Some(instructions) = outcome.instructions {
+                    self.instructions = instructions;
+                    self.withdraw_joint_bids();
+                    self.activation.trials.clear();
+                    self.activation.exchange.invalidate();
+                    self.activation.batch = None;
+                    self.activation.task = None;
+                    turn.instruction_generation += 1;
+                }
+                let metadata = outcome.result?;
+                if let Some(pixels) = outcome.image {
+                    turn.images.push(pixels.clone())?;
+                    image = Some(pixels);
+                }
+                Ok(metadata)
+            })
+            .map_err(|error| {
+                if effect.load(Ordering::Acquire) {
+                    error.context(ToolStop::Unknown)
+                } else {
+                    error
+                }
+            });
+        let status = tool_diagnostic_status(call, &result);
+        tracing::info!(target: "kuru.tool", parent: &span, status, elapsed_ms = started.elapsed().as_millis() as u64, "external tool finished");
+        Ok((result, image))
     }
 
     pub(super) fn report_mcp(&self, aliases: &[kuru_connectors::McpStatus]) {
@@ -210,7 +386,6 @@ impl Harness {
         let turn_id = turn.turn_id;
         let cancellation = turn.cancellation;
         let reviews = turn.reviews;
-        let native_hold = turn.native_hold;
         let hook_host = &turn.hook_host.clone();
         let hook_budget = turn.hook_budget;
         let offer = turn.catalog.clone();
@@ -268,11 +443,11 @@ impl Harness {
         let mut inputs = Vec::new();
         // Images that this batch has read so far for its one continuation.
         let mut batch_images = kuru_connectors::images::Attachments::default();
-        let mut instructions_refreshed = proposed_at != turn.instruction_generation;
         let mut call_index = 0;
         let mut pending_admission: Option<(ToolHookAdmission, tokio::time::Instant)> = None;
         while call_index < calls.len() || pending_admission.is_some() {
             cancellation.check()?;
+            let instructions_refreshed = proposed_at != turn.instruction_generation;
             let admitted = pending_admission
                 .as_ref()
                 .map_or_else(tokio::time::Instant::now, |(_, admitted)| *admitted);
@@ -298,6 +473,37 @@ impl Harness {
             if let Some((ToolHookAdmission::Dispatch(call), admitted)) = pending_admission
                 .take_if(|(admission, _)| matches!(admission, ToolHookAdmission::Dispatch(_)))
             {
+                if call.name == "delegate" && !instructions_refreshed {
+                    let mut group = vec![(ToolHookAdmission::Dispatch(call), admitted)];
+                    let width = self
+                        .config
+                        .max_parallel
+                        .min(usize::from(self.profile.work.workers.fan_out));
+                    while group.len() < width
+                        && turn.used + group.len() < self.config.max_tool_calls
+                        && calls
+                            .get(call_index)
+                            .is_some_and(|next| next.name == "delegate")
+                    {
+                        let started = tokio::time::Instant::now();
+                        let next = self
+                            .run_pre_tool_hooks(
+                                hook_host,
+                                hook_budget,
+                                (actor, invocation_id, Some(turn_id)),
+                                offered,
+                                calls[call_index].clone(),
+                                cancellation,
+                            )
+                            .await?;
+                        group.push((next, started));
+                        call_index += 1;
+                    }
+                    inputs.extend(
+                        Box::pin(self.delegate_group(turn, actor, invocation_id, group)).await?,
+                    );
+                    continue;
+                }
                 if !is_cognitive(&call.name) && !instructions_refreshed {
                     let context = kuru_connectors::ToolInvocationContext {
                         session_id: self.session.id.clone(),
@@ -447,18 +653,6 @@ impl Harness {
                 });
                 if instructions_refreshed {
                     Ok("New path-specific instructions were activated. Replan this call before executing it; the original call made no change.".to_owned())
-                } else if call.name == "delegate" {
-                    self.reconcile().await?;
-                    cancellation.check()?;
-                    let response = Box::pin(self.delegate(turn, actor, &call)).await;
-                    if let Err(error) = &response
-                        && (error.is::<crate::actor::AccountingFailure>()
-                            || error.is::<crate::actor::MemoryFailure>())
-                    {
-                        return Err(response.unwrap_err());
-                    }
-                    trace_settled_admission(&call, &response, admitted);
-                    response
                 } else if call.name == "web_search" {
                     let response = Box::pin(self.web_search(turn, actor, &call)).await;
                     if let Err(error) = &response
@@ -574,148 +768,17 @@ impl Harness {
                     }
                     result
                 } else {
-                    let span = tracing::info_span!(
-                        target: "kuru.tool",
-                        "tool",
-                        tool = "external",
-                        operation = "external"
-                    );
-                    let started = tokio::time::Instant::now();
-                    let effect = self.tool_batches.serial_effect(actor);
-                    let asker = self.question_requester(actor);
-                    let mut tool_reviews = kuru_connectors::ToolReviews {
-                        stop: Some(&cancellation.inner),
-                        asker: Some(&asker),
-                        ..reviews.tools
-                    };
-                    let slot = if call.name == "ask_user" && tool_reviews.questions.is_some() {
-                        let slot = reviews.inbox.and_then(TurnInbox::reserve_question);
-                        if slot.is_none() {
-                            tool_reviews.questions = None;
-                        }
-                        slot
-                    } else {
-                        None
-                    };
-                    let mut result = async {
-                        let execution = async {
-                            Ok(self
-                                .tools
-                                .execute_for_actor_observed(
-                                    &call.name,
-                                    call.arguments.clone(),
-                                    tool_reviews,
-                                    &kuru_connectors::ToolInvocationContext {
-                                        session_id: self.session.id.clone(),
-                                        turn_id: turn_id.to_owned(),
-                                        actor_id: actor.to_owned(),
-                                        invocation_id: invocation_id.to_owned(),
-                                        call_id: call.id.clone(),
-                                    },
-                                    card.as_ref().and_then(|card| card.progress.as_ref()),
-                                    Some(native_hold.clone()),
-                                    Some(&effect),
-                                    self.job_scope(actor, &call.name)?,
-                                )
-                                .await)
-                        };
-                        tokio::pin!(execution);
-                        // Prefer an answer already submitted to an interrupt
-                        // arriving in the same wake. Persist it before stopping.
-                        let outcome = if slot.is_some() {
-                            tokio::select! {
-                                biased;
-                                done = &mut execution => done,
-                                () = cancellation.cancelled() => Err(TurnCancelled.into()),
-                            }
-                        } else {
-                            cancellation.wait(&mut execution).await
-                        };
-                        // Permission prompts remain cancellable. Once a file
-                        // mutation has been issued we can still obtain its
-                        // actual outcome, including a committed checkpoint.
-                        if outcome.is_err()
-                            && effect.load(Ordering::Acquire)
-                            && matches!(
-                                call.name.as_str(),
-                                "file_write" | "file_edit" | "file_delete"
-                            )
-                        {
-                            execution.await
-                        } else {
-                            outcome
-                        }
-                    }
-                    .instrument(span.clone())
-                    .await;
-                    if result.is_err() {
-                        self.tools.drain_file_workers().await;
-                    }
-                    if let Ok(outcome) = &mut result
-                        && outcome.result.is_ok()
-                        && let Some(pixels) = &outcome.image
-                    {
-                        // The next request carries these pixels whether or not
-                        // they fit. Let the part choose while it still can.
-                        let mut with_this = batch_images.clone();
-                        let room = match with_this.push(pixels.clone()) {
-                            Ok(()) => {
-                                self.provider
-                                    .check_tool_images(&self.namespace(actor), &with_this)
-                                    .await
-                            }
-                            Err(error) => Err(error),
-                        };
-                        match room {
-                            Ok(()) => batch_images = with_this,
-                            Err(error) => {
-                                outcome.image = None;
-                                outcome.result = Err(anyhow::anyhow!(
-                                    "the image does not fit beside the images already in this request: {error}"
-                                ));
-                            }
-                        }
-                    }
-                    if let Ok(outcome) = &mut result
-                        && let Some(exchange) = outcome.question.take()
-                    {
-                        let slot = slot.context("public question has no active turn")?;
-                        Box::pin(self.checkpoint_question(
-                            slot,
-                            turn.next_request,
-                            actor,
-                            *exchange,
-                        ))
+                    let (result, pixels) = self
+                        .run_workspace_call(
+                            turn,
+                            (actor, invocation_id),
+                            &call,
+                            card.as_ref(),
+                            None,
+                            Some(&mut batch_images),
+                        )
                         .await?;
-                    }
-                    let result = result
-                        .and_then(|outcome| {
-                            if let Some(instructions) = outcome.instructions {
-                                self.instructions = instructions;
-                                self.withdraw_joint_bids();
-                                self.activation.trials.clear();
-                                self.activation.exchange.invalidate();
-                                self.activation.batch = None;
-                                self.activation.task = None;
-                                turn.instruction_generation += 1;
-                                instructions_refreshed = true;
-                            }
-                            let metadata = outcome.result?;
-                            if let Some(pixels) = outcome.image {
-                                turn.images.push(pixels.clone())?;
-                                image = Some(pixels);
-                            }
-                            Ok(metadata)
-                        })
-                        .map_err(|error| {
-                            if effect.load(Ordering::Acquire) {
-                                error.context(ToolStop::Unknown)
-                            } else {
-                                error
-                            }
-                        });
-                    let status = tool_diagnostic_status(&call, &result);
-                    tracing::info!(target: "kuru.tool", parent: &span, status, elapsed_ms = started.elapsed().as_millis() as u64, "external tool finished");
+                    image = pixels;
                     result
                 }
             };

@@ -64,6 +64,9 @@ pub use instruction_review::{
     InstructionActivation, InstructionGate, InstructionGateOutcome, InstructionReviewAnswer,
     InstructionReviewRequest, InstructionReviewSender, SkillGate,
 };
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use jobs::fixture as shell_job_fixture;
 pub use jobs::{JobInfo, JobOutput, JobScope, JobStatus, SessionJobs};
 pub use mcp::{
     McpAvailability, McpBrowserLogin, McpDeviceLogin, McpInput, McpOAuthAliasStatus,

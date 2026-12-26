@@ -422,14 +422,14 @@ session. No external Codex executable or credential-store import is needed.
 
 ## Budgets and dreaming
 
-| Key              | Meaning                                      | Bounds                                    |
-| ---------------- | -------------------------------------------- | ----------------------------------------- |
-| `max_rounds`     | Peer rounds per turn                         | 1–64                                      |
-| `max_tool_calls` | Tool-call budget per turn                    | 1–1024                                    |
-| `max_parallel`   | Peer and independent native-read concurrency | 1–64                                      |
-| `max_parts`      | Active pool size limit                       | Must fit built-in membership; at most 128 |
-| `dream_every`    | Turns between periodic dreams                | `0` disables the periodic trigger         |
-| `dream_on_exit`  | Consolidate at session end                   | Boolean                                   |
+| Key              | Meaning                                                        | Bounds                                    |
+| ---------------- | -------------------------------------------------------------- | ----------------------------------------- |
+| `max_rounds`     | Peer rounds per turn                                           | 1–64                                      |
+| `max_tool_calls` | Tool-call budget per turn                                      | 1–1024                                    |
+| `max_parallel`   | Peer, delegated worker and independent native-read concurrency | 1–64                                      |
+| `max_parts`      | Active pool size limit                                         | Must fit built-in membership; at most 128 |
+| `dream_every`    | Turns between periodic dreams                                  | `0` disables the periodic trigger         |
+| `dream_on_exit`  | Consolidate at session end                                     | Boolean                                   |
 
 `max_parallel` applies separately to each session, even on the same project.
 Fresh permission or instruction decisions remain serial and do not become a
@@ -446,6 +446,26 @@ leaves that identity active but unavailable. Other peers can still answer.
 Reopening Kuru starts fresh workers without changing membership.
 
 `--no-dream` disables both automatic triggers for one invocation. Explicit dreams are separate. See [sessions and dreaming](/concepts/sessions).
+
+### Worker handoffs
+
+An [authored mode](./authored-modes) can keep tasks between parts
+(`"parts"`, the default), turn off handoffs (`"none"`), or send tasks
+to [temporary workers](./tools#temporary-workers) only (`"workers"`).
+To mix both destinations, give each a positive integer weight.
+
+```toml
+[statements]
+"work.handoffs" = { value = { mixed = { parts = 1, workers = 3 } } }
+"work.workers" = { value = { depth = 2, fan_out = 1 } }
+```
+
+With ten tool calls, these weights allow up to three peer requests or
+eight worker starts. Each share rounds up. All tools together still get
+ten calls. The second line allows a worker to start one child and limits
+each requester to one direct worker per turn. The defaults and maximums
+are three levels and four direct workers per requester. Choose positive
+values for both. These limits alone do not enable the tool.
 
 ## Tool permissions
 

@@ -31,6 +31,11 @@ impl Default for ToolResultBudget {
 }
 
 impl ToolResultBudget {
+    /// Upper bound on the escaped JSON string contents for one receipt.
+    pub fn wire_bytes(self) -> usize {
+        self.0
+    }
+
     /// Keep a private, already redacted JSON reply intact when its addresses
     /// and continuation cannot survive ordinary text clipping.
     pub fn fits(self, text: &str) -> bool {

@@ -5,6 +5,9 @@ use kuru_core::{Handoffs, TurnOrder};
 use kuru_memory::WorkerOutcome;
 use std::path::Path;
 
+mod tools;
+mod trees;
+
 fn delegate(brief: &str) -> ToolCall {
     call("delegate", json!({"brief":brief}))
 }
@@ -13,15 +16,8 @@ fn is_worker(request: &CompletionRequest) -> bool {
     request.actor.contains("/workers/")
 }
 
-async fn harness(
-    project: &Path,
-    memory: &MemoryStore,
-    provider: Arc<dyn Provider>,
-    handoffs: Handoffs,
-    limit: usize,
-    action: PermissionAction,
-) -> Result<Harness> {
-    let config = Config {
+fn settings(limit: usize, action: PermissionAction) -> Config {
+    Config {
         mode: Mode::Ifs,
         provider: "demo".into(),
         model: "demo".into(),
@@ -35,7 +31,18 @@ async fn harness(
             path: None,
         }],
         ..Config::default()
-    };
+    }
+}
+
+async fn harness(
+    project: &Path,
+    memory: &MemoryStore,
+    provider: Arc<dyn Provider>,
+    handoffs: Handoffs,
+    limit: usize,
+    action: PermissionAction,
+) -> Result<Harness> {
+    let config = settings(limit, action);
     let mut profile = crate::mode_baseline_tests::reference(Mode::Ifs);
     profile.work.order = TurnOrder::Direct;
     profile.work.handoffs = handoffs;

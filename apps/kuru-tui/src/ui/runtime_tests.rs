@@ -55,7 +55,7 @@ fn fixture_startup_budget() -> Duration {
         + Duration::from_millis(250 + 100)
 }
 
-async fn fixture() -> (tempfile::TempDir, Harness, Vec<ModelInfo>) {
+pub(super) async fn fixture() -> (tempfile::TempDir, Harness, Vec<ModelInfo>) {
     fixture_with_memory(temporary_memory().await).await
 }
 

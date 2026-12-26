@@ -9,6 +9,8 @@ pub struct WorkPolicy {
     pub order: TurnOrder,
     pub workspace: WorkspaceTools,
     pub handoffs: Handoffs,
+    #[serde(skip_serializing_if = "WorkerLimits::is_default")]
+    pub workers: WorkerLimits,
     pub results: WorkResults,
     pub speaker_inputs: SpeakerInputs,
     pub background_results: BackgroundAccess,
@@ -48,6 +50,16 @@ pub enum Handoffs {
 }
 
 impl Handoffs {
+    pub(crate) fn validate(self) -> Result<()> {
+        if let Handoffs::Mixed { parts, workers } = self {
+            ensure!(
+                parts > 0 && workers > 0,
+                "work.handoffs.mixed requires positive weights"
+            );
+        }
+        Ok(())
+    }
+
     /// Maximum admitted handoffs to (parts, workers). Both still draw from
     /// the one turn allowance. With a single slot either route can use it.
     pub fn ceilings(self, tool_cap: usize) -> (usize, usize) {
@@ -94,15 +106,45 @@ pub enum BackgroundAccess {
     ActivePeers,
 }
 
+/// Narrow an allowed delegation tree. Only Handoffs grants a destination.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerLimits {
+    pub depth: u8,
+    pub fan_out: u8,
+}
+
+impl Default for WorkerLimits {
+    fn default() -> Self {
+        Self {
+            depth: 3,
+            fan_out: 4,
+        }
+    }
+}
+
+impl WorkerLimits {
+    // Keep implicit runtime limits out of existing serialized declarations.
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub(crate) fn validate(self) -> Result<()> {
+        let cap = Self::default();
+        ensure!(
+            (1..=cap.depth).contains(&self.depth) && (1..=cap.fan_out).contains(&self.fan_out),
+            "work.workers requires depth 1–{} and fan_out 1–{}",
+            cap.depth,
+            cap.fan_out
+        );
+        Ok(())
+    }
+}
+
 impl WorkPolicy {
     pub fn validate(self) -> Result<()> {
-        if let Handoffs::Mixed { parts, workers } = self.handoffs {
-            ensure!(
-                parts > 0 && workers > 0,
-                "work.handoffs.mixed requires positive weights"
-            );
-        }
-        Ok(())
+        self.handoffs.validate()?;
+        self.workers.validate()
     }
 }
 
@@ -137,6 +179,59 @@ mod tests {
                 ..defaults
             }
         );
+    }
+
+    #[test]
+    fn worker_limits_belong_to_the_declaration_but_cannot_grant_workers() -> anyhow::Result<()> {
+        use crate::declaration::{ModeDeclaration, Statement};
+        let mut mode = ModeDeclaration::empty(Mode::Ifs);
+        let base = mode.resolve(32)?;
+        assert_eq!(
+            base.work.workers,
+            WorkerLimits {
+                depth: 3,
+                fan_out: 4
+            }
+        );
+        let limits = json!({"depth":2,"fan_out":1});
+        mode.statements
+            .insert("work.workers".into(), Statement::Value(limits.clone()));
+        let narrow = mode.resolve(32)?;
+        assert_eq!(narrow.work.handoffs, Handoffs::Parts);
+        assert_eq!(serde_json::to_value(narrow.work)?["workers"], limits);
+        assert_ne!(base.version([0; 32]), narrow.version([0; 32]));
+        mode.statements
+            .insert("work.handoffs".into(), Statement::Value(json!("workers")));
+        let round_trip: ModeDeclaration = serde_json::from_slice(&serde_json::to_vec(&mode)?)?;
+        let work = round_trip.resolve(32)?.work;
+        assert_eq!(work.handoffs, Handoffs::Workers);
+        assert_eq!(
+            work.workers,
+            WorkerLimits {
+                depth: 2,
+                fan_out: 1
+            }
+        );
+        for invalid in [
+            json!({"depth":4,"fan_out":1}),
+            json!({"depth":1,"fan_out":5}),
+            json!({"depth":0,"fan_out":3}),
+            json!({"depth":2,"fan_out":0}),
+            json!({"depth":1,"fan_out":2,"part":"self"}),
+            json!([1, 2]),
+        ] {
+            mode.statements
+                .insert("work.workers".into(), Statement::Value(invalid));
+            let errors = mode.resolve(32).err().expect("refuse invalid limits");
+            assert!(
+                errors
+                    .0
+                    .iter()
+                    .any(|refusal| refusal.statement == "work.workers"
+                        && refusal.rule == "runtime.worker_limits")
+            );
+        }
+        Ok(())
     }
 
     #[test]
