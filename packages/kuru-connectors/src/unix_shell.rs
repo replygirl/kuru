@@ -38,6 +38,7 @@ use crate::shell_diagnostic::{
 use crate::{
     command_time::{CommandTime, Limit},
     native_cleanup::{CLEANUP_IDLE, IdleWindow, POLL as OBSERVE_INTERVAL},
+    tools::profiles::{Launch, SetupRefused},
 };
 
 /// A retained owner can survive a caller indefinitely, so this is a
@@ -503,6 +504,7 @@ impl ShellRegistry {
             command,
             Limit::Total(duration),
             environment,
+            Launch::Unrestricted,
             progress,
             None,
         )
@@ -531,6 +533,7 @@ impl ShellRegistry {
             command,
             Limit::Total(duration),
             environment,
+            Launch::Unrestricted,
             None,
             hold,
         )
@@ -548,6 +551,7 @@ impl ShellRegistry {
         command: String,
         limit: Limit,
         environment: F,
+        launch: Launch,
         progress: Option<crate::ShellProgress>,
         hold: Option<crate::InvocationHold>,
     ) -> Result<String>
@@ -603,6 +607,7 @@ impl ShellRegistry {
             root,
             command,
             environment: Box::new(environment),
+            launch,
             deadline,
             cleanup_idle,
             admission,
@@ -805,6 +810,7 @@ impl Drop for ShellRegistry {
 
 struct WorkerRequest {
     root_guard: Arc<Directory>,
+    launch: Launch,
     hold: Option<crate::InvocationHold>,
     root: PathBuf,
     command: String,
@@ -826,6 +832,7 @@ struct WorkerRequest {
 fn worker(registry: Weak<RegistryInner>, id: u64, control: Arc<Control>, request: WorkerRequest) {
     let WorkerRequest {
         root_guard,
+        launch,
         hold,
         root,
         command,
@@ -849,6 +856,8 @@ fn worker(registry: Weak<RegistryInner>, id: u64, control: Arc<Control>, request
         spawned: AtomicBool::new(false),
         admission: Mutex::new(Some(admission)),
         hold: Mutex::new(hold),
+        #[cfg(target_os = "macos")]
+        scratch: Mutex::new(None),
     };
     #[cfg(test)]
     test_hooks.await_start();
@@ -918,13 +927,30 @@ fn worker(registry: Weak<RegistryInner>, id: u64, control: Arc<Control>, request
         return;
     }
 
-    let mut process = Command::new("sh");
-    process
-        .arg("-c")
-        .arg(command)
-        .env_clear()
-        .envs(environment)
-        .current_dir(root);
+    let confined = launch.confined();
+    let process = match launch {
+        #[cfg(target_os = "macos")]
+        Launch::Restricted(boundary) => match boundary.command(&root_guard, &command) {
+            Ok((process, held)) => {
+                *finish.scratch.lock().unwrap_or_else(|p| p.into_inner()) = Some(held);
+                process
+            }
+            Err(error) => {
+                finish.complete(Err(error));
+                return;
+            }
+        },
+        Launch::Unrestricted | Launch::Once | Launch::Retry => {
+            let mut process = Command::new("sh");
+            process
+                .arg("-c")
+                .arg(command)
+                .env_clear()
+                .envs(environment)
+                .current_dir(root);
+            process
+        }
+    };
     if let Some(error) = before_launch(
         &control,
         deadline,
@@ -943,6 +969,10 @@ fn worker(registry: Weak<RegistryInner>, id: u64, control: Arc<Control>, request
     let stdio = StdioPlan::new(StdioSlot::Null, StdioSlot::Pipe, StdioSlot::Pipe);
     let mut group = match OwnedProcessGroup::spawn(process, stdio).context("cannot start shell") {
         Ok(group) => group,
+        Err(_) if confined => {
+            finish.complete(Err(SetupRefused("native launcher unavailable").into()));
+            return;
+        }
         Err(error) => {
             finish.complete(Err(error));
             return;
@@ -978,6 +1008,11 @@ fn worker(registry: Weak<RegistryInner>, id: u64, control: Arc<Control>, request
             .context("missing shell stderr")?;
         #[cfg(test)]
         test_hooks.panic_if_armed(TestPoint::PostSpawnPanic);
+        #[cfg(target_os = "macos")]
+        if confined && let Err(reason) = runtime.block_on(await_enforcement(&mut stdout, &control))
+        {
+            return Ok((ShellRead::failed(reason), Some(stdout), Some(stderr)));
+        }
         if let Some(job) = progress.as_ref().and_then(crate::ShellProgress::job) {
             job.launched(&control.clock);
         }
@@ -1053,6 +1088,8 @@ struct WorkerFinish {
     spawned: AtomicBool,
     admission: Mutex<Option<ShellAdmissionPermit>>,
     hold: Mutex<Option<crate::InvocationHold>>,
+    #[cfg(target_os = "macos")]
+    scratch: Mutex<Option<crate::tools::profiles::Reservation>>,
 }
 
 impl WorkerFinish {
@@ -1077,6 +1114,17 @@ impl WorkerFinish {
     }
 
     fn confirm(&self) {
+        // A completed command can be the last work before the caller exits.
+        // Finish scratch cleanup before releasing the hold or waking it.
+        #[cfg(target_os = "macos")]
+        {
+            let scratch = self
+                .scratch
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take();
+            drop(scratch);
+        }
         let hold = self
             .hold
             .lock()
@@ -1123,6 +1171,31 @@ impl ShellRead {
             stdout: ShellCapture::new(),
             stderr: ShellCapture::new(),
             category: Some(category),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn await_enforcement(
+    stdout: &mut tokio::process::ChildStdout,
+    control: &Control,
+) -> Result<(), ShellFailureCategory> {
+    use tokio::io::AsyncReadExt;
+    let mut first = [0_u8];
+    loop {
+        if control.cancelled_or_closed() {
+            return Err(ShellFailureCategory::Cancelled);
+        }
+        if control.clock.expired() {
+            return Err(ShellFailureCategory::TimedOut);
+        }
+        tokio::select! {
+            result=stdout.read(&mut first)=>return match result {
+                Ok(1) if first[0]==kuru_platform::unix::confinement::READY=>Ok(()),
+                Ok(0)=>Err(ShellFailureCategory::SetupRefused),
+                _=>Err(ShellFailureCategory::CaptureFailed),
+            },
+            _=sleep(OBSERVE_INTERVAL)=>{}
         }
     }
 }
@@ -1259,7 +1332,13 @@ fn finish_with_cleanup(
     ) {
         Ok(status) => {
             let result = if let Some(category) = primary.category {
-                Err(shell_failure(category, &primary.stderr))
+                match category {
+                    #[cfg(target_os = "macos")]
+                    ShellFailureCategory::SetupRefused => {
+                        Err(SetupRefused("OS enforcement unavailable").into())
+                    }
+                    _ => Err(shell_failure(category, &primary.stderr)),
+                }
             } else {
                 Ok(json!({
                     "exit_code": status.code(),
@@ -1658,6 +1737,7 @@ mod tests {
                                 );
                                 Vec::new()
                             },
+                            Launch::Unrestricted,
                             None,
                             Some(hold),
                         )
@@ -1759,6 +1839,8 @@ mod tests {
             spawned: AtomicBool::new(true),
             admission: Mutex::new(registry.inner.admission.try_acquire()),
             hold: Mutex::new(Some(Arc::new(Hold(released)))),
+            #[cfg(target_os = "macos")]
+            scratch: Mutex::new(None),
         };
         finish.complete(Ok("completed".into()));
 

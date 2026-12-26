@@ -616,15 +616,14 @@ impl PermissionService {
     }
 
     pub fn shell_authority(&self) -> Result<String> {
-        self.shell_description(false)
+        Ok(self.describe(self.shell_selection()?, false))
     }
 
     pub fn shell_report(&self) -> Result<String> {
-        self.shell_description(true)
+        Ok(self.describe(self.shell_selection()?, true))
     }
 
-    fn shell_description(&self, review: bool) -> Result<String> {
-        let selected = self.shell_selection()?;
+    fn describe(&self, selected: ShellSelection, review: bool) -> String {
         let mut description = if review {
             self.config.shell.review(selected.profile)
         } else {
@@ -633,7 +632,30 @@ impl PermissionService {
         if self.config.shell.profile_locked() {
             description.push_str(" · locked");
         }
-        Ok(description)
+        description
+    }
+
+    pub(crate) fn shell_description(&self) -> Result<String> {
+        let selected = self.shell_selection()?;
+        let mut text = self.describe(selected, false);
+        if selected.profile.restricted() {
+            text.push_str(match selected.profile {
+                ShellProfile::ReadOnly => " · no filesystem writes",
+                ShellProfile::WorkspaceWrite => {
+                    " · writes only in the workspace, private scratch and approved extra directories"
+                }
+                ShellProfile::Unrestricted => "",
+            });
+            text.push_str(". No access to private state or protected file contents. Instruction and build controls are read-only. Existing public aliases can expose shared data");
+            #[cfg(target_os = "macos")]
+            text.push_str(". macOS blocks local services, posix_spawn and developer launchers such as git, make and python3. Exclude protected entries such as .git from recursive searches");
+        }
+        Ok(text)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn shell_config(&self) -> &ShellConfig {
+        &self.config.shell
     }
 
     pub fn set_shell_profile(&self, profile: ShellProfile) -> Result<()> {
@@ -673,6 +695,7 @@ impl PermissionService {
         invocation: &PermissionInvocation<'_>,
         expected: ShellSelection,
         approval: Option<&ApprovalSender>,
+        prior_effects: bool,
     ) -> Result<bool> {
         let Some(approval) = approval else {
             return Ok(false);
@@ -691,8 +714,13 @@ impl PermissionService {
         if display.preview != serde_json::to_string(invocation.arguments)? {
             return Ok(false);
         }
+        let warning = if prior_effects {
+            "possible denial · command may already have had effects"
+        } else {
+            "unavailable · command never started"
+        };
         display.label = format!(
-            "{} · {} unavailable · command never started\nUnrestricted once · can access private state and network",
+            "{} · {} {warning}\nUnrestricted once · can access private state and network",
             display.label, expected.profile,
         );
         display.rememberable = false;
