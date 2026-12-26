@@ -28,6 +28,18 @@ explicit local layer. `-c` accepts TOML values such as `-c max_rounds=4` or
 `-c memory.offline=true`; unknown keys and incorrect types are errors. Dedicated
 CLI flags take final precedence over `-c` and file values.
 
+Kuru chooses [one local user](usage.md#choose-a-local-user) before reading
+any file layer. The original paths above apply to `default`. A named user
+such as `robin` adds `kuru.ids/u-robin` below both Kuru directories, so user
+settings for Robin are under `kuru.ids/u-robin/config.toml`. The selection
+file lives at `kuru.ids/selection/active` under the original configuration
+directory. Keep `--data-dir` and `KURU_DATA_DIR` at the shared base and
+use a separate file outside the profile directories for `--config`. The
+original `default` settings can be hard-linked to an ordinary dotfile.
+They cannot alias a named user's settings. Named settings and explicit
+`--config` files require one hard link. Managed policy, workspace files and environment
+variables can be shared by users. A repository cannot set the selector.
+
 Kuru automatically reads `.kuru/config.local.toml` only from the canonical `-C`
 directory. It must be a checked regular file and, inside a Git worktree, absent
 from Git's index. A tracked local file is rejected. If Git cannot establish its
@@ -896,7 +908,7 @@ root, including extra directories. Name matching ignores ASCII case.
 
 | Protected class | May read contents | May write |
 | --- | --- | --- |
-| Kuru's data directory, including sign-in and memory service records | No | No |
+| The whole Kuru data directory, including sign-in, memory service records and other local users | No | No |
 | The local service directories `kuru-service-*` and other commands' temporary directories `kuru-shell-*` | No | No |
 | `.git`, `.kuru`, `.codex`, `.agents`, `.claude`, `.ssh`, `.aws`, `.azure`, `.gnupg`, `Keychains` | No | No |
 | `.mcp.json`, `auth.json`, `credentials.json`, `memory.sqlite`, `memory.db`, `.env`, `.env.*`, `.kuru-edit-*` | No | No |

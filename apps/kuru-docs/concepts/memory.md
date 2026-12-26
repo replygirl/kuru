@@ -176,7 +176,9 @@ stops speaking.
 
 ## Project scope
 
-Histories persist across sessions within their project and framework scope.
+Each [local user](./data-privacy#local-user-profiles) has independent
+history, project stores and personal memory. Histories persist across
+sessions within their project and framework scope.
 Opening the same directory through a symlink uses the same project. The
 memory service groups confirmed linked Git worktrees with their main
 checkout. A subdirectory maps to the same relative path there, even if it
