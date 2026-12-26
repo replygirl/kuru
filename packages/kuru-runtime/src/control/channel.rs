@@ -10,6 +10,10 @@ use kuru_connectors::images::Attachments;
 use kuru_memory::ChannelSource;
 use uuid::Uuid;
 
+mod live;
+pub(super) use live::Pending;
+pub use live::{Attached, ChannelInput, Handoff, attach};
+
 /// These are stable platform IDs. Only `source` becomes transcript data.
 /// They do not authenticate a sender or authorize a conversation.
 pub struct Delivery<'a> {
@@ -73,6 +77,8 @@ pub struct Reviewer(Client);
 
 /// The adapter may send this public text and summarize these outcomes.
 /// Errors from the local harness must be handled locally.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Reply {
     pub text: String,
     pub truncated: bool,
@@ -101,24 +107,8 @@ fn admit(
     prompt: String,
     review_bytes: Option<usize>,
 ) -> Result<(Admitted, Reviewer)> {
-    let turn = delivery.turn()?;
-    let (host, mut client) = Host::start(session, State::default())?;
-    if let Some(bytes) = review_bytes {
-        client.configure_reviews(
-            ReviewAuthority {
-                tools: ToolReview::Once,
-                instructions: false,
-            },
-            bytes.min(TEXT_LIMIT),
-        )?;
-    }
-    host.submit_for(
-        client.id,
-        prompt,
-        None,
-        false,
-        Some((turn, delivery.source)),
-    )?;
+    let (host, client) = Host::start(session, State::default())?;
+    live::submit(&host, client.id, delivery, prompt, review_bytes, None)?;
     let admitted = host
         .take_pending(&mut host.state())
         .context("channel delivery unavailable")?;
@@ -135,16 +125,6 @@ impl Reviewer {
     }
 }
 
-/// A channel reply cannot draw on summaries from other conversations.
-/// Clear the restriction even if the host drops a cancelled future.
-struct ChannelScope<'a>(&'a mut Harness);
-
-impl Drop for ChannelScope<'_> {
-    fn drop(&mut self) {
-        self.0.channel_turn = false;
-    }
-}
-
 impl Turn<'_> {
     pub fn cancellation(&self) -> CancellationToken {
         self.admitted.cancellation()
@@ -155,13 +135,17 @@ impl Turn<'_> {
     }
 
     async fn execute(self, images: Option<&Attachments>) -> Result<(Reply, crate::TurnOutput)> {
-        self.harness.channel_turn = true;
-        let scope = ChannelScope(self.harness);
+        let scope = crate::engine::channel::Scope::enter(
+            self.harness,
+            crate::engine::channel::Delivery::Fresh,
+            None,
+            false,
+        );
         let result = self
             .admitted
-            .run_with_attachments(scope.0, None, images, None)
+            .run_with_attachments(scope.harness, None, images, None)
             .await?;
-        let reply = reply(&result, &scope.0.topology);
+        let reply = reply(&result, &scope.harness.topology);
         Ok((reply, result.output))
     }
 
@@ -174,7 +158,7 @@ impl Turn<'_> {
     }
 }
 
-fn reply(result: &crate::ControlledTurnOutput, topology: &crate::Topology) -> Reply {
+pub(super) fn reply(result: &crate::ControlledTurnOutput, topology: &crate::Topology) -> Reply {
     let (text, truncated) = public_text(&result.output.text, TEXT_LIMIT);
     let mut reply = Reply {
         text,

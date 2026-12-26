@@ -1,6 +1,41 @@
 use super::*;
 
+impl Target {
+    /// This is a lookup key. It conveys no authority on its own.
+    pub fn binding_id(&self) -> Uuid {
+        self.binding
+    }
+}
+
+impl Approver {
+    pub fn pairing_id(&self) -> Uuid {
+        self.pairing
+    }
+}
+
 impl Book {
+    /// Resolve a private reference under the current grants and disclosure.
+    pub fn disclosed(&self, binding: Uuid) -> Result<Target> {
+        let row = self
+            .bindings()
+            .iter()
+            .find(|b| b.id == binding)
+            .context("unknown gateway binding")?;
+        let owner = self
+            .pairings()
+            .iter()
+            .find(|p| p.id == row.pairing)
+            .context("gateway pairing no longer active")?;
+        let address = Address {
+            installation: owner.installation.clone(),
+            sender: owner.sender.clone(),
+            conversation: row.conversation.clone(),
+        };
+        self.target(&address)
+            .filter(|target| target.binding == binding)
+            .context("no disclosed conversation")
+    }
+
     /// Record only a successful platform acknowledgement. An ambiguous
     /// send leaves the binding waiting for its first disclosure.
     pub fn acknowledge(&mut self, notice: &Notice) -> Result<Target> {

@@ -2,14 +2,14 @@
 //! from the designated direct room can exercise the restricted reviewer.
 use super::{
     Target, delivery,
+    exchange::{Drive, Update},
     runner::{Inbox, Recipient, Runner},
     store::State,
 };
 use anyhow::{Result, ensure};
-use kuru_connectors::images::Attachments;
 use kuru_gateway::{Address, Approver, Body, Poll};
 use kuru_runtime::control::{
-    channel::{Reply, Reviewer, Turn},
+    channel::Reply,
     review::{Decision, Question, ReviewEvent, Scope},
 };
 use std::time::Duration;
@@ -21,10 +21,10 @@ use uuid::Uuid;
 /// stopping the gateway never wait for it.
 const REPOLL: Duration = Duration::from_millis(500);
 
-pub(super) struct Live<'a> {
+pub(super) struct Live<'a, 'b> {
     target: &'a Target,
     approver: &'a Approver,
-    reviewer: &'a Reviewer,
+    reviewer: &'a mut Drive<'b>,
     request: Uuid,
 }
 
@@ -116,7 +116,7 @@ impl Runner<'_> {
         sender: &Target,
         informed: bool,
         id: Uuid,
-        live: Option<Live<'_>>,
+        live: Option<Live<'_, '_>>,
     ) -> Result<bool> {
         let Some(command) = parse(body) else {
             return Ok(false);
@@ -132,7 +132,7 @@ impl Runner<'_> {
                         .await
                         .is_ok()
                         && !self.service.stop.is_cancelled()
-                        && live.reviewer.decide(request, action)
+                        && live.reviewer.decide(request, action).await?
                 } else {
                     false
                 };
@@ -167,14 +167,19 @@ impl Runner<'_> {
         .await
     }
 
-    async fn receive_answer(&self, inbox: &mut Inbox, live: Live<'_>, step: Poll) -> Result<()> {
+    async fn receive_answer(
+        &self,
+        inbox: &mut Inbox,
+        live: Live<'_, '_>,
+        step: Poll,
+    ) -> Result<()> {
         match step {
             Poll::Idle => {
                 self.may_answer(live.target, live.approver, &live.approver.address)
                     .await?;
             }
             Poll::Blocked => {
-                live.reviewer.decide(live.request, Decision::Deny);
+                live.reviewer.decide(live.request, Decision::Deny).await?;
             }
             Poll::Update(row) => {
                 let kuru_gateway::Delivery { receipt, message } = *row;
@@ -207,15 +212,11 @@ impl Runner<'_> {
 
     pub(super) async fn drive(
         &self,
-        turn: Turn<'_>,
-        mut reviewer: Reviewer,
+        mut reviewer: Drive<'_>,
         approver: Option<&Approver>,
         target: &Target,
         inbox: &mut Inbox,
-        images: &Attachments,
     ) -> Result<Reply> {
-        let cancel = turn.cancellation();
-        let mut outcome = Box::pin(turn.run(Some(images)));
         let mut pending = None;
         let mut next_poll = None;
         let mut recheck = tokio::time::interval(Duration::from_secs(2));
@@ -224,12 +225,11 @@ impl Runner<'_> {
             tokio::select! {
                 biased;
                 () = self.service.stop.cancelled() => {
-                    cancel.cancel();
-                    return outcome.await;
+                    return reviewer.stop().await;
                 }
-                result = &mut outcome => return result,
-                Some(event) = reviewer.next() => match event {
-                    ReviewEvent::Open(question) => {
+                event = reviewer.next() => match event? {
+                    Update::Answer(answer)=>return Ok(answer),
+                    Update::Review(ReviewEvent::Open(question)) => {
                         if pending.is_none()
                             && inbox.interrupted.is_none()
                             && let Some(authorized) = approver
@@ -237,10 +237,10 @@ impl Runner<'_> {
                         {
                             pending = Some((question.request, authorized));
                         } else {
-                            reviewer.decide(question.request, Decision::Deny);
+                            reviewer.decide(question.request, Decision::Deny).await?;
                         }
                     }
-                    ReviewEvent::Closed(id) => {
+                    Update::Review(ReviewEvent::Closed(id)) => {
                         if pending.is_some_and(|(request, _)| request == id) {
                             pending = None;
                             // A lost receiver lock also fails the next access
@@ -274,7 +274,7 @@ impl Runner<'_> {
                     next_poll = matches!(poll, Ok(Poll::Idle))
                         .then(|| tokio::time::Instant::now() + REPOLL);
                     if let Some((request, approver)) = pending {
-                        let live = Live { target, approver, reviewer: &reviewer, request };
+                        let live = Live { target, approver, reviewer: &mut reviewer, request };
                         let received = match poll {
                             Ok(step) => self.receive_answer(inbox, live, step).await.is_ok(),
                             Err(issue) => {
@@ -283,7 +283,7 @@ impl Runner<'_> {
                             }
                         };
                         if !received {
-                            reviewer.decide(request, Decision::Deny);
+                            reviewer.decide(request, Decision::Deny).await?;
                             pending = None;
                         }
                     }

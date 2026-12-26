@@ -714,9 +714,9 @@ you repair or reinstall Kuru.
 
 Use `kuru gateway list` on the machine where Kuru runs. You can inspect
 pending invitations, senders, permissions, enabled groups and session IDs
-without reading a token. Local setup does not start a receiver.
-If the record is busy, retry the list. If delivery checks are unavailable,
-you can still inspect access, but Kuru blocks dispatch.
+without reading a token. Local setup does not start a receiver. If the
+access record is busy, retry the list. If delivery checks are unavailable,
+Kuru still lists access and blocks dispatch until the history is usable.
 
 | Command                                                 | Effect                                                            |
 | ------------------------------------------------------- | ----------------------------------------------------------------- |
@@ -798,6 +798,8 @@ before resending a request. Messages sent while disconnected can be missed.
 `kuru gateway status` reports each platform separately. If a token is
 rejected the other bots can continue. Press Ctrl+C in the receiver before
 replacing a token. Check the session before resending an uncertain turn.
+Discord can resume a live session after a brief outage. If that session
+expires, check for messages missed during reconnection.
 
 Each [local user](../concepts/data-privacy#local-user-profiles) has its own
 credentials, pairings and receiver. Add `--profile NAME` to a gateway
@@ -808,8 +810,13 @@ subscription and a model that accepts images, send one supported still
 image up to 20 MiB. Without a caption, Kuru asks for a description. The
 API-key and demo routes ask for text. Authorize the project's exact
 workspace in Kuru before using any configured capabilities. An unavailable
-workspace, changed session or occupied driver keeps that message from
-starting a different conversation.
+workspace or changed session stops delivery.
+
+Leave the bound session open in your terminal or `kuru control host` to
+use it from the bot. Incoming messages show their source and preserve any
+unfinished draft. If the session is busy, check the transcript before
+resending. Pair only your own account with `--own`. It can use applicable
+temporary grants in that session. Guests cannot use those grants.
 
 Tool questions go privately to the designated approver. Use `kuru allow ID`
 or `kuru deny ID` with the complete request ID shown there. The answer

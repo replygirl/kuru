@@ -10,6 +10,7 @@ pub(super) const LIMIT: usize = 64;
 
 pub(super) struct Connection {
     pub(super) drive: bool,
+    pub(super) channel: bool,
     pub(super) reviewer: review::Reviewer,
     pub(super) replies: mpsc::Sender<Receipt>,
 }
@@ -17,7 +18,7 @@ pub(super) struct Connection {
 #[derive(Clone)]
 pub(super) struct Active {
     pub(super) turn: Uuid,
-    client: Uuid,
+    pub(super) client: Uuid,
     pub(super) inbox: TurnInbox,
     pub(super) stop: CancellationToken,
 }
@@ -123,7 +124,7 @@ impl Composer {
     }
 
     pub fn queue(&self, text: String, during: Option<Uuid>) -> Result<Uuid> {
-        let (id, _) = self.host.submit_for(self.owner, text, during, true, None)?;
+        let (id, _) = self.host.submit_for(self.owner, text, during, true)?;
         Ok(id)
     }
 
@@ -224,6 +225,7 @@ impl Composer {
             "session unavailable"
         );
         let work = Work {
+            delivery: None,
             client: self.owner,
             turn: stored.id().parse().unwrap_or_else(|_| Uuid::new_v4()),
             prompt: stored.prompt().to_owned(),
@@ -247,6 +249,9 @@ pub(super) struct Schedule {
 }
 
 impl Schedule {
+    pub(super) fn idle(&self) -> bool {
+        self.active.is_none() && self.waiting.is_empty()
+    }
     pub(super) fn turn(&self) -> Option<Uuid> {
         self.active.as_ref().map(|a| a.turn)
     }
@@ -309,7 +314,7 @@ impl Schedule {
 }
 
 impl Host {
-    fn admit(&self, state: &mut State, work: Work, source: Option<ChannelSource>) {
+    pub(super) fn admit(&self, state: &mut State, work: Work, source: Option<ChannelSource>) {
         let id = work.turn.to_string();
         self.admit_recorded(state, work, &id, source);
     }
@@ -406,6 +411,7 @@ impl Client {
                 .schedule
                 .clients
                 .iter()
+                .filter(|(_, c)| !c.channel)
                 .map(|(id, c)| json!({"client":id,"submit":c.drive}))
                 .collect(),
         ))
@@ -417,7 +423,12 @@ impl Client {
             self.initial && self.id != client && state.schedule.clients.contains_key(&self.id),
             "only the original surface may change another client's access"
         );
-        let Some(connection) = state.schedule.clients.get_mut(&client) else {
+        let Some(connection) = state
+            .schedule
+            .clients
+            .get_mut(&client)
+            .filter(|c| !c.channel)
+        else {
             anyhow::bail!("client unavailable")
         };
         connection.drive = enabled;
@@ -435,7 +446,7 @@ impl Client {
     /// Returns the proposed ID and whether its sender must retain a draft.
     /// Added input uses that same ID if it becomes the next ordinary turn.
     pub fn submit(&self, prompt: String, during: Option<Uuid>) -> Result<(Uuid, bool)> {
-        self.host.submit_for(self.id, prompt, during, false, None)
+        self.host.submit_for(self.id, prompt, during, false)
     }
 }
 
@@ -454,7 +465,6 @@ impl Host {
         prompt: String,
         during: Option<Uuid>,
         queued: bool,
-        channel: Option<(Uuid, ChannelSource)>,
     ) -> Result<(Uuid, bool)> {
         validate_prompt(&prompt)?;
         let mut state = self.state();
@@ -467,28 +477,21 @@ impl Host {
             !queued || state.terminal == Some(client),
             "terminal unavailable"
         );
-        ensure!(
-            channel.is_none() || (state.terminal.is_none() && !queued && during.is_none()),
-            "channel delivery requires a dedicated driver"
-        );
         let queue = &mut state.schedule;
         let Some(connection) = queue.clients.get(&client).filter(|c| c.drive) else {
             anyhow::bail!("drive access required")
         };
-        let (turn, source) = channel.map_or_else(
-            || (Uuid::new_v4(), None),
-            |(turn, source)| (turn, Some(source)),
-        );
+        let turn = Uuid::new_v4();
         let work = Work {
+            delivery: None,
             turn,
             client,
             prompt,
         };
-        if !queued && during.is_none() && queue.active.is_none() && queue.waiting.is_empty() {
-            self.admit(&mut state, work, source);
+        if !queued && during.is_none() && queue.idle() {
+            self.admit(&mut state, work, None);
             return Ok((turn, false));
         }
-        ensure!(source.is_none(), "channel driver is busy");
         ensure!(queue.waiting.len() < LIMIT, "waiting list full");
         let reply = connection
             .replies

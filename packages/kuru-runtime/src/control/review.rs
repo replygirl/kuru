@@ -39,7 +39,7 @@ pub enum Decision {
     Reject,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Scope {
     Tool {
@@ -55,7 +55,7 @@ pub enum Scope {
     },
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Question {
     pub request: Uuid,
     pub turn: Uuid,
@@ -64,6 +64,8 @@ pub struct Question {
     pub choices: Vec<Decision>,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ReviewEvent {
     Open(Question),
     Closed(Uuid),
@@ -258,6 +260,12 @@ impl Host {
             delegated: false,
         };
         for (&client, connection) in &state.schedule.clients {
+            // A channel's single reviewer has no other standing in the session.
+            if active.inbox.is_channel() != connection.channel
+                || (connection.channel && client != active.client)
+            {
+                continue;
+            }
             let reviewer = &connection.reviewer;
             review.offer(
                 client,
@@ -309,7 +317,7 @@ impl Client {
             questions,
             ..
         } = &mut *lock;
-        let Some(target) = schedule.clients.get(&client) else {
+        let Some(target) = schedule.clients.get(&client).filter(|c| !c.channel) else {
             return false;
         };
         let Some(review) = questions.get_mut(&request) else {
