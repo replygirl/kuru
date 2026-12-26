@@ -3,7 +3,7 @@
 #[cfg(windows)]
 use kuru_platform::fs::retained_file_info;
 use kuru_platform::fs::{
-    Directory, NameRetention, Privacy, Publication, PublicationPhase, make_executable,
+    Directory, FileLock, NameRetention, Privacy, Publication, PublicationPhase, make_executable,
     regular_file_info, require_private, seal_private,
 };
 use std::ffi::OsStr;
@@ -773,6 +773,24 @@ fn directory_moves_do_not_implicitly_convert_privacy_in_either_direction() {
         );
         assert_eq!(fs::read(path.join("record")).unwrap(), b"retained source");
     }
+}
+
+#[test]
+fn scoped_file_lock_releases_on_failed_name_verification() {
+    let (_temporary, directory) = fixture();
+    let name = OsStr::new("record.lock");
+    let other = OsStr::new("unrelated.lock");
+    drop(directory.create_new(other).unwrap());
+    let acquire = || FileLock::try_exclusive(directory.lock_file(name).unwrap());
+    let verify_other = || {
+        let held = acquire().unwrap();
+        assert!(matches!(acquire(), Err(fs::TryLockError::WouldBlock)));
+        directory.verify(other, held.file())
+    };
+    let error = verify_other().unwrap_err();
+    assert!(kuru_platform::fs::is_name_replaced(&error));
+    let next = acquire().unwrap();
+    directory.verify(name, next.file()).unwrap();
 }
 
 #[cfg(feature = "test-support")]

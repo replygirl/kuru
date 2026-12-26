@@ -6,7 +6,6 @@
 use std::{
     ffi::{OsStr, OsString},
     fmt,
-    fs::File,
     io::{ErrorKind, Read, Write},
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
@@ -15,7 +14,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use kuru_core::AuthorityManifest;
 use kuru_platform::fs::{
-    Directory, DirectoryExclusion, FileIdentity, NameRetention, Privacy, Publication,
+    Directory, DirectoryExclusion, FileIdentity, FileLock, NameRetention, Privacy, Publication,
     PublicationPhase, regular_file_info, seal_private,
 };
 use serde::{Deserialize, Serialize};
@@ -596,11 +595,10 @@ pub(crate) fn private_child(parent: &Directory, name: &OsStr) -> Result<Director
     }
 }
 
-pub(crate) fn lock(directory: &Directory, name: &OsStr) -> Result<File> {
-    let file = directory.lock_file(name)?;
-    file.try_lock()?;
-    directory.verify(name, &file)?;
-    Ok(file)
+pub(crate) fn lock(directory: &Directory, name: &OsStr) -> Result<FileLock> {
+    let lock = FileLock::try_exclusive(directory.lock_file(name)?)?;
+    directory.verify(name, lock.file())?;
+    Ok(lock)
 }
 
 /// Retain the pinned store directory as the authority anchor while using a

@@ -9,7 +9,7 @@ pub(super) const SYNTHETIC: &str = "scheduler.fixture";
 
 pub(in crate::cli::gateway) struct Enrollment {
     store: Store,
-    guard: File,
+    guard: FileLock,
     job: Registration,
     launch: Option<Launch>,
     target: Target,
@@ -156,7 +156,7 @@ impl Enrollment {
     fn changes(&self) -> Result<Vec<u8>> {
         self.store
             .directory
-            .verify(OsStr::new(REGISTRATION), &self.guard)?;
+            .verify(OsStr::new(REGISTRATION), self.guard.file())?;
         let book = self.store.book()?;
         let mut state = self.store.schedule()?;
         ensure!(

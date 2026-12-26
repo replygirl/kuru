@@ -1724,6 +1724,8 @@ mod tests {
         Receipt,
     }
 
+    const CASES_PER_EXECUTABLE: usize = 5;
+
     /// Records every requested process interaction and simulates its effect:
     /// Cargo's build and runner, the coverage export and the receipt.
     struct Fake {
@@ -1936,7 +1938,7 @@ mod tests {
                 if let Some(executable) = &artifact.executable {
                     launcher.lists.insert(
                         target.join(executable),
-                        (0..5)
+                        (0..CASES_PER_EXECUTABLE)
                             .map(|test| format!("tests::case_{test}: test\n"))
                             .collect(),
                     );
@@ -2547,8 +2549,11 @@ mod tests {
         assert_eq!(ledger.cache.helper, "unknown");
         assert_eq!(ledger.cache.seed, "absent");
         assert_eq!(ledger.cache.dependency_units_rebuilt, 1);
-        assert_eq!(ledger.cache.workspace_units_rebuilt, 8);
-        assert_eq!(ledger.executables.len(), 8);
+        assert_eq!(
+            ledger.cache.workspace_units_rebuilt,
+            WORKSPACE_PACKAGES.len() as u64
+        );
+        assert_eq!(ledger.executables.len(), WORKSPACE_PACKAGES.len());
         assert!(ledger.profiles.count > 0);
         assert!(scenario.diagnostics().is_empty());
     }
@@ -2630,8 +2635,11 @@ mod tests {
         let summary: merge::MergeSummary =
             read_json(&merge.job(&format!("report/{}", merge::SUMMARY_FILE))).unwrap();
         assert_eq!(summary.partitions.len(), 3);
-        assert_eq!(summary.executables, 8);
-        assert_eq!(summary.tests, 40);
+        assert_eq!(summary.executables, WORKSPACE_PACKAGES.len());
+        assert_eq!(
+            summary.tests,
+            WORKSPACE_PACKAGES.len() * CASES_PER_EXECUTABLE
+        );
         assert!(merge.fake.calls.is_empty(), "the merge starts no process");
 
         let mut memory = partitions(UNINSTRUMENTED, 3, None).await;

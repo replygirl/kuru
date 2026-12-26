@@ -75,8 +75,10 @@ async fn launch(
         settings.hooks.pre_turn.push(gate);
         std::fs::write(path, toml::to_string(&settings)?)?;
     }
-    let (child, base) = serve_fixture(&root).await?;
-    Ok((root, child, base))
+    match serve_fixture(&root).await {
+        Ok((child, base)) => Ok((root, child, base)),
+        Err(error) => root.release(Err(error)),
+    }
 }
 
 /// A second process can contend for, or reopen, the same checked store.
@@ -171,18 +173,27 @@ async fn serve_fixture(root: &memory::ServiceCleanup) -> Result<(Server, String)
         );
         spec.environment = std::env::vars_os()
             .filter(|(key, _)| {
-                !kuru_platform::windows::process::environment_key_eq(
-                    key,
-                    std::ffi::OsStr::new("XDG_CONFIG_HOME"),
-                ) && !kuru_platform::windows::process::environment_key_eq(
-                    key,
-                    std::ffi::OsStr::new("KURU_A2A_TOKEN"),
-                )
+                ![
+                    "XDG_CONFIG_HOME",
+                    "KURU_A2A_TOKEN",
+                    kuru_memory::test_support::OWNER_DIAGNOSTIC_ENV,
+                ]
+                .iter()
+                .any(|name| {
+                    kuru_platform::windows::process::environment_key_eq(
+                        key,
+                        std::ffi::OsStr::new(name),
+                    )
+                })
             })
             .collect();
         spec.environment.extend([
             ("XDG_CONFIG_HOME".into(), config.into_os_string()),
             ("KURU_A2A_TOKEN".into(), "integration-token-123456".into()),
+            (
+                kuru_memory::test_support::OWNER_DIAGNOSTIC_ENV.into(),
+                root.owner_diagnostic_path().into(),
+            ),
         ]);
         spec.console = Console::NewProcessGroup;
         spec.stderr = Stdio::Pipe;

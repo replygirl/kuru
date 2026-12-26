@@ -3,6 +3,7 @@
 use super::*;
 #[cfg(unix)]
 use kuru_delivery::ownership::{Manager, OwnershipEnv, resolved_manager};
+use std::fs::File;
 #[cfg(unix)]
 use std::path::Path;
 
