@@ -14,7 +14,12 @@ trap 'rm -rf -- "$scratch"' EXIT
 
 source_files() {
     local status=0
-    git grep -h "$3" --no-color --no-textconv -e '' "$head" -- "$1/*.rs" > "$2" || status=$?
+    local options=(-h) paths=("$1/*.rs")
+    if [[ $3 == --line-number ]]; then
+        options=(--heading)
+        paths+=("$1/Cargo.toml")
+    fi
+    git grep "${options[@]}" "$3" --no-color --no-textconv -e '' "$head" -- "${paths[@]}" > "$2" || status=$?
     if ((status > 1)); then exit "$status"; fi
 }
 

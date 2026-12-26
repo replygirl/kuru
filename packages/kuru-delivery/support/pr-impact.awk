@@ -2,6 +2,7 @@
 # package. Only public names can cross a Cargo dependency edge.
 function reset_scope() {
     name = ""; arm = ""; annotated = 0; changed_attr = 0; data = 0; wrapped = ""; depth = 0
+    qualified = ""
 }
 # A local fn can precede the first read or call in its parent. Restore
 # the outer declaration after its nested helper, including one-line bodies.
@@ -27,12 +28,18 @@ function mark_edit() {
     if (depth ? parent_indent[1] : indent) possible_method[name] = 1
     else free_edit[name] = 1
     if (arm) mark(arm)
+    if (qualified) mark(qualified)
     mark(name)
 }
 function reference(id, form,    symbol) {
+    # An untyped method in another executable (e.g. args.first()) does
+    # not identify the edited library method. Keep explicit paths.
+    if (fixture && form == ".") return
     symbol = owner SUBSEP id
     edge(symbol, name, form)
     if (arm) edge(symbol, arm, form)
+    if (qualified && symbol != name) edge(symbol, qualified, form)
+    if (fixture && !arm) edge(symbol, fixture, form)
 }
 function edge(symbol, caller, form) {
     if (has_labels && unit && caller in tests)
@@ -46,6 +53,19 @@ function edge(symbol, caller, form) {
 function command_scope(line,    width, token, words) {
     width = match(line, /[^ ]/) - 1
     if (arm && width >= 0 && width <= arm_indent && line !~ /^ *} *=>/) arm = ""
+    # The same fixture can launch itself with another literal mode.
+    if (fixture && line ~ /^ *"[a-z][a-z0-9_-]*" *=>/) {
+        split(line, words, /"/)
+        arm = owner SUBSEP "#" words[2]
+        arm_indent = width
+        handles[arm] = fixture
+    } else if (binaries && index(line, "\"")) {
+        token = line
+        while (match(token, /"[a-z][a-z0-9_-]*"/)) {
+            reference("#" substr(token, RSTART + 1, RLENGTH - 2), "")
+            token = substr(token, RSTART + RLENGTH)
+        }
+    }
     if (match(line, /^ *[A-Z][A-Za-z0-9_]*Command::[A-Z][A-Za-z0-9_]*/)) {
         token = substr(line, 1, RLENGTH)
         gsub(/[ _]/, "", token)
@@ -164,6 +184,16 @@ function check_receiver(symbol, args) {
     if (args ~ /^ *(& *)?(mut +)?self *[,:)]/) method[symbol] = 1
 }
 function scan(line, edited,    id, token, rest, before, form) {
+    # Keep an additional path through Type::method, even if a second
+    # fixture defines a method with the same name in a different file.
+    if (test_unit && line ~ /^[^ ]/) {
+        implementation = ""
+        if (line ~ /^impl +[A-Z][A-Za-z0-9_]* *[{]/) {
+            implementation = line
+            sub(/^impl +/, "", implementation)
+            sub(/ *[{].*/, "", implementation)
+        }
+    }
     if (wrapped) {
         check_receiver(wrapped, line)
         wrapped = ""
@@ -189,6 +219,7 @@ function scan(line, edited,    id, token, rest, before, form) {
         # Treat its dependencies as reads by the parent. Otherwise a
         # test's inner query() can reach every SQL query in the package.
         name = depth ? parent_name[depth] : owner SUBSEP id
+        if (test_unit && !depth && implementation) qualified = owner SUBSEP implementation "::" id
         if (depth) encloses[name] = 1
         data = 0
         if (!diff && !depth) {
@@ -222,10 +253,19 @@ function scan(line, edited,    id, token, rest, before, form) {
             if (name && !(name in tests) && (index(line, "=>") || index(line, "else"))) labels(line)
         } else if (has_labels && name) labels(line)
     }
-    if (name && (arm || index(line, "Command::") || index(line, ".args(["))) command_scope(line)
+    if (name && (arm || (binaries && index(line, "\"")) || index(line, "Command::") || index(line, ".args([")))
+        command_scope(line)
     if (edited) wire_edit(line)
     if (name && edited) mark_edit()
     if (name && !diff) {
+        if (match(line, /"CARGO_BIN_EXE_[A-Za-z0-9_-]+"/))
+            reference(substr(line, RSTART + 1, RLENGTH - 2), "")
+        # A fixture may pass a function to catch_unwind on its own line.
+        if (fixture && match(line, /::[a-z_][a-z_0-9]*, *$/)) {
+            id = substr(line, RSTART + 2)
+            sub(/,.*/, "", id)
+            reference(id, "")
+        }
         if (name in tests && index(line, "\"method\"")) wire_assertion(line)
         # Source inspections often hide the filesystem walk in a helper.
         # Require both a crate root and a source path. Only follow a reader
@@ -248,6 +288,11 @@ function scan(line, edited,    id, token, rest, before, form) {
             rest = substr(rest, RSTART + RLENGTH)
             sub(/ *(\(|::<)$/, "", token)
             reference(token, form)
+            if (test_unit && token ~ /^[A-Z]/ && match(rest, /^::[A-Za-z_][A-Za-z0-9_]* *[(]/)) {
+                id = substr(rest, 1, RLENGTH - 1)
+                sub(/ *$/, "", id)
+                reference(token id, "")
+            }
             if (rest ~ /^::(command|command_for_update|try_parse_from|parse_from) *[(]/)
                 edge("~" owner SUBSEP token, name, "")
             if (form == "." && token ~ /^(map|filter_map|flat_map|map_err|filter|find|find_map|any|all|and_then|or_else|for_each|position|take_while|skip_while)$/)
@@ -285,18 +330,51 @@ manifest {
     }
     next
 }
+# Only the local pass reads git grep --heading. The manifest precedes
+# tests/ in Git order. Join declared fixture sources to the exact Cargo
+# executable variable, without using file names as test filters.
+function binary(line,    fields) {
+    if (line ~ /^\[/) {
+        bin_section = line ~ /^\[\[bin\]\]/
+        bin_name = bin_path = ""
+    }
+    if (!bin_section) return
+    split(line, fields, "\"")
+    if (line ~ /^name *= *"[A-Za-z0-9_-]+"/) bin_name = fields[2]
+    if (line ~ /^path *= *"tests\/[A-Za-z0-9_\/-]+[.]rs"/) bin_path = fields[2]
+    if (bin_name && bin_path) {
+        executables[bin_path] = owner SUBSEP "CARGO_BIN_EXE_" bin_name
+        if (bin_path in edited_file) mark(executables[bin_path])
+        binaries = 1
+    }
+}
 !diff {
-    # The first numbered line identifies a source unit without reading
-    # filenames as text. Test modules often repeat the same helper names.
     if (!workspace && !integration) {
-        if (substr($0, 1, 2) == "1:") ++unit
+        if (!inventory && $0 !~ /^[0-9]+:/) {
+            reset_scope()
+            implementation = container = ""
+            ++unit
+            sub(/^[^:]+:(apps|packages)\/[a-z0-9-]+\//, "")
+            cargo = $0 == "Cargo.toml"
+            test_unit = index($0, "tests/") == 1
+            fixture = executables[$0]
+            next
+        }
         sub(/^[0-9]+:/, "")
+        if (cargo) { binary($0); next }
     }
     if (container || !name) field_types($0)
     scan($0, 0)
     next
 }
-/^(@@|diff --git)/ { reset_scope(); next }
+/^diff --git / {
+    test_unit = !workspace && $3 ~ /^a\/(apps|packages)\/[a-z0-9-]+\/tests\//
+    if (test_unit) {
+        sub(/^a\/(apps|packages)\/[a-z0-9-]+\//, "", $3)
+        edited_file[$3] = 1
+    }
+}
+/^(@@|diff --git)/ { reset_scope(); implementation = ""; next }
 /^(--- |[+][+][+] )/ { next }
 /^-/ {
     if (substr($0, 2) ~ /^ *#\[(tokio::)?test(\(|\])/) removed = 1
@@ -357,6 +435,7 @@ END {
         exit
     }
     if (!workspace) for (old in previous) if (!(old in tests)) exit
+    for (key in handles) if (!(key in callers)) edge(key, handles[key], "")
     walk(1)
     # An empty local result requests the whole package. Only widen a filter
     # after the ordinary caller walk actually found a test.
