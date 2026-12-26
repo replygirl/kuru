@@ -47,9 +47,9 @@ impl Capture {
 }
 
 impl Harness {
-    /// Run a single explicit user command. A cancelled caller gets no new
-    /// history entry. After the command returns, settle the write even if
-    /// cancellation arrives so a completed effect retains its evidence.
+    /// Run an explicit user command. Cancellation before a result leaves
+    /// no entry. Keep a completed result even when cancellation arrives
+    /// during review of a possible retry or while saving the evidence.
     pub async fn run_user_shell(
         &mut self,
         command: &str,

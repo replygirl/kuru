@@ -8,6 +8,13 @@ Automatically discovered repository configuration and instructions are captured 
 
 Built-in file tools and automatic configuration and prompt discovery exclude Kuru’s private data directory. An approved shell command in the default [unrestricted profile](../reference/tools#shell-profiles) has the user’s normal filesystem and process authority, including access to the private data directory and files outside the workspace.
 
+On macOS, `read-only` and `workspace-write` use native restrictions for
+the command and its descendants. Private state, local services and
+[protected names](../reference/tools#restrictive-profiles-on-macos)
+stay excluded inside writable directories. Check for existing public
+hard links before sharing a folder. Approving an unrestricted retry
+can repeat changes made before a permission error.
+
 ## Local data and providers
 
 The operating system account protects the local data directory. [Sealing a project](./memory#seal-project-memory) protects the text in a copied project store and its subsequent native backups when the copy lacks access to the keychain entry and recovery key. Identifiers, timestamps, sizes, kinds and revision relationships remain readable. It does not protect exports, older plaintext copies, preserved SQLite data, personal memory, credentials, diagnostics or caches. Processes running as you, including approved shells, can still access your data and may obtain keys. Chat and notes do not expire automatically. Forget and purge have documented limits and make no secure deletion promise.
