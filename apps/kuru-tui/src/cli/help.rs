@@ -21,6 +21,7 @@ pub(super) const SESSION_EXAMPLES: &str = "\
 Examples
   kuru sessions
   kuru sessions export SESSION --format jsonl
+  kuru sessions share SESSION --output conversation.html
   kuru sessions fork SESSION NODE --label Review";
 
 pub(super) const TOOL_EXAMPLES: &str = "\

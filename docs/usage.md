@@ -707,6 +707,7 @@ kuru sessions restore SESSION_ID
 kuru sessions fork SESSION_ID SETTLED_NODE_ID --label "New branch"
 kuru sessions export SESSION_ID --format jsonl --output transcript.jsonl
 kuru sessions export SESSION_ID --format markdown --output transcript.md
+kuru sessions share SESSION_ID --output conversation.html
 kuru sessions workers SESSION_ID
 kuru sessions worker-export SESSION_ID WORKER_ID --output private-worker.json
 kuru --continue --provider demo run "Continue the latest active session."
@@ -819,6 +820,16 @@ the message body. Forks preserve that label. In both session export formats,
 carry the original coordinates. Local messages omit `channel_source`.
 There is no separate sender or delivery field. A private chat ID can identify
 the sender, so check the conversation ID before sharing an export.
+
+For a human reader, [preview a printable selection](../apps/kuru-docs/concepts/sessions.md#share-a-selection-with-a-person)
+with `kuru sessions share SESSION_ID --output conversation.html`. Choose
+inclusive UTC dates with `--from` and `--through`, omit individual passages
+with `--omit ID` and optionally include ordinary project notes with
+`--note OWNER_ID:SEQUENCE`. You may select a visible dream episode's text,
+excluding its source history. Digests and originals hidden by a digest
+are unavailable. Use the printed confirmation command to save
+the exact reviewed document to a new file. The command reads one committed
+revision without contacting a provider. Both preview and file are plaintext.
 
 `kuru sessions export` writes one public transcript in chronological order,
 including typed content, settlement and fork provenance. Markdown is the default;

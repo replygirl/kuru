@@ -101,6 +101,12 @@ pub enum MessageRead {
         id: MessageId,
         revision: Option<String>,
     },
+    /// One ordinary project note for a reviewed session document.
+    SharedNote {
+        sequence: i64,
+        revision: String,
+        substitute: bool,
+    },
     Page {
         direction: MessageDirection,
         start: MessageStart,
@@ -228,6 +234,7 @@ enum Anchor {
     At(i64),
     After(i64),
     Exact(i64),
+    SharedNote { sequence: i64, substitute: bool },
 }
 
 impl MemoryStore {
@@ -316,6 +323,28 @@ impl MemoryStore {
                 1,
                 revision,
             ),
+            MessageRead::SharedNote {
+                sequence,
+                revision,
+                substitute,
+            } => {
+                ensure!(
+                    self.branch == "main"
+                        && scope.session_id.is_none()
+                        && scope.namespace.history_scope.starts_with("project/")
+                        && matches!(scope.namespace.stream, MessageStream::Notes { .. }),
+                    MessageRefusal::Scope
+                );
+                (
+                    Anchor::SharedNote {
+                        sequence,
+                        substitute,
+                    },
+                    MessageDirection::Newer,
+                    1,
+                    Some(revision),
+                )
+            }
             MessageRead::Page {
                 direction,
                 limit,
@@ -428,7 +457,7 @@ impl MessagePage {
         let mut verify = false;
         let start = match anchor {
             Anchor::Edge => edge,
-            Anchor::Exact(id) => {
+            Anchor::Exact(id) | Anchor::SharedNote { sequence: id, .. } => {
                 compare = "=";
                 id
             }
@@ -461,6 +490,20 @@ impl MessagePage {
         let commit = pool
             .values
             .physical(migrations::commit_hash(&cursor.revision)?);
+        // Exclude item-marked and covered sources at the requested revision.
+        // The derived mark may be sealed, so classify it after checked decoding.
+        // Coverage and layout must describe the exact same committed bytes.
+        let mut sharing = String::new();
+        let mut check_digest = false;
+        if let Anchor::SharedNote { substitute, .. } = anchor {
+            sharing = format!("AND role IN ('note','dream') AND {items} IS NULL");
+            if substitute && version >= migrations::DIGEST_VERSION {
+                check_digest = true;
+                sharing.push_str(&format!(
+                    " AND NOT EXISTS (SELECT 1 FROM digest_sources AS OF '{commit}' WHERE source_sequence = ? AND current_wording = 1)"
+                ));
+            }
+        }
         let mut query = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT sequence, role, {format} AS content_format, {session} AS session_id,
                     {turn} AS origin_turn,
@@ -468,7 +511,7 @@ impl MessagePage {
                     IF(OCTET_LENGTH({derived}) > {derived_bound}, '', {derived}) AS derived,
                     IF(OCTET_LENGTH(content) <= {body_bound}, content, NULL) AS content
              FROM messages AS OF '{commit}'
-             WHERE namespace = ? {filter} AND sequence {compare} ?
+             WHERE namespace = ? {filter} AND sequence {compare} ? {sharing}
              ORDER BY sequence {order} LIMIT ?",
             body_bound = pool.values.stored_len(MAX_SESSION_SOURCE_BYTES),
             item_bound = pool.values.stored_len(items::MAX_ORIGIN),
@@ -480,8 +523,12 @@ impl MessagePage {
         {
             query = query.bind(session.as_bytes());
         }
+        query = query.bind(start);
+        if check_digest {
+            query = query.bind(start);
+        }
         let count = limit + 1 + usize::from(matches!(anchor, Anchor::After(_)));
-        let mut rows = query.bind(start).bind(i64::try_from(count)?).fetch(pool);
+        let mut rows = query.bind(i64::try_from(count)?).fetch(pool);
         while let Some(row) = rows.try_next().await? {
             crate::pool::advanced();
             let sequence = row.try_get("sequence")?;
@@ -497,16 +544,26 @@ impl MessagePage {
             if self.rows.len() == limit {
                 return Ok(());
             }
+            let role = String::from_utf8(row.try_get("role")?)?;
+            let derived = episodes::row_mark(&pool.values, &namespace, &role, &row, version)?;
+            let share = matches!(anchor, Anchor::SharedNote { .. });
+            if share
+                && !matches!(
+                    derived.as_deref(),
+                    None | Some(episodes::Derived::Episode { .. })
+                )
+            {
+                continue;
+            }
             let Some(content) = row.try_get::<Option<String>, _>("content")? else {
                 ensure!(!self.rows.is_empty(), MessageRefusal::RowTooLarge);
                 return Ok(());
             };
-            let role = String::from_utf8(row.try_get("role")?)?;
             let content = pool.values.read(Cell::Message(sequence), content)?;
-            let entry = AddressedMessage {
+            let mut entry = AddressedMessage {
                 origin_turn: episodes::row_turn(&row, version)?,
                 origin: items::row_origin(&pool.values, &namespace, &role, &row, version)?,
-                derived: episodes::row_mark(&pool.values, &namespace, &role, &row, version)?,
+                derived,
                 id: MessageId {
                     namespace: scope.namespace.clone(),
                     sequence,
@@ -521,6 +578,12 @@ impl MessagePage {
                     &content,
                 )?,
             };
+            if share {
+                // A share carries the selected wording, never its source history.
+                entry.derived = None;
+                entry.session_id = None;
+                entry.origin_turn = None;
+            }
             if !budget.try_include(encoded_bytes(&entry)? + 1)? {
                 ensure!(!self.rows.is_empty(), MessageRefusal::RowTooLarge);
                 return Ok(());

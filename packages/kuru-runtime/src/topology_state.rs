@@ -266,6 +266,29 @@ pub(crate) fn clear_inactive_focus(topology: &mut Topology) {
     }
 }
 
+/// Resolve a retained human selection without opening any participant's
+/// state reports. Composition owners are read at the same committed cut.
+pub(crate) async fn retained_at(
+    cut: &kuru_memory::StateReadCut,
+    keys: &StateKeys,
+    profile: &ModeProfile,
+) -> Result<Topology> {
+    let membership = cut.get_versioned(&keys.membership).await?;
+    if membership.is_none() {
+        ensure!(!profile.has_existing_members(), "no persisted composition");
+        let row = cut
+            .get_versioned(&keys.topology)
+            .await?
+            .context("no persisted topology exists for the selected mode")?;
+        return serde_json::from_value(row.value).context("invalid persisted topology");
+    }
+    let mut snapshot = TopologySnapshot::assemble(profile, keys, membership, None, vec![])?;
+    if profile.has_existing_members() {
+        snapshot = Box::pin(shared::assemble(cut, keys, profile, snapshot, false)).await?;
+    }
+    Ok(snapshot.topology)
+}
+
 pub(crate) async fn load(
     memory: &MemoryStore,
     keys: &StateKeys,
@@ -373,7 +396,7 @@ pub(crate) async fn load(
         }
         let snapshot = TopologySnapshot::assemble(profile, keys, membership, session, reports)?;
         if shared {
-            return Box::pin(shared::assemble(&cut, keys, profile, snapshot)).await;
+            return Box::pin(shared::assemble(&cut, keys, profile, snapshot, true)).await;
         }
         Ok(snapshot)
     }

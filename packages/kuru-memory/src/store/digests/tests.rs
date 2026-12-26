@@ -53,6 +53,37 @@ async fn visible(memory: &MemoryStore, notes: &str) -> Result<Vec<String>> {
         .collect())
 }
 
+async fn shared_note(
+    memory: &MemoryStore,
+    sequence: i64,
+    actor: &str,
+    revision: &str,
+    substitute: bool,
+) -> Result<Option<String>> {
+    let page = memory
+        .read_messages(
+            crate::MessageScope {
+                namespace: MessageNamespace {
+                    history_scope: memory.history_scope().into(),
+                    stream: MessageStream::Notes {
+                        mode: Mode::Ifs,
+                        owner: actor.into(),
+                    },
+                },
+                session_id: None,
+            },
+            messages::MessageRead::SharedNote {
+                sequence,
+                revision: revision.into(),
+                substitute,
+            },
+        )
+        .await?;
+    assert_eq!(page.snapshot.revision, revision);
+    assert!(page.next.is_none() && page.rows.len() <= 1);
+    Ok(page.rows.first().map(|row| row.message.text_projection()))
+}
+
 async fn full_receipt_skips_direct_and_transitive_sources(
     memory: &MemoryStore,
     notes: &str,
@@ -233,6 +264,33 @@ async fn digest_case(mut memory: MemoryStore) -> Result<()> {
     assert_eq!(
         visible(&memory, &notes).await?,
         ["first", "older reflection", "third"]
+    );
+    // The live digest is gone, but the selected revision still substitutes
+    // its original notes. A policy that keeps originals may share them.
+    let now = memory.revision().await?;
+    assert_eq!(
+        shared_note(&memory, prior[0].sequence, &actor, &before_removal, true).await?,
+        None
+    );
+    assert_eq!(
+        shared_note(&memory, prior[0].sequence, &actor, &before_removal, false)
+            .await?
+            .as_deref(),
+        Some("first")
+    );
+    assert_eq!(
+        shared_note(&memory, prior[0].sequence, &actor, &now, true)
+            .await?
+            .as_deref(),
+        Some("first")
+    );
+    assert_eq!(
+        shared_note(&memory, prior[1].sequence, &actor, &now, false).await?,
+        None
+    );
+    assert_eq!(
+        shared_note(&memory, first.sequence, &actor, &before_removal, false).await?,
+        None
     );
     writes.writer = Writer::Runtime;
     writes.session_id = None;

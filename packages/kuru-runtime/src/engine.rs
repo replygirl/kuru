@@ -101,7 +101,9 @@ pub use revision::{
 pub(crate) mod wording;
 pub use wording::{SupersededDefinition, WordingComparison, compare_wording};
 pub(crate) mod writers;
-pub use notes::{EditNoteResult, NoteEditHistory, edit_note, read_note_edits, read_notes_page};
+pub use notes::{
+    EditNoteResult, NoteEditHistory, ShareableNotes, edit_note, read_note_edits, read_notes_page,
+};
 mod turn_inputs;
 mod workspace;
 pub use turn_inputs::{InputOutcome, InputTicket, TurnInbox};
@@ -8761,14 +8763,8 @@ async fn retained_identity(
             "no persisted composition"
         );
         let pool = snapshot.topology;
-        let file = pool.file.as_deref().context("missing composition record")?;
-        ensure!(
-            !file.pending && file.generation == profile.version([0; 32]).profile_sha256,
-            "{} [composition.changed] reopen this session before inspecting it",
-            profile.mode
-        );
         let mut bound = profile.clone();
-        topology_state::bind(&mut bound, &pool)?;
+        bind_retained(&mut bound, &pool)?;
         let id = resolve_human_identity(&pool, identity)?;
         let storage = bound.storage_mode(&id);
         return Ok((id, canonical_scope, storage));
@@ -8803,6 +8799,16 @@ async fn retained_identity(
         canonical_scope,
         profile.mode,
     ))
+}
+
+fn bind_retained(profile: &mut ModeProfile, pool: &Topology) -> Result<()> {
+    let file = pool.file.as_deref().context("missing composition record")?;
+    ensure!(
+        !file.pending && file.generation == profile.version([0; 32]).profile_sha256,
+        "{} [composition.changed] reopen this session before inspecting it",
+        profile.mode
+    );
+    topology_state::bind(profile, pool)
 }
 
 async fn resolve_notes_namespace_with_profile(

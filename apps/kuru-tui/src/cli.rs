@@ -652,6 +652,8 @@ pub enum SessionCommand {
         /// Active or removed session ID.
         session: String,
     },
+    /// Preview or save an offline HTML selection for a human reader.
+    Share(Box<crate::session_export::share::Selection>),
     /// Save one private worker transcript, including its brief and tool exchanges.
     WorkerExport {
         /// Active or removed session ID.
@@ -2133,6 +2135,13 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         check_state_path(&data, &root, Some(&exclusion))?;
         MemoryStore::exists(&data, &scope)?
     };
+    let sharing = matches!(
+        cli.command,
+        Some(Command::Sessions {
+            command: Some(SessionCommand::Share(_)),
+            ..
+        })
+    );
     let memory_control = matches!(
         cli.command,
         Some(Command::Memory {
@@ -2161,7 +2170,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             ..
         })
     );
-    if memory_control && !exists {
+    if (memory_control || sharing) && !exists {
         bail!("this project has no memory yet; start a conversation first");
     }
     let legacy = !matches!(
@@ -2296,6 +2305,9 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                         .session_catalog_record(session)
                         .await?
                         .context("session is absent from this project")?,
+                    SessionCommand::Share(selection) => {
+                        return Box::pin(selection.share(&cli, &config, memory, &project)).await;
+                    }
                     SessionCommand::Export { .. } | SessionCommand::Workers { .. } | SessionCommand::WorkerExport { .. } => {
                         return Box::pin(session::inspect(command, memory, &scope, &cwd)).await;
                     }
@@ -2341,7 +2353,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                             )
                             .await?
                     }
-                    SessionCommand::Export { .. } | SessionCommand::Workers { .. } | SessionCommand::WorkerExport { .. } => unreachable!("session inspection returned above"),
+                    SessionCommand::Export { .. } | SessionCommand::Workers { .. } | SessionCommand::WorkerExport { .. } | SessionCommand::Share(_) => unreachable!("session inspection returned above"),
                 };
                 println!("{}", serde_json::to_string_pretty(&outcome)?);
                 return Ok(());
@@ -3237,7 +3249,8 @@ fn command_claim_categories(
         categories.insert(Category::ProjectProfiles);
         categories.insert(Category::ProjectModes);
     }
-    if matches!(
+    let sharing_notes = matches!(command, Some(Command::Sessions { command: Some(SessionCommand::Share(selection)), .. }) if !selection.note.is_empty());
+    let using_mode = matches!(
         command,
         Some(
             Command::Dream
@@ -3257,7 +3270,8 @@ fn command_claim_categories(
                     ..
                 }
         )
-    ) {
+    );
+    if using_mode || sharing_notes {
         categories.insert(Category::ProjectModes);
     }
     categories

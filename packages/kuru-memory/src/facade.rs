@@ -2513,6 +2513,63 @@ impl MemoryStore {
         })
     }
 
+    /// Read exactly one selected, visible project note through the owner's
+    /// current grant. The ordinary owner inspection remains unrestricted.
+    pub async fn shareable_note(
+        &self,
+        grant: &kuru_core::visibility::NamespaceGrant,
+        sequence: i64,
+        revision: &str,
+    ) -> Result<Option<String>> {
+        let request = grant.request();
+        ensure!(
+            request.view == "main"
+                && self.selected_view_name() == request.view
+                && grant.notes()
+                && !grant.personal_notes(),
+            crate::MessageRefusal::Scope
+        );
+        let scope = MessageScope {
+            namespace: crate::MessageNamespace {
+                history_scope: request.scope.into(),
+                stream: crate::MessageStream::Notes {
+                    mode: grant.storage_mode(),
+                    owner: request.actor.into(),
+                },
+            },
+            session_id: None,
+        };
+        let mut page = self
+            .read_messages(
+                &scope,
+                MessageRead::SharedNote {
+                    sequence,
+                    revision: revision.into(),
+                    substitute: grant.digests().is_some_and(|policy| policy.substitute),
+                },
+            )
+            .await?;
+        ensure!(
+            page.snapshot.view == request.view
+                && page.snapshot.revision == revision
+                && page.next.is_none()
+                && page.rows.len() <= 1,
+            "selected note does not match this revision"
+        );
+        let Some(row) = page.rows.pop() else {
+            return Ok(None);
+        };
+        ensure!(
+            row.id.namespace == scope.namespace
+                && row.id.sequence == sequence
+                && matches!(row.message.role.as_str(), "note" | "dream")
+                && row.origin.is_none()
+                && row.derived.is_none(),
+            "selected record is not a shareable note"
+        );
+        Ok(row.message.plain_text().map(str::to_owned))
+    }
+
     /// Traverse one stream, starting with the selected row or continuing
     /// beyond the cursor. An earlier revision is for human inspection only.
     pub async fn message_page(

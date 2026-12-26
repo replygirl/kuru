@@ -42,6 +42,8 @@ mod sdk;
 mod sealing;
 #[path = "support/search_cli.rs"]
 mod search_cli;
+#[path = "support/share.rs"]
+mod share;
 
 #[path = "support/mcp_oauth_https.rs"]
 mod mcp_oauth_https;
@@ -610,6 +612,7 @@ fn installed_help_manual_and_shell_answers_agree_without_project_access() {
         "Memory and chat do not expire automatically.",
         "Original/shared legacy SQLite inputs",
         "kuru sessions fork SESSION NODE --label Review",
+        "kuru sessions share SESSION --output conversation.html",
         "echo hello | kuru --provider demo run --json",
         "kuru memory history --limit 5",
         "kuru tool file_list --args",
