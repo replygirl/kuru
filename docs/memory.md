@@ -1417,6 +1417,22 @@ candidate keeps its conflict for explicit review. During reconstruction
 of an already accepted two-parent commit, the worker compares both full
 rows after decryption and checks the result against the original commit.
 
+Existing-project sealing requires exclusive maintenance. A project
+control record tracks the physical original and private replacement.
+The owner authenticates the replacement, compares its branches and
+opens it again at the active path before removing the original.
+Purge and restore both refuse to overtake an interrupted conversion.
+
+If the process stops before publication, the next ordinary writable
+open can restore the exact original and retire the unpublished stage.
+If publication already occurred, the protected project stays active.
+An explicit retry verifies it again and finishes removal of the previous
+copy. Until that succeeds the control record reports pending cleanup and
+the old copy can still contain plaintext. Keep the whole data directory
+together through recovery. Removal does not guarantee secure erasure.
+Earlier backups, readable exports and preserved SQLite files remain as
+they were.
+
 Complete topology reads use one captured committed revision. Small reads use a
 bounded versioned batch; larger inventories use bounded pages from an immutable
 read cut. Updates between pages cannot mix revisions, and closing a cut releases
@@ -1742,6 +1758,63 @@ tools folder of its data directory, and will not retry. Remove them by hand when
 no copy of Kuru is running." (with `memory.cache_dir` set it names that folder
 instead). That stage is never collected automatically and has to be removed by
 hand.
+
+## Project protection
+
+The default is unsealed. Set `memory.seal_new = true` in the user file
+to protect new project stores, including SQLite imports, with keys held
+by the OS credential service. Existing projects retain their original
+format until you explicitly choose `kuru memory seal --yes` with every
+session of that shared project stopped. Kuru warns before the conversion.
+Once it validates and publishes the sealed project, it removes the original.
+Keep all project directories if interrupted and retry the explicit command.
+If Kuru reports an unverified staging directory, preserve and inspect that
+copy before retrying. A Unix remount can change the device number. Recovery
+still checks both directories against the current parent volume and the
+recorded project before it resumes.
+See [schema upgrades](#schema-upgrades) for revision mapping, rollback,
+predecessor cleanup and recovery of the original on an uncertain publication.
+
+Save the recovery key shown at the first seal in a data directory.
+Type `saved` at the terminal to acknowledge it. This step is separate
+from conversion permission. An unattended first seal stops without a
+store. Later projects can reuse the confirmed key without a prompt.
+Losing both the recovery key and its OS credential loses access.
+If key storage is unavailable, new sealing stops. Unsealed projects
+still open. Unlock or authorize the native credential service after a
+denial. With a missing or inaccessible entry, use
+`kuru --recover-memory`, `kuru --recover-memory memory verify PATH` or
+`kuru --recover-memory memory restore PATH` for the selected project.
+The terminal prompt hides input. A wrong key cannot open the store.
+If you press Ctrl+C while Kuru opens the project after the prompt, it
+waits for startup and cleanup to finish before exiting with status 130.
+
+Restore into an absent target and add `--remap-project` for a changed
+canonical workspace. Restores keep the source protection and require
+the original key, even in a fresh data directory. To recover a private
+copy of the whole data directory taken with the owners stopped, retain
+all files and the original project path. Open with `--recover-memory`.
+This unlocks the selected operation without changing the keychain.
+The original directory key survives individual project purges.
+
+The owner encrypts text before writing SQL values in the project store
+under `memory/<project-hash>/`. It protects messages, private history,
+notes, saved prompts, summaries, session labels, part display names,
+tool journals, derived records, retained revisions and dream candidates
+in that database and subsequent native backups. It unwraps a distinct
+store key using the source directory key. Search evaluates opened
+records in the owner without writing a plaintext search index.
+Doctor reads protection metadata without requesting a key or opening
+a cold database.
+
+Store, key, actor and record identifiers, namespaces, kinds, times,
+sizes and revision links stay readable. Readable exports, earlier
+backups, copies you kept and preserved SQLite input and snapshots
+remain outside protection. Personal memory, other projects, credentials,
+diagnostics, file checkpoints and engine and tool caches are separate.
+Protect screen and terminal logs too. Sealing does not contain processes
+running as you, including approved shells, and never promises secure
+erasure.
 
 ## Backup and recovery
 

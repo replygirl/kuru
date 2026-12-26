@@ -26,6 +26,44 @@ impl fmt::Debug for Access {
     }
 }
 
+impl crate::store::OpenOptions {
+    /// Only the selected project or backup may consume this explicit input.
+    /// Never enroll it in the native credential store.
+    pub fn recover_with(&mut self, key: String) -> Result<()> {
+        let key = Zeroizing::new(key);
+        crate::store::project_directory(&self.data_dir, &self.project_scope)?;
+        DirectoryKey::from_recovery(&key)?;
+        self.sealing.seal_new = false;
+        self.sealing.recovery = Some(Arc::new(key));
+        Ok(())
+    }
+
+    /// Apply a user-selected creation policy. An existing project needs no
+    /// enrollment, even when plaintext. The owner decides again under lock.
+    pub async fn request_sealed_creation(
+        &mut self,
+        present: Option<super::RecoveryPresentation>,
+    ) -> Result<()> {
+        crate::store::project_directory(&self.data_dir, &self.project_scope)?;
+        anyhow::ensure!(
+            !self.read_only && self.sealing.recovery.is_none(),
+            "sealing applies only to new project memory"
+        );
+        self.sealing.seal_new = true;
+        if present.is_some() {
+            let (data, scope) = (self.data_dir.clone(), self.project_scope.clone());
+            let exists = tokio::task::spawn_blocking(move || {
+                crate::store::MemoryStore::exists(&data, &scope)
+            })
+            .await??;
+            if !exists {
+                self.sealing.enroll(&self.data_dir, present).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Access {
     fn keys(&self) -> super::Result<&dyn Keys> {
         #[cfg(test)]
@@ -34,6 +72,10 @@ impl Access {
         }
         #[cfg(not(test))]
         {
+            #[cfg(feature = "test-support")]
+            if super::fixture::enabled() {
+                return Ok(&super::fixture::KEYS);
+            }
             Ok(&kuru_platform::secret::NativeMemoryKeys)
         }
     }
@@ -44,11 +86,21 @@ impl Access {
         if !self.seal_new {
             return Ok(None);
         }
+        Ok(Some(self.enroll(path, None).await?))
+    }
+
+    pub(crate) async fn enroll(
+        &self,
+        path: &Path,
+        presentation: Option<super::RecoveryPresentation>,
+    ) -> Result<DirectoryKey> {
+        anyhow::ensure!(
+            self.recovery.is_none(),
+            "recovery requires an existing sealed store"
+        );
         let path = path.to_owned();
         let data = tokio::task::spawn_blocking(move || crate::files::directory(&path)).await??;
-        Ok(Some(
-            for_new_seal(Arc::new(data), self.clone(), None).await?,
-        ))
+        Ok(for_new_seal(Arc::new(data), self.clone(), presentation).await?)
     }
 
     pub(crate) fn image(values: Values) -> Self {
@@ -59,7 +111,7 @@ impl Access {
     }
 
     pub(crate) fn plain(&self) -> Result<()> {
-        anyhow::ensure!(self.recovery.is_none(), "recovery requires a sealed store");
+        anyhow::ensure!(self.recovery.is_none(), KeyRefusal::NotSealed);
         anyhow::ensure!(
             self.image.as_ref().is_none_or(|v| !v.sealed()),
             KeyRefusal::Changed

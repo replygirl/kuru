@@ -18,6 +18,7 @@ pub(super) async fn run(
     root: Arc<Directory>,
     exclusion: Arc<DirectoryExclusion>,
     snapshot: &ConfigSnapshot,
+    recovery: bool,
     signal: &mut Option<crate::headless::RunSignal>,
 ) -> Result<()> {
     let path: PathBuf = root.path().join(directory).components().collect();
@@ -69,6 +70,7 @@ pub(super) async fn run(
             command: MemoryCommand::Backup { target },
             ..
         } => {
+            sealing::recover(&mut options, recovery).await?;
             let cancellation = kuru_memory::BackupCancellation::default();
             let result = finish_memory_operation(
                 MemoryStore::backup_separate_store(options, project, target, &cancellation),
@@ -87,6 +89,7 @@ pub(super) async fn run(
             command: None | Some(SessionCommand::Export { .. }),
             ..
         } => {
+            sealing::recover(&mut options, recovery).await?;
             let reader = MemoryStore::inspect_separate_store(options, &project).await?;
             let result = inspect(command, &reader, root.path()).await;
             finish(result, reader.close().await, "separate store inspection")?;

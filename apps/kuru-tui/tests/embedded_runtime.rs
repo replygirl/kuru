@@ -2,6 +2,8 @@
 //! and removes PATH tools; it does not install an OS egress firewall. Runtime
 //! download removal is also checked in the owning memory package/source review.
 
+#[path = "support/sealed_install.rs"]
+mod sealed_install;
 #[cfg(windows)]
 #[path = "../../../packages/kuru-delivery/tests/support/stock_powershell.rs"]
 mod stock_powershell;
@@ -895,7 +897,7 @@ impl Installation {
             memory,
         })
     }
-    fn command(&self) -> Command {
+    fn process(&self) -> Command {
         let mut command = Command::new(&self.binary);
         #[cfg(windows)]
         command.fixture_allow_independent_service();
@@ -912,13 +914,19 @@ impl Installation {
             .env("TMP", &self.temporary)
             .env("TEMP", &self.temporary)
             .env("PATH", &self.empty_path)
-            .current_dir(&self.project)
-            .arg("-C")
-            .arg(&self.project)
-            .arg("--data-dir")
-            .arg(&self.data)
-            .args(["--mode", "freudian", "--no-dream"]);
-        // Preserve only the coverage destination, never ambient provider state.
+            .current_dir(&self.project);
+        if self.memory.seal_new {
+            command.env(test_support::ISOLATED_MEMORY_KEYS, "1");
+            // A fictional HOME hides the login keychain on macOS. Keep
+            // HOME absent after env_clear and all Kuru paths explicit.
+            #[cfg(target_os = "macos")]
+            command.env_remove("HOME");
+            #[cfg(target_os = "linux")]
+            if let Some(bus) = std::env::var_os("DBUS_SESSION_BUS_ADDRESS") {
+                command.env("DBUS_SESSION_BUS_ADDRESS", bus);
+            }
+        }
+        // Preserve the coverage destination, never ambient provider state.
         if let Some(path) = std::env::var_os("LLVM_PROFILE_FILE") {
             command.env("LLVM_PROFILE_FILE", path);
         }
@@ -926,6 +934,16 @@ impl Installation {
         if let Some(path) = std::env::var_os("SystemRoot") {
             command.env("SystemRoot", path);
         }
+        command
+    }
+    fn command(&self) -> Command {
+        let mut command = self.process();
+        command
+            .arg("-C")
+            .arg(&self.project)
+            .arg("--data-dir")
+            .arg(&self.data)
+            .args(["--mode", "freudian", "--no-dream"]);
         command
     }
     async fn run(&self, args: &[&str]) -> Result<Value> {
@@ -1011,6 +1029,7 @@ impl Installation {
             completions: usize,
             valid: bool,
             reject: bool,
+            hold: Option<Arc<sealed_install::Overlap>>,
         }
         type Shared = Arc<Mutex<Requests>>;
         fn authorized(headers: &HeaderMap) -> bool {
@@ -1046,6 +1065,11 @@ impl Installation {
                 )
                     .into_response();
             }
+            let hold = requests.hold.take();
+            drop(requests);
+            if let Some(hold) = hold {
+                hold.pause().await;
+            }
             let completed = serde_json::json!({
                 "type":"response.completed",
                 "response": {
@@ -1062,8 +1086,13 @@ impl Installation {
             )
                 .into_response()
         }
+        let hold = self
+            .memory
+            .seal_new
+            .then(|| Arc::new(sealed_install::Overlap::default()));
         let state = Arc::new(Mutex::new(Requests {
             valid: true,
+            hold: hold.clone(),
             ..Default::default()
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -1096,15 +1125,18 @@ impl Installation {
                 "--json",
             ],
         ] {
-            let output = execute(
-                self.command()
-                    .env("OPENAI_API_KEY", "synthetic-installed-api-key")
-                    .arg("--config")
-                    .arg(&settings)
-                    .args(["--provider", "responses"])
-                    .args(&args),
-            )
-            .await
+            let mut command = self.command();
+            command
+                .env("OPENAI_API_KEY", "synthetic-installed-api-key")
+                .arg("--config")
+                .arg(&settings)
+                .args(["--provider", "responses"])
+                .args(&args);
+            let output = if let Some(hold) = hold.as_ref().filter(|_| args[0] != "models") {
+                hold.concurrent(self, &mut command).await
+            } else {
+                execute(&mut command).await
+            }
             .with_context(|| format!("step: installed API-key request {args:?}"))?;
             ensure!(
                 output.status.success(),
@@ -1991,29 +2023,33 @@ async fn packaged_roundtrip(root: &Path) -> Result<()> {
         .await
         .context("retire the direct installation's managed memory owner")?;
 
-    let previous_identity = regular_file_info(&File::open(&installed)?)?.identity;
-    let mut update = first.command();
-    let profiles = update_profiles::UpdateProfiles::observe(&mut update)?;
-    let output = execute(
-        update
-            .args(["update", "--version", version, "--release-base"])
-            .arg(&releases),
-    )
-    .await
-    .context("run the installed executable's self-update")?;
-    ensure!(
-        output.status.success(),
-        "native self-update failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    if let Some(profiles) = profiles {
-        profiles.verify().await?;
-    }
-    ensure!(
-        regular_file_info(&File::open(&installed)?)?.identity != previous_identity,
-        "self-update did not replace the installed executable"
-    );
-    verify_publication(&installed, &original_digest, developer).context("self-update")?;
+    sealed_install::across_update(root, mode, &project, &installed, async {
+        let previous_identity = regular_file_info(&File::open(&installed)?)?.identity;
+        let mut update = first.command();
+        let profiles = update_profiles::UpdateProfiles::observe(&mut update)?;
+        let output = execute(
+            update
+                .args(["update", "--version", version, "--release-base"])
+                .arg(&releases),
+        )
+        .await
+        .context("run the installed executable's self-update")?;
+        ensure!(
+            output.status.success(),
+            "native self-update failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if let Some(profiles) = profiles {
+            profiles.verify().await?;
+        }
+        ensure!(
+            regular_file_info(&File::open(&installed)?)?.identity != previous_identity,
+            "self-update did not replace the installed executable"
+        );
+        verify_publication(&installed, &original_digest, developer).context("self-update")?;
+        Ok(())
+    })
+    .await?;
     ensure!(
         shell_support::read_generated(&install_dir.join("share/kuru").join(version).join(target))?
             == expected_support,

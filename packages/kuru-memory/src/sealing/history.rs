@@ -14,6 +14,7 @@ pub(crate) struct History {
     pub instance: String,
     pub scope: String,
     pub head: String,
+    pub main: String,
     pub count: u64,
 }
 
@@ -23,6 +24,7 @@ impl History {
             uuid::Uuid::parse_str(&self.instance).is_ok()
                 && self.scope.starts_with("project/")
                 && crate::backup::noms_hash(&self.head)
+                && crate::backup::noms_hash(&self.main)
                 && self.count > 0,
             KeyRefusal::Changed
         );
@@ -44,6 +46,14 @@ impl History {
         // The authenticated head names the immutable table. Never select
         // through an unchecked mutable branch or a caller-supplied literal.
         self.check()?;
+        // New writes and fresh restores may advance main, but the exact
+        // published history must remain reachable from that branch.
+        let base: Option<String> = sqlx::query_scalar("SELECT DOLT_MERGE_BASE(?, 'main')")
+            .bind(&self.main)
+            .fetch_optional(pool)
+            .await?
+            .flatten();
+        ensure!(base.as_ref() == Some(&self.main), KeyRefusal::Changed);
         let query = sqlx::AssertSqlSafe(format!(
             "SELECT original,physical FROM kuru_sealed_revisions AS OF '{}' ORDER BY original",
             self.head

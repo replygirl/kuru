@@ -693,7 +693,6 @@ const USAGE_REGISTRY: Registry = Registry {
     definitions: &[V2, V3, V4],
 };
 
-#[cfg(test)]
 pub(super) async fn replay_schema(
     connection: &mut MySqlConnection,
     codec: &Values,

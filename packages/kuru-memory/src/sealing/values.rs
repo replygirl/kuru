@@ -156,7 +156,6 @@ impl Descriptor {
         Ok(aad)
     }
 
-    #[cfg(test)]
     pub(crate) fn link(
         &self,
         key: &DirectoryKey,

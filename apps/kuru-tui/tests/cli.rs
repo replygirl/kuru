@@ -30,6 +30,8 @@ mod modes;
 mod personal_memory;
 #[path = "support/rpc.rs"]
 mod rpc;
+#[path = "support/sealing.rs"]
+mod sealing;
 #[path = "support/search_cli.rs"]
 mod search_cli;
 
@@ -2079,6 +2081,7 @@ fn memory_long_help_lists_the_retention_controls() {
         "kuru memory edits ID --note SEQUENCE",
         "kuru memory export --format json --output PATH",
         "kuru memory forget ID --note SEQUENCE",
+        "kuru memory seal --help",
         "kuru memory purge --help",
     ] {
         assert!(help.contains(control), "{control}: {help}");

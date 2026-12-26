@@ -601,6 +601,8 @@ fn managed_schema_and_native_parser_accept_typed_locks_and_reject_unknown_keys()
         ("[constraints]\nunknown_rule=true", false),
         ("[constraints]\nmax_tool_calls='wrong'", false),
         ("[defaults.memory]\nstartup_timeout_secs=0", false),
+        ("[defaults.memory]\nseal_new=true", false),
+        ("[constraints.memory]\nseal_new=false", false),
     ] {
         write(&managed, text);
         let valid_schema = validator.is_valid(&json_from_toml(text));
@@ -660,6 +662,49 @@ fn schema_and_parser_reject_unknown_keys_and_shared_bounds() {
         );
         assert!(parse_config(&text).is_err(), "parser: {text}");
     }
+}
+
+#[test]
+fn only_the_user_can_choose_protection_for_new_stores() {
+    let dir = TempDir::new().unwrap();
+    let user = dir.path().join("user.toml");
+    let project = dir.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let validator = schema();
+    assert!(!Config::default().memory.seal_new);
+    assert!(!validator.is_valid(&json_from_toml("memory.seal_new='true'")));
+    let explicit = project.join("explicit.toml");
+    for enabled in [true, false] {
+        let text = format!("memory.seal_new={enabled}");
+        assert!(validator.is_valid(&json_from_toml(&text)));
+        write(&user, &text);
+        let settings = Config::load_memory(Some(&user), &project, None).unwrap();
+        assert_eq!(settings.seal_new, enabled);
+
+        let override_text = format!("memory.seal_new={}", !enabled);
+        write(&explicit, &override_text);
+        let parse = |discovered, local, typed_config| {
+            ConfigSnapshot::parse_with_layers(
+                Some(&user),
+                &project,
+                discovered,
+                local,
+                None,
+                InvocationOverrides {
+                    typed_config,
+                    ..Default::default()
+                },
+            )
+        };
+        assert!(parse(None, Some(&explicit), vec![]).is_err());
+        assert!(parse(Some((&explicit, &override_text)), None, vec![]).is_err());
+        assert!(parse(None, None, vec![override_text.clone()]).is_err());
+        assert!(parse(None, None, vec!["memory={seal_new=true}".into()]).is_err());
+    }
+    write(project.join(".kuru/config.toml"), "memory.seal_new=true");
+    write(&explicit, "memory.seal_new=false");
+    assert!(Config::load_memory(Some(&user), &project, None).is_err());
+    assert!(Config::load_memory(Some(&user), &project, Some(&explicit)).is_err());
 }
 
 #[test]

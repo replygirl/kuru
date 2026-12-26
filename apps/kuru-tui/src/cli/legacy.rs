@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use kuru_core::MemoryConfig;
 use kuru_memory::{
     LegacyImportOutcome, LegacyImportRefusal, LegacyImportRejected, LegacyInventoryRefusal,
-    LegacyProjectInventory, LegacyScopeStatus, MemoryStore, OpenOptions,
+    LegacyProjectInventory, LegacyScopeStatus, MemoryKeyRefusal, MemoryStore, OpenOptions,
 };
 use kuru_platform::fs::{Directory, DirectoryExclusion, NameRetention, Privacy};
 use serde::Serialize;
@@ -49,6 +49,7 @@ enum Outcome {
     Suppressed,
     Unresolved,
     Refused { reason: LegacyImportRefusal },
+    ProtectionRefused { reason: MemoryKeyRefusal },
     Unconfirmed,
     NotAttempted,
 }
@@ -75,6 +76,12 @@ pub(super) async fn import_all(
     .await?;
     println!("{}", serde_json::to_string_pretty(&report)?);
     if let Some(report) = report {
+        if let Some(reason) = report.scopes.iter().find_map(|item| match item.outcome {
+            Outcome::ProtectionRefused { reason } => Some(reason),
+            _ => None,
+        }) {
+            return Err(reason.into());
+        }
         ensure!(
             !report.interrupted,
             "legacy import interrupted; inspect the report before resuming"
@@ -112,6 +119,7 @@ async fn run(
     })
     .await??;
     let mut scopes = Vec::with_capacity(source.scopes.len());
+    let mut protection_refused = false;
     for item in source.scopes {
         interrupted = interrupted || futures::poll!(interrupt.as_mut()).is_ready();
         let scope = item.scope;
@@ -128,11 +136,26 @@ async fn run(
             LegacyScopeStatus::Imported => Outcome::AlreadyActive,
             LegacyScopeStatus::Suppressed => Outcome::Suppressed,
             LegacyScopeStatus::Unresolved => Outcome::Unresolved,
-            LegacyScopeStatus::Unimported if interrupted => Outcome::NotAttempted,
+            LegacyScopeStatus::Unimported if interrupted || protection_refused => {
+                Outcome::NotAttempted
+            }
             LegacyScopeStatus::Unimported if !valid => Outcome::Unresolved,
             LegacyScopeStatus::Unimported => {
-                match MemoryStore::import_legacy(options_for(scope.clone()), None).await {
+                let mut options = options_for(scope.clone());
+                let import = async {
+                    super::sealing::creation(&mut options, true).await?;
+                    MemoryStore::import_legacy(options, None).await
+                };
+                match import.await {
                     Ok(receipt) => Outcome::Imported { receipt },
+                    Err(error) if error.is::<MemoryKeyRefusal>() => {
+                        // Enrollment belongs to the directory. Never prompt
+                        // again for later scopes after a refused first use.
+                        protection_refused = true;
+                        Outcome::ProtectionRefused {
+                            reason: error.downcast()?,
+                        }
+                    }
                     Err(error) => match error.downcast_ref::<LegacyImportRejected>() {
                         Some(rejected) => Outcome::Refused { reason: rejected.0 },
                         None => Outcome::Unconfirmed,

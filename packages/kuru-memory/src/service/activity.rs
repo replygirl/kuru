@@ -1083,6 +1083,10 @@ pub(crate) async fn open_owner_store(
             #[cfg(feature = "test-support")]
             eprintln!("memory service owner open failed: {error:#}");
             if let Some(publisher) = publisher {
+                if let Some(reason) = error.downcast_ref::<crate::MemoryKeyRefusal>() {
+                    let target = &publisher.target;
+                    super::starter::report(&target.directory, &target.tag, *reason).await;
+                }
                 retire(publisher, &data_dir, &scope).await;
             }
             Err(error)

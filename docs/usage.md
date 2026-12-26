@@ -824,6 +824,13 @@ part's notes. Review the [per-note choices](memory.md#revert-notes-for-one-part)
 before adding `--apply TOKEN`. Later notes stay current and absent notes
 stay forgotten unless selected individually.
 
+Run `kuru memory seal` to review the storage change. Close the project's
+sessions, then run `kuru memory seal --yes` at a private terminal. First use
+also needs an explicit recovery-key acknowledgement. For existing sealed
+memory use `--recover-memory` to enter the original key without echo, as
+in `kuru --recover-memory memory verify PATH`. See
+[project protection and recovery](memory.md#project-protection).
+
 For [personal records](memory.md#inspect-remove-and-recover-personal-records),
 use `kuru memory --personal` before `profile`, `status`, `history`, `notes`, `search`, `forget`,
 `export`, `backup`, `verify`, `restore` or `purge`. Use an exact owner ID or

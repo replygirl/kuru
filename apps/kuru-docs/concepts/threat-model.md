@@ -10,7 +10,7 @@ Built-in file tools and automatic configuration and prompt discovery exclude Kur
 
 ## Local data and providers
 
-The operating system account boundary protects the local data directory. Kuru does not claim encryption at rest or secure deletion. Chat and notes do not expire automatically; exports and backups remain under the user's control. Keep the local data directory private and use the explicit forgetting or confirmed project-purge controls with their documented limits.
+The operating system account protects the local data directory. [Sealing a project](./memory#seal-project-memory) protects the text in a copied project store and its subsequent native backups when the copy lacks access to the keychain entry and recovery key. Identifiers, timestamps, sizes, kinds and revision relationships remain readable. It does not protect exports, older plaintext copies, preserved SQLite data, personal memory, credentials, diagnostics or caches. Processes running as you, including approved shells, can still access your data and may obtain keys. Chat and notes do not expire automatically. Forget and purge have documented limits and make no secure deletion promise.
 
 The `codex` ChatGPT subscription route and `responses` API-key route remain separate. Kuru does not switch routes after a failure. Plain doctor checks local status. Explicit `--online` checks access to the selected model catalog and reads the latest release manifest. A successful listing leaves inference untested. Inference requests send their selected content to the configured provider.
 

@@ -2444,6 +2444,86 @@ fn terminal_driver_awaits_dream_completion_not_a_stale_dream_entry() -> Result<(
 }
 
 #[test]
+fn real_pty_interrupt_after_recovery_reaps_the_open_and_preserves_the_project() -> Result<()> {
+    use kuru::memory_activity::WAITING;
+
+    let sandbox = Sandbox::new()?;
+    let seed = sandbox
+        .command("demo")
+        .args(["run", "seed", "--json"])
+        .output()?;
+    ensure!(
+        seed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&seed.stderr)
+    );
+    let options = memory_options(&sandbox)?;
+    memory::await_owner_exit(&options)?;
+    let held = kuru_memory::test_support::hold_owner_lock(&options)?;
+    let mut command = sandbox.command("demo");
+    command.arg("--recover-memory");
+    let mut terminal = Terminal::spawn(command, 35, 120)?;
+    terminal.wait_text(&["Memory recovery key (hidden) >"], &[])?;
+    // A well-formed synthetic key passes local input validation. It cannot
+    // open the plaintext fixture. Wait for the owner before interrupting.
+    let key = format!("kuru1-{}", "A".repeat(43));
+    terminal.send(format!("{key}\r").as_bytes())?;
+    terminal.wait(
+        "memory open after recovery input",
+        sandbox.startup_timeout,
+        |terminal| Ok(contains_bytes(&terminal.output, WAITING.as_bytes())),
+    )?;
+    terminal.interrupt()?;
+    held.release()?;
+    let error = terminal.wait_exit(sandbox.startup_timeout).unwrap_err();
+    ensure!(error.to_string().contains("child failed"), "{error:#}");
+    terminal.assert_restored()?;
+    let output = String::from_utf8_lossy(&terminal.output);
+    ensure!(!output.contains(&key));
+    ensure!(
+        output.contains("status 130"),
+        "interrupt was not reported after recovery"
+    );
+    memory::await_owner_exit(&options)?;
+    let next = sandbox
+        .command("demo")
+        .args(["run", "reopened", "--json"])
+        .output()?;
+    ensure!(
+        next.status.success(),
+        "{}",
+        String::from_utf8_lossy(&next.stderr)
+    );
+    Ok(())
+}
+
+#[test]
+fn real_pty_memory_recovery_hides_input_and_restores_terminal_on_refusal() -> Result<()> {
+    let sandbox = Sandbox::new()?;
+    for (reply, reason) in [
+        ("private-recovery-sentinel\r", "memory key does not match"),
+        ("private-recovery-sentinel\x03", "memory recovery cancelled"),
+        ("", "memory recovery cancelled"),
+    ] {
+        let mut command = sandbox.command("demo");
+        command.args(["--recover-memory", "memory", "verify", "no-image"]);
+        let mut terminal = Terminal::spawn(command, 24, 80)?;
+        terminal.wait_text(&["Memory recovery key (hidden) >"], &[])?;
+        if reply.is_empty() {
+            terminal.interrupt()?;
+        } else {
+            terminal.send(reply.as_bytes())?;
+        }
+        let error = terminal.wait_exit(EXIT_TIMEOUT).unwrap_err();
+        ensure!(error.to_string().contains("child failed"), "{error:#}");
+        terminal.assert_restored()?;
+        let output = String::from_utf8_lossy(&terminal.output);
+        ensure!(output.contains(reason) && !output.contains("private-recovery-sentinel"));
+    }
+    Ok(())
+}
+
+#[test]
 fn real_pty_error_unwind_restores_terminal_and_reports_the_original_error() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let report = directory.path().join("error.txt");

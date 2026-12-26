@@ -359,7 +359,6 @@ fn record(codec: &Values, hash: String, message: &str, total: usize) -> Result<R
     })
 }
 
-#[cfg(test)]
 pub(super) fn protect_message(codec: &Values, message: &str, merge: bool) -> Result<String> {
     let proof = record(&Values::default(), String::new(), message, message.len())?;
     let first = &proof.revision.message;

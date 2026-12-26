@@ -79,8 +79,8 @@ use crate::{
 #[cfg(test)]
 #[path = "store/recovery_tests.rs"]
 mod recovery_tests;
-#[cfg(test)]
 mod replay;
+pub(crate) mod seal;
 #[cfg(test)]
 mod sealed_tests;
 
@@ -2283,7 +2283,11 @@ impl MemoryStore {
     }
 
     pub fn exists(data_dir: &Path, project_scope: &str) -> Result<bool> {
-        purge::ensure_open_allowed(data_dir, project_scope)?;
+        if let Some(intent) = purge::open_control(data_dir, project_scope)? {
+            intent.inspect(data_dir, project_scope)?;
+            // A temporarily displaced original is still an existing store.
+            return Ok(true);
+        }
         let path = storage_directory(data_dir, project_scope)?;
         match fs::symlink_metadata(&path) {
             Ok(metadata) => ensure!(
@@ -2392,7 +2396,9 @@ impl MemoryStore {
             personal.revalidate_async().await?;
         }
         open_timeline::stamp(open_timeline::Event::StartupLock);
-        purge::ensure_open_allowed(&options.data_dir, &options.project_scope)?;
+        if let Some(intent) = purge::open_control(&options.data_dir, &options.project_scope)? {
+            Box::pin(seal::recover_before_open(&options, intent)).await?;
+        }
         if let Some(expected) = &options.expected_instance {
             crate::server::require_existing_instance(&directory, &options.project_scope, expected)?;
         }
@@ -2476,7 +2482,7 @@ impl MemoryStore {
             progress.milestone(open_timeline::Event::RecoveryChecked);
             ensure!(
                 recovered.is_some() || options.sealing.recovery.is_none(),
-                "recovery requires an existing sealed store or backup"
+                crate::MemoryKeyRefusal::NotSealed
             );
             let new_stage = || {
                 parent.join(format!(
@@ -2565,18 +2571,7 @@ impl MemoryStore {
             drop(staging);
             progress.milestone(open_timeline::Event::Activated);
         }
-        let activation = read_activation(&directory, &options.project_scope)?;
-        if let Some(receipt) = &activation.restore {
-            crate::server::verify_restored_identity(
-                &directory,
-                &options.project_scope,
-                &receipt.source_store_instance,
-                &receipt.sql_origin_instance,
-                &receipt.sql_origin_scope,
-            )?;
-        } else {
-            crate::server::verify_unrestored_identity(&directory, &options.project_scope)?;
-        }
+        let activation = checked_activation(&directory, &options.project_scope)?;
         let history_scope = activation.history_scope;
         progress.report(MemoryOpenStage::OpeningDatabase);
         let server = Server::open_authorized(
@@ -9142,6 +9137,22 @@ fn read_activation(directory: &Path, scope: &str) -> Result<Activation> {
     )?;
     let activation: Activation = serde_json::from_slice(&bytes)?;
     validate_activation(&activation, scope)?;
+    Ok(activation)
+}
+
+fn checked_activation(directory: &Path, scope: &str) -> Result<Activation> {
+    let activation = read_activation(directory, scope)?;
+    if let Some(receipt) = &activation.restore {
+        crate::server::verify_restored_identity(
+            directory,
+            scope,
+            &receipt.source_store_instance,
+            &receipt.sql_origin_instance,
+            &receipt.sql_origin_scope,
+        )?;
+    } else {
+        crate::server::verify_unrestored_identity(directory, scope)?;
+    }
     Ok(activation)
 }
 

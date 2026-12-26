@@ -48,3 +48,56 @@ Existing history SHALL be rebuilt in a separate private stage. Every protected p
 #### Scenario: Unverified source or incomplete replay
 - **WHEN** a source has an unsupported table or working set, or a replacement revision fails verification
 - **THEN** the operation refuses the replacement and the original remains available for diagnosis or retry
+
+### Requirement: Explicit existing project sealing
+A Kuru owner SHALL convert an existing plain project only on an explicit maintenance request, after verifying its directory key. The owner SHALL authenticate and independently reopen the complete private replacement before removing any plaintext. It SHALL preserve the original project and keep unrelated recovery inputs, exports, retained backups and directory credentials untouched.
+
+#### Scenario: No usable key
+- **WHEN** the keychain cannot admit a new sealing request
+- **THEN** authorization stops before starting a database or changing a project file, with the original typed refusal
+
+#### Scenario: Occupied project
+- **WHEN** a service client, surviving native lease or unresolved joint transaction prevents exclusive access
+- **THEN** the project is unchanged and publication cannot proceed
+
+#### Scenario: Complete replacement
+- **WHEN** the exact original and the reopened protected tree have been verified
+- **THEN** only the selected project is replaced, the prior instance and checked revision links still resolve, and the predecessor is removed before success
+
+#### Scenario: Other interrupted images
+- **WHEN** the same project retains an unverified staging or recovery directory
+- **THEN** the conversion is refused and the operator is directed to preserve and inspect that copy
+
+### Requirement: Managed project recovery
+The project owner SHALL admit a supplied recovery key only for an existing, matching sealed identity, including on a machine without the directory marker or native credential. Existing plaintext stores MUST open without native credential access when sealing is selected for new stores. First creation under that setting SHALL require a verified key and a completed first-use handoff.
+
+#### Scenario: Cold recovery
+- **WHEN** a starter supplies the directory recovery key for an existing protected project on a fresh machine
+- **THEN** the owner can read the project using that key without a native credential, directory enrollment or a replacement project
+
+#### Scenario: A live owner exists
+- **WHEN** the supplied key is invalid, the store was replaced or the selected project is plaintext
+- **THEN** the caller cannot claim successful recovery by attaching to that owner, and other clients continue normally
+
+#### Scenario: Unattended first creation
+- **WHEN** a new project requires sealing but no interactive handoff has completed in this data directory
+- **THEN** the owner refuses creation and reports that an interactive first use is required
+
+### Requirement: Terminal sealing and recovery
+Kuru SHALL warn before explicitly sealing an existing project and require an affirmative conversion choice. The first seal in a data directory SHALL also require a person to receive and acknowledge the recovery key outside conversation. Recovery MUST use explicit hidden input. Recovery material MUST NOT enter command arguments, saved prompts, activity diagnostics or ordinary output.
+
+#### Scenario: First use
+- **WHEN** a person chooses sealing and the directory has no confirmed key
+- **THEN** Kuru explains that losing both copies loses access, displays the key at a terminal and waits for a separate acknowledgement before sealing
+
+#### Scenario: Unattended first seal
+- **WHEN** an unattended command would seal the first project in the data directory
+- **THEN** the command stops with guidance, even with the conversion confirmation flag, and no project is created or converted
+
+#### Scenario: Explicit existing project
+- **WHEN** a person invokes `kuru memory seal`
+- **THEN** Kuru names the plaintext predecessor removed after validation and publication, prior backups, exports and preserved SQLite input before accepting a conversion
+
+#### Scenario: Hidden recovery
+- **WHEN** a user supplies the recovery option for a supported project or backup operation
+- **THEN** the terminal obtains the key without echo and hands it to the project memory boundary alone
