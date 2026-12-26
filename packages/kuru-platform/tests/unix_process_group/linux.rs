@@ -137,6 +137,29 @@ impl Workspace {
 }
 
 #[test]
+fn inherited_files_are_closed_before_restricted_commands() -> io::Result<()> {
+    let f = Workspace::new()?;
+    let inherited = "exec 8<reserved/state/original 9>>reserved/state/original";
+    let control = format!("{inherited}; exec sh -c 'cat <&8 && printf writable >&9'");
+    let (out, err) = f.run(&control, None, false, false);
+    assert_eq!(out, "default", "{err}");
+    let private = f.work.join("reserved/state/original");
+    assert_eq!(fs::read_to_string(&private)?, "defaultwritable");
+
+    let probe = "if (cat <&8) || (printf leaked >&9); then exit 12; fi; cat visible";
+    for writes in [false, true] {
+        let source = format!(
+            "{inherited}; exec '{}' exercise '{probe}' {writes} false",
+            EXE.replace('\'', "'\\''"),
+        );
+        let (out, err) = f.run(&source, None, false, false);
+        assert_eq!(out, "Rordinary", "writes={writes} {err}");
+        assert_eq!(fs::read_to_string(&private)?, "defaultwritable");
+    }
+    Ok(())
+}
+
+#[test]
 fn fresh_unprivileged_shell_and_descendants_obey_reserved_paths() -> io::Result<()> {
     let f = Workspace::new()?;
     let cache = f.extra.display();
