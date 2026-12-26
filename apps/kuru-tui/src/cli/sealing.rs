@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Result, bail, ensure};
 use crossterm::{
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
-    terminal::{disable_raw_mode, enable_raw_mode},
+    terminal::enable_raw_mode,
 };
 use futures::FutureExt;
 use kuru_memory::{OpenOptions, RecoveryPresentation};
@@ -118,15 +118,25 @@ pub(super) fn presentation(
     }
 }
 
-/// Restore on every return, including input failures. Enter raw mode before
-/// inviting a paste so the terminal line discipline never echoes the key.
+/// On Unix crossterm remembers the original terminal settings.
+#[cfg(not(windows))]
 struct Raw(bool);
 
+#[cfg(not(windows))]
+impl Raw {
+    fn restore(&mut self) -> io::Result<()> {
+        if self.0 {
+            crossterm::terminal::disable_raw_mode()?;
+            self.0 = false;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
 impl Drop for Raw {
     fn drop(&mut self) {
-        if self.0 {
-            let _ = disable_raw_mode();
-        }
+        let _ = self.restore();
     }
 }
 
@@ -163,7 +173,13 @@ impl Reader {
     ) -> Result<Zeroizing<String>> {
         self.check()?;
         ensure!(terminal(), "memory recovery requires a terminal");
+        // Windows crossterm enables echo unconditionally on raw-mode exit.
+        // Restore the caller's exact modes directly, even on a write error.
+        #[cfg(windows)]
+        let mut raw = kuru_platform::windows::console::ConsoleModeGuard::capture_for_stderr()?;
+        // Disable echo before inviting a paste.
         enable_raw_mode()?;
+        #[cfg(not(windows))]
         let mut raw = Raw(true);
         if let Some((warning, key)) = disclosure {
             write!(io::stderr().lock(), "{warning}\r\n{key}\r\n")?;
@@ -171,8 +187,7 @@ impl Reader {
         write!(io::stderr().lock(), "{prompt}")?;
         let result = self.line();
         write!(io::stderr().lock(), "\r\n")?;
-        disable_raw_mode()?;
-        raw.0 = false;
+        raw.restore()?;
         let value = result?;
         self.check()?;
         Ok(value)
