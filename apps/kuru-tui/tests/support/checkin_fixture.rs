@@ -16,6 +16,10 @@ use std::{
 use uuid::Uuid;
 
 pub(super) async fn seed(data: &Path, root: &Path) -> Result<Uuid> {
+    seed_with_session(data, root, None).await
+}
+
+pub(super) async fn seed_with_session(data: &Path, root: &Path, due: Option<Uuid>) -> Result<Uuid> {
     let project = Project::from_cwd(root).await?;
     let workspace = Workspace {
         root: project.workspace().to_owned(),
@@ -43,7 +47,7 @@ pub(super) async fn seed(data: &Path, root: &Path) -> Result<Uuid> {
         bail!("missing fixture notice")
     };
     let target = book.acknowledge(&disclosure)?;
-    let target = book.record_fresh(&target, Uuid::new_v4())?;
+    let target = book.record_fresh(&target, due.unwrap_or_else(Uuid::new_v4))?;
     let mut policy = Checkins::empty();
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let id = policy.enable(
@@ -51,18 +55,25 @@ pub(super) async fn seed(data: &Path, root: &Path) -> Result<Uuid> {
         target.binding_id(),
         "FAKE_PRIVATE purpose".into(),
         1_440,
-        now - 86_400,
+        now - if due.is_some() {
+            3 * 86_400 + 120
+        } else {
+            86_400
+        },
     )?;
-    let event = policy.reserve(&book, id, now)?.unwrap().event;
-    policy.finish(event, Outcome::Blocked(Block::Permission))?;
-    let receipt = policy.active().unwrap().clone();
-    policy.retire(&receipt)?;
     let dir = Directory::ensure_private(&data.join("gateway"))?;
+    if due.is_none() {
+        let event = policy.reserve(&book, id, now)?.unwrap().event;
+        policy.finish(event, Outcome::Blocked(Block::Permission))?;
+        let receipt = policy.active().unwrap().clone();
+        policy.retire(&receipt)?;
+        dir.create_new("checkin-00000000000000000001.json".as_ref())?
+            .write_all(&receipt.encode()?)?;
+    }
     for (name, bytes) in [
         ("access.json", book.encode()?),
         ("deliveries.json", DeliveryWindow::empty().encode()?),
         ("checkins.json", policy.encode()?),
-        ("checkin-00000000000000000001.json", receipt.encode()?),
     ] {
         dir.create_new(name.as_ref())?.write_all(&bytes)?;
     }

@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     cli::{
-        gateway::{Store, delivery},
+        gateway::{Store, delivery, scheduled_delivery},
         session::session_tools,
     },
     control::Local,
@@ -11,11 +11,24 @@ use kuru_gateway::{Approver, Audience};
 use kuru_runtime::control::{Host, channel};
 use std::sync::Arc;
 
+fn selected_delivery<'a>(
+    address: &'a Address,
+    event: &'a str,
+    scheduled: bool,
+) -> Result<channel::Delivery<'a>> {
+    if scheduled {
+        scheduled_delivery(address, event)
+    } else {
+        delivery(address, event)
+    }
+}
+
 struct Authority {
     local: Local,
     store: Store,
     target: Target,
     reviewer: Option<Approver>,
+    purpose: Option<String>,
 }
 
 impl Authority {
@@ -29,10 +42,24 @@ impl Authority {
         exclusion.verify_directory(&local.data)?;
         let store = Store::open(&local.root, exclusion)?;
         store.require_receiver()?;
-        let (target, reviewer) = store.inspect(|book| {
+        if request.scheduled {
+            ensure!(
+                request.fresh && request.image_bytes == 0 && request.reviewer.is_none(),
+                "invalid check-in input"
+            );
+            local.config.check_scheduled_delivery()?;
+        }
+        let (target, reviewer, id) = store.inspect(|book| {
             let target = book.disclosed(request.binding)?;
-            let reviewer = book.approver(&target);
-            Ok((target, reviewer))
+            let id =
+                selected_delivery(&target.address, &request.event, request.scheduled)?.turn()?;
+            let reviewer = if request.scheduled {
+                store.check_reservation(book, &target, id, request.sent, &request.prompt)?;
+                None
+            } else {
+                book.approver(&target)
+            };
+            Ok((target, reviewer, id))
         })?;
         ensure!(
             target.session.as_deref() == Some(session)
@@ -57,7 +84,6 @@ impl Authority {
             )? == request.permission,
             "workspace changed"
         );
-        let id = delivery(&target.address, &request.event)?.turn()?;
         ensure!(
             store.fresh(&target, id, request.sent)? == request.fresh,
             "delivery changed"
@@ -67,6 +93,7 @@ impl Authority {
             store,
             target,
             reviewer,
+            purpose: request.scheduled.then(|| request.prompt.clone()),
         })
     }
 
@@ -76,7 +103,9 @@ impl Authority {
             self.local.data.revalidate()?;
             self.store.require_receiver()?;
             ensure!(
-                self.store.reserve(&self.target, id, sent, fresh)? == self.reviewer,
+                self.store
+                    .reserve(&self.target, id, sent, fresh, self.purpose.as_deref())?
+                    == self.reviewer,
                 "review authority changed"
             );
             Ok(())
@@ -119,8 +148,8 @@ pub(crate) async fn serve_delivery(
         Ok::<_, anyhow::Error>((Arc::new(owner), request))
     })
     .await??;
+    let delivery = selected_delivery(&owner.target.address, &request.event, request.scheduled)?;
     let Request {
-        event,
         sent,
         fresh,
         permission,
@@ -145,7 +174,6 @@ pub(crate) async fn serve_delivery(
         ))
     };
     let group = owner.target.address.conversation.audience == Audience::Group;
-    let delivery = delivery(&owner.target.address, &event)?;
     let id = delivery.turn()?;
     let selected = owner.clone();
     let context = channel::Handoff {

@@ -232,3 +232,43 @@ async fn checkin_off_precedes_isolated_wakeup_cleanup_and_can_retry() -> Result<
     })
     .await
 }
+
+#[test]
+fn checkin_handoff_requires_live_lease_exact_purpose_session_and_unused_identity() -> Result<()> {
+    use crate::cli::gateway::{delivery, scheduled_delivery};
+    let root = tempfile::tempdir()?;
+    let a = area(root.path())?;
+    let b = area(root.path())?;
+    let (target, plan) = enroll(&a, root.path(), false)?;
+    let (other, _) = enroll(&a, root.path(), true)?;
+    let job = a.start_checkin(plan)?.context("missing reservation")?;
+    ensure!(b.start_checkin(plan)?.is_none());
+    let sent = job.attempt.started_at;
+    let event = job.attempt.event.simple().to_string();
+    let id = scheduled_delivery(&target.address, &event)?.turn()?;
+    let ordinary = delivery(&target.address, &event)?.turn()?;
+    ensure!(id != ordinary);
+    ensure!(
+        b.reserve(&target, id, sent, true, Some("different"))
+            .is_err()
+    );
+    ensure!(b.reserve(&other, id, sent, true, Some(SECRET)).is_err());
+    ensure!(
+        b.reserve(&target, ordinary, sent, true, Some(SECRET))
+            .is_err()
+    );
+    ensure!(
+        b.reserve(&target, id, sent + 1, true, Some(SECRET))
+            .is_err()
+    );
+    ensure!(b.reserve(&target, id, sent, false, Some(SECRET)).is_err());
+    ensure!(b.reserve(&target, id, sent, true, Some(SECRET))?.is_none());
+    ensure!(b.reserve(&target, id, sent, true, Some(SECRET)).is_err());
+    drop(job);
+    ensure!(
+        b.inspect(|book| b.check_reservation(book, &target, id, sent, SECRET))
+            .is_err()
+    );
+    ensure!(b.history(None)?[0].outcome == Outcome::Blocked(Block::Interrupted));
+    Ok(())
+}
