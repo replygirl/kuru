@@ -60,6 +60,7 @@ export default defineConfig({
           { text: "Lifecycle hooks", link: "/reference/hooks" },
           { text: "MCP servers", link: "/reference/mcp" },
           { text: "A2A peers", link: "/reference/a2a" },
+          { text: "Embed Kuru in Rust", link: "/reference/sdk" },
         ],
       },
     ],

@@ -21,6 +21,7 @@ pub(crate) mod config_set;
 pub use config_set::{ConfigCommand, SetChoice};
 mod mcp;
 mod personal;
+pub mod sdk;
 mod sealing;
 pub(crate) mod search;
 mod separate;
@@ -1357,6 +1358,24 @@ pub async fn execute(cli: Cli) -> Result<()> {
     execute_inner(cli, false).await
 }
 
+fn report_project_notice(project: &Project) -> Result<()> {
+    if let Some(warning) = project.notice() {
+        writeln!(io::stderr().lock(), "{warning}")?;
+    }
+    Ok(())
+}
+
+fn report_unavailable_agents(config: &Config) {
+    for (alias, issue) in &config.unavailable.agents {
+        if let Some(reason) = issue {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "external agent {alias} unavailable. {reason}"
+            );
+        }
+    }
+}
+
 async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     sealing::check(&cli)?;
     ensure!(
@@ -1772,9 +1791,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
 
     let project = Project::from_root(root.clone()).await?;
     let scope = project.scope();
-    if let Some(warning) = project.notice() {
-        writeln!(io::stderr().lock(), "{warning}")?;
-    }
+    report_project_notice(&project)?;
     let memory_config = snapshot.memory_config()?;
     let retain_data = || -> Result<Directory> {
         // blocking-review: Open the private root at single-command admission and retain it through the operation.
@@ -2918,14 +2935,6 @@ fn report_mcp_statuses(statuses: &[McpStatus], ui: &UiConfig) {
 
 // Configuration sources and missing variable names are local diagnostics.
 // They do not belong in a tool result returned to an actor or remote client.
-fn report_unavailable_agents(config: &Config) {
-    for (alias, issue) in &config.unavailable.agents {
-        if let Some(reason) = issue {
-            eprintln!("external agent {alias} unavailable. {reason}");
-        }
-    }
-}
-
 fn permission_host(
     exclusion: Arc<DirectoryExclusion>,
     root: Arc<Directory>,

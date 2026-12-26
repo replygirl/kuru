@@ -9,6 +9,7 @@ description = "A chat harness with a native pool of persistent peer agents"
 
 [features]
 default = []
+sdk-example = []
 test-support = [
   "kuru-platform/test-support",
   "kuru-core/test-support",
@@ -16,6 +17,11 @@ test-support = [
   "kuru-connectors/test-support",
   "kuru-delivery/test-support",
 ]
+
+[[bin]]
+name = "kuru-sdk-host"
+path = "samples/host.rs"
+required-features = ["sdk-example"]
 
 [[bin]]
 name = "kuru-terminal-windows-fixture"
