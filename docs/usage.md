@@ -1054,7 +1054,9 @@ notices, its final stderr line is a JSON object containing
 with the same project and data directory and review the account there.
 Signing in and listing models do not send a conversation.
 
-`/auth` shows local authentication, account, expiry and API-key availability.
+`/auth` shows local authentication, account, expiry, sign-in storage and API-key availability.
+`kuru auth` and the doctor's subscription check use `credential_location` to
+indicate `native` or `private_file` where selected. See [authentication](configuration.md#authentication).
 `/logout` takes effect without a confirmation. It leaves Kuru open, reports
 revocation separately and leaves environment keys intact. Keep codes and
 login URLs private. These details appear only in the temporary account panel.

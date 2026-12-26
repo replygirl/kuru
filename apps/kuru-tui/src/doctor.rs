@@ -5,7 +5,7 @@ mod online;
 use std::{path::Path, sync::Arc};
 
 use anyhow::Result;
-use kuru_connectors::AuthManager;
+use kuru_connectors::{AuthManager, CredentialIssue, CredentialLocation};
 use kuru_core::{AuthorityClaimCategory, ConfigSnapshot, ProjectPreferences};
 use kuru_memory::{MemoryStore, OpenOptions, ProjectStructure, SealStatus};
 use kuru_platform::fs::{Directory, DirectoryExclusion};
@@ -114,6 +114,10 @@ struct Finding {
     release: Option<online::Release>,
     #[serde(skip_serializing_if = "Option::is_none")]
     protection: Option<SealStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential_location: Option<CredentialLocation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential_issue: Option<CredentialIssue>,
 }
 
 impl Finding {
@@ -126,6 +130,8 @@ impl Finding {
             versions: None,
             release: None,
             protection: None,
+            credential_location: None,
+            credential_issue: None,
         }
     }
 }
@@ -192,6 +198,12 @@ impl Report {
                     },
                     human_action(check.action)
                 );
+                if let Some(location) = check.credential_location {
+                    println!("  Sign-in storage · {location}");
+                }
+                if let Some(issue) = check.credential_issue {
+                    println!("  {issue}");
+                }
                 if let Some(release) = &check.release {
                     println!(
                         "  Installed {} · latest for this host {}",
@@ -745,7 +757,8 @@ async fn chatgpt_subscription(exclusion: Arc<DirectoryExclusion>, selected: bool
             );
         }
     };
-    match manager.status().await {
+    let observed = manager.status().await;
+    let mut finding = match &observed {
         Ok(status) if status.authenticated => Finding::new(
             CheckId::ChatgptSubscription,
             State::Healthy,
@@ -770,7 +783,12 @@ async fn chatgpt_subscription(exclusion: Arc<DirectoryExclusion>, selected: bool
             Condition::InspectionUnavailable,
             Action::RetryInspection,
         ),
+    };
+    match observed {
+        Ok(status) => finding.credential_location = status.credential_location,
+        Err(error) => finding.credential_issue = error.downcast_ref::<CredentialIssue>().copied(),
     }
+    finding
 }
 
 async fn memory(exclusion: &DirectoryExclusion, root: &Arc<Directory>) -> Finding {

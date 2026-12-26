@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use kuru_connectors::{
-    AuthManager, AuthStatus, LoginIssue, Provider, SubscriptionLogin, SubscriptionSession,
-    provider_for_private_state,
+    AuthManager, AuthStatus, CredentialIssue, LoginIssue, Provider, SubscriptionLogin,
+    SubscriptionSession, provider_for_private_state,
 };
 use kuru_core::{Config, ModelInfo};
 use kuru_memory::MemoryStore;
@@ -129,7 +129,12 @@ impl Launch<'_> {
         }
 
         let auth = AuthManager::for_private_state(self.exclusion, None)?;
-        let login = SubscriptionLogin::capture(&auth).await?;
+        let (login, refused) = match SubscriptionLogin::capture(&auth).await {
+            Ok(login) => (login, None),
+            // The terminal still opens history, /auth and /login without it.
+            Err(error) if self.interactive && error.is::<CredentialIssue>() => (None, Some(error)),
+            Err(error) => return Err(error),
+        };
         ensure!(
             self.interactive || login.is_some(),
             "ChatGPT is not authenticated. Run kuru login."
@@ -149,7 +154,13 @@ impl Launch<'_> {
         let mut models = Vec::new();
         let mut pending = None;
         match login {
-            None => notice = Feedback::signed_out("Signed out of ChatGPT. Use /login to sign in."),
+            None => {
+                let signed_out = "Signed out of ChatGPT. Use /login to sign in.";
+                notice = Feedback::signed_out(refused.map_or_else(
+                    || signed_out.into(),
+                    |error| storage_message(&error, signed_out),
+                ));
+            }
             Some(login) if !access.known => {
                 if !self.interactive {
                     return Err(crate::headless::destination_refusal());
@@ -192,10 +203,14 @@ impl Launch<'_> {
 }
 
 async fn unavailable(auth: &AuthManager, provider: &SubscriptionSession) -> Feedback {
-    if !auth.status().await.is_ok_and(|status| status.authenticated)
-        || provider.check_local_identity().await.is_err()
-    {
-        return Feedback::signed_out("ChatGPT login unavailable. Use /login to sign in.");
+    let guidance = "ChatGPT login unavailable. Use /login to sign in.";
+    match auth.status().await {
+        Err(error) => return Feedback::signed_out(storage_message(&error, guidance)),
+        Ok(status) if !status.authenticated => return Feedback::signed_out(guidance),
+        Ok(_) => {}
+    }
+    if let Err(error) = provider.check_local_identity().await {
+        return Feedback::signed_out(storage_message(&error, guidance));
     }
     Feedback {
         gate: Some(Gate::Catalog),
@@ -239,14 +254,20 @@ impl Account {
     }
 
     pub(crate) async fn status(&self) -> String {
-        let Ok(mut status) = self.auth.status().await else {
-            return "ChatGPT status unavailable. Check Kuru's private data directory.".into();
+        let mut status = match self.auth.status().await {
+            Ok(status) => status,
+            Err(error) => {
+                return storage_message(
+                    &error,
+                    "ChatGPT status unavailable. Check Kuru's private data directory.",
+                );
+            }
         };
         if let Some(name) = &self.key_env {
             status.api_key_available = std::env::var_os(name).is_some_and(|key| !key.is_empty());
         }
         format!(
-            "ChatGPT · authenticated: {}\naccount_id: {}\nexpires_at: {}\napi_key_available: {}",
+            "ChatGPT · authenticated: {}\naccount_id: {}\nexpires_at: {}\napi_key_available: {}\nSign-in storage · {}",
             status.authenticated,
             status
                 .account_id
@@ -256,7 +277,10 @@ impl Account {
             status
                 .expires_at
                 .map_or_else(|| "none".into(), |n| n.to_string()),
-            status.api_key_available
+            status.api_key_available,
+            status
+                .credential_location
+                .map_or_else(|| "none".into(), |place| place.to_string())
         )
     }
 
@@ -279,19 +303,23 @@ impl Account {
                     () = cancel.cancelled() => return Feedback::message("Login cancelled. Use /login to try again."),
                     result = self.login(device, no_browser, &guide) => match result {
                         Ok(status) => status,
-                        Err(error) => return Feedback::message(login_failure(&error)),
+                        Err(error) => return Feedback::message(storage_message(&error, login_failure(&error))),
                     },
                 };
                 guide.send_replace("Signed in to ChatGPT. Listing models…".into());
+                let location = status.credential_location;
                 let changed = previous.is_some() && previous != status.account_id;
-                let mut feedback = self.connected(status, harness, cancel).await.unwrap_or_else(|_| {
-                    let mut feedback = Feedback::message("ChatGPT login changed or could not be verified. Check /auth and retry /login.");
+                let mut feedback = self.connected(status, harness, cancel).await.unwrap_or_else(|error| {
+                    let mut feedback = Feedback::message(storage_message(&error, "ChatGPT login changed or could not be verified. Check /auth and retry /login."));
                     if self.subscription.is_some() {
                         feedback.gate = Some(Gate::SignedOut);
                         feedback.models = Some(Vec::new());
                     }
                     feedback
                 });
+                if let Some(location) = location {
+                    feedback.message.push_str(&format!("\nSign-in kept in the {location}."));
+                }
                 feedback.keep_queue &= !changed;
                 feedback
             }
@@ -308,7 +336,7 @@ impl Account {
                             Feedback::message(message)
                         }
                     }
-                    Err(_) => Feedback::message("Kuru could not confirm local sign-out. Check /auth before retrying /logout."),
+                    Err(error) => Feedback::message(storage_message(&error, "Kuru could not confirm local sign-out. Check /auth before retrying /logout.")),
                 }
             }
             Action::Confirm | Action::Catalog => {
@@ -467,6 +495,12 @@ fn model_names(models: &[ModelInfo]) -> String {
         names.extend(model.id.escape_debug());
     }
     names
+}
+
+fn storage_message(error: &anyhow::Error, fallback: &str) -> String {
+    error
+        .downcast_ref::<CredentialIssue>()
+        .map_or_else(|| fallback.into(), ToString::to_string)
 }
 
 fn login_failure(error: &anyhow::Error) -> &'static str {

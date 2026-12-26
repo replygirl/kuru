@@ -919,10 +919,21 @@ HTTP requests. Run `kuru login` for browser sign-in, `kuru login --no-browser`
 to open the printed URL yourself, or `kuru login --device` for device
 authorization. No Codex executable or app-server is required.
 
-Kuru keeps its credentials in the private `auth/openai` directory under the
-[data directory](#storage-and-authority). Use the same `--data-dir` or
-`KURU_DATA_DIR` selection for login and subsequent commands. Workspace file tools exclude the auth store. Kuru never imports another application's
-credential store, and tokens do not belong in TOML or project files.
+Kuru keeps ChatGPT tokens in macOS Keychain, Windows Credential Manager or
+Linux Secret Service. The private `auth/openai` folder in the
+[data directory](#storage-and-authority) holds the binding, or the tokens
+themselves when the host lacks a credential facility. Use the same
+`--data-dir` or `KURU_DATA_DIR` for login and subsequent commands. Workspace
+file tools exclude this directory. An approved shell command or another
+process running as you may still request credentials from the operating
+system. Kuru never imports another application's credentials.
+
+An ordinary subscription command such as `kuru --provider codex models`
+moves an old file sign-in to the native store after a checked readback.
+[Status and recovery](../apps/kuru-docs/guide/authentication.md#where-your-sign-in-is-kept)
+explain how to resume after interruption. Unlock the desktop service or
+restore access for the current executable after a refusal. Once native,
+a sign-in stays bound even when the service is unavailable.
 
 `kuru auth` prints redacted local status without creating credentials or opening
 project memory. It does not prove that a live model request will succeed.
