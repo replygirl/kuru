@@ -381,11 +381,16 @@ mod tests {
         store.add(&grant).unwrap();
         let directory = store.open_store().unwrap().unwrap();
         let held = lock(&directory, OsStr::new(&store.lock_name)).unwrap();
+        // Model a child retaining the descriptor between fork and exec.
+        #[cfg(unix)]
+        let inherited = held.file().try_clone().unwrap();
         assert!(store.load(&store.binding).is_err());
         assert!(store.add(&grant).is_err());
         assert!(store.revoke(&grant).is_err());
         drop(held);
         assert_eq!(store.load(&store.binding).unwrap(), vec![grant]);
+        #[cfg(unix)]
+        drop(inherited);
         assert!(
             GrantStore::new(
                 &fixture.root.path().join("state"),
