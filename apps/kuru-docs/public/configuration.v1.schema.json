@@ -7,8 +7,21 @@
   "properties": {
     "mode": { "$ref": "#/$defs/mode" },
     "provider": { "type": "string", "enum": ["codex", "responses", "demo"], "default": "codex" },
-    "model": { "type": "string", "minLength": 1, "maxLength": 256, "default": "auto" },
-    "effort": { "type": ["string", "null"], "minLength": 1, "maxLength": 128, "default": null },
+    "model": {
+      "$ref": "#/$defs/referenceText",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "default": "auto"
+    },
+    "effort": {
+      "description": "Omit to inherit. Use false for provider default or a string for a literal effort name.",
+      "$ref": "#/$defs/referenceText",
+      "anyOf": [{ "type": ["string", "null"] }, { "const": false }],
+      "minLength": 1,
+      "maxLength": 128,
+      "default": null
+    },
     "codex_deliberation": { "$ref": "#/$defs/codexSelection" },
     "codex_parts": {
       "type": "object",
@@ -75,7 +88,11 @@
         "speaker_selected": []
       }
     },
-    "api_base": { "type": "string", "format": "uri", "default": "https://api.openai.com/v1" },
+    "api_base": {
+      "type": "string",
+      "$ref": "#/$defs/referenceUrl",
+      "default": "https://api.openai.com/v1"
+    },
     "api_key_env": {
       "type": "string",
       "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,255}$",
@@ -98,6 +115,7 @@
         "required": ["command", "extensions"],
         "properties": {
           "command": {
+            "$ref": "#/$defs/referenceText",
             "type": "string",
             "maxLength": 4096,
             "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$"
@@ -105,7 +123,11 @@
           "args": {
             "type": "array",
             "maxItems": 256,
-            "items": { "type": "string", "pattern": "^[^\\u0000]*$" },
+            "items": {
+              "$ref": "#/$defs/referenceText",
+              "type": "string",
+              "pattern": "^[^\\u0000]*$"
+            },
             "default": []
           },
           "extensions": {
@@ -123,7 +145,7 @@
       "type": "object",
       "maxProperties": 64,
       "propertyNames": { "pattern": "^[A-Za-z0-9_-]{1,64}$" },
-      "additionalProperties": { "type": "string", "format": "uri" },
+      "additionalProperties": { "type": "string", "$ref": "#/$defs/referenceUrl" },
       "default": {}
     },
     "external_agent_headers": {
@@ -218,6 +240,34 @@
     }
   },
   "$defs": {
+    "referenceText": {
+      "description": "An eligible string supports ${VAR}, ${VAR:-default} for an unset variable and $${ for a literal ${. Kuru expands only authorized effective values, once. Model and effort are public. Automatic repository references are confined to those model choices. Credentials, rules and locks are literal. The native parser checks these cross-layer restrictions and the expanded bounds.",
+      "pattern": "^(?:[^$]|\\$\\$\\{|\\$(?!\\{)|\\$\\{[A-Za-z_][A-Za-z0-9_]{0,255}(?::-(?:[^}$]|\\$(?!\\{))*)?\\})*$"
+    },
+    "referenceUrl": {
+      "$ref": "#/$defs/referenceText",
+      "anyOf": [
+        {
+          "format": "uri"
+        },
+        {
+          "pattern": "\\$\\{"
+        }
+      ]
+    },
+    "literalValues": {
+      "description": "Managed constraints cannot contain references.",
+      "not": {
+        "type": "string",
+        "pattern": "\\$\\{"
+      },
+      "items": {
+        "$ref": "#/$defs/literalValues"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/literalValues"
+      }
+    },
     "mode": {
       "type": "string",
       "anyOf": [
@@ -237,12 +287,14 @@
       "required": ["model"],
       "properties": {
         "model": {
+          "$ref": "#/$defs/referenceText",
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
           "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$"
         },
         "effort": {
+          "$ref": "#/$defs/referenceText",
           "type": ["string", "null"],
           "minLength": 1,
           "maxLength": 128,
@@ -261,7 +313,10 @@
       "additionalProperties": false,
       "properties": {
         "defaults": { "$ref": "#/$defs/configValues" },
-        "constraints": { "$ref": "#/$defs/configValues" }
+        "constraints": {
+          "$ref": "#/$defs/configValues",
+          "allOf": [{ "$ref": "#/$defs/literalValues" }]
+        }
       }
     },
     "permission": {
@@ -348,11 +403,16 @@
             "alias": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" }
           }
         },
-        "command": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "command": {
+          "$ref": "#/$defs/referenceText",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
         "args": {
           "type": "array",
           "maxItems": 64,
-          "items": { "type": "string", "maxLength": 4096 },
+          "items": { "$ref": "#/$defs/referenceText", "type": "string", "maxLength": 4096 },
           "default": []
         },
         "timeout_ms": {
@@ -472,8 +532,16 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "dolt_binary": { "type": ["string", "null"], "default": null },
-        "cache_dir": { "type": ["string", "null"], "default": null },
+        "dolt_binary": {
+          "$ref": "#/$defs/referenceText",
+          "type": ["string", "null"],
+          "default": null
+        },
+        "cache_dir": {
+          "$ref": "#/$defs/referenceText",
+          "type": ["string", "null"],
+          "default": null
+        },
         "offline": { "type": "boolean", "default": false },
         "startup_timeout_secs": { "type": "integer", "minimum": 1, "maximum": 300, "default": 30 },
         "service_idle_timeout_secs": {
@@ -492,17 +560,23 @@
       "properties": {
         "enabled": { "type": "boolean", "default": true },
         "command": {
+          "$ref": "#/$defs/referenceText",
           "type": ["string", "null"],
           "minLength": 1,
           "maxLength": 4096,
           "default": null
         },
-        "args": { "type": "array", "items": { "type": "string" }, "maxItems": 256, "default": [] },
-        "url": { "type": ["string", "null"], "format": "uri", "default": null },
+        "args": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/referenceText", "type": "string" },
+          "maxItems": 256,
+          "default": []
+        },
+        "url": { "type": ["string", "null"], "$ref": "#/$defs/referenceUrl", "default": null },
         "env": {
           "type": "object",
           "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,255}$" },
-          "additionalProperties": { "type": "string" },
+          "additionalProperties": { "$ref": "#/$defs/referenceText", "type": "string" },
           "default": {}
         },
         "allow_tools": {
@@ -542,6 +616,7 @@
           "properties": {
             "enabled": { "type": "boolean", "default": false },
             "client_id": {
+              "$ref": "#/$defs/referenceText",
               "type": ["string", "null"],
               "minLength": 1,
               "maxLength": 2048,
@@ -555,9 +630,12 @@
             },
             "client_metadata_url": {
               "type": ["string", "null"],
-              "format": "uri",
+              "$ref": "#/$defs/referenceUrl",
               "maxLength": 2048,
-              "pattern": "(?i)^https://[^/?#@\\s]+/[^?#\\s]+(?:\\?[^#\\s]*)?$",
+              "anyOf": [
+                { "pattern": "(?i)^https://[^/?#@\\s]+/[^?#\\s]+(?:\\?[^#\\s]*)?$" },
+                { "pattern": "\\$\\{" }
+              ],
               "default": null
             },
             "scopes": {
@@ -613,7 +691,7 @@
               },
               "then": {
                 "properties": {
-                  "url": { "pattern": "(?i)^https://" },
+                  "url": { "anyOf": [{ "pattern": "(?i)^https://" }, { "pattern": "\\$\\{" }] },
                   "header_env": {
                     "propertyNames": {
                       "not": { "pattern": "(?i)^(authorization|proxy-authorization)$" }

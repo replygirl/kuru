@@ -17,6 +17,8 @@ use kuru_connectors::{
 };
 use kuru_core::UiConfig;
 
+pub(crate) mod config_set;
+pub use config_set::{ConfigCommand, SetChoice};
 mod mcp;
 mod personal;
 pub(crate) mod search;
@@ -212,8 +214,11 @@ pub enum Command {
     },
     /// Discover provider models and supported reasoning efforts.
     Models,
-    /// Print merged effective configuration.
-    Config,
+    /// Print effective configuration or save a mode, model or effort.
+    Config {
+        #[command(subcommand)]
+        command: Option<ConfigCommand>,
+    },
     /// List or change durable sessions without invoking a provider.
     #[command(after_long_help = help::SESSION_EXAMPLES)]
     Sessions {
@@ -941,10 +946,8 @@ pub fn paths(cli: &Cli) -> Result<(PathBuf, PathBuf, Option<PathBuf>)> {
         .canonicalize()
         .context("workspace directory does not exist")?;
     ensure!(cwd.is_dir(), "workspace must be a directory");
-    let user_config = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(native_config_directory)
-        .map(|path| path.join("kuru/config.toml"))
+    let user_config = user_config_directory()
+        .map(|path| path.join("config.toml"))
         .filter(|path| path.exists());
     let data = cli
         .data_dir
@@ -962,6 +965,13 @@ pub fn paths(cli: &Cli) -> Result<(PathBuf, PathBuf, Option<PathBuf>)> {
         std::env::current_dir()?.join(data)
     };
     Ok((cwd, data, user_config))
+}
+
+pub(crate) fn user_config_directory() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(native_config_directory)
+        .map(|path| path.join("kuru"))
 }
 
 pub(crate) fn native_config_directory() -> Option<PathBuf> {
@@ -1049,10 +1059,7 @@ pub(crate) async fn discovered_local(
             .revalidate()
             .context("workspace changed during local configuration inspection")?;
 
-        let repository = workspace
-            .path()
-            .ancestors()
-            .any(|ancestor| ancestor.join(".git").exists());
+        let repository = config_set::repository(workspace.path())?.is_some();
 
         Ok(Some((local, captured, parent, file, repository)))
     })
@@ -1062,57 +1069,10 @@ pub(crate) async fn discovered_local(
         return Ok(None);
     };
     if repository {
-        let mut command = tokio::process::Command::new("git");
-        command
-            .arg("--no-optional-locks")
-            .args([
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "core.hooksPath=/nonexistent",
-            ])
-            .arg("-C")
-            .arg(root.path())
-            .args([
-                "ls-files",
-                "--error-unmatch",
-                "--",
-                ".kuru/config.local.toml",
-            ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        // Inherited Git selectors can redirect -C to another index and make a
-        // tracked project file appear untracked. Keep the caller's ordinary
-        // process environment while removing Git's repository/config overlays.
-        for (key, _) in std::env::vars_os() {
-            if key
-                .to_string_lossy()
-                .to_ascii_uppercase()
-                .starts_with("GIT_")
-            {
-                command.env_remove(key);
-            }
-        }
-        // A silent `ls-files` reports progress only by exiting, so no derived
-        // ceiling exists: a large index or slow disk legitimately takes long.
-        // Known hang sources (fsmonitor, hooks, optional locks, Git overlays)
-        // are removed above, and kill_on_drop reaps the child when the user
-        // cancels the command.
-        let status = command
-            .status()
-            .await
-            .map_err(|_| anyhow::anyhow!("project-local Git index check is unavailable"))?;
-        match status.code() {
-            Some(0) => bail!(
-                "Git tracks .kuru/config.local.toml; remove it from the index or use --config explicitly"
-            ),
-            Some(1) => {}
-            _ => bail!("project-local Git index status is ambiguous; use --config explicitly"),
-        }
+        config_set::require_untracked(root).await?;
     }
-    parent
-        .verify(OsStr::new("config.local.toml"), &file)
+    tokio::task::spawn_blocking(move || parent.verify(OsStr::new("config.local.toml"), &file))
+        .await?
         .context("project-local configuration changed during Git inspection")?;
     Ok(Some((local, captured)))
 }
@@ -1614,7 +1574,12 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         return Ok(());
     }
 
-    if matches!(cli.command, Some(Command::Config)) {
+    if let Some(Command::Config { command }) = &cli.command {
+        if let Some(ConfigCommand::Set(request)) = command {
+            let report = request.save(&root, &exclusion, &snapshot, None).await?;
+            println!("{report}");
+            return Ok(());
+        }
         println!("{}", snapshot.snapshot_toml()?);
         eprintln!(
             "note: saved project mode, model, and effort preferences are omitted; memory was not opened"
@@ -1629,6 +1594,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     }
 
     preflight_workspace(&cli, &root, &data, &snapshot, None).await?;
+    let snapshot = snapshot.for_command(relevant_claims(&cli));
     // blocking-review: Check the exact preflight root before activating reviewed authority.
     root.revalidate()
         .context("workspace changed after trust preflight")?;
@@ -1682,6 +1648,9 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
 
     if let Some(Command::Mcp { command }) = &cli.command {
         let config = snapshot.finalize(&ProjectPreferences::default())?;
+        if matches!(command, McpCommand::Serve) {
+            report_unavailable_agents(&config);
+        }
         let host = permission_host(exclusion.clone(), root.clone(), &config, &snapshot, false)?;
         let result =
             run_mcp_command(&host, command, &config.ui, root, exclusion, &snapshot, &cli).await;
@@ -1708,7 +1677,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     if let Some(warning) = project.notice() {
         writeln!(io::stderr().lock(), "{warning}")?;
     }
-    let memory_config = snapshot.memory_config().clone();
+    let memory_config = snapshot.memory_config()?;
     let retain_data = || -> Result<Directory> {
         // blocking-review: Open the private root at single-command admission and retain it through the operation.
         let directory = Directory::ensure_private(&data)
@@ -2021,6 +1990,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             ProjectPreferences::default()
         };
         let mut config = snapshot.finalize(&preferences)?;
+        report_unavailable_agents(&config);
         match &cli.command {
             Some(Command::Modes {target}) => {
                 let report = Box::pin(modes::report(&config, existing_memory.as_ref(), &scope, *target)).await?;
@@ -2805,6 +2775,16 @@ fn report_mcp_statuses(statuses: &[McpStatus], ui: &UiConfig) {
     }
 }
 
+// Configuration sources and missing variable names are local diagnostics.
+// They do not belong in a tool result returned to an actor or remote client.
+fn report_unavailable_agents(config: &Config) {
+    for (alias, issue) in &config.unavailable.agents {
+        if let Some(reason) = issue {
+            eprintln!("external agent {alias} unavailable. {reason}");
+        }
+    }
+}
+
 fn permission_host(
     exclusion: Arc<DirectoryExclusion>,
     root: Arc<Directory>,
@@ -2822,6 +2802,7 @@ fn permission_host(
     let permissions = Arc::new(PermissionService::new(config.clone(), binding, store)?);
     let host = ToolHost::with_permission_service(root.clone(), config, permissions)?
         .with_directory_exclusion(exclusion.clone())?
+        .protect_user_config(snapshot.user_config_directory())?
         .with_mcp_catalog_store(Arc::new(McpCatalogStore::new_excluding(
             root.clone(),
             snapshot.manifest().full_digest(),
@@ -2859,6 +2840,7 @@ pub(crate) fn all_claim_categories() -> std::collections::BTreeSet<AuthorityClai
         Category::ProjectModes,
         Category::ToolPermissions,
         Category::LifecycleHooks,
+        Category::ModelEnvironment,
     ]
     .into_iter()
     .collect()
@@ -2937,6 +2919,7 @@ fn command_claim_categories(
             Category::ProjectSkillMetadata,
             Category::ProjectCommands,
             Category::LifecycleHooks,
+            Category::ModelEnvironment,
         ],
         Some(
             Command::Completions { .. }
@@ -2949,7 +2932,7 @@ fn command_claim_categories(
             | Command::Canary { .. }
             | Command::Doctor { .. }
             | Command::CancelDream { .. }
-            | Command::Config
+            | Command::Config { .. }
             | Command::Update { .. }
             | Command::Trust { .. },
         ) => &[],
@@ -3001,6 +2984,16 @@ fn explicitly_selected_models(cli: &Cli) -> bool {
     matches!(cli.command, Some(Command::Models)) && cli.provider.is_some() && cli.model.is_some()
 }
 
+fn relevant_claims(cli: &Cli) -> std::collections::BTreeSet<AuthorityClaimCategory> {
+    if explicitly_selected_models(cli) {
+        [AuthorityClaimCategory::ResponsesRoute]
+            .into_iter()
+            .collect()
+    } else {
+        command_claim_categories(cli.command.as_ref())
+    }
+}
+
 async fn preflight_workspace(
     cli: &Cli,
     root: &Arc<Directory>,
@@ -3008,13 +3001,7 @@ async fn preflight_workspace(
     snapshot: &ConfigSnapshot,
     target: Option<&Project>,
 ) -> Result<()> {
-    let categories = if explicitly_selected_models(cli) {
-        [AuthorityClaimCategory::ResponsesRoute]
-            .into_iter()
-            .collect()
-    } else {
-        command_claim_categories(cli.command.as_ref())
-    };
+    let categories = relevant_claims(cli);
     let applicable = snapshot.manifest().filtered(&categories);
     if applicable.claims().is_empty() {
         return Ok(());

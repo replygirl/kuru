@@ -269,6 +269,7 @@ struct FileTools {
     directory: Arc<Dir>,
     root_guard: Arc<Directory>,
     exclusion: Option<Arc<DirectoryExclusion>>,
+    user_config: Option<Arc<DirectoryExclusion>>,
     checkpoints: Option<Arc<CheckpointStore>>,
     parallel_read_handles: Arc<std::sync::atomic::AtomicUsize>,
     workers: crate::permissions::FileWorkers,
@@ -549,7 +550,8 @@ impl ToolHost {
         root_guard.revalidate()?;
         Ok(Self {
             subscription: config.provider == "codex",
-            mcp: McpHosts::with_retained_root(root_guard.clone(), &config.mcp)?,
+            mcp: McpHosts::with_retained_root(root_guard.clone(), &config.mcp)?
+                .with_unavailable(&config.unavailable.mcp),
             language: language::Servers::new(&config.lsp),
             files: FileTools {
                 root,
@@ -557,6 +559,7 @@ impl ToolHost {
                 root_guard: root_guard.clone(),
                 workers: permissions.workers.clone(),
                 exclusion: None,
+                user_config: None,
                 checkpoints: None,
                 parallel_read_handles: Arc::default(),
                 #[cfg(any(test, feature = "test-support"))]
@@ -584,6 +587,26 @@ impl ToolHost {
         self.root_excluded = exclusion.excludes_directory(&self.files.root_guard)?;
         self.mcp.install_exclusion(exclusion.clone())?;
         self.files.exclusion = Some(exclusion);
+        Ok(self)
+    }
+
+    /// A user's prompt directory may be inside the project even without an
+    /// existing configuration file. Retain that boundary for writes only.
+    pub fn protect_user_config(mut self, path: Option<&Path>) -> Result<Self> {
+        let Some(path) = path else { return Ok(self) };
+        let absolute = std::path::absolute(path)?;
+        // Inspect the closest accessible directory first. An unusable
+        // personal path (for example a file as XDG_CONFIG_HOME) outside
+        // the workspace cannot be created by its native file tools.
+        let existing = absolute
+            .ancestors()
+            .find(|p| p.is_dir())
+            .context("missing user configuration root")?;
+        let prefix = existing.canonicalize()?;
+        if DirectoryExclusion::new(&self.files.root)?.excludes_path(&prefix)? {
+            let resolved = prefix.join(absolute.strip_prefix(existing)?);
+            self.files.user_config = Some(Arc::new(DirectoryExclusion::new(&resolved)?));
+        }
         Ok(self)
     }
 
@@ -2775,6 +2798,13 @@ impl FileTools {
             }
         }
         self.check_exclusion(&self.root.join(path))?;
+        let protected = self.user_config.as_ref().filter(|_| writing);
+        if let Some(user) = protected {
+            ensure!(
+                !user.excludes_path(&self.root.join(path))?,
+                "user configuration is protected"
+            );
+        }
         let mut directory = self.directory.try_clone()?;
         let final_name = PathBuf::from(components.pop().unwrap_or(std::ffi::OsStr::new(".")));
         #[cfg(windows)]
@@ -2806,6 +2836,12 @@ impl FileTools {
             ensure!(
                 !exclusion.excludes_directory(&guard)?,
                 "private state path is protected"
+            );
+        }
+        if let Some(user) = protected {
+            ensure!(
+                !user.excludes_directory(&guard)?,
+                "user configuration is protected"
             );
         }
         for component in components {

@@ -75,3 +75,26 @@ When an authorized mutating file call first encounters applicable nested instruc
 #### Scenario: Already active instruction
 - **WHEN** the target's applicable nested instructions are already active in the running actor context
 - **THEN** ordinary permission and file-effect behavior proceeds without a redundant replan.
+
+### Requirement: Retained user guidance
+
+An ordinary launch SHALL capture at most one complete UTF-8 `AGENTS.md` from the environment-selected Kuru configuration directory, up to 256 KiB independently of project budgets.
+
+#### Scenario: Keep guidance consistent across requests
+
+- **WHEN** a session sends requests with project guidance
+- **THEN** It MUST apply checked regular-file reads, allow a user file link only after establishing the resolved target independently, report omissions with a bounded notice, and interpret the content as text without imports.
+- **AND** Every request carrying project guidance SHALL retain the same user bytes in a separately labelled section before all project sources.
+- **AND** More local project guidance takes precedence over that section, and conversation instructions retain precedence over both.
+
+#### Scenario: Guidance survives prompt extension
+- **WHEN** the file changes after an interactive or headless launch and a skill or nested project source is added to the prompt
+- **THEN** the same captured user guidance appears first and the new source retains its original authority.
+
+#### Scenario: Optional file cannot be used
+- **WHEN** a present user instruction file exceeds the cap, has invalid encoding or cannot be checked
+- **THEN** the user sees an omission notice and no partial content is sent.
+
+#### Scenario: User shares one guidance file
+- **WHEN** the user file names a checked independent regular file through a link
+- **THEN** its content is captured once while links in repository sources remain refused.

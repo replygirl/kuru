@@ -9,6 +9,8 @@ use std::{
     sync::atomic::Ordering,
 };
 
+#[path = "support/config_set.rs"]
+mod config_set;
 #[path = "support/control.rs"]
 mod control;
 #[path = "support/digest.rs"]
@@ -830,13 +832,14 @@ async fn mcp_cli_device_login_status_logout_uses_synthetic_verified_https() {
         let server = HttpsMcpFixture::start(env.root.path()).await;
         let config = env.root.path().join("config/kuru/config.toml");
         let mut text = std::fs::read_to_string(&config).unwrap();
-        text.push_str(&format!("\n[mcp.secure]\nurl = {:?}\n[mcp.secure.oauth]\nenabled = true\nclient_id = 'synthetic-client'\nscopes = ['mcp.read']\n", format!("{}/mcp", server.base)));
+        text.push_str(&format!("\n[mcp.secure]\nurl = {:?}\n[mcp.secure.oauth]\nenabled = true\nclient_id = '${{KURU_FIXTURE_CLIENT_ID}}'\nscopes = ['mcp.read']\n", format!("{}/mcp", server.base)));
         std::fs::write(config, text).unwrap();
         let root = server.ca_path.clone();
         let run = |args: &'static [&'static str]| {
             let mut command = env.command();
             command
                 .env("KURU_TEST_MCP_CA_PEM", &root)
+                .env("KURU_FIXTURE_CLIENT_ID", "synthetic-client")
                 .arg("--trust-workspace-once")
                 .args(args);
             tokio::task::spawn_blocking(move || command.output().unwrap())
@@ -850,6 +853,7 @@ async fn mcp_cli_device_login_status_logout_uses_synthetic_verified_https() {
         assert!(String::from_utf8_lossy(&login.stdout).contains("Signed in to MCP secure"));
         assert_eq!(server.device_requests.load(Ordering::Relaxed), 1);
         assert_eq!(server.token_requests.load(Ordering::Relaxed), 1);
+        assert_eq!(server.token_forms()[0]["client_id"], "synthetic-client");
         let status = run(&["mcp", "status", "secure"]).await.unwrap();
         assert!(
             status.status.success(),

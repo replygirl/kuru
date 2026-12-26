@@ -14,6 +14,7 @@ fn config(command: &str) -> Config {
             "rust".into(),
             LanguageServerConfig {
                 command: command.into(),
+                command_source: None,
                 args: Vec::new(),
                 extensions: vec!["rs".into()],
             },

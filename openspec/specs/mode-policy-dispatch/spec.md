@@ -561,7 +561,6 @@ The captured mode catalog SHALL resolve a flat composition only after checking a
 #### Scenario: Select between turns
 - **WHEN** a person chooses a composition and later leaves it
 - **THEN** each turn uses one reviewed profile and the public transcript remains continuous.
-
 ### Requirement: Independent access to an acting part's background work
 
 The runtime SHALL bind each job to its initiating part, session and mode. Every operation MUST enforce current eligibility. Access to output by another active part and taking over control SHALL independently require the mode's corresponding grant. A current shell denial MUST prevent all further part reads of the job.

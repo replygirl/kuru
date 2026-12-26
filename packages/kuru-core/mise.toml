@@ -12,3 +12,7 @@ run = "cargo check -p kuru-core --all-targets --all-features --locked"
 
 [tasks."lint"]
 run = "cargo clippy -p kuru-core --all-targets --all-features --locked -- -D warnings"
+
+[tasks."lint:windows"]
+description = "Check Windows-specific Rust diagnostics before native CI"
+run = "cargo clippy -p kuru-core --target x86_64-pc-windows-msvc --all-targets --all-features --locked -- -D warnings"

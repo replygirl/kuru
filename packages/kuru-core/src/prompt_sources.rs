@@ -94,18 +94,10 @@ impl PromptCatalog {
         let mut metadata_bytes = 0usize;
         let mut command_bytes = 0usize;
         let mut profile_bytes = 0usize;
-        let user = user_config_root.and_then(|path| {
-            let canonical = path.canonicalize().ok()?;
-            if canonical.starts_with(project) {
-                catalog.notice("user prompt directory is inside the project and was omitted");
-                None
-            } else {
-                Some(canonical)
-            }
-        });
+        // Core has checked the user directory and its origin before discovery.
         // Capture higher-precedence project entries first so an invalid or
         // oversized lower-precedence source cannot spend the effective budget.
-        for (base, project_origin) in [(Some(project), true), (user.as_deref(), false)] {
+        for (base, project_origin) in [(Some(project), true), (user_config_root, false)] {
             let Some(base) = base else { continue };
             let skill_root = if project_origin {
                 base.join(".agents/skills")

@@ -1549,3 +1549,11 @@ Kuru SHALL expose distinct `shell_start`, `shell_poll` and `shell_kill` operatio
 
 - **WHEN** a start would exceed the bounded live and retained capacity or a later operation supplies a missing, evicted or different session's handle
 - **THEN** Kuru refuses without starting or controlling a process or revealing output from another job
+
+### Requirement: Protect standing user configuration
+
+Built-in file mutation tools SHALL refuse changes in the selected Kuru user configuration directory within the workspace, including resolved aliases and new files. Ordinary write grants and invocation approval MUST NOT override this restriction.
+
+#### Scenario: Generated project settings
+- **WHEN** a file tool requests creation or modification inside an overlapping user configuration directory
+- **THEN** Kuru rejects the operation before mutation and retains ordinary file access outside the protected directory subject to existing policy.

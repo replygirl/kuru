@@ -1274,3 +1274,211 @@ fn codex_deliberation_pairs_match_the_schema_and_retained_model_constraints() {
         }
     }
 }
+
+#[test]
+fn reference_syntax_and_documented_personal_example_match_the_parser() {
+    let validator = schema();
+    for page in [
+        include_str!("../../../docs/configuration.md"),
+        include_str!("../../../apps/kuru-docs/reference/configuration.md"),
+    ] {
+        let (_, example) = page.split_once("## Environment references").unwrap();
+        let (_, example) = example.split_once("```toml\n").unwrap();
+        let (example, _) = example.split_once("\n```").unwrap();
+        assert!(validator.is_valid(&json_from_toml(example)));
+        let root = TempDir::new().unwrap();
+        let user = root.path().join("user.toml");
+        write(&user, example);
+        let snapshot = ConfigSnapshot::parse(
+            Some(&user),
+            root.path(),
+            None,
+            InvocationOverrides::default(),
+        )
+        .unwrap();
+        assert!(
+            snapshot
+                .snapshot_toml()
+                .unwrap()
+                .contains("${KURU_EXAMPLE_MODEL:-auto}")
+        );
+    }
+    for text in [
+        "model='${MISSING:-default}'\neffort='${DEPTH}'",
+        "memory.dolt_binary='${INSTALL}/dolt'",
+        "mcp.dev={url='${URL}',oauth={enabled=true,client_metadata_url='${DOCUMENT}'}}",
+        "hooks.pre_turn=[{command='${RUNNER}',args=['$${USER}']}]",
+        "external_agents.remote='${BASE}/agent'",
+        "api_base='${URL}'",
+        "lsp.rust={command='${BIN}',args=['${FLAGS}'],extensions=['rs']}",
+    ] {
+        assert!(validator.is_valid(&json_from_toml(text)), "{text}");
+    }
+    for text in [
+        "model='${}'",
+        "model='${1BAD}'",
+        "model='${X:-${NESTED}}'",
+        "mcp.t.command='${BAD'",
+        "api_key_env='${ENV}'",
+    ] {
+        assert!(!validator.is_valid(&json_from_toml(text)), "{text}");
+    }
+    let managed = managed_schema();
+    assert!(managed.is_valid(&json_from_toml("defaults.model='${M}'")));
+    assert!(!managed.is_valid(&json_from_toml("constraints.model='${M}'")));
+    assert!(!managed.is_valid(&json_from_toml(
+        "constraints.mcp.client={command='tool',args=['${ARG}']}"
+    )));
+}
+
+#[test]
+fn effort_reset_is_not_omission_or_a_reserved_name() {
+    use kuru_core::{ChoiceTarget, ConfigChoice, ProjectPreferences};
+    let schema = schema();
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let project = root.join(".kuru/config.toml");
+    let local = root.join(".kuru/config.local.toml");
+    let project_text = "effort = 'deep'\r\n[ui]\r\ntheme='dark'\r\n";
+    write(&project, project_text);
+    let load = |text: &str| {
+        ConfigSnapshot::parse_with_layers(
+            None,
+            &root,
+            Some((&local, text)),
+            None,
+            None,
+            InvocationOverrides::default(),
+        )
+    };
+    let saved = ProjectPreferences::default();
+    for (text, expected) in [
+        ("", Some("deep")),
+        ("effort=false", None),
+        ("effort='default'", Some("default")),
+        ("effort='new effort'", Some("new effort")),
+    ] {
+        assert!(schema.is_valid(&json_from_toml(text)));
+        let effective = load(text).unwrap().finalize(&saved).unwrap();
+        assert_eq!(effective.effort.as_deref(), expected);
+    }
+    assert!(!schema.is_valid(&json_from_toml("effort=true")));
+    assert!(load("effort=true").is_err());
+    let contents = "# preamble\r\n'effort'  =  '''prior''' # note\r\n[ui]\r\ntheme='dark'\r\n";
+    let snapshot = load(contents).unwrap();
+    let planned = snapshot
+        .plan_choice(
+            ChoiceTarget::Local,
+            Some(contents),
+            &ConfigChoice::Effort(None),
+            &saved,
+        )
+        .unwrap();
+    assert_eq!(planned.contents, contents.replace("'''prior'''", "false"));
+    assert!(planned.shadowed_by.is_none());
+    assert_eq!(
+        snapshot.finalize(&saved).unwrap().effort.as_deref(),
+        Some("prior")
+    );
+    assert!(
+        snapshot
+            .plan_choice(
+                ChoiceTarget::Local,
+                Some("# rival"),
+                &ConfigChoice::Effort(None),
+                &saved
+            )
+            .is_err()
+    );
+    let literal = "provider/${literal} and '\"";
+    let model = snapshot
+        .plan_choice(
+            ChoiceTarget::Local,
+            Some(contents),
+            &ConfigChoice::Model(literal.into()),
+            &saved,
+        )
+        .unwrap();
+    assert!(model.contents.ends_with(&format!("\r\n{contents}")));
+    assert_eq!(
+        load(&model.contents)
+            .unwrap()
+            .finalize(&saved)
+            .unwrap()
+            .model,
+        literal
+    );
+    let hidden = snapshot
+        .plan_choice(
+            ChoiceTarget::Project,
+            Some(project_text),
+            &ConfigChoice::Effort(Some("later".into())),
+            &saved,
+        )
+        .unwrap();
+    assert!(
+        hidden
+            .shadowed_by
+            .unwrap()
+            .as_str()
+            .contains("config.local.toml")
+    );
+}
+
+#[test]
+fn managed_default_effort_is_enforced_even_when_a_file_masks_an_edit() {
+    use kuru_core::{ChoiceTarget, ConfigChoice, ProjectPreferences};
+    let folder = TempDir::new().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    let policy = root.join("policy.toml");
+    let project = root.join("workspace");
+    fs::create_dir(&project).unwrap();
+    let local = project.join(".kuru/config.local.toml");
+    write(&policy, "[constraints]\neffort = false\n");
+    let capture = |text: &str| {
+        ConfigSnapshot::parse_with_layers(
+            None,
+            &project,
+            Some((&local, text)),
+            None,
+            Some(&policy),
+            InvocationOverrides::default(),
+        )
+        .unwrap()
+    };
+    let saved = ProjectPreferences::default();
+    assert!(capture("effort='default'").finalize(&saved).is_err());
+    let pinned = capture("effort=false");
+    let mut config = pinned.finalize(&saved).unwrap();
+    config.select_automatic_model(&kuru_core::ModelInfo {
+        id: "future".into(),
+        name: "Future".into(),
+        efforts: vec![],
+        default_effort: Some("medium".into()),
+        metadata: kuru_core::ModelMetadata::default(),
+    });
+    config.validate().unwrap();
+    assert_eq!(config.effort, None);
+    assert!(config.model_settings.check("future", None).is_ok());
+    assert!(config.model_settings.check("future", Some("low")).is_err());
+    assert!(
+        pinned
+            .plan_choice(
+                ChoiceTarget::Project,
+                None,
+                &ConfigChoice::Effort(Some("low".into())),
+                &saved
+            )
+            .is_err()
+    );
+    assert!(
+        pinned
+            .plan_choice(
+                ChoiceTarget::Project,
+                None,
+                &ConfigChoice::Model("".into()),
+                &saved
+            )
+            .is_err()
+    );
+}
