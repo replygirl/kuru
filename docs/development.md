@@ -3193,6 +3193,21 @@ fixtures exercise their own wire protocols. Use temporary project,
 auth and memory directories; never inspect or copy another application's
 credential store to construct a fixture.
 
+Dictation uses the session that the application has already approved.
+Capture its opaque login binding before recording and pass it back with
+the samples. Only that subscription can post the WAV file to
+`/backend-api/transcribe`. A changed login invalidates the recording.
+Requests use the existing subscription send budget. Each attempt checks
+the login again after any backoff. The transport's consumption of each
+WAV request piece renews the provider startup silence window. After the
+last piece the same window bounds waiting for response headers. The
+connector limits replies to 64 KiB, renews the body read window on each
+fragment and returns draft text with line breaks and tabs converted to
+spaces. The caller owns visible capture, cancellation and submission.
+Loopback tests use synthetic samples and cover session replacement,
+credential rotation, refused redirects, slow progress and cancellation
+without a real account.
+
 OpenAI authentication and requests belong to the Rust connector package.
 Running or building these providers does not require Codex CLI, app-server,
 Node or npm; the latter two remain docs-app tools. `kuru auth` is a redacted
