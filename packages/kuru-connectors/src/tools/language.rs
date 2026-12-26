@@ -91,9 +91,6 @@ impl Servers {
             fields["operation"]=json!({"type":"string","enum":[
                 "diagnostics","definition","references","implementation","hover","type_definition","symbols"
             ]});
-            for field in ["line","column"] {
-                fields[field]=json!({"type":"integer","minimum":1});
-            }
             tool
         }))
     }

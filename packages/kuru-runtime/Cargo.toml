@@ -12,6 +12,7 @@ test-support = ["kuru-memory/test-support"]
 anyhow.workspace = true
 axum.workspace = true
 futures.workspace = true
+jsonschema.workspace = true
 kuru-core.workspace = true
 kuru-memory.workspace = true
 kuru-connectors.workspace = true

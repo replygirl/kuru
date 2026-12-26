@@ -423,6 +423,9 @@ pub(crate) struct Work {
     pub history_limit: usize,
     pub cancellation: CancellationToken,
     pub progress: Option<ProgressDescriptor>,
+    pub response_schema: Option<Arc<serde_json::Value>>,
+    /// Mandatory current evidence for a correction. Never append it a second time.
+    pub correction: Vec<Message>,
     pub span: tracing::Span,
     #[cfg(test)]
     pub step_timings: crate::step_timings::StepTimings,
@@ -752,8 +755,9 @@ impl WorkerSource {
                         );
                     }
                     let required = work
-                        .inputs
+                        .correction
                         .iter()
+                        .chain(&work.inputs)
                         .map(normalize_current_receipt)
                         .collect::<Result<Vec<_>>>()?;
                     let already_attached = attached_turn.as_ref().is_some_and(|(session, op)| {
@@ -2151,6 +2155,7 @@ fn ordinary_request(
             shared_instruction_prefix_bytes: Some(work.shared_instruction_prefix_bytes),
             messages,
             current_message_count: Some(required.len()),
+            response_schema: work.response_schema.as_deref().cloned().map(Box::new),
             context_budget: Some(work.context_budget.clone()),
             model: work.invocation.model.clone(),
             effort: work.invocation.effort.clone(),

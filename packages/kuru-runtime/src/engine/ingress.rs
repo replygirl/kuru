@@ -27,7 +27,11 @@ pub(crate) enum AgentRole {
 pub(super) enum TurnOrigin<'a> {
     Local,
     Images(&'a kuru_connectors::images::Attachments),
-    Retry(Option<&'a str>),
+    Checked(
+        &'a kuru_connectors::images::Attachments,
+        &'a crate::AnswerSchema,
+    ),
+    Retry(&'a LastLocalSubmission),
     Other,
     Agent(&'a AgentMessage),
 }
@@ -40,10 +44,19 @@ pub(super) enum Selection<'a> {
 }
 
 impl<'a> TurnOrigin<'a> {
+    pub(super) fn schema(self) -> Option<&'a crate::AnswerSchema> {
+        match self {
+            Self::Checked(_, schema) => Some(schema),
+            _ => None,
+        }
+    }
+
     pub(super) fn agent(self) -> Option<&'a AgentMessage> {
         match self {
             Self::Agent(message) => Some(message),
-            Self::Local | Self::Images(_) | Self::Retry(_) | Self::Other => None,
+            Self::Local | Self::Images(_) | Self::Checked(..) | Self::Retry(_) | Self::Other => {
+                None
+            }
         }
     }
 }

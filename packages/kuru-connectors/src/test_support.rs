@@ -696,6 +696,7 @@ pub fn request() -> kuru_core::CompletionRequest {
         shared_instruction_prefix_bytes: None,
         messages: vec![kuru_core::Message::text("user", "hello")],
         current_message_count: Some(1),
+        response_schema: None,
         context_budget: None,
         model: "future-model".into(),
         effort: Some("future-effort".into()),

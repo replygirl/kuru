@@ -607,6 +607,40 @@ printf 'literal source text' | kuru run 'Summarize this source' --json
 printf 'Explain this text' | kuru run --output-format stream-json
 ```
 
+To require a JSON answer, pass a local JSON Schema file to `--output-schema`.
+
+```sh
+printf '%s\n' '{"type":"integer","minimum":0}' > count.json
+kuru run 'How many days are in a week?' --output-schema count.json
+```
+
+Kuru reads a regular file of up to 64 KiB relative to the launch directory
+and compiles it before opening configuration or memory. Use local references
+such as `#/$defs/item`. Kuru rejects external references, nesting over 32
+levels and patterns outside the bounded Rust regex engine. The answering
+provider receives the schema, so keep secrets out of it. The Responses
+connector requests a strict JSON result when the schema fits the supported
+subset and gives an explicit JSON instruction otherwise.
+
+Kuru checks the entire answer locally before stream redaction or truncation.
+The same speaker can correct an invalid answer twice within the remaining
+speaking rounds, with tools disabled during correction. If the mode hides
+private history, corrections still include that speaker's current request,
+tool results and rejected answer within the context budget. Only the final
+answer settles. A mode's display label or second voice is omitted from checked text.
+Plain output writes only a matching answer. Final JSON adds `validation`
+to the usual turn object. The terminal stream record adds `detail.validation`.
+The values are `matched`, `mismatch`, `invalid_json` and `missing`. A saved
+turn can have a failed check. Treat only exit 0 as successful delivery.
+
+For an exact retry use the same schema content, even if the filename or
+whitespace changes. Adding, removing or changing a schema for that turn ID
+is an input error. Kuru checks a completed answer again locally without a
+provider request or another tool action. In the terminal, `/retry` can display
+the stored answer. It cannot finish an interrupted checked turn from the
+schema fingerprint alone. If no work was dispatched, resume that session
+with `kuru run` and the original prompt, `--turn-id` and `--output-schema`.
+
 On success, `--json` returns the final `TurnOutput` object. Its events include
 each tool's settled outcome. A `visibility` event identifies the affected
 actor and records the withheld source kind and rule in its JSON detail.
@@ -631,7 +665,7 @@ increasing `seq`, `kind`, a safe `turn` correlation and an allowlisted `detail`.
 | `gap`      | Exact broadcast omissions, observed coalescing and separately unknown watch loss                       |
 | `terminal` | Outcome/settlement and completed answer metadata, truncation and exact-retry reuse when available      |
 
-For a declared public voice or face, the final answer includes the label.
+Without an output schema, a declared public voice or face adds its label to the answer.
 The completed stream record also carries it in `detail.presentation`.
 It is absent for ordinary replies. The separate `expression` events in
 `--json` include the recorded influences and face settings. Those details
@@ -682,9 +716,13 @@ owned cleanup.
 | `0`   | Completed turn and acknowledged final output; nonfatal denied tools can still complete |
 | `2`   | Invalid input/CLI or exact turn ID reused with different input                         |
 | `3`   | Overall permission, workspace trust or ChatGPT destination refusal                     |
+| `4`   | Settled answer failed schema validation, was invalid JSON or was missing               |
 | `130` | Controlled cancellation or interruption of held output                                 |
 | `141` | Broken stdout after awaited owned cleanup                                              |
 | `1`   | Other failure, uncertainty or cleanup failure                                          |
+
+Cancellation, broken output, permission refusal and cleanup failures take
+precedence over exit 4. Without a schema the validation field is absent.
 
 With a ChatGPT subscription, type a plain prompt and press Alt+I.
 Press F2 in the panel to paste an image from your desktop clipboard.

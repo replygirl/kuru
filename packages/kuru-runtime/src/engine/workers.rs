@@ -65,6 +65,7 @@ impl Worker {
                 context_budget: Some(self.offer.budget.clone()),
                 model: invocation.model.clone(),
                 effort: invocation.effort.clone(),
+                response_schema: None,
                 tools: Vec::new(),
             };
             let completion = {
