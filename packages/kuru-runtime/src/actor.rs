@@ -1364,14 +1364,23 @@ impl WorkerSource {
                         .map_err(|error| work.model_failure(observer.invocation, error))?;
                     let privacy =
                         HistoryPrivacy::for_grant(grant).on_routes(work.held_routes.as_deref());
-                    // Drafts and the final-answer fallback use this same
-                    // completion. Keep the calls intact for authorization,
-                    // but never promote accompanying private text to an answer.
-                    if strip_companions(&mut completion.blocks, privacy) {
-                        observer.settled_reasoning_summaries.clear();
-                    }
                     let calls = completion.calls();
                     validate_call_ids(&calls)?;
+                    // Apply the same rule as the speaker's follow-up request.
+                    // A relationship action can accompany a draft or answer.
+                    let personal_storage = grant.uses_personal_storage();
+                    if calls
+                        .iter()
+                        .any(|call| is_private_note(call, personal_storage))
+                    {
+                        drop_text(&mut completion.blocks);
+                    }
+                    // Stored summaries follow the stricter call-history rule.
+                    if !observer.settled_reasoning_summaries.is_empty()
+                        && has_private_companions(&completion.blocks, privacy)
+                    {
+                        observer.settled_reasoning_summaries.clear();
+                    }
                     let message = Message {
                         role: "assistant".into(),
                         blocks: durable_completion_blocks(&completion, privacy, &work.tools)?,
@@ -3110,15 +3119,19 @@ fn drop_text(blocks: &mut Vec<ContentBlock>) {
     });
 }
 
-// Keep a call's ID and name for matching its receipt. Companion text can
-// repeat the note, even when the arguments have already been scrubbed.
-fn strip_companions(blocks: &mut Vec<ContentBlock>, privacy: HistoryPrivacy) -> bool {
-    let private = blocks.iter().any(|block| {
+fn has_private_companions(blocks: &[ContentBlock], privacy: HistoryPrivacy) -> bool {
+    blocks.iter().any(|block| {
         matches!(
             block, ContentBlock::ToolUse { name, arguments, .. }
                 if name != "state_report" && private_arguments(name, arguments, privacy)
         )
-    });
+    })
+}
+
+// Keep a call's ID and name for matching its receipt. Companion text can
+// repeat the note, even when the arguments have already been scrubbed.
+fn strip_companions(blocks: &mut Vec<ContentBlock>, privacy: HistoryPrivacy) -> bool {
+    let private = has_private_companions(blocks, privacy);
     if private {
         drop_text(blocks);
     }
