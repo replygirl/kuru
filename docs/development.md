@@ -115,8 +115,9 @@ selector follows its callers. A top-level-only edit ignores receiver
 calls like `items.contains(x)`. When the only edit is to an identifiable
 method with an explicit `self` parameter, a bare call to a same-named
 free function in the package stays separate. Qualified paths such as
-`Reader::unpack(&reader)` remain candidates. Ambiguous names can still
-stop an indirect trace.
+`Reader::unpack(&reader)` remain candidates. When a directly edited name
+is shared only by methods with explicit receivers, the selector follows
+callers of all of them. Ambiguous names can still stop an indirect trace.
 
 Integration targets often define helpers with the same names. For each
 changed Rust file under the package's `tests/` directory, the selector also

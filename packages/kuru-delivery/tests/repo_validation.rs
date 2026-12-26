@@ -2411,6 +2411,36 @@ fn other_case() { check(4); }
     let unknown = tree().await;
     assert_eq!(select(&before, &unknown, "ok", 0).await, [all]);
 
+    // Forwarders can repeat an explicit receiver name across several
+    // impls. Without type resolution we must follow all those callers.
+    let shared = r#"impl First {
+    fn forward(
+        &self,
+    ) { self.inner.forward(); }
+}
+impl Second {
+    fn forward(&self) { check(1); }
+}
+#[test]
+fn direct() { first.forward(); }
+#[test]
+fn sibling() { second.forward(); }
+#[test]
+fn unrelated() { check(3); }
+"#;
+    repo.write(source, shared);
+    let before = tree().await;
+    repo.write(source, &shared.replace("check(1)", "check(2)"));
+    let methods = tree().await;
+    assert_eq!(
+        select(&before, &methods, "ok", 0).await,
+        [format!("{full} -- -- direct sibling")]
+    );
+    // A same-named associated function is still ambiguous.
+    repo.write(source, &shared.replace("&self,", "value: usize,"));
+    let mixed = tree().await;
+    assert_eq!(select(&before, &mixed, "ok", 0).await, [full]);
+
     // A subprocess test drives a command by argv, without naming its
     // implementation. A different variant uses the same dispatcher.
     let routes = r#"fn dispatch(mode: FileCommand) {

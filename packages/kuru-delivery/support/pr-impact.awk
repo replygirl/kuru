@@ -181,7 +181,7 @@ function field_types(line,    id, child) {
 # Only an explicit self parameter proves a method. A nested function or
 # a wrapped signature we cannot read keeps all possible callers.
 function check_receiver(symbol, args) {
-    if (args ~ /^ *(& *)?(mut +)?self *[,:)]/) method[symbol] = 1
+    if (args ~ /^ *(& *)?(mut +)?self *[,:)]/) method[symbol]++
 }
 function scan(line, edited,    id, token, rest, before, form) {
     # Keep an additional path through Type::method, even if a second
@@ -407,7 +407,10 @@ function walk(head,    symbol, pair, count, j, refs, crates, imported) {
         # identified edit in either group without following every new/open.
         # When the enclosing function itself has a common name, keep
         # its potential callers. The inner helper has no separate edges.
+        # For a direct edit shared only by receiver methods, keep the
+        # union of their callers, including through forwarding methods.
         if (declarations[symbol] > 1 && !(symbol in encloses) &&
+            !(possible_method[symbol] && method[symbol] == declarations[symbol]) &&
             !(free_edit[symbol] && standalone[symbol] == 1) &&
             !(possible_method[symbol] && declarations[symbol] - standalone[symbol] == 1)) continue
         count = split(callers[symbol], refs, " ")
