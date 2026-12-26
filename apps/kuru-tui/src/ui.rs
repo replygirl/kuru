@@ -4008,6 +4008,7 @@ where
     let tool_feed = harness.tool_card_feed();
     let tool_read_control = harness.tool_read_control();
     let mut jobs = jobs::Local::new(&harness);
+    let mut checkins = tokio::task::JoinSet::<Result<String>>::new();
     let metrics = harness.metrics();
     let diff_reader = harness.file_checkpoint_diff_reader();
     let mut scanner = mentions::Scanner::new(harness.mention_source());
@@ -4244,6 +4245,18 @@ where
                 page = async { public_read.as_mut().expect("guarded public read").await }, if public_read.is_some() => LoopWake::PublicRead(Box::new(page)),
                 diff = async { diff_job.as_mut().expect("guarded diff read").await }, if diff_job.is_some() => LoopWake::ToolDiff(diff),
                 history = async { history_read.as_mut().expect("guarded prompt read").await }, if history_read.is_some() => LoopWake::History(history),
+                Some(finished) = checkins.join_next(), if !checkins.is_empty() => {
+                    let line=match finished {
+                        Ok(Ok(line))=>line,
+                        Ok(Err(error))=>error.to_string(),
+                        Err(_)=>"Check-in operation interrupted. Inspect /checkins before retrying.".into()
+                    };
+                    view.transcript.push(("kuru".into(),line));
+                    view.show_scene=false;
+                    view.scroll=0;
+                    dirty = true;
+                    continue;
+                }
                 stopped = jobs.stopped(), if jobs.stopping() => {
                     jobs.publish(&mut view,stopped);
                     dirty = true;
@@ -4750,6 +4763,7 @@ where
                     dirty = true;
                 } else if command == "/cancel" || exiting.is_some() {
                     speech.stop(&mut view).await;
+    while checkins.join_next().await.is_some() {}
                     let exit = exiting.map(|program| (program, view.session.clone(), view.mode.clone()));
                     if let Some(id)=view.active_operation_id.as_deref().and_then(|s|s.parse().ok()){
                         surface.client.cancel(id)?;
@@ -4863,6 +4877,13 @@ where
                     dirty=true;
                 } else if let Some(request)=registered.filter(|request|request.id==CommandId::Jobs){
                     jobs.command(&mut view,request.args);
+                    dirty=true;
+                } else if let Some(request)=registered.filter(|request|request.id==CommandId::Checkins){
+                    if checkins.is_empty() {
+                        checkins.spawn(crate::cli::checkin_control(terminal_signals.private_data.clone(),request.args.to_owned()));
+                    } else {
+                        view.notify("Check-in settings are busy. Retry when the pending operation finishes.");
+                    }
                     dirty=true;
                 } else if let Some(request)=registered.filter(|request|request.id==CommandId::Clients){
                     let line=surface.clients(request.args).unwrap_or_else(|error|error.to_string());
@@ -5899,6 +5920,7 @@ async fn dispatch_command(
         | CommandId::Keybindings
         | CommandId::Permissions
         | CommandId::Quit
+        | CommandId::Checkins
         | CommandId::Clients
         | CommandId::Voice
         | CommandId::Status => {

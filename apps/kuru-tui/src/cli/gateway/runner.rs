@@ -343,7 +343,12 @@ impl Runner<'_> {
                 Poll::Update(row) => {
                     match row.message {
                         Ok(Some(event)) => {
-                            if Box::pin(self.handle(event, inbox)).await.is_err() {
+                            let off = super::review::off(&event.body).is_some();
+                            if let Err(error) = Box::pin(self.handle(event, inbox)).await {
+                                // Never confirm a held off request we could not apply.
+                                if off {
+                                    return Err(error);
+                                }
                                 self.service.report(State::Failed).await?;
                             }
                         }
@@ -454,10 +459,7 @@ impl Runner<'_> {
         let Some((mut target, informed)) = self.route(&event.address, id, event.sent).await? else {
             return Ok(());
         };
-        if self
-            .command(&event.body, &target, informed, id, None)
-            .await?
-        {
+        if self.command(&event, &target, informed, id, None).await? {
             return Ok(());
         }
         let snapshot = target.clone();
