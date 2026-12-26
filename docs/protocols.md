@@ -1997,7 +1997,7 @@ without attempting dynamic registration.
 
 Kuru stores its own alias-bound OAuth records only in the native secret store.
 Each [local user](usage.md#choose-a-local-user) signs in separately for the same
-project and alias. The default user keeps existing logins. A named user's
+project and alias. The default user keeps the original account namespace. A named user's
 account also depends on the selected data directory. If you move it, sign in
 again with that user. Signing out affects only the selected account.
 On Windows, Credential Manager can lose changes that programs make at the same
@@ -2018,6 +2018,17 @@ never replayed. Static authorization headers and OAuth are mutually exclusive on
 one alias. `mcp login|status|logout` and `/mcp login|status|logout` share the same
 connector operations. Logout always deletes local state and reports remote
 revocation independently.
+
+### MCP account recovery
+
+On macOS volumes that provide a UUID, sign in again after upgrading from
+mount-specific accounts. Kuru never sends an older account's token to a
+server. If the project still has its original mount number and private
+lock file, `kuru mcp logout ALIAS` also removes that exact older record.
+The result `legacy_local_only` means only an older local record was found.
+If the volume has already been remounted or the private state has moved,
+revoke the old grant with the provider. Kuru cannot reconstruct a past
+mount number safely.
 
 ## A2A
 
