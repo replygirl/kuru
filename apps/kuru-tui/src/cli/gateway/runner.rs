@@ -16,6 +16,8 @@ use kuru_runtime::control::channel::Reply;
 use std::time::Duration;
 use zeroize::Zeroizing;
 
+mod trigger;
+
 pub(in crate::cli) async fn run(
     cli: Cli,
     root: Arc<Directory>,
@@ -24,6 +26,15 @@ pub(in crate::cli) async fn run(
     pipe: Option<Platform>,
     mut interrupt: RunSignal,
 ) -> Result<()> {
+    if let Some(crate::cli::Command::Gateway {
+        command: GatewayCommand::Run {
+            scheduled: Some(key),
+            ..
+        },
+    }) = &cli.command
+    {
+        return Box::pin(trigger::once(*key, cli, root, exclusion, user, interrupt)).await;
+    }
     let state = exclusion.clone();
     let receiver = Arc::new(
         tokio::task::spawn_blocking(move || Receiver::open(Store::open(&root, &state)?)).await??,
@@ -168,8 +179,8 @@ fn fixtures(value: &str, piped: Option<(Channel, Zeroizing<Vec<u8>>)>) -> Result
 }
 
 impl Service {
-    async fn serve(&self, account: Account) -> Result<bool> {
-        let bytes = if let Some(bytes) = account.pipe {
+    async fn token(&self, pipe: Option<Zeroizing<Vec<u8>>>) -> Result<Option<Zeroizing<String>>> {
+        let bytes = if let Some(bytes) = pipe {
             bytes
         } else {
             let receiver = self.receiver.clone();
@@ -185,12 +196,18 @@ impl Service {
                         State::Missing
                     })
                     .await?;
-                    return Ok(false);
+                    return Ok(None);
                 }
             }
         };
         let token = Zeroizing::new(std::str::from_utf8(&bytes)?.trim_end().to_owned());
-        drop(bytes);
+        Ok(Some(token))
+    }
+
+    async fn serve(&self, account: Account) -> Result<bool> {
+        let Some(token) = self.token(account.pipe).await? else {
+            return Ok(false);
+        };
         let mut delay = Backoff::default();
         while !self.stop.is_cancelled() {
             self.receiver.access(|_| Ok(())).await?;
@@ -431,18 +448,61 @@ impl Runner<'_> {
         Ok(true)
     }
 
-    pub(super) async fn route(
+    pub(super) async fn route(&self, event: &Incoming, id: Uuid) -> Result<Option<(Target, bool)>> {
+        let checked = event.address.clone();
+        let sent = event.sent;
+        let off = super::review::off(&event.body);
+        let (decision, stopped) = self
+            .service
+            .receiver
+            .access(move |store| {
+                let decision = store.edit(|book| book.receive(&checked, true, id, sent, now()?))?;
+                // A platform can reject the first notice. Save a valid stop
+                // before any send, rechecking authority under the policy lock.
+                let stopped = match (off, &decision) {
+                    (Some(all), Decision::Inform(_)) => {
+                        Some(store.pending_off(&checked, all, id, sent)?)
+                    }
+                    (Some(all), Decision::Ready(target)) if !all || target.own => {
+                        Some(store.reply_off(target, all, sent)?)
+                    }
+                    _ => None,
+                };
+                Ok((decision, stopped))
+            })
+            .await?;
+        let reply = if let Some(stopped) = stopped {
+            Some(if stopped.count == 0 {
+                "No check-ins matched that request. If you just enabled one, send off again."
+            } else if stopped.finish().await.is_err() {
+                "The off request was saved. Retry off locally to finish wake-up removal."
+            } else if off == Some(true) {
+                "The requested check-ins are off."
+            } else {
+                "Check-ins are off in this conversation."
+            })
+        } else {
+            None
+        };
+        let routed = self.disclose(&event.address, id, decision).await?;
+        if let (Some(all), Some((sender, _))) = (off, &routed) {
+            let line = if all && !sender.own {
+                "Only the paired owner can turn off every check-in."
+            } else {
+                reply.context("missing check-in decision")?
+            };
+            self.send(Recipient::Sender(sender), id, line).await?;
+            return Ok(None);
+        }
+        Ok(routed)
+    }
+
+    async fn disclose(
         &self,
         address: &Address,
         id: Uuid,
-        sent: u64,
+        decision: Decision,
     ) -> Result<Option<(Target, bool)>> {
-        let checked = address.clone();
-        let decision = self
-            .service
-            .receiver
-            .access(move |store| store.edit(|book| book.receive(&checked, true, id, sent, now()?)))
-            .await?;
         let message = match decision {
             Decision::Ignore => return Ok(None),
             Decision::Invite(code) => format!("Pairing code: {code}"),
@@ -476,7 +536,7 @@ impl Runner<'_> {
     async fn handle(&self, event: Incoming, inbox: &mut Inbox) -> Result<()> {
         let delivery = delivery(&event.address, &event.id)?;
         let id = delivery.turn()?;
-        let Some((mut target, informed)) = self.route(&event.address, id, event.sent).await? else {
+        let Some((mut target, informed)) = self.route(&event, id).await? else {
             return Ok(());
         };
         if self.command(&event, &target, informed, id, None).await? {

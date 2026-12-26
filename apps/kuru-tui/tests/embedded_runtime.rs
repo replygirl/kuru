@@ -2,6 +2,8 @@
 //! and removes PATH tools; it does not install an OS egress firewall. Runtime
 //! download removal is also checked in the owning memory package/source review.
 
+#[path = "support/checkin_fixture.rs"]
+mod checkin_fixture;
 #[path = "support/sealed_install.rs"]
 mod sealed_install;
 #[cfg(windows)]
@@ -2104,6 +2106,10 @@ async fn packaged_roundtrip(root: &Path) -> Result<()> {
         .await
         .context("retire the direct installation's managed memory owner")?;
 
+    // Keep a genuine active plan in this isolated installation. No native
+    // registration or gateway credentials are required for a local listing.
+    let binding = checkin_fixture::seed(&first.data, &project).await?;
+    let plans = checkin_fixture::policy(&first.data)?.encode()?;
     sealed_install::across_update(root, mode, &project, &installed, async {
         let previous_identity = regular_file_info(&File::open(&installed)?)?.identity;
         let mut update = first.command();
@@ -2131,6 +2137,20 @@ async fn packaged_roundtrip(root: &Path) -> Result<()> {
         Ok(())
     })
     .await?;
+    let listed = execute(
+        first
+            .process()
+            .args(["--profile", "default", "--data-dir"])
+            .arg(&first.data)
+            .args(["gateway", "checkins", "list"]),
+    )
+    .await?;
+    ensure!(
+        listed.status.success()
+            && std::str::from_utf8(&listed.stdout)?.contains(&binding.to_string())
+            && checkin_fixture::policy(&first.data)?.encode()? == plans,
+        "the updated executable must retain the original profile's active check-in"
+    );
     ensure!(
         shell_support::read_generated(&install_dir.join("share/kuru").join(version).join(target))?
             == expected_support,

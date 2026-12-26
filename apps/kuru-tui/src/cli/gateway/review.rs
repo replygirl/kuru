@@ -124,30 +124,6 @@ impl Runner<'_> {
         id: Uuid,
         live: Option<Live<'_, '_>>,
     ) -> Result<bool> {
-        if let Some(all) = off(&event.body) {
-            let line = if all && !sender.own {
-                "Only the paired owner can turn off every check-in."
-            } else {
-                let actor = sender.clone();
-                let sent = event.sent;
-                let stopped = self
-                    .service
-                    .receiver
-                    .access(move |store| store.reply_off(&actor, all, sent))
-                    .await?;
-                if stopped.count == 0 {
-                    "No check-ins matched that request. If you just enabled one, send off again."
-                } else if stopped.finish().await.is_err() {
-                    "The off request was saved. Retry off locally to finish wake-up removal."
-                } else if all {
-                    "The requested check-ins are off."
-                } else {
-                    "Check-ins are off in this conversation."
-                }
-            };
-            self.send(Recipient::Sender(sender), id, line).await?;
-            return Ok(true);
-        }
         let Some(command) = parse(&event.body) else {
             return Ok(false);
         };
@@ -214,11 +190,11 @@ impl Runner<'_> {
             }
             Poll::Update(row) => {
                 let kuru_gateway::Delivery { receipt, message } = *row;
+                let stopping = matches!(&message, Ok(Some(event)) if off(&event.body).is_some());
                 let outcome = async {
                     if let Ok(Some(event)) = message {
                         let id = delivery(&event.address, &event.id)?.turn()?;
-                        if let Some((sender, informed)) =
-                            self.route(&event.address, id, event.sent).await?
+                        if let Some((sender, informed)) = self.route(&event, id).await?
                             && !self
                                 .command(&event, &sender, informed, id, Some(live))
                                 .await?
@@ -234,6 +210,11 @@ impl Runner<'_> {
                     Ok::<_, anyhow::Error>(())
                 }
                 .await;
+                // Preserve an unconfirmed stop across receiver recovery,
+                // just as the main inbox does outside a permission review.
+                if stopping && outcome.is_err() {
+                    return outcome;
+                }
                 inbox.source.settle(receipt)?;
                 outcome?;
             }

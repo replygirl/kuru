@@ -8,7 +8,7 @@ use std::path::Path;
 
 const SECRET: &str = "private purpose must never be a receipt";
 
-fn enroll(store: &Store, root: &Path, own: bool) -> Result<(Target, Uuid)> {
+pub(super) fn enroll(store: &Store, root: &Path, own: bool) -> Result<(Target, Uuid)> {
     let sender = if own { "7" } else { "43" };
     let address = Address {
         sender: sender.into(),
@@ -202,6 +202,11 @@ async fn checkin_off_precedes_isolated_wakeup_cleanup_and_can_retry() -> Result<
         let task = Registration {
             key: Uuid::new_v4(),
             config: None,
+            profile: "default".into(),
+            managed: None,
+            pending: None,
+            #[cfg(feature = "test-support")]
+            fixture: false,
         };
         store.write(WAKEUP, &serde_json::to_vec(&task)?)?;
         let off = store.off(Some(guest.binding_id()))?;
@@ -270,5 +275,40 @@ fn checkin_handoff_requires_live_lease_exact_purpose_session_and_unused_identity
             .is_err()
     );
     ensure!(b.history(None)?[0].outcome == Outcome::Blocked(Block::Interrupted));
+    Ok(())
+}
+
+#[test]
+fn checkin_wakeup_defers_to_the_receiver_and_reports_only_scheduled_work() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let reader = area(temp.path())?;
+    let (_, plan) = enroll(&reader, temp.path(), true)?;
+    let task = Registration {
+        key: Uuid::new_v4(),
+        config: None,
+        profile: "default".into(),
+        managed: None,
+        pending: None,
+        #[cfg(feature = "test-support")]
+        fixture: true,
+    };
+    reader.write(WAKEUP, &serde_json::to_vec(&task)?)?;
+    let wake = |profile| Receiver::idle(area(temp.path())?, task.key, profile);
+    let live = Receiver::open(area(temp.path())?)?;
+    // A receipt can be visible before its writer releases the access lock.
+    let access = live.store.operation()?;
+    assert!(wake("default")?.is_none());
+    assert!(!reader.status()?.contains("scheduled check-in"));
+    drop(live);
+    assert!(wake("default").is_err());
+    drop(access);
+    assert!(wake("other")?.is_none());
+    assert!(reader.status()?.contains("receiver not running"));
+    let (cold, due) = wake("default")?.context("available receiver")?;
+    assert_eq!(due.plans, [(Channel::Telegram, plan)]);
+    assert!(reader.status()?.contains("scheduled check-in"));
+    assert!(Receiver::open(area(temp.path())?).is_err());
+    drop(cold);
+    assert!(reader.status()?.contains("receiver not running"));
     Ok(())
 }
