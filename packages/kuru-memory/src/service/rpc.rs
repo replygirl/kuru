@@ -2149,13 +2149,32 @@ async fn process<S: AsyncRead + AsyncWrite + Unpin>(
     if authority.project_scope.starts_with("personal/") {
         admit_personal(&authority.project_scope, &call)?;
     }
+    let gate = store.publication_gate();
     let _admission = match &call {
         // Retirement touches no memory. It already declines while another
         // client is attached, and a pending decision outlives its owner.
         ServiceCall::AdvanceDream { .. } | ServiceCall::RetireIfIdle => None,
-        _ => Some(store.publication_gate().read()?),
+        call => Some(gate.request(matches!(call, ServiceCall::Backup { .. }))?),
     };
     match call {
+        ServiceCall::AdvanceDream {
+            decision,
+            branch,
+            step,
+        } => {
+            // Only the wait ends with its client. An admitted step finishes.
+            let admitted = progress::while_attached(client, gate.step(step)).await?;
+            let advancing = Box::pin(admitted.advance(store, decision, &branch, step));
+            progress::serve(
+                client,
+                &authority.service_generation,
+                id,
+                registered,
+                advancing,
+            )
+            .await?;
+            Ok(ServiceValue::Unit)
+        }
         ServiceCall::Backup { target } => {
             ensure!(
                 !state.holds_resources(),
@@ -3236,16 +3255,8 @@ async fn dispatch(
     };
     let unit_receipt = call.unit_receipt_bytes(&unit_receipt_view)?;
     let value = match call {
-        ServiceCall::AdvanceDream {
-            decision,
-            branch,
-            step,
-        } => {
-            store
-                .publication_gate()
-                .advance(store, decision, &branch, step)
-                .await?;
-            ServiceValue::Unit
+        ServiceCall::AdvanceDream { .. } => {
+            unreachable!("a dream step is admitted before dispatch")
         }
         ServiceCall::Backup { .. } => unreachable!("backup observes peer EOF before dispatch"),
         ServiceCall::SelectSessionDriver { selection } => {
