@@ -185,6 +185,10 @@ fn unknown_models_keep_absent_prices_and_resolve_labelled_fallbacks() {
 
 #[test]
 fn malformed_catalogs_are_rejected_before_enrichment() {
+    let unsourced = r#"{"schema_version":1,"records":[{"route":"demo","model_id":"x","capabilities":{"future":true}}]}"#;
+    let error = ModelCatalog::from_json(unsourced).unwrap_err();
+    assert!(error.to_string().contains("catalog fact lacks source"));
+
     for input in [
         r#"{"schema_version":1,"records":[{"route":"demo","model_id":"x","context_window_tokens":0,"source":{"url":"https://example.test","checked_on":"2026-09-16"}}]}"#,
         r#"{"schema_version":1,"records":[{"route":"demo","model_id":"x","context_window_tokens":10},{"route":"demo","model_id":"x","context_window_tokens":10}]}"#,

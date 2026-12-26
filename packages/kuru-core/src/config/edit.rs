@@ -88,7 +88,7 @@ pub(super) fn constraint_values(config: &Config) -> Result<Value> {
     Ok(values)
 }
 
-fn edit_field(source: &str, key: &str, value: Value) -> Result<String> {
+fn edit_field(source: &str, choice: &ConfigChoice, value: Value) -> Result<String> {
     // Span the root value only. In particular, a quoted key and a key in a
     // nested table can have identical spellings.
     #[derive(Deserialize)]
@@ -99,11 +99,11 @@ fn edit_field(source: &str, key: &str, value: Value) -> Result<String> {
     }
     let fields: Fields = toml::from_str(source)
         .map_err(|_| anyhow::anyhow!("cannot locate the configuration field"))?;
-    let prior = match key {
-        "mode" => fields.mode,
-        "model" => fields.model,
-        "effort" => fields.effort,
-        _ => unreachable!("only explicit choices are editable"),
+    let key = choice.key();
+    let prior = match choice {
+        ConfigChoice::Mode(_) => fields.mode,
+        ConfigChoice::Model(_) => fields.model,
+        ConfigChoice::Effort(_) => fields.effort,
     };
     let value = match value {
         Value::String(text) => Value::String(text.replace("${", "$${")),
@@ -185,7 +185,7 @@ impl ConfigSnapshot {
         let key = choice.key();
         let value = choice.value()?;
         let prior = prior.unwrap_or_default();
-        let contents = edit_field(prior, key, value.clone())?;
+        let contents = edit_field(prior, choice, value.clone())?;
         ensure!(
             inputs.total_bytes - prior.len() + contents.len() <= MAX_COMBINED_BYTES,
             "result exceeds the combined 1 MiB configuration limit"

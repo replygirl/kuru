@@ -193,6 +193,10 @@ fn authored_tendency(instruction: &str) -> Result<&str> {
 
 impl Framework {
     /// Identity seeds are persisted API: changing a name or role here changes its ID.
+    ///
+    /// # Panics
+    /// Requires a shipped mode in [`Mode::ALL`]. Resolve external choices
+    /// through [`crate::Config::mode_profile`].
     pub fn builtin(mode: Mode) -> Self {
         Self {
             mode,
@@ -204,6 +208,9 @@ impl Framework {
     ///
     /// This is a deterministic tie-break policy only; it does not grant any
     /// identity authority over its peers.
+    ///
+    /// # Panics
+    /// Requires a member of [`Mode::ALL`].
     pub fn authored_identity_order(mode: Mode) -> Vec<String> {
         crate::ModeProfile::builtin(mode).roles.authored_order()
     }
@@ -353,17 +360,24 @@ pub(crate) fn builtin_seed_parts(mode: Mode) -> Vec<Part> {
     };
     profiles
         .iter()
-        .map(|(name, role, tendency)| Part {
-            id: Uuid::new_v5(
-                &Uuid::NAMESPACE_URL,
-                format!("kuru:part:v1:{mode}:{role}:{name}").as_bytes(),
-            )
-            .to_string(),
-            name: (*name).into(),
-            role: (*role).into(),
-            instruction: canonical_peer_instruction(tendency)
-                .expect("built-in tendencies are nonblank and within the fixed instruction limit"),
-            active: true,
+        .map(|(name, role, tendency)| {
+            #[expect(
+                clippy::expect_used,
+                reason = "Every built-in tendency is a checked literal in the seed table above, independent of the selected file or stored wording"
+            )]
+            let instruction = canonical_peer_instruction(tendency)
+                .expect("built-in tendencies are nonblank and within the fixed instruction limit");
+            Part {
+                id: Uuid::new_v5(
+                    &Uuid::NAMESPACE_URL,
+                    format!("kuru:part:v1:{mode}:{role}:{name}").as_bytes(),
+                )
+                .to_string(),
+                name: (*name).into(),
+                role: (*role).into(),
+                instruction,
+                active: true,
+            }
         })
         .collect()
 }

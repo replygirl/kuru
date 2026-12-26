@@ -225,12 +225,14 @@ impl ModelCatalog {
             record.extended_context_window_tokens,
             citation,
         );
-        for (name, value) in &record.capabilities {
-            model
-                .metadata
-                .capabilities
-                .entry(name.clone())
-                .or_insert_with(|| Sourced::pinned(*value, record.source.clone().unwrap()));
+        if let Some(source) = &record.source {
+            for (name, value) in &record.capabilities {
+                model
+                    .metadata
+                    .capabilities
+                    .entry(name.clone())
+                    .or_insert_with(|| Sourced::pinned(*value, source.clone()));
+            }
         }
         if model.metadata.prices.is_none() {
             model.metadata.prices = record.prices.as_ref().map(|prices| PriceSchedule {

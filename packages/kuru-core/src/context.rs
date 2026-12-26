@@ -97,8 +97,21 @@ impl ContextBudget {
     /// Direct callers without an explicit runtime budget still receive a
     /// documented assumed window; they never bypass native preflight.
     pub fn legacy_default() -> Self {
-        Self::resolve(Sourced::built_in(128_000), None, None)
-            .expect("fixed built-in context budget is valid")
+        let window = Sourced::built_in(128_000);
+        Self {
+            output_reserve_tokens: Self::default_reserve(window.value, None),
+            window,
+        }
+    }
+
+    fn default_reserve(window: u64, model_max_output_tokens: Option<u64>) -> u64 {
+        DEFAULT_OUTPUT_RESERVE_TOKENS
+            .min(
+                model_max_output_tokens
+                    .filter(|value| *value > 0)
+                    .unwrap_or(u64::MAX),
+            )
+            .min((window / 4).max(1))
     }
 
     /// Reserve at most a quarter of a tiny window by default. Provider output
@@ -109,13 +122,7 @@ impl ContextBudget {
         configured_reserve_tokens: Option<u64>,
     ) -> Result<Self> {
         ensure!(window.value > 0, "context window must be positive");
-        let default = DEFAULT_OUTPUT_RESERVE_TOKENS
-            .min(
-                model_max_output_tokens
-                    .filter(|value| *value > 0)
-                    .unwrap_or(u64::MAX),
-            )
-            .min((window.value / 4).max(1));
+        let default = Self::default_reserve(window.value, model_max_output_tokens);
         let output_reserve_tokens = configured_reserve_tokens.unwrap_or(default);
         ensure!(
             (1..=MAX_CONFIGURED_OUTPUT_RESERVE_TOKENS).contains(&output_reserve_tokens),

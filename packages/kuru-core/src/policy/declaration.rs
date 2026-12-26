@@ -114,22 +114,27 @@ impl ModeNotice {
     /// Event payloads contain only known statement, rule and default names.
     /// Reject free text when replaying an untrusted or old journal.
     pub fn valid(&self) -> bool {
-        static SOURCES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
+        static SOURCES: LazyLock<Option<BTreeMap<String, String>>> = LazyLock::new(|| {
             let profile = ModeDeclaration::empty(Mode::default())
                 .resolve(usize::MAX)
-                .expect("reference defaults");
-            profile
-                .inspection
-                .defaults
-                .iter()
-                .map(|(key, value)| (key.clone(), value.source.clone()))
-                .collect()
+                .ok()?;
+            Some(
+                profile
+                    .inspection
+                    .defaults
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.source.clone()))
+                    .collect(),
+            )
         });
+        let Some(sources) = SOURCES.as_ref() else {
+            return false;
+        };
         !(self.defaults.is_empty() && self.departures.is_empty())
             && self
                 .defaults
                 .iter()
-                .all(|(key, source)| SOURCES.get(key) == Some(source))
+                .all(|(key, source)| sources.get(key) == Some(source))
             && self
                 .departures
                 .iter()
@@ -180,7 +185,14 @@ impl Reader<'_> {
         self.known.insert(key);
         match self.declaration.statements.get(key) {
             None => {
-                let value = serde_json::to_value(&default).expect("serializable mode default");
+                let Ok(value) = serde_json::to_value(&default) else {
+                    self.errors.push(Refusal::new(
+                        key,
+                        "declaration.default",
+                        "the reference choice cannot be serialized",
+                    ));
+                    return default;
+                };
                 let choice = if value.is_null() {
                     Statement::None
                 } else {
@@ -723,8 +735,16 @@ impl ModeDeclaration {
 
     /// Spell out every choice, including deliberate absences. New statements
     /// are registered only once, at the point that supplies them to a policy.
+    ///
+    /// # Panics
+    /// Requires a shipped mode from [`Mode::ALL`]. File definitions supply
+    /// their own seeds and use [`Self::resolve`] instead.
     pub fn reference(mode: Mode) -> Self {
         let empty = Self::empty(mode);
+        #[expect(
+            clippy::expect_used,
+            reason = "Only Mode::ALL seed tables and constant reference choices reach this constructor, validated in full by the mode goldens"
+        )]
         let reference = empty.resolve(usize::MAX).expect("valid reference defaults");
         let statements = reference
             .inspection
@@ -739,6 +759,9 @@ impl ModeDeclaration {
     }
 
     /// Shipped policies start with explicit choices on every axis.
+    ///
+    /// # Panics
+    /// Requires a member of [`Mode::ALL`] just like [`Self::reference`].
     pub fn builtin(mode: Mode) -> Self {
         let mut declaration = Self::reference(mode);
         builtins::tailor(&mut declaration);
@@ -1283,17 +1306,26 @@ pub(super) fn builtin(mode: Mode) -> ModeProfile {
         Mode::ALL
             .into_iter()
             .map(|mode| {
-                ModeDeclaration::builtin(mode)
+                #[expect(
+                    clippy::expect_used,
+                    reason = "Mode::ALL resolves shipped constants only and the mode golden tests cover every entry"
+                )]
+                let profile = ModeDeclaration::builtin(mode)
                     .resolve(usize::MAX)
-                    .expect("valid built-in statements")
+                    .expect("valid built-in statements");
+                profile
             })
             .collect()
     });
-    PROFILES
+    #[expect(
+        clippy::expect_used,
+        reason = "The caller selects a shipped Mode::ALL entry and PROFILES maps each one exactly once, file modes use the checked catalog"
+    )]
+    let profile = PROFILES
         .iter()
         .find(|profile| profile.mode == mode)
-        .expect("registered mode")
-        .clone()
+        .expect("registered mode");
+    profile.clone()
 }
 
 pub(super) fn role_faults(

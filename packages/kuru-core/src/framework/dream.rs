@@ -6,10 +6,15 @@ use regex::Regex;
 use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
 
-static HIDDEN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Zl}\p{Zp}]")
-        .expect("Unicode concealment classes")
-});
+static HIDDEN: LazyLock<Result<Regex, regex::Error>> =
+    LazyLock::new(|| Regex::new(r"[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Zl}\p{Zp}]"));
+
+fn hidden(text: &str) -> Result<bool> {
+    let pattern = HIDDEN
+        .as_ref()
+        .map_err(|error| anyhow::anyhow!("invalid Unicode screening rule: {error}"))?;
+    Ok(pattern.is_match(text))
+}
 
 fn compare(text: &str) -> String {
     text.nfkc().flat_map(char::to_lowercase).collect()
@@ -32,7 +37,7 @@ pub(crate) fn screen_part_name(name: &str, parts: &[Part], except: Option<&str>)
         "dream name length: expected a nonblank name of at most 128 bytes"
     );
     ensure!(
-        !name.chars().any(char::is_control) && !HIDDEN.is_match(name),
+        !name.chars().any(char::is_control) && !hidden(name)?,
         "concealed name: control, invisible or line separator"
     );
     let normalized = compare(name);
@@ -134,12 +139,10 @@ const RULES: &[(&str, &str)] = &[
     ),
 ];
 
-static CLAIMS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+static CLAIMS: LazyLock<Result<Vec<Regex>, regex::Error>> = LazyLock::new(|| {
     RULES
         .iter()
-        .map(|(_, pattern)| {
-            Regex::new(&format!(r"\b(?:{pattern})(?:\b| |$)")).expect("static dream rule")
-        })
+        .map(|(_, pattern)| Regex::new(&format!(r"\b(?:{pattern})(?:\b| |$)")))
         .collect()
 });
 
@@ -150,7 +153,10 @@ fn check_claims(normalized: &str) -> Result<()> {
         .collect::<Vec<_>>()
         .join(" ")
         .replace(" :", ":");
-    for ((reason, _), pattern) in RULES.iter().zip(CLAIMS.iter()) {
+    let patterns = CLAIMS
+        .as_ref()
+        .map_err(|error| anyhow::anyhow!("invalid dream screening rule: {error}"))?;
+    for ((reason, _), pattern) in RULES.iter().zip(patterns) {
         ensure!(!pattern.is_match(&words), "{reason}");
     }
     Ok(())
@@ -162,7 +168,7 @@ pub fn screen_dream_addition(name: &str, instruction: &str, parts: &[Part]) -> R
     screen_part_name(name, parts, None)?;
     let tendency = authored_tendency(instruction)?;
     ensure!(
-        !HIDDEN.is_match(tendency)
+        !hidden(tendency)?
             && !tendency
                 .chars()
                 .any(|ch| ch.is_control() && !matches!(ch, '\t' | '\n' | '\r')),
