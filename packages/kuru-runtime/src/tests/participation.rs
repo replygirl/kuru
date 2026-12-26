@@ -449,6 +449,187 @@ async fn only_a_declared_relationship_invitation_can_supply_input_without_waitin
     .await
 }
 
+#[tokio::test]
+async fn addressing_a_part_never_counts_as_a_miss_for_the_others() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let root = tempfile::tempdir()?;
+        let memory = MemoryStore::temporary().await?;
+        let provider = Fake::new(|_| answer("done"));
+        let after = shortlist(
+            1,
+            Scope::Turn,
+            ReturnRule::After(3.try_into()?),
+            Joins::None,
+        );
+        let policy = profile(after, None)?;
+        let ids = policy.roles.authored_order();
+        let mut h = open(&root, &memory, policy, &provider, None).await?;
+        let pair = h
+            .relate(RelationshipKind::Alliance, ids[..2].to_vec())
+            .await?;
+        h.focus(None).await?;
+        assert_eq!(h.run_for("both", Some(&pair.id)).await?.speaker, pair.id);
+        assert!(h.session.missed_deliberations.is_empty());
+        h.focus(None).await?;
+        // Nobody missed a decision, so everyone can still be chosen.
+        assert_eq!(plan(&h.run("open").await?).2, &ids[..1]);
+        let missed = |ids: &[String]| {
+            ids.iter()
+                .map(|id| (id.clone(), 1))
+                .collect::<BTreeMap<_, _>>()
+        };
+        assert_eq!(h.session.missed_deliberations, missed(&ids[1..]));
+        h.run_for("one", Some(&ids[0])).await?;
+        assert_eq!(h.session.missed_deliberations, missed(&ids[1..]));
+        h.run_for("two", Some(&ids[1])).await?;
+        assert_eq!(h.session.missed_deliberations, missed(&ids[2..]));
+        h.shutdown(false).await?;
+
+        let addressed = shortlist(2, Scope::Turn, ReturnRule::Addressed, Joins::None);
+        let mut h = open(&root, &memory, profile(addressed, None)?, &provider, None).await?;
+        for id in &ids[..2] {
+            h.run_for("direct", Some(id)).await?;
+        }
+        h.focus(None).await?;
+        assert_eq!(plan(&h.run("open").await?).2.len(), 2);
+        h.shutdown(false).await?;
+        memory.close().await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_invited_member_reads_the_request_before_its_waiting_mail() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let root = tempfile::tempdir()?;
+        let memory = MemoryStore::temporary().await?;
+        let shape = shortlist(
+            1,
+            Scope::Initial,
+            ReturnRule::Addressed,
+            Joins::Relationship,
+        );
+        let policy = profile(shape, None)?;
+        let ids = policy.roles.authored_order();
+        let provider = Fake::new({
+            let ids = ids.clone();
+            move |r| {
+                if drafting(r) && actor(r) == ids[0] && current(r) == "the request" {
+                    return answer("pair").with_calls(vec![
+                        call("peer_send", json!({"to":ids[1],"message":"waiting-mail"})),
+                        call("relate", json!({"kind":"alliance","members":&ids[..2]})),
+                    ]);
+                }
+                answer("done")
+            }
+        });
+        let mut h = open(&root, &memory, policy, &provider, None).await?;
+        let output = h.run("the request").await?;
+        assert!(joined(&output, &ids[1], JoinCause::Relationship));
+        let requests = take(&provider);
+        let invited = requests
+            .iter()
+            .filter(|r| drafting(r) && actor(r) == ids[1])
+            .collect::<Vec<_>>();
+        assert_eq!(invited.len(), 1);
+        let count = invited[0].current_message_count.unwrap();
+        let inputs = invited[0].messages[invited[0].messages.len() - count..]
+            .iter()
+            .map(Message::text_projection)
+            .collect::<Vec<_>>();
+        assert_eq!(inputs.len(), 2, "{inputs:?}");
+        assert_eq!(inputs[0], "the request");
+        assert!(inputs[1].contains("waiting-mail"));
+        h.shutdown(false).await?;
+        memory.close().await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_contribution_without_room_names_its_sender() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let root = tempfile::tempdir()?;
+        let memory = MemoryStore::temporary().await?;
+        // All contributors must draft to exceed the envelope. The built-in
+        // IFS opening intentionally shortlists only three parts.
+        let mut source = ModeDeclaration::reference(Mode::Ifs);
+        let ids = source.resolve(16)?.roles.authored_order();
+        for (key, value) in [
+            ("work.speaker_inputs", json!("all_contributions")),
+            ("flow.contributors", json!(&ids[1..])),
+        ] {
+            source
+                .statements
+                .insert(key.into(), Statement::Value(value));
+        }
+        let provider = Fake::new(|r| {
+            answer(&if drafting(r) {
+                "long draft ".repeat(1000)
+            } else {
+                "done".into()
+            })
+        });
+        let mut h = Harness::new_with_test_profile(
+            Config {
+                mode: Mode::Ifs,
+                ..config()
+            },
+            root.path(),
+            memory.clone(),
+            provider.clone(),
+            None,
+            source.resolve(16)?,
+        )
+        .await?;
+        h.focus(Some(&ids[0])).await?;
+        let output = h.run("reply").await?;
+        let moved = |expected| {
+            output
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::PeerWork { actor, route }
+                        if route.recipient == ids[0] && route.movement == expected =>
+                    {
+                        Some(actor.clone())
+                    }
+                    _ => None,
+                })
+                .collect::<BTreeSet<_>>()
+        };
+        let sent = moved(crate::WorkMovement::Contribution);
+        let omitted = moved(crate::WorkMovement::Omitted);
+        assert!(
+            !sent.is_empty() && !omitted.is_empty(),
+            "{sent:?} {omitted:?}"
+        );
+        assert!(sent.is_disjoint(&omitted));
+        assert_eq!(
+            sent.union(&omitted).cloned().collect::<BTreeSet<_>>(),
+            ids[1..].iter().cloned().collect()
+        );
+        let requests = take(&provider);
+        let spoken = current(requests.last().unwrap());
+        for id in &ids[1..] {
+            assert_eq!(
+                spoken.contains(&format!("\"sender\":\"{id}\"")),
+                sent.contains(id)
+            );
+        }
+        for id in &omitted {
+            assert!(
+                output
+                    .drivers()
+                    .contains(&format!("{id} · contribution to {} did not fit", ids[0]))
+            );
+        }
+        h.shutdown(false).await?;
+        memory.close().await
+    })
+    .await
+}
+
 #[test]
 fn malformed_participation_records_are_withheld() {
     for value in [

@@ -103,7 +103,10 @@ impl Harness {
 
     /// Only a wave with no successful draft can use this path. The caller
     /// has already allocated a normal deliberation round for the next wave.
-    pub(super) fn fallback_group(&mut self, plan: &mut participation::Plan) -> Result<Vec<String>> {
+    pub(super) fn fallback_group(
+        &mut self,
+        plan: &mut participation::Plan,
+    ) -> Result<Vec<(String, crate::JoinCause)>> {
         let Some(prior) = &self.activation.opportunity else {
             return Ok(vec![]);
         };
@@ -133,7 +136,7 @@ impl Harness {
         for id in selected {
             if plan.has_place(&id) {
                 plan.join(self, &id, crate::JoinCause::Fallback)?;
-                admitted.push(id);
+                admitted.push((id, crate::JoinCause::Fallback));
             }
         }
         if !admitted.is_empty() {
@@ -159,7 +162,7 @@ impl Harness {
 
     /// A relationship cannot bypass a boundary between its members or
     /// between one of its members and another party.
-    fn endpoints<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {
+    pub(super) fn endpoints<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {
         let relation = self.topology.relationships.iter().find(|r| r.id == id);
         relation.is_none().then_some(id).into_iter().chain(
             relation

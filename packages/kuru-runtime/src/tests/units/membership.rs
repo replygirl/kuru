@@ -262,6 +262,62 @@ async fn each_origin_controls_its_own_offer_and_note_visibility_controls_deliver
 }
 
 #[tokio::test]
+async fn a_received_contribution_follows_its_owner_to_a_new_memory_layout() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let mut mode = profile()?;
+        let ids = mode.roles.authored_order();
+        let project = tempfile::tempdir()?;
+        let memory = MemoryStore::temporary().await?;
+        let provider = contributors(&ids);
+        let mut h = Harness::new_with_test_profile(
+            config(),
+            project.path(),
+            memory.clone(),
+            provider.clone(),
+            None,
+            mode.clone(),
+        )
+        .await?;
+        h.run("choose").await?;
+        h.apply_unit_event("synthesis").await?;
+        let successor = h.resolve("Coordinator")?;
+        let before = h.namespace(&successor);
+        let session = h.session.id.clone();
+        h.shutdown(false).await?;
+        drop(h);
+        mode.memory = Arc::new(kuru_core::DeclaredMemory {
+            layout: kuru_core::MemoryLayout::Grouped {
+                history: "journal".into(),
+                notes: "observations".into(),
+            },
+            ..Default::default()
+        });
+        let mut h = Harness::new_with_test_profile(
+            config(),
+            project.path(),
+            memory.clone(),
+            provider.clone(),
+            Some(&session),
+            mode,
+        )
+        .await?;
+        assert_ne!(h.namespace(&successor), before);
+        let output = h.run("after the move").await?;
+        let failed = output.events.iter().find_map(|event| match event {
+            Event::Error { actor, detail } if *actor == successor => Some(detail),
+            _ => None,
+        });
+        assert_eq!(failed, None);
+        // This layout ends with the name of the history, not with the part.
+        let content = capture(&provider, &h.namespace(&successor));
+        assert!(content.contains("share-left") && content.contains("share-right"));
+        h.shutdown(false).await?;
+        memory.close().await
+    })
+    .await
+}
+
+#[tokio::test]
 async fn reversing_division_keeps_later_unrelated_work() -> Result<()> {
     kuru_memory::test_support::closing(async {
         let mode = profile()?;
