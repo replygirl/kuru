@@ -1,4 +1,66 @@
 //! Three synthetic peers with no built-in framework expectations.
+
+#[tokio::test]
+async fn correction_without_history_keeps_the_speakers_exchange_once() -> Result<()> {
+    kuru_memory::test_support::closing(Box::pin(async {
+        let root = tempfile::tempdir()?;
+        std::fs::write(root.path().join("items"), "green-73")?;
+        let memory = MemoryStore::temporary().await?;
+        let round = AtomicUsize::new(0);
+        let provider = Fake::new(move |r| {
+            if drafting(r) {
+                return answer("read the file");
+            }
+            match round.fetch_add(1, Ordering::SeqCst) {
+                0 => answer("").with_calls(vec![ToolCall {
+                    id: "read-items".into(),
+                    name: "file_read".into(),
+                    arguments: json!({"path":"items"}),
+                }]),
+                1 => answer("invalid answer 73"),
+                _ => answer("73"),
+            }
+        });
+        let mode = profile(&[("visibility.history", json!(false))])?;
+        let mut h = open(&root, &memory, mode, provider.clone(), None).await?;
+        let token = CancellationToken::new();
+        let schema = crate::AnswerSchema::compile(br#"{"type":"integer"}"#)?;
+        let checked = h
+            .run_headless(
+                "read the green code",
+                "check-73",
+                &Default::default(),
+                Some(&schema),
+                &token,
+            )
+            .await?;
+        assert_eq!(checked.output.text, "73");
+        let retried = h.retry_last(&token).await;
+        {
+            let requests = provider.requests.lock().unwrap();
+            let speaking: Vec<_> = requests.iter().filter(|r| !drafting(r)).collect();
+            assert_eq!(speaking.len(), 3);
+            let correction = speaking[2];
+            assert!(correction.tools.is_empty());
+            assert_eq!(actor(correction), actor(speaking[0]));
+            let prompt = current(correction);
+            for marker in [
+                "read the green code",
+                "green-73",
+                "invalid answer 73",
+                "Correct your previous answer",
+            ] {
+                assert_eq!(prompt.matches(marker).count(), 1, "{marker} in {prompt}");
+            }
+            assert!(!correction.messages.iter().any(|m| m.role == "tool"));
+        }
+        assert!(retried?.reused);
+        h.shutdown(false).await?;
+        memory.close().await?;
+        Ok(())
+    }))
+    .await
+}
 use super::*;
 use kuru_core::{
     ModeProfile, Part,

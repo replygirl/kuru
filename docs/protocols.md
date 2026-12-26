@@ -307,6 +307,21 @@ The `demo` provider is deterministic and requires no network or credentials.
 It is useful for installation, rendering and pool tests. A successful demo
 conversation is not evidence of live OpenAI authentication or inference.
 
+## Function arguments on Responses
+
+Kuru asks OpenAI Responses to enforce a function's argument schema when
+it fits the [supported schema subset](https://developers.openai.com/api/docs/guides/structured-outputs).
+It checks each tool before sending the request. Closed objects must require
+every property. For a built-in tool such as `file_read`, an optional
+`limit` can be sent as a required field that accepts `null`. Kuru treats
+that `null` as omission before hooks, permission checks and execution.
+
+Kuru sends an MCP server's schema unchanged. If it leaves a property
+optional or uses an unsupported constraint, the request sets `strict`
+to `false` for that tool. A server's explicit `null` stays intact.
+Provider rejection is reported without silently relaxing a constraint.
+Local permission checks and validation still apply to every call.
+
 ## Built-in tools
 
 | Tool | Inputs | Authority |

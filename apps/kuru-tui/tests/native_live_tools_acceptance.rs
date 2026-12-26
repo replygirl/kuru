@@ -739,6 +739,7 @@ fn synthetic_request() -> CompletionRequest {
         shared_instruction_prefix_bytes: None,
         messages: vec![],
         current_message_count: Some(0),
+        response_schema: None,
         context_budget: None,
         model: MODEL.into(),
         effort: Some("low".into()),

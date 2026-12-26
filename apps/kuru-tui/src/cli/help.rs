@@ -8,7 +8,8 @@ use usage::{Spec, SpecChoices, SpecCommand, spec::cmd::SpecExample};
 pub(super) const RUN_EXAMPLES: &str = "\
 Examples
   kuru --provider demo run hello
-  echo hello | kuru --provider demo run --json";
+  echo hello | kuru --provider demo run --json
+  kuru run 'Count the items' --output-schema count.json";
 
 pub(super) const SESSION_EXAMPLES: &str = "\
 Examples
@@ -224,14 +225,13 @@ mod tests {
                 let (_, invocation) = line.split_once("kuru ")?;
                 Some(invocation.split("  ").next().unwrap())
             }) {
-                // Examples use single quotes only around compact JSON.
+                let words = shell_words::split(example)
+                    .unwrap_or_else(|error| panic!("invalid example {example}: {error}"));
                 let args =
-                    std::iter::once("kuru").chain(example.split_whitespace().map(
-                        |arg| match arg {
-                            "SEQUENCE" => "42",
-                            _ => arg.trim_matches('\''),
-                        },
-                    ));
+                    std::iter::once("kuru").chain(words.iter().map(|arg| match arg.as_str() {
+                        "SEQUENCE" => "42",
+                        other => other,
+                    }));
                 if let Err(error) = Cli::try_parse_from(args) {
                     assert_eq!(
                         error.kind(),

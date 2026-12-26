@@ -282,6 +282,47 @@ async fn read_request_json(socket: &mut tokio::net::TcpStream) -> Option<Value> 
 }
 
 #[tokio::test]
+async fn subscription_response_schemas_use_the_measured_wire_and_keep_the_shared_prefix() {
+    let mut peer = CountedPeer::new(2).await;
+    let (provider, _manager, _directory) = subscription_at(&peer.url).await;
+    let closed = json!({"type":"object","properties":{"n":{"type":"integer"}},"required":["n"],"additionalProperties":false});
+    let fallback = json!({"type":"array","items":{"type":"integer"}});
+    let prefix = "Shared and stable.\n";
+    let mut sizes = Vec::new();
+    for schema in [&closed, &fallback] {
+        let mut request = request();
+        request.model = "gpt-5.6-luna".into();
+        request.instructions = format!("{prefix}Respond");
+        request.shared_instruction_prefix_bytes = Some(prefix.len());
+        request.response_schema = Some(Box::new(schema.clone()));
+        sizes.push(
+            provider
+                .estimate_context(&request)
+                .await
+                .unwrap()
+                .final_body_bytes,
+        );
+        provider.complete(request).await.unwrap();
+    }
+    drop(provider);
+    peer.finish().await;
+    let bodies = peer.bodies.lock().await;
+    for (body, bytes) in bodies.iter().zip(sizes) {
+        assert_eq!(serde_json::to_vec(body).unwrap().len() as u64, bytes);
+        assert_eq!(body["input"][0]["content"][0]["text"], prefix);
+    }
+    assert_eq!(bodies[0]["text"]["format"]["schema"], closed);
+    assert_eq!(bodies[0]["text"]["format"]["strict"], true);
+    assert!(bodies[1].get("text").is_none());
+    assert!(
+        bodies[1]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains(&fallback.to_string())
+    );
+}
+
+#[tokio::test]
 async fn native_common_instruction_blocks_and_cache_key_match_across_actors_and_rounds() {
     let mut peer = CountedPeer::new(3).await;
     let (provider, _manager, _directory) = subscription_at(&peer.url).await;
@@ -295,6 +336,8 @@ async fn native_common_instruction_blocks_and_cache_key_match_across_actors_and_
         request.model = "gpt-5.6-luna".into();
         request.actor = actor.into();
         request.instructions = format!("{prefix}{suffix}");
+        request.tools[0].parameters["additionalProperties"] = json!(false);
+        request.tools[0].parameters["properties"]["limit"] = json!({"type":"integer"});
         request.shared_instruction_prefix_bytes = Some(prefix.len());
         request.messages = vec![Message::text("user", input)];
         provider.complete(request).await.unwrap();
@@ -327,6 +370,12 @@ async fn native_common_instruction_blocks_and_cache_key_match_across_actors_and_
         let key = body["prompt_cache_key"].as_str().unwrap();
         assert_eq!(key.len(), 64);
         assert!(key.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_eq!(body["tools"][0]["strict"], true);
+        assert_eq!(
+            body["tools"][0]["parameters"]["properties"]["limit"]["type"],
+            json!(["integer", "null"])
+        );
+        assert_eq!(body["tools"], bodies[0]["tools"]);
         assert_eq!(body["prompt_cache_key"], bodies[0]["prompt_cache_key"]);
     }
     assert_eq!(bodies[0]["input"][1]["content"], "PRIVATE_A_ONE");

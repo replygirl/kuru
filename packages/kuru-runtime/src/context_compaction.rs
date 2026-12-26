@@ -247,6 +247,7 @@ impl CompactionSource {
             // Compaction is a fresh no-tools request and must never inherit a
             // provider-native tool continuation from ordinary actor traffic.
             current_message_count: None,
+            response_schema: None,
             context_budget: Some(budget),
             model: model.into(),
             effort: effort.map(str::to_owned),

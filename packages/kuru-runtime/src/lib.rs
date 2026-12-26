@@ -1,5 +1,6 @@
 //! A pool of persistent peers; scheduling policy is deterministic, never an LLM supervisor.
 mod actor;
+mod answer;
 mod bus;
 mod context_compaction;
 pub mod control;
@@ -18,6 +19,7 @@ mod tool_cards;
 mod tool_results;
 mod topology_state;
 
+pub use answer::{AnswerSchema, AnswerVerdict, MAX_ANSWER_SCHEMA_BYTES};
 pub use bus::PeerMessage;
 pub use development::{StageDetails, StageEffect};
 pub use dream::review::{
