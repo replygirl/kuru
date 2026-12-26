@@ -190,10 +190,10 @@ fn invocation_start() -> kuru_core::InvocationStart {
             basis: kuru_core::PriceBasis::ApiStandard {
                 api_model: "model".into(),
             },
-            source: kuru_core::SourceCitation {
+            source: Some(kuru_core::SourceCitation {
                 url: "https://example.invalid/pricing".into(),
                 checked_on: "2026-09-25".into(),
-            },
+            }),
             input_per_million_usd: "1".into(),
             cached_input_per_million_usd: Some("0.1".into()),
             output_per_million_usd: "2".into(),
@@ -1822,6 +1822,8 @@ fn price_basis_samples() -> Vec<kuru_core::PriceBasis> {
         kuru_core::PriceBasis::ApiEquivalent {
             api_model: "model".into(),
         },
+        kuru_core::PriceBasis::RouteAdvertisement,
+        kuru_core::PriceBasis::ConfiguredAssumption,
     ]
 }
 
@@ -1903,11 +1905,15 @@ fn internal(samples: &[impl Serialize], key: &str) -> Result<Vec<(String, String
         .collect()
 }
 
-/// `(tag, content shape)` for externally tagged samples: `{tag: content}`.
+/// Serde encodes external tags as a string for unit variants and
+/// `{tag: content}` for variants carrying a value.
 fn external(samples: Vec<Value>) -> Result<Vec<(String, String)>> {
     samples
         .into_iter()
         .map(|sample| {
+            if let Value::String(tag) = sample {
+                return Ok((tag, "unit".into()));
+            }
             let fields = sample
                 .as_object()
                 .filter(|fields| fields.len() == 1)

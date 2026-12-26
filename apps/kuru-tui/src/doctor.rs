@@ -24,6 +24,7 @@ enum CheckId {
     Invocation,
     ChatgptSubscription,
     ResponsesRoute,
+    OtherProviders,
     Configuration,
     WorkspaceTrust,
     Memory,
@@ -50,6 +51,7 @@ enum Condition {
     RouteVariablePresent,
     RouteKeyAbsent,
     RouteNotSelected,
+    OtherProvidersUnchecked,
     RouteUnverified,
     ConfigurationValid,
     ConfigurationInvalid,
@@ -87,6 +89,7 @@ enum Action {
     None,
     SignIn,
     ConfigureResponses,
+    SelectProvider,
     ReviewWorkspaceTrust,
     CheckConfiguration,
     OpenProjectNormally,
@@ -237,6 +240,7 @@ fn human_id(value: CheckId) -> &'static str {
     match value {
         CheckId::ChatgptSubscription => "ChatGPT subscription",
         CheckId::ResponsesRoute => "Responses API route",
+        CheckId::OtherProviders => "Other configured providers",
         CheckId::Configuration => "Configuration",
         CheckId::WorkspaceTrust => "Workspace trust",
         CheckId::Memory => "Project memory",
@@ -265,6 +269,7 @@ fn human_condition(value: Condition) -> &'static str {
         }
         Condition::RouteKeyAbsent => "the selected environment variable is absent or empty",
         Condition::RouteNotSelected => "the Responses route is not selected",
+        Condition::OtherProvidersUnchecked => "unselected providers were not checked",
         Condition::RouteUnverified => "route configuration awaits workspace review",
         Condition::ConfigurationValid => "configuration parsed and passed local validation",
         Condition::ConfigurationInvalid => "configuration is invalid",
@@ -308,6 +313,9 @@ fn human_action(value: Action, command: &str) -> String {
         Action::None => "No action is indicated.",
         Action::SignIn => {
             return format!("Run `{command} login` to sign in to the ChatGPT subscription route.");
+        }
+        Action::SelectProvider => {
+            return format!("Run `{command} --provider NAME doctor` to check one.");
         }
         Action::ConfigureResponses => {
             "Configure the selected Responses API-key environment variable."
@@ -464,6 +472,14 @@ async fn run(
                     online::Route::Skip(finding.action)
                 };
                 checks.push(finding);
+                if snapshot.other_providers_configured() {
+                    checks.push(Finding::new(
+                        CheckId::OtherProviders,
+                        State::NotConfigured,
+                        Condition::OtherProvidersUnchecked,
+                        Action::SelectProvider,
+                    ));
+                }
             }
         }
         Err(ConfigurationFailure::Invalid) => {
