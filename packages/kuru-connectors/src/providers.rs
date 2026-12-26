@@ -3275,6 +3275,35 @@ mod tests {
     }
 
     #[test]
+    fn attributed_records_precede_history_and_current_input_on_both_routes() {
+        let messages = [
+            Message::text("public-transcript", "two public replies"),
+            Message::text("notes", "an attributed quotation"),
+            Message::text("assistant", "my prior answer"),
+            Message::text("user", "what changed?"),
+        ];
+        for subscription in [false, true] {
+            let encoded = input_items_selected(
+                &messages,
+                None,
+                Some(1),
+                subscription,
+                &mut vision::Projection::new(vision::Limits::default(), true),
+            )
+            .unwrap();
+            assert_eq!(
+                json!(encoded.items),
+                json!([
+                    {"role":"user","content":"[public-transcript record]\ntwo public replies"},
+                    {"role":"user","content":"[notes record]\nan attributed quotation"},
+                    {"role":"assistant","content":"my prior answer"},
+                    {"role":"user","content":"what changed?"}
+                ])
+            );
+        }
+    }
+
+    #[test]
     fn completion_keeps_ordered_typed_blocks_and_unknown_usage_absent() {
         let completion = completion(
             &json!({

@@ -24,7 +24,7 @@ pub use dream::review::{
     CandidateReview, DreamChange, DreamDecision, DreamHistory, DreamOutcome, DreamReview,
     StageChange,
 };
-pub use dream::{DreamProposal, DreamReport, undo_dream};
+pub use dream::{DreamProposal, DreamReport, PositionSource, undo_dream};
 pub use engine::{
     ActivityPage, CancellationToken, ConditionInput, ConditionNotice, ControlledTurnOutput,
     EditNoteResult, ExerciseProgress, ExerciseStatus, ExpressionNotice, ForgetNoteResult,

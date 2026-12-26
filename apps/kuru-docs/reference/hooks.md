@@ -108,6 +108,12 @@ The same rules apply to `memory_search`. Configured hooks can see the
 query or source token and rewrite arguments. A post-tool hook receives
 a private receipt with no retrieved text.
 
+For a directed `exchange`, both tool hooks receive an empty `arguments`
+object. The post hook gets only the private marker and error flag.
+The pre hook can allow or deny contact. Changing the empty object
+refuses the call. Kuru retains the outcomes and discards free-form
+denial and annotation text for this action.
+
 Post hooks for parallel reads can overlap and finish in different orders. Kuru rejoins the results in call order. A standalone dream runs only tool events for its `dream_suggest` calls. Dream annotations stay with the candidate and disappear on abandonment. Conversations through `run`, `serve` and the terminal support all five events. Inspection commands and direct `kuru tool` calls run none.
 
 ## Limits and failures

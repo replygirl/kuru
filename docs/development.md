@@ -2975,7 +2975,7 @@ persistence. The same library tests run once through the normal `mise run check`
 coverage gate and its CI partitions. The [safety specification](../openspec/specs/safety/spec.md)
 maps each scenario to its test.
 
-Each case compares a synthetic prompt with ordinary input in all four built-in
+Each case compares a synthetic prompt with ordinary input in all six built-in
 modes and a pool with a dream-authored peer. Both runs start at the same
 point in the mode’s rotation. The tests compare actual requests with the
 declared participation plan and check that skipped peers have no copy of

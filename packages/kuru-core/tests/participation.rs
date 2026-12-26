@@ -32,7 +32,7 @@ fn profiles_preserve_work_order_and_only_switch_on_the_declared_input() -> Resul
         let expected = match mode {
             Mode::Ifs => Some((3, Joins::Both)),
             Mode::Polyvagal => Some((2, Joins::All)),
-            Mode::Jungian => Some((2, Joins::Both)),
+            Mode::Jungian | Mode::Transactional | Mode::Dialogical => Some((2, Joins::Both)),
             Mode::Freudian | Mode::Authored(_) => None,
         };
         if let Some((count, joins)) = expected {

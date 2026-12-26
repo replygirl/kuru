@@ -303,8 +303,50 @@ fn html(buffer: &Buffer) -> String {
 }
 
 #[test]
+fn framework_surfaces_include_every_shipped_mode() {
+    let guide = include_str!("../../kuru-docs/concepts/frameworks.md");
+    let art = include_str!("../../kuru-docs/.vitepress/theme/FrameworkPortrait.vue");
+    let commands = include_str!("../../kuru-docs/reference/commands.md");
+    let config = include_str!("../../kuru-docs/reference/configuration.md");
+    let interface = include_str!("../../../docs/interface.md").to_ascii_lowercase();
+
+    assert!(guide.contains("<FrameworkPortrait"));
+    let choices = config.lines().find(|l| l.starts_with("| `mode`")).unwrap();
+    for mode in Mode::ALL {
+        assert!(choices.contains(&format!("`{mode}`")), "{mode} setting");
+        assert!(
+            commands.contains(&format!("(../concepts/frameworks#{mode})")),
+            "{mode} command"
+        );
+        assert!(guide.contains(&format!("{{#{mode}}}")), "{mode} guide");
+        assert!(
+            art.contains(&format!(r#"id: "{mode}""#)),
+            "{mode} site portrait"
+        );
+        assert!(
+            interface.contains(&format!("| {mode} |")),
+            "{mode} terminal portrait"
+        );
+    }
+}
+
+#[test]
+fn turn_count_matches_the_session_at_wide_and_narrow_sizes() {
+    let mut view = fixture(Mode::Ifs);
+    for (count, label) in [(0, "0 turns"), (1, "1 turn"), (2, "2 turns")] {
+        view.turns = count;
+        for (cols, rows) in [(80, 24), (128, 48)] {
+            let (buffer, _) = render(&view, cols, rows, &format!("turns-{count}-{cols}"));
+            let frame = text(&buffer);
+            let header = frame.lines().next().unwrap().trim_end();
+            assert!(header.ends_with(label), "{header}");
+        }
+    }
+}
+
+#[test]
 fn welcome_shows_actual_framework_members_and_color_at_wide_and_compact_sizes() {
-    for mode in [Mode::Ifs, Mode::Polyvagal, Mode::Freudian, Mode::Jungian] {
+    for mode in Mode::ALL {
         let mut view = fixture(mode);
         view.motion = false;
         let (wide, _) = render(&view, 140, 50, &format!("welcome-{mode}"));
@@ -596,20 +638,19 @@ fn mode_picker_previews_selection_and_filtering_never_changes_the_live_pool() {
     let mut view = fixture(Mode::Ifs);
     view.key(key(KeyCode::F(4)));
     let original = view.parts.clone();
-    for mode in ["ifs", "polyvagal", "freudian", "jungian"] {
-        view.query = mode.into();
+    for mode in Mode::ALL {
+        view.query = mode.to_string();
         view.selected = 0;
         let (buffer, _) = render(&view, 140, 50, &format!("picker-{mode}"));
         let screen = text(&buffer);
-        let version =
-            kuru_runtime::mode_version(&kuru_core::ModeProfile::builtin(mode.parse().unwrap()));
+        let version = kuru_runtime::mode_version(&kuru_core::ModeProfile::builtin(mode));
         assert!(screen.contains(&version.profile_sha256[..12]));
         assert!(screen.contains(&version.prompts_sha256[..12]));
         let (small, _) = render(&view, 46, 18, &format!("picker-compact-{mode}"));
         let compact = text(&small);
         assert!(compact.contains(&version.profile_sha256[..6]));
         assert!(compact.contains(&version.prompts_sha256[..6]));
-        assert!(screen.contains(if mode == "ifs" {
+        assert!(screen.contains(if mode == Mode::Ifs {
             "Current parts"
         } else {
             "Framework preview"

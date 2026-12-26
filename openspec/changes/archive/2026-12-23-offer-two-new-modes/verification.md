@@ -1,0 +1,26 @@
+# Verification
+
+## 1. Authored profiles [critical]
+
+- [x] 1.1 @integration (agent) verify seed order, exact instruction and identity pins, six disjoint casts and unchanged earlier expected results -> passed · The 231 core tests include unchanged seed and declaration pins for the four established casts, new SHA256 pins for both ordered additions, UUID uniqueness across all six, canonical casing and reserved file IDs.
+- [x] 1.2 @integration (agent) validate at each seed count, inspect the declarations and compare explicit privacy and authority choices -> passed · All six resolve at their seed count and refuse a lower cap. Core checks confirmed equal grants and role coverage, each peer’s confirmed-only read and propose access without direct writes, two initial invitations with quiet return, and the explicit roster and relationship distinctions.
+
+## 2. Registration [critical]
+
+- [x] 2.1 @e2e (agent) check parsing, command and settings examples, isolated invocation and persistent choices and default selection -> passed · Exact role descriptions and installed command examples passed. The real CLI exercised six current choices, checked each invocation against a separate configured mode and an unchanged profile version, reopened sessions and kept the IFS default in an isolated directory. Installed help, manual and shell answers agreed.
+- [x] 2.2 @integration (agent) compare the private surface, rerun without blessing and check older owner refusal and persisted identities -> passed · Regeneration changed exactly the 2.28 header and two mode spellings. The unblessed private surface, older owner refusal and generation 1 handshake checks passed. The package prepared its bundled supervisor with this wire version. Its test binary also passed both v9 topology upgrade cases, retaining the latest data for all six casts and refusing malformed or conflicting destinations atomically.
+
+## 3. Behavior [critical]
+
+- [x] 3.1 @eval (agent) observe a directed exchange, an unanswered check and a successful repair without granting authority -> passed · Real local turns with a scripted provider distinguished a matching reply, a crossed reply with a successful repair and an unresolved question. Each exchange stayed within seven requests. Direct addressing retained a single facing call, without the earlier question.
+- [x] 3.2 @eval (agent) observe a temporary joint voice, distinct public examples, checked formation, undo, resume and previous mode memory -> passed · A joint reply earned both peers’ current support and expired next turn. Two separate public replies with distinct wording supplied exact quotations to an explicit formation. Resume preserved its ID, undo archived it and restore reused the ID. The earlier IFS Witness note stayed with that peer. Transactional resumed and consolidated all three peers, with no membership change to undo.
+- [x] 3.3 @runtime (agent) run both casts through budgets, refusals, role coverage, memory boundaries and current bids against the earlier references -> passed · Both real casts refused a denied write, honored the call limit, rejected manufactured dream authority and preserved required roles. The final 11 runtime cases include the closure guard, offer and hook checks, withheld receipts and steering. Additional checks covered exact dream requests and namespaces for all six modes and public evidence freshness, projection and undo.
+
+## 4. Interaction and release checks [critical]
+
+- [x] 4.1 @e2e (agent) inspect finished real PTY frames, keyboard and slash choices and both web portraits at narrow and wide sizes -> passed · Four macOS PTYs passed, including both F4 and slash selection. Reviewed 80×24 and 128×48 frames. At 80 columns the complete 22-cell Transactional Analysis title fits beside the crossed paths and Inheritance, Inquiry and Spark. Three exchange calls settled and the final answer used the restore result. Dialogical Self showed Maker, Successor, Counterpart and Witness around the open arcs. Checked both web portraits, captions and links in isolated Chrome at 1340 px in light mode and at 320 or 395 px in dark mode.
+- [x] 4.2 @regression (agent) run the relevant package checks, public docs, drift guards, formatting and strict change validation -> passed · Twenty additional runtime regressions passed, including unchanged earlier casts, simultaneous sessions, speaker hooks, role and history controls, shared prompt bytes and exact retries. The application passed 15 unit and offline safety cases, three CLI cases and six visual checks. Documentation generation, local links, anchors, formatting, package type checks, host and Windows-target lint all passed. Strict validation and managed drift are enforced at archive. Native Linux and Windows runs and full coverage remain with CI. No paid provider review, publication or deployment was attempted on this local change.
+
+## Integration checks on 2026-12-26
+
+On macOS the transaction repair fixture first rejected a completed exchange accompanied by the responder’s state report. The corrected runtime accepted a successful report from the same batch without granting another exchange. All 22 focused composition and exchange tests passed, including bounded repair. Separate real-store stage undo and simulated logout checks passed.

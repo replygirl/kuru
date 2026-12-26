@@ -2,8 +2,9 @@
 
 Kuru is a Rust chat harness organized around persistent equal parts, their
 relationships and isolated memories. The deterministic runtime enforces budgets;
-no model is the pool's supervisor. IFS, polyvagal, Freudian and Jungian modes
-are computational interpretations, not clinical treatment or claims of sentience.
+no model is the pool's supervisor. IFS, polyvagal, Freudian, Jungian,
+Transactional Analysis and Dialogical Self are computational interpretations.
+Kuru makes no claims of clinical treatment or sentience.
 
 Use [aligned-team/cospec](https://github.com/aligned-team/cospec) as the minimum
 standard for repository discipline. Follow Kuru's architecture and task ownership

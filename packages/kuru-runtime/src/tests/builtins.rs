@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod freudian;
 mod jungian;
+mod new_modes;
 mod polyvagal;
 
 const REPAIR: &str = "The migration failed halfway through. I promised the team we’d ship today. Help me decide whether to roll back.";

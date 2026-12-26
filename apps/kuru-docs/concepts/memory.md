@@ -270,7 +270,9 @@ entry or discards a suggestion. Earlier versions can survive in history,
 exports and backups.
 
 In [IFS](./frameworks#ifs), [Polyvagal](./frameworks#polyvagal),
-[Freudian](./frameworks#freudian) and [Jungian](./frameworks#jungian),
+[Freudian](./frameworks#freudian), [Jungian](./frameworks#jungian),
+[Transactional Analysis](./frameworks#transactional) and
+[Dialogical Self](./frameworks#dialogical),
 each active part can use entries you've confirmed and suggest additions
 or corrections. Each project needs its own sharing choice and an approved
 recipient. You decide what to publish in these modes. Pending suggestions
@@ -504,6 +506,21 @@ Open `/dreams` to see the current mode's published changes, refused proposals
 and summary counts. Tab lists retained candidates. Select one and press
 Enter to check the exact branch, base and head. Reading the history leaves
 private instructions, summary text and provider errors out of the panel.
+
+In [Dialogical Self](./frameworks#dialogical) and other modes that require
+two public examples, use `/dream` in the session
+where they occurred. A **Public position** entry shows the suggested name
+and the two original speakers and reply references. The speakers quoted
+the same proposal on different requests. They can still disagree about it.
+The new position receives the shared excerpt with its sources, subject to
+current access. Each source keeps its own private notes. Undo archives the
+position, and `/units restore ID` brings back its original identity.
+
+For example, two replies might both quote “prepare the handoff” while
+answering different requests. The proposer can suggest a short name such
+as Handover. If either reply leaves the 16 most recent records before
+acceptance, you can reject the old candidate and use `/dream` after two
+fresh examples.
 
 Each new validated dream report records the session and the private revision it
 followed. Kuru checks the report against that candidate's own history. An

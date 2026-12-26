@@ -172,7 +172,7 @@ Use an exact ID from `/parts` or a unique active name within this mode. Quote TO
 
 The normal layer order applies to these pairs. An exact ID wins a tie with a name. A [saved pair](./commands#codex-part-settings) overrides a shared project file. A local or explicit override takes priority over a saved pair. Managed locks apply to the final choice for each part.
 
-Your pair takes precedence over a mode declaration. The four built-in modes declare no pairs. Otherwise the project choice applies, with one optional exception for drafts. These settings apply only to `codex`.
+Your pair takes precedence over a mode declaration. The six built-in modes declare no pairs. Otherwise the project choice applies, with one optional exception for drafts. These settings apply only to `codex`.
 
 ## Codex deliberation tier
 
@@ -214,18 +214,18 @@ api_key_env = "OPENAI_API_KEY"
 
 ## Models and providers
 
-| Key                                        | Accepted value                                                                                |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| `mode`                                     | `ifs`, `polyvagal`, `freudian`, `jungian`                                                     |
-| `provider`                                 | `codex`, `responses`, `demo`                                                                  |
-| `model`                                    | Provider model ID; `auto` permits provider selection where supported                          |
-| `effort`                                   | Optional provider-advertised string                                                           |
-| `assumed_context_window_tokens`            | Optional 1–2,000,000 fallback for models with no advertised or pinned context window          |
-| `context_output_reserve_tokens`            | Optional 1–2,000,000 reserve for the ordinary answer request                                  |
-| `context_compaction_threshold_percent`     | 50–95; full pre-omission request percentage that triggers one compaction attempt (default 75) |
-| `context_compaction_output_reserve_tokens` | 1–2,000,000 output reserve for the separate accounted compaction request (default 1024)       |
-| `api_base`                                 | Responses API base URL                                                                        |
-| `api_key_env`                              | Environment variable containing the API key                                                   |
+| Key                                        | Accepted value                                                                                 |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| `mode`                                     | `ifs`, `polyvagal`, `freudian`, `jungian`, `transactional`, `dialogical` or an available `@ID` |
+| `provider`                                 | `codex`, `responses`, `demo`                                                                   |
+| `model`                                    | Provider model ID; `auto` permits provider selection where supported                           |
+| `effort`                                   | Optional provider-advertised string                                                            |
+| `assumed_context_window_tokens`            | Optional 1–2,000,000 fallback for models with no advertised or pinned context window           |
+| `context_output_reserve_tokens`            | Optional 1–2,000,000 reserve for the ordinary answer request                                   |
+| `context_compaction_threshold_percent`     | 50–95; full pre-omission request percentage that triggers one compaction attempt (default 75)  |
+| `context_compaction_output_reserve_tokens` | 1–2,000,000 output reserve for the separate accounted compaction request (default 1024)        |
+| `api_base`                                 | Responses API base URL                                                                         |
+| `api_key_env`                              | Environment variable containing the API key                                                    |
 
 Use `kuru models` to discover current capabilities. Kuru preserves newly advertised effort strings. The Responses catalog does not supply a default chat model, so that provider requires an explicit `model` or `--model`.
 

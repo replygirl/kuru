@@ -121,7 +121,7 @@ impl Harness {
         );
     }
 
-    fn named_delivery(&self, sender: &str, recipient: &str) -> Result<()> {
+    pub(super) fn named_delivery(&self, sender: &str, recipient: &str) -> Result<()> {
         let live = self.actors.keys().cloned().collect();
         self.checked_delivery(sender, recipient, &live)?;
         ensure!(

@@ -321,6 +321,16 @@ keeps your draft and queue intact. A review prompt closes the preview.
 See [terminal presentation](./configuration#terminal-presentation) for the
 built-in choices, user files and automatic background matching.
 
+Choose a built-in with <kbd>F4</kbd> or type `/mode` followed by
+[`ifs`](../concepts/frameworks#ifs),
+[`polyvagal`](../concepts/frameworks#polyvagal),
+[`freudian`](../concepts/frameworks#freudian),
+[`jungian`](../concepts/frameworks#jungian),
+[`transactional`](../concepts/frameworks#transactional) or
+[`dialogical`](../concepts/frameworks#dialogical). To inspect the rules before
+switching, try `/modes jungian`. Use `/modes` to see which file identities
+are available too.
+
 Model, effort, and framework selections made here are [saved for the project](./configuration#remembered-choices). Identity names must be unambiguous; `/parts` provides IDs.
 
 Use **Ctrl+P** to inspect [parts and relationships](../concepts/memory#relationships)

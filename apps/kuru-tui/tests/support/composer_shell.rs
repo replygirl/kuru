@@ -57,7 +57,7 @@ async fn user_shell_once_does_not_authorize_the_same_actor_command() -> Result<(
         terminal.wait_composer_frame(&["Permission request", "1 once"], READY_TIMEOUT)?;
         ensure!(fs::read_to_string(&calls)? == "<>");
         terminal.send(b"1")?;
-        terminal.wait_composer_frame(&["PERMISSION_FINAL", "1 turns", "↵ send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["PERMISSION_FINAL", "1 turn", "↵ send"], READY_TIMEOUT)?;
         ensure!(fs::read_to_string(&calls)? == "<><>");
         finish(terminal)
     })
@@ -90,7 +90,7 @@ async fn user_shell_reaches_only_the_next_request_and_resumes_redacted() -> Resu
         ensure!(safe(&terminal.screen()));
         ensure!(provider.requests.lock().unwrap().is_empty());
         terminal.submit("What did the command report?")?;
-        terminal.wait_composer_frame(&["COMPOSER_FINAL", "1 turns", "↵ send"], READY_TIMEOUT)?;
+        terminal.wait_composer_frame(&["COMPOSER_FINAL", "1 turn", "↵ send"], READY_TIMEOUT)?;
         {
             let requests = provider.requests.lock().unwrap();
             let first = requests.first().context("first request missing")?;

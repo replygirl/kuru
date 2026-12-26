@@ -67,7 +67,7 @@ pub(super) fn submit_exact(
 ) -> Result<()> {
     let start = provider.requests.lock().unwrap().len();
     terminal.send(b"\r")?;
-    terminal.wait_composer_frame(&["COMPOSER_FINAL", "1 turns", "↵ send"], READY_TIMEOUT)?;
+    terminal.wait_composer_frame(&["COMPOSER_FINAL", "1 turn", "↵ send"], READY_TIMEOUT)?;
     let requests = provider.requests.lock().unwrap();
     ensure!(
         requests[start..]

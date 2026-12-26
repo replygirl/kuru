@@ -144,7 +144,7 @@ async fn native_conpty_mcp_fetch_requires_f9_even_after_pasted_return() -> Resul
         terminal.text(&["F9 fetch MCP content", "0 turns"], READY)?;
         ensure!(calls.lock().unwrap().is_empty());
         terminal.committed_key(KeyCode::F(9), KeyModifiers::NONE)?;
-        terminal.frame_text(&["MANUAL_SELECTED", "REDACTED", "1 turns", "↵ send"], READY)?;
+        terminal.frame_text(&["MANUAL_SELECTED", "REDACTED", "1 turn", "↵ send"], READY)?;
         ensure!(*calls.lock().unwrap() == [json!({"uri":"docs:manual"})]);
         terminal.committed_text("/mcp prompt guide help")?;
         terminal.text(&["F9 fetch MCP content"], READY)?;
@@ -256,7 +256,7 @@ async fn real_pty_mcp_inputs_are_selected_local_user_text_or_no_turn() -> Result
                 "ref",
                 "REDACTED",
                 "COMPOSER_FINAL",
-                "1 turns",
+                "1 turn",
                 "↵ send",
             ],
             READY_TIMEOUT,

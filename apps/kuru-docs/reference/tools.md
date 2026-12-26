@@ -34,6 +34,12 @@ work from another active part, which can pass the task on. The built-in
 frameworks send the result back to the requester. Every transfer and call
 counts against the same `max_tool_calls` limit. No handoff grants permission.
 
+Some modes also offer `exchange` during deliberation. One part can
+direct a question to a peer with a particular role. Only that recipient
+can answer on the matching receipt. A permitted clarification takes an
+ordinary tool call. The question and answer remain private to their
+intended recipients.
+
 ## Tool cards
 
 Use <kbd>F6</kbd> to bring the next call into view or

@@ -311,7 +311,7 @@ async fn signed_out_draft_native_login_status_and_logout() -> Result<()> {
             )?;
             ensure!(issuer.provider.calls() == 0);
             terminal.send(b"\r")?;
-            frame(&mut terminal, &["REPLY_ALPHA", "1 turns", "↵ send"], "")?;
+            frame(&mut terminal, &["REPLY_ALPHA", "1 turn", "↵ send"], "")?;
             terminal.send(b"/auth\r")?;
             frame(
                 &mut terminal,
@@ -635,7 +635,7 @@ async fn busy_status_and_same_account_relogin_keep_one_terminal_and_changed_queu
             }
             ensure!(issuer.status(&sandbox)?["authenticated"] == true);
             issuer.provider.release.notify_one();
-            frame(&mut terminal, &["REPLY_ALPHA", "1 turns", "↵ send"], "")?;
+            frame(&mut terminal, &["REPLY_ALPHA", "1 turn", "↵ send"], "")?;
             issuer.provider.hold_device.store(true, SeqCst);
             terminal.send(b"/login --device\r")?;
             frame(&mut terminal, &[CODE], "")?;
@@ -946,11 +946,11 @@ async fn remote_logout_outcomes_leave_the_configured_api_key_working() -> Result
                     "",
                 )?;
                 terminal.send(format!("api turn {index}\r").as_bytes())?;
-                frame(
-                    &mut terminal,
-                    &["REPLY_API", &format!("{} turns", index + 1), "↵ send"],
-                    "",
-                )?;
+                let count = match index {
+                    0 => "1 turn".into(),
+                    _ => format!("{} turns", index + 1),
+                };
+                frame(&mut terminal, &["REPLY_API", &count, "↵ send"], "")?;
             }
             ensure!(issuer.provider.calls() == 0 && api.provider.calls() > 0);
             close(terminal)?;

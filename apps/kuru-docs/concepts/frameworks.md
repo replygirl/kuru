@@ -156,8 +156,8 @@ beside the answer. The notice contains no withheld content and stays out of
 the conversation. Each built-in keeps its private sources separate.
 
 If you enable the [personal profile](./memory#personal-profile) for
-this project and approve the recipient, each active part in IFS and
-Polyvagal can use entries you've confirmed. Any of them can suggest a
+this project and approve the recipient, each active part in all six
+built-in modes can use entries you've confirmed. Any of them can suggest a
 correction. Check the source and wording in `/personal profile` before
 confirming a change. Private notes stay in the project.
 
@@ -173,6 +173,13 @@ task with `peer_work`. The recipient can use tools and pass work on. Results
 go back to the requester. Transfers and calls draw from one turn allowance.
 Each part keeps its private history. The speaker receives its own draft, or
 the members' contributions when a relationship speaks.
+
+A mode can also allow one directed question during a turn. A rule for
+backups might be useful but leave “Was this backup verified?” open.
+If a clarification was requested and the mode allows it, the recipient
+can answer the same question once more within the remaining rounds.
+Kuru compares the requested and returned kinds of answer. The reasoning
+and evidence still need review.
 
 A mode can require consent before a part sends a message, assigns work or
 proposes a group. Kuru asks the recipient about the step alone. A refusal,
@@ -206,12 +213,14 @@ A reported zero counts. A silent peer has no score in any framework.
 When nobody reports, or a tie remains, Kuru follows authored order among
 eligible participants. Once the reply begins, the speaker stays with it.
 
-| Framework | First authored choice |
-| --------- | --------------------- |
-| IFS       | Self                  |
-| Polyvagal | Connection            |
-| Freudian  | Desire                |
-| Jungian   | Continuity            |
+| Framework              | First authored choice |
+| ---------------------- | --------------------- |
+| IFS                    | Self                  |
+| Polyvagal              | Connection            |
+| Freudian               | Desire                |
+| Jungian                | Continuity            |
+| Transactional Analysis | Inheritance           |
+| Dialogical Self        | Maker                 |
 
 Kuru skips a missing or ineligible built-in and checks the later parts in the
 order shown in each framework's table below. The speaker-selection event records
@@ -482,8 +491,98 @@ Kuru treats Bridge as a non-gendered role and limits Collective to
 attributable material it can access in the project. It cannot infer an
 inherited trait or tell you what you've repressed.
 
+## Transactional Analysis {#transactional}
+
+```sh
+kuru --mode transactional
+```
+
+| Part        | Role   | Question it can answer                                  |
+| ----------- | ------ | ------------------------------------------------------- |
+| Inheritance | parent | Which rule applies, who set it and what did it protect? |
+| Inquiry     | adult  | What can we verify now?                                 |
+| Spark       | child  | What would we like to try instead?                      |
+
+### When the reply answers a different question
+
+Suppose you need to decide whether to undo a migration. Inheritance asks
+Inquiry, “Did the test restore succeed?” A reply of “We always take
+backups” states a rule. The question about evidence is still open.
+Inheritance can request one more try. If Inquiry then reports a successful
+restore, the answer can explain what that test established and which new
+writes may still be at risk. If the check stays open, ask for the missing
+evidence before relying on the backup.
+
+Kuru starts with up to two peers, normally Inheritance and Inquiry.
+Asking for another way can bring in Spark. Address one peer directly for
+a single answer. Any part can ask a question or use a permitted tool.
+The pair retain what was asked, what kind of reply arrived and whether
+the question was resolved. A new answer can change who has the strongest
+current bid. Inquiry has no automatic priority.
+
+This cast always has three members. A dream can summarize private evidence
+or [condense notes](./memory#dream-digests) without changing membership.
+The [Eric Berne archive](https://ericberne.com/transactional-analysis/)
+describes complementary and crossed transactions. Kuru applies the idea
+to observable exchanges among peers. Parent, Adult and Child imply no
+age, rank or competence. The mode cannot classify you or infer a hidden
+motive.
+
+## Dialogical Self {#dialogical}
+
+```sh
+kuru --mode dialogical
+```
+
+| Part        | Role           | Starting position                           |
+| ----------- | -------------- | ------------------------------------------- |
+| Maker       | participant    | Doing the work now and choosing a next step |
+| Successor   | future_reader  | Returning later to maintain or undo it      |
+| Counterpart | other_position | Considering someone affected by the choice  |
+| Witness     | meta_position  | Comparing views and inviting a missing one  |
+
+### Who could take over the migration?
+
+Maker might suggest keeping a checklist. Successor asks for the rollback
+procedure. If they form an alliance and both offer the same proposal on
+this turn, the alliance can speak for them. They remain free to disagree
+next time. If disagreement continues, Witness or a quieter part can offer
+another view. No position sees every private history or decides for the
+others. This Witness has a separate identity and history from the IFS
+Witness.
+
+Kuru invites at most two positions at first, usually Maker and Successor.
+You can address a quiet position directly. A fresh message, an active
+relationship or time spent waiting can also bring it back. The strongest
+current bid wins. A frequent speaker gets no credit for an old bid.
+
+### When a position persists
+
+A lasting position needs two speakers to quote the same short proposal in
+public replies to different requests. For example, Maker might write
+`I propose “make it easy to hand off” by listing each migration step.`
+Later Successor might reply
+`I can test “make it easy to hand off” only if the procedure includes a rollback.`
+The phrase inside the double quotes must match exactly. Straight double
+quotes also work. The repeated wording is evidence of a recurring idea.
+It does not require agreement.
+
+Run `/dream` in the original session while both examples are among the
+latest 16 public records. A part can then propose a new participant, perhaps
+named Handover. The [dream record](./memory#dream-review) identifies the
+original speakers and replies separately from the suggested name. The
+new participant can see the attributed proposal subject to current access.
+The sources keep their own notes. Use `/undo-dream` to reverse the change.
+A temporary coalition alone never adds a member.
+
+[Hubert Hermans’s description](https://www.huberthermans.org/developed-concepts)
+and [his account of positions and coalitions](https://www.quadernsdepsicologia.cat/article/download/v22-n2-hermans/1641-pdf-en)
+inspire this interpretation. Kuru supplies the four starting positions.
+Counterpart can attribute a person’s words and distinguish a possible
+response from what they said. It cannot impersonate that person.
+
 ## What changes over time
 
-These tables describe the built-in membership. [Dreaming](./sessions#dreaming) can add or retire members within validated bounds, while retaining at least one active part for each role. [Relationships](./memory#relationships) can bring two to four parts together as a temporary speaking identity with its own history.
+These tables describe the starting membership. Where roster changes are permitted, [dreaming](./sessions#dreaming) can add or retire members while retaining at least one active part for each role. [Relationships](./memory#relationships) can bring two to four parts together as a temporary speaking identity with its own history.
 
 Kuru uses psychological frameworks as software interpretations. Roles influence the work; their modeled states do not establish sentience, diagnose a person, or provide clinical treatment.

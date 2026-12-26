@@ -79,8 +79,47 @@ const frameworks = [
      . .    . : . : .    . .
               . . .`,
   },
+  {
+    id: "transactional",
+    title: "Transactional",
+    subtitle: "Question, reply, one repair",
+    description:
+      "Transactional Analysis asks what a reply actually settles. When a rule answers a request for evidence, the asker can try once more.",
+    members: "Inheritance · Inquiry · Spark",
+    art: String.raw`            . . . .
+           .        .
+                   /
+    + - - - - - - / - - - - - >
+                 /
+                /
+               /
+  < - - - - - / - - - - - - +
+             /
+            /
+           +`,
+  },
+  {
+    id: "dialogical",
+    title: "Dialogical",
+    subtitle: "Positions and coalitions",
+    description:
+      "In Dialogical Self, two positions can speak together on a shared proposal and still disagree on the next turn.",
+    members: "Maker · Successor · Counterpart · Witness",
+    art: String.raw`            . . + . .
+        . .           . .
+      .                    .
+   .                     :    .
+  .                   . :      .
+  +                 .          +
+  .                            .
+   .                          .
+      .                    .
+        . .           . .
+            . . + . .`,
+  },
 ];
 const selected = ref(0);
+const count = String(frameworks.length).padStart(2, "0");
 const current = computed(() => frameworks[selected.value]);
 </script>
 
@@ -90,7 +129,9 @@ const current = computed(() => frameworks[selected.value]);
     :data-framework="current.id"
     aria-label="Explore Kuru frameworks"
   >
-    <div class="portrait-topline"><span>THE PEER POOL</span><span>04 FRAMEWORKS</span></div>
+    <div class="portrait-topline">
+      <span>THE PEER POOL</span><span>{{ count }} FRAMEWORKS</span>
+    </div>
     <div class="portrait-art" aria-hidden="true">
       <pre>{{ current.art }}</pre>
     </div>
