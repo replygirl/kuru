@@ -38,6 +38,10 @@ precedence over unverified checks.
   Set the variable for the process that starts Kuru. Keep keys out of
   project files and diagnostic messages. See the
   [Responses route](./authentication#use-the-responses-api).
+- **Other providers are unchecked.** When several [connections](/reference/configuration#named-providers)
+  are configured, `other_providers_unchecked` means Kuru left the others
+  alone. Run `kuru --provider NAME doctor` or `kuru --provider NAME auth`
+  to check another connection.
 - **A model or effort is missing.** `credentials_present` and
   `route_variable_present` establish local presence only. `route_not_selected`
   means the Responses route is inactive. Check the intended provider,

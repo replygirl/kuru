@@ -646,10 +646,14 @@ fn installed_help_manual_and_shell_answers_agree_without_project_access() {
         }
         let line = format!("kuru {} ", args.join(" "));
         args.push("unsupported-value");
-        let error = invoke(&args, false);
+        // A provider can be a configured name, so only a command that reads
+        // configuration can refuse one. See the provider section fixtures.
+        let error = (option != "--provider").then(|| invoke(&args, false));
         for value in values {
             assert!(help.contains(value), "{args:?} help missing {value}");
-            assert!(error.contains(value), "{args:?} missing {value}: {error}");
+            if let Some(error) = &error {
+                assert!(error.contains(value), "{args:?} missing {value}: {error}");
+            }
         }
         let group = format!("Choose from {}.", values.join(", "));
         // Both the global flag and the modes target document their choices.

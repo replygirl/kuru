@@ -2436,6 +2436,42 @@ fn counted(count: u64, singular: &str) -> String {
     format!("{count} {singular}{suffix}")
 }
 
+fn known_cost(usage: &SessionUsage) -> Option<String> {
+    let mut amount = None;
+    let mut incomplete = false;
+    for (label, estimate) in [
+        ("est", Some(&usage.api_standard)),
+        ("est", Some(&usage.api_equivalent)),
+        ("server est", usage.advertised.as_deref()),
+        ("assumed", usage.configured_assumption.as_deref()),
+    ] {
+        let Some(estimate) = estimate else { continue };
+        incomplete |= estimate.incomplete;
+        if let Some(value) = estimate.known_usd.as_deref()
+            && amount.replace((label, value)).is_some()
+        {
+            return Some("mixed · /cost".into());
+        }
+    }
+    let (label, known) = amount?;
+    let sign = if incomplete { "≥" } else { "≈" };
+    Some(format!("{sign}${known} {label}"))
+}
+
+fn provider_estimates(
+    usage: &SessionUsage,
+) -> impl Iterator<Item = (&'static str, &kuru_core::MoneyEstimate)> {
+    [
+        ("Advertised rates", usage.advertised.as_deref()),
+        (
+            "Configured rates (assumption)",
+            usage.configured_assumption.as_deref(),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(label, estimate)| estimate.map(|estimate| (label, estimate)))
+}
+
 fn format_session_usage(usage: &SessionUsage) -> String {
     let mut lines = vec![
         format!(
@@ -2474,6 +2510,7 @@ fn format_session_usage(usage: &SessionUsage) -> String {
             &usage.api_equivalent,
         ),
     ];
+    lines.extend(provider_estimates(usage).map(|(label, estimate)| money(label, estimate)));
     if !usage.historical_complete {
         lines.push(
             "Earlier session activity predates usage tracking; totals are incomplete.".into(),
@@ -5922,6 +5959,8 @@ mod tests {
                     UnappliedPriceTerm::CacheWriteRate,
                 ],
             },
+            advertised: None,
+            configured_assumption: None,
             api_equivalent: MoneyEstimate {
                 known_usd: None,
                 incomplete: true,
@@ -5952,6 +5991,16 @@ mod tests {
         let text = format_session_usage(&complete);
         assert!(text.contains("API-standard estimate: $0.000012 estimated"));
         assert!(!text.contains("not applied: long-context tier"));
+        let mut mixed = complete;
+        mixed.advertised = Some(Box::new(mixed.api_standard.clone()));
+        mixed.configured_assumption = Some(Box::new(mixed.api_standard.clone()));
+        assert_eq!(known_cost(&mixed).as_deref(), Some("mixed · /cost"));
+        let text = format_session_usage(&mixed);
+        assert!(text.contains("Advertised rates: $0.000012 estimated"));
+        assert!(text.contains("Configured rates (assumption): $0.000012 estimated"));
+        mixed.api_standard.known_usd = None;
+        mixed.advertised = None;
+        assert_eq!(known_cost(&mixed).as_deref(), Some("≥$0.000012 assumed"));
     }
 
     #[test]
@@ -7993,6 +8042,8 @@ mod tests {
                 incomplete: true,
                 unapplied: vec![],
             },
+            advertised: None,
+            configured_assumption: None,
             api_equivalent: kuru_core::MoneyEstimate {
                 known_usd: None,
                 incomplete: true,

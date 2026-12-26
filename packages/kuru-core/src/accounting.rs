@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::{PriceSchedule, Usage};
+use crate::{PriceBasis, PriceSchedule, Usage};
 
 /// Covers three sends for each bounded context reduction, including
 /// both 1024-row histories, the public window and notes.
@@ -75,6 +75,16 @@ impl InvocationStart {
                 && !self.route.chars().any(char::is_control),
             "usage route must be nonempty, bounded and contain no controls"
         );
+        if let Some(price) = &self.price_at_invocation {
+            let pinned = matches!(
+                price.basis,
+                PriceBasis::ApiStandard { .. } | PriceBasis::ApiEquivalent { .. }
+            );
+            ensure!(
+                pinned == price.source.is_some(),
+                "usage price basis and source disagree"
+            );
+        }
         if let Some(effort) = &self.effort {
             ensure!(
                 !effort.is_empty() && effort.len() <= 128 && !effort.chars().any(char::is_control),
@@ -190,6 +200,10 @@ pub struct SessionUsage {
     pub component_complete: UsageCompleteness,
     pub api_standard: MoneyEstimate,
     pub api_equivalent: MoneyEstimate,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advertised: Option<Box<MoneyEstimate>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configured_assumption: Option<Box<MoneyEstimate>>,
 }
 
 /// Same price and usage fold as the session total, plus provider execution

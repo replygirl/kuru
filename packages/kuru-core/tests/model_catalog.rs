@@ -32,8 +32,9 @@ fn current_sol_and_luna_have_verified_route_scoped_facts() {
             assert_eq!(prices.input_per_million_usd, input);
             assert_eq!(prices.cached_input_per_million_usd.as_deref(), Some(cached));
             assert_eq!(prices.output_per_million_usd, output);
-            assert_eq!(prices.source.checked_on, "2026-10-08");
-            assert!(prices.source.url.ends_with(id));
+            let citation = prices.source.unwrap();
+            assert_eq!(citation.checked_on, "2026-10-08");
+            assert!(citation.url.ends_with(id));
             assert_eq!(
                 prices.cache_write,
                 Some(CacheWriteTerms::PerMillionUsd {
@@ -239,4 +240,88 @@ fn sourced_zero_price_is_not_treated_as_absent() {
     assert_eq!(price.input_per_million_usd, "0");
     assert_eq!(price.cached_input_per_million_usd.as_deref(), Some("0"));
     assert_eq!(price.output_per_million_usd, "0");
+}
+
+#[test]
+fn provider_assumptions_follow_compatible_live_and_pinned_facts() -> anyhow::Result<()> {
+    use kuru_core::{ModelPreference, ModelRates, ProviderModels};
+    let id = "gpt-6.1-sol";
+    let declarations: ProviderModels = serde_json::from_value(serde_json::json!({
+        (id): {
+            "context_window_tokens": 32000,
+            "max_output_tokens": 4000,
+            "tools": false,
+            "efforts": ["slow"],
+            "prices": {"input_per_million_usd":"5", "output_per_million_usd":"6"}
+        }
+    }))?;
+    let blank = || ModelInfo {
+        efforts: vec![],
+        default_effort: None,
+        ..model(id)
+    };
+    let custom = declarations.resolve(ModelRoute::CustomResponses, blank())?;
+    assert_eq!(
+        custom.metadata.resolved_context_window(Some(12000)),
+        Sourced::configured_assumption(32000)
+    );
+    assert_eq!(
+        custom.metadata.max_output_tokens,
+        Some(Sourced::configured_assumption(4000))
+    );
+    assert_eq!(
+        custom.metadata.capabilities["tools"],
+        Sourced::configured_assumption(false)
+    );
+    assert_eq!(custom.efforts, ["slow"]);
+    assert_eq!(
+        custom.metadata.efforts_provenance,
+        Some(FactProvenance::ConfiguredAssumption)
+    );
+    assert_eq!(
+        custom.metadata.prices.as_ref().unwrap().basis,
+        PriceBasis::ConfiguredAssumption
+    );
+    assert!(custom.metadata.prices.as_ref().unwrap().source.is_none());
+    ModelPreference {
+        model: id.into(),
+        effort: Some("future".into()),
+    }
+    .validate_effort(&[custom])?;
+    let official = declarations.resolve(ModelRoute::OpenAiResponses, model(id))?;
+    assert_eq!(
+        official.metadata.context_window_tokens.unwrap().value,
+        1_050_000
+    );
+    assert!(matches!(
+        official.metadata.prices.unwrap().basis,
+        PriceBasis::ApiStandard { .. }
+    ));
+    assert_eq!(official.efforts, ["unfamiliar-effort"]);
+    let mut live = model(id);
+    live.metadata.context_window_tokens = Some(Sourced::advertised(1000));
+    live.metadata
+        .capabilities
+        .insert("tools".into(), Sourced::advertised(true));
+    let advertised: ModelRates = serde_json::from_value(serde_json::json!({
+        "input_per_million_usd":"7", "output_per_million_usd":"8"
+    }))?;
+    live.metadata.prices = advertised.advertised();
+    let custom = declarations.resolve(ModelRoute::CustomResponses, live.clone())?;
+    assert_eq!(
+        custom.metadata.capabilities["tools"],
+        Sourced::advertised(true)
+    );
+    assert!(custom.metadata.max_output_tokens.is_none());
+    let prices = declarations
+        .resolve(ModelRoute::OpenAiResponses, live)?
+        .metadata
+        .prices
+        .unwrap();
+    assert_eq!(prices.basis, PriceBasis::RouteAdvertisement);
+    assert_eq!(prices.input_per_million_usd, "7");
+    assert_eq!(prices.cached_input_per_million_usd, None);
+    let unknown = declarations.resolve(ModelRoute::CustomResponses, model("other"))?;
+    assert!(unknown.metadata.prices.is_none() && unknown.metadata.context_window_tokens.is_none());
+    Ok(())
 }

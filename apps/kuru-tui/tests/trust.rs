@@ -28,6 +28,8 @@ use serde_json::{Value, json};
 mod mcp_oauth_https;
 #[path = "support/memory.rs"]
 mod memory;
+#[path = "support/provider_sections.rs"]
+mod provider_sections;
 #[path = "support/references.rs"]
 mod references;
 use mcp_oauth_https::HttpsMcpFixture;

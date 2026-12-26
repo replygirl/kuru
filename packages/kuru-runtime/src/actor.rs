@@ -424,6 +424,7 @@ pub(crate) struct Work {
     pub actor_name: String,
     pub tools: Vec<ToolSpec>,
     pub held_routes: Option<Box<crate::engine::HeldRoutes>>,
+    pub tools_disabled: bool,
     pub history_limit: usize,
     pub cancellation: CancellationToken,
     pub progress: Option<ProgressDescriptor>,
@@ -1250,6 +1251,19 @@ impl WorkerSource {
                                     observer.omitted_note_rows += 1;
                                     continue;
                                 }
+                            }
+                            // Do not admit an unsolicited call through the
+                            // workspace dispatcher on a text-only model.
+                            if work.tools_disabled
+                                && let Ok(reply) = &result
+                            {
+                                ensure!(
+                                    !reply
+                                        .blocks
+                                        .iter()
+                                        .any(|block| matches!(block, ContentBlock::ToolUse { .. })),
+                                    "the selected model has tool support disabled"
+                                );
                             }
                             break result;
                         }

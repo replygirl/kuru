@@ -32,6 +32,32 @@ Examples
   kuru mcp serve
   kuru tool file_list --args '{\"path\":\".\"}'";
 
+// Offer built-ins for completion without reading any configuration.
+// Name validation and selection use the same snapshot as typed overrides.
+#[derive(Clone)]
+pub(super) struct ProviderParser;
+
+impl TypedValueParser for ProviderParser {
+    type Value = String;
+
+    fn parse_ref(
+        &self,
+        cmd: &clap::Command,
+        arg: Option<&clap::Arg>,
+        value: &OsStr,
+    ) -> Result<String, clap::Error> {
+        StringValueParser::new().parse_ref(cmd, arg, value)
+    }
+
+    fn possible_values(&self) -> Option<Box<dyn Iterator<Item = PossibleValue> + '_>> {
+        Some(Box::new(
+            kuru_core::Config::PROVIDERS
+                .into_iter()
+                .map(PossibleValue::new),
+        ))
+    }
+}
+
 // Keep parsing delegated to Mode, including whitespace and ASCII case.
 // Clap asks for the descriptions only when it needs to list possible values.
 #[derive(Clone)]

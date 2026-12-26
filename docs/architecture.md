@@ -897,7 +897,9 @@ checks each group again against the final messages and recipient.
 A provider only performs inference. The connector package owns native OpenAI
 authentication, Kuru's private token store and direct HTTP transports. The
 `codex` provider uses ChatGPT subscription access; `responses` uses an explicitly
-selected API-key route. Neither launches an external Codex harness. Kuru owns
+selected API-key route. A [named connection](./configuration.md#named-providers)
+uses its own endpoint and key variable. Core resolves one route per invocation
+before a connector is built. None launches an external Codex harness. Kuru owns
 actor context, memory, [temporary workers](#temporary-workers) and tools.
 A2A ingress/egress provides the
 path to external peers, with explicit configured endpoints rather than remote

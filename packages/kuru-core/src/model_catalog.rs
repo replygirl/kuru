@@ -18,6 +18,16 @@ pub enum ModelRoute {
     Demo,
 }
 
+impl ModelRoute {
+    pub fn responses(base: &str) -> Self {
+        if base.trim_end_matches('/') == crate::config::OPENAI_API_BASE {
+            Self::OpenAiResponses
+        } else {
+            Self::CustomResponses
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct ModelCatalog {
     schema_version: u16,
@@ -216,9 +226,14 @@ impl ModelCatalog {
         fill_compatible_limits(
             &mut model.metadata.context_window_tokens,
             &mut model.metadata.max_output_tokens,
-            record.context_window_tokens,
-            record.max_output_tokens,
-            citation.clone(),
+            record
+                .context_window_tokens
+                .zip(citation.clone())
+                .map(|(value, source)| Sourced::pinned(value, source)),
+            record
+                .max_output_tokens
+                .zip(citation.clone())
+                .map(|(value, source)| Sourced::pinned(value, source)),
         );
         fill_sourced(
             &mut model.metadata.extended_context_window_tokens,
@@ -237,7 +252,7 @@ impl ModelCatalog {
         if model.metadata.prices.is_none() {
             model.metadata.prices = record.prices.as_ref().map(|prices| PriceSchedule {
                 basis: prices.basis.clone(),
-                source: prices.source.clone(),
+                source: Some(prices.source.clone()),
                 input_per_million_usd: prices.input_per_million_usd.clone(),
                 cached_input_per_million_usd: prices.cached_input_per_million_usd.clone(),
                 output_per_million_usd: prices.output_per_million_usd.clone(),
@@ -275,26 +290,25 @@ pub fn tokenizer_for_model(
     Ok(ModelCatalog::embedded()?.tokenizer(route, model_id))
 }
 
-fn fill_compatible_limits(
+pub(crate) fn fill_compatible_limits(
     context: &mut Option<Sourced<u64>>,
     output: &mut Option<Sourced<u64>>,
-    snapshot_context: Option<u64>,
-    snapshot_output: Option<u64>,
-    citation: Option<SourceCitation>,
+    candidate_context: Option<Sourced<u64>>,
+    candidate_output: Option<Sourced<u64>>,
 ) {
-    if context.is_none()
-        && let (Some(value), Some(citation)) = (snapshot_context, citation.clone())
-        && output.as_ref().is_none_or(|output| output.value <= value)
-    {
-        *context = Some(Sourced::pinned(value, citation));
+    if context.is_none() {
+        *context = candidate_context.filter(|limit| {
+            output
+                .as_ref()
+                .is_none_or(|output| output.value <= limit.value)
+        });
     }
-    if output.is_none()
-        && let (Some(value), Some(citation)) = (snapshot_output, citation)
-        && context
-            .as_ref()
-            .is_none_or(|context| value <= context.value)
-    {
-        *output = Some(Sourced::pinned(value, citation));
+    if output.is_none() {
+        *output = candidate_output.filter(|limit| {
+            context
+                .as_ref()
+                .is_none_or(|context| limit.value <= context.value)
+        });
     }
 }
 
@@ -357,6 +371,9 @@ fn validate_prices(prices: &CatalogPriceSchedule) -> Result<()> {
         })?;
     }
     match &prices.basis {
+        PriceBasis::ConfiguredAssumption | PriceBasis::RouteAdvertisement => {
+            anyhow::bail!("catalog prices must have a verified API basis")
+        }
         PriceBasis::ApiStandard { api_model } | PriceBasis::ApiEquivalent { api_model } => {
             ensure!(
                 !api_model.trim().is_empty(),
@@ -367,7 +384,7 @@ fn validate_prices(prices: &CatalogPriceSchedule) -> Result<()> {
     Ok(())
 }
 
-fn validate_nonnegative_decimal(value: &str) -> Result<()> {
+pub(crate) fn validate_nonnegative_decimal(value: &str) -> Result<()> {
     ensure!(
         !value.is_empty()
             && value.len() <= 32

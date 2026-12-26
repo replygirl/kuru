@@ -117,8 +117,7 @@ impl Launch<'_> {
                     data: self.data,
                     account: Account {
                         auth: AuthManager::for_private_state(self.exclusion, None)?,
-                        key_env: (config.provider == "responses")
-                            .then(|| config.api_key_env.clone()),
+                        key_env: config.provider_route()?.api_key_env().map(str::to_owned),
                         subscription: None,
                     },
                     notice: Feedback::default(),

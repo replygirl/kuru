@@ -263,7 +263,10 @@ fn row(lines: &mut Vec<String>, name: &str, usage: Option<&ActorUsage>) {
     for (label, amount) in [
         ("API-standard", &totals.api_standard),
         ("API-equivalent", &totals.api_equivalent),
-    ] {
+    ]
+    .into_iter()
+    .chain(provider_estimates(totals))
+    {
         if amount.known_usd.is_some() || amount.incomplete {
             lines.push(money(label, amount));
         }

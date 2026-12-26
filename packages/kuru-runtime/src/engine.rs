@@ -67,9 +67,9 @@ use kuru_connectors::{
 };
 use kuru_core::{
     ActorPhase, Completion, Config, ContextBudget, FacingInput, HookEvent, InvocationStart,
-    Message, Mode, ModeProfile, ModelInfo, ModelMetadata, ModelPreference, ModelRoute, Part,
+    Message, Mode, ModeProfile, ModelInfo, ModelMetadata, ModelPreference, Part,
     ProjectPreferences, Relationship, RelationshipKind, RelationshipOrigin, SessionUsage,
-    StateKeys, ToolCall, ToolSpec, UsagePhase, enrich_model, interaction::Step, load_instructions,
+    StateKeys, ToolCall, ToolSpec, UsagePhase, interaction::Step, load_instructions,
     validate_contributions, validate_facing, validate_peer_edge, validate_recipients,
     validate_relationship_members, visibility::Flow,
 };
@@ -2048,16 +2048,7 @@ impl Harness {
     }
 
     fn resolved_metadata(&self, model: &str, models: &[ModelInfo]) -> Result<ModelMetadata> {
-        let route = match self.config.provider.as_str() {
-            "codex" => ModelRoute::CodexSubscription,
-            "responses"
-                if self.config.api_base.trim_end_matches('/') == "https://api.openai.com/v1" =>
-            {
-                ModelRoute::OpenAiResponses
-            }
-            "responses" => ModelRoute::CustomResponses,
-            _ => ModelRoute::Demo,
-        };
+        let route = self.config.provider_route()?.model_route();
         let info = models
             .iter()
             .find(|info| info.id == model)
@@ -2069,7 +2060,7 @@ impl Harness {
                 default_effort: None,
                 metadata: ModelMetadata::default(),
             });
-        Ok(enrich_model(route, info)?.metadata)
+        Ok(self.config.provider_models().resolve(route, info)?.metadata)
     }
 
     /// Whether a recent failed listing still defers the next `models()` call.
@@ -6166,6 +6157,13 @@ impl Harness {
             .cancellation
             .wait(self.metadata_for(&selection.choice.model))
             .await?;
+        let tools_disabled = metadata
+            .capabilities
+            .get("tools")
+            .is_some_and(|fact| !fact.value);
+        if tools_disabled {
+            tools.clear();
+        }
         if tools.iter().any(|tool| tool.name == "image_read")
             && (!self.provider.supports_image_tools(&selection.choice.model)
                 || metadata
@@ -6358,6 +6356,7 @@ impl Harness {
             actor_name: selection.name,
             tools,
             held_routes: self.held_routes(id),
+            tools_disabled,
             history_limit,
             cancellation: control.cancellation.clone(),
             progress: control.progress,

@@ -2098,10 +2098,10 @@ async fn part_models_ui() -> Result<()> {
                     basis: PriceBasis::ApiEquivalent {
                         api_model: model.into(),
                     },
-                    source: SourceCitation {
+                    source: Some(SourceCitation {
                         url: "https://example.invalid/prices".into(),
                         checked_on: "2026-12-20".into(),
-                    },
+                    }),
                     input_per_million_usd: price.into(),
                     cached_input_per_million_usd: None,
                     output_per_million_usd: price.into(),
@@ -4827,95 +4827,119 @@ fn parse_component_tokens(screen: &str, label: &str) -> Result<u64> {
         .with_context(|| format!("{label:?} token count unparsable: {screen}"))
 }
 
-/// T3's residual known-cost branch: `apps/kuru-tui/tests/fixtures/priced-model-catalog.json`
-/// (loaded through the `test-support`-gated `KURU_TEST_MODEL_CATALOG_PATH`
-/// seam in `kuru-core`'s model catalog) gives the mock `responses` provider's
-/// `fixture` model a real price, so a turn against it exercises
-/// `dock_meters`'s known-cost formatting arms end to end instead of only the
-/// "cost unknown" branch every other real-PTY fixture is stuck on. The
-/// expected dollar figure is derived from the same rate/usage inputs the
-/// ledger fold consumes (`EstimateFold::add` in
-/// `kuru-memory/src/store/usage_ledger.rs`), never asserted independently of
-/// it.
+#[derive(Clone, Copy)]
+enum Rates {
+    Pinned,
+    Assumed,
+    Server,
+}
+
+// A conflicting input rate of 99 makes it observable if the configured rate
+// replaces a pinned or advertised schedule.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_pty_status_bar_renders_known_cost_from_priced_invocation() -> Result<()> {
     kuru_memory::test_support::closing(async {
-        let sandbox = Sandbox::warmed().await?;
-        let app = Router::new()
-            .route(
-                "/v1/models",
-                get(|| async { Json(json!({"data":[{"id":"fixture"}]})) }),
-            )
-            .route("/v1/responses", post(priced_complete));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let config = sandbox.root.path().join("priced-provider.toml");
-        std::fs::write(
-            &config,
-            format!(
-                "api_base='http://{}/v1'\napi_key_env='KURU_FIXTURE_KEY'\nmax_rounds=1\n",
-                listener.local_addr()?
-            ),
-        )?;
-        let _server = Server(tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap()
-        }));
-        let catalog_override =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/priced-model-catalog.json");
-        let mut command = sandbox.command("responses");
-        command
-            .args(["--model", "fixture", "--config"])
-            .arg(&config)
-            .env("KURU_FIXTURE_KEY", "fixture")
-            .env("KURU_REDUCED_MOTION", "1")
-            .env("KURU_TEST_MODEL_CATALOG_PATH", &catalog_override);
-        let mut terminal = Terminal::spawn(command, 35, 120)?;
-        terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
-        terminal.send(b"Priced fixture turn\r")?;
-        terminal.wait_composer_frame(&["PRICED_RESPONSE_MARKER", "↵ send"], READY_TIMEOUT)?;
-
-        terminal.command("/cost", None)?;
-        terminal.wait_composer_frame(&["↵ send"], READY_TIMEOUT)?;
-        let cost_screen = terminal.screen();
-        let total_input = parse_component_tokens(&cost_screen, "Input")?;
-        let total_output = parse_component_tokens(&cost_screen, "Output")?;
-        // Every invocation reported a real (zero) cached-input and
-        // reasoning-output count, so the fold left no term unapplied: the
-        // estimate must be a complete "≈" figure, never a "≥" subtotal.
-        ensure!(
-            cost_screen.contains("Cached input (subset): 0 tokens")
-                && !cost_screen.contains("Reasoning output (subset): unknown"),
-            "fixture usage must report every component so the estimate is complete: {cost_screen}"
-        );
-        let expected_usd = total_input as f64 * PRICED_INPUT_RATE_PER_MILLION_USD / 1_000_000.0
-            + total_output as f64 * PRICED_OUTPUT_RATE_PER_MILLION_USD / 1_000_000.0;
-        let expected_known_usd = format!("{expected_usd:.6}");
-        let expected_dock_token = format!("≈${expected_known_usd} est");
-        let expected_cost_line = format!("API-standard estimate: ${expected_known_usd} estimated");
-        ensure!(
-            cost_screen.contains(&expected_cost_line),
-            "/cost must state the derived known figure {expected_cost_line:?}: {cost_screen}"
-        );
-
-        for (rows, cols) in [(35, 120), (24, 80)] {
-            terminal.resize(rows, cols)?;
-            terminal.command("/cost", None)?;
-            terminal.wait_composer_frame(&["↵ send"], READY_TIMEOUT)?;
-            let screen = terminal.screen();
-            let standing = dock(&screen);
-            ensure!(
-                standing.contains(&expected_dock_token),
-                "standing dock must carry the known-cost token {expected_dock_token:?} at {cols}x{rows}: {screen}"
-            );
-            ensure!(
-                screen.contains(&expected_cost_line),
-                "/cost must state the same known figure the dock renders at {cols}x{rows}: {screen}"
-            );
+        for source in [Rates::Pinned, Rates::Assumed, Rates::Server] {
+            check_price_projection(source).await?;
         }
-        terminal.send(b"/quit\r")?;
-        terminal.wait_exit(EXIT_TIMEOUT)?;
-        terminal.assert_restored()
+        Ok(())
     })
     .await
+}
+
+async fn check_price_projection(source: Rates) -> Result<()> {
+    let sandbox = Sandbox::warmed().await?;
+    let app = Router::new()
+        .route(
+            "/v1/models",
+            get(move || async move {
+                let mut model = json!({"id":"fixture"});
+                if matches!(source, Rates::Server) {
+                    model["prices"] =
+                        json!({"input_per_million_usd":"3","output_per_million_usd":"2"});
+                }
+                Json(json!({"data":[model]}))
+            }),
+        )
+        .route("/v1/responses", post(priced_complete));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let config = sandbox.root.path().join("priced-provider.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "api_base='http://{}/v1'\napi_key_env='KURU_FIXTURE_KEY'\nmax_rounds=1\n[providers.responses.models.fixture.prices]\ninput_per_million_usd='99'\noutput_per_million_usd='2'\n",
+            listener.local_addr()?
+        ),
+    )?;
+    let _server = Server(tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap()
+    }));
+    let catalog_override =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/priced-model-catalog.json");
+    let mut command = sandbox.command("responses");
+    command
+        .args(["--model", "fixture", "--config"])
+        .arg(&config)
+        .env("KURU_FIXTURE_KEY", "fixture")
+        .env("KURU_REDUCED_MOTION", "1");
+    if !matches!(source, Rates::Assumed) {
+        command.env("KURU_TEST_MODEL_CATALOG_PATH", &catalog_override);
+    }
+    let mut terminal = Terminal::spawn(command, 35, 120)?;
+    terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
+    terminal.send(b"Priced fixture turn\r")?;
+    terminal.wait_composer_frame(&["PRICED_RESPONSE_MARKER", "↵ send"], READY_TIMEOUT)?;
+
+    terminal.command("/cost", None)?;
+    terminal.wait_composer_frame(&["Session usage", "↵ send"], READY_TIMEOUT)?;
+    let cost_screen = terminal.screen();
+    let total_input = parse_component_tokens(&cost_screen, "Input")?;
+    let total_output = parse_component_tokens(&cost_screen, "Output")?;
+    // Every invocation reported a real (zero) cached-input and
+    // reasoning-output count, so the fold left no term unapplied: the
+    // estimate must be a complete "≈" figure, never a "≥" subtotal.
+    ensure!(
+        cost_screen.contains("Cached input (subset): 0 tokens")
+            && !cost_screen.contains("Reasoning output (subset): unknown"),
+        "fixture usage must report every component so the estimate is complete: {cost_screen}"
+    );
+    let (label, dock_label, input_rate) = match source {
+        Rates::Pinned => (
+            "API-standard estimate",
+            "est",
+            PRICED_INPUT_RATE_PER_MILLION_USD,
+        ),
+        Rates::Assumed => ("Configured rates (assumption)", "assumed", 99.0),
+        Rates::Server => ("Advertised rates", "server est", 3.0),
+    };
+    let expected_usd = total_input as f64 * input_rate / 1_000_000.0
+        + total_output as f64 * PRICED_OUTPUT_RATE_PER_MILLION_USD / 1_000_000.0;
+    let expected_known_usd = format!("{expected_usd:.6}");
+    let expected_dock_token = format!("≈${expected_known_usd} {dock_label}");
+    let expected_cost_line = format!("{label}: ${expected_known_usd} estimated");
+    ensure!(
+        cost_screen.contains(&expected_cost_line),
+        "/cost must state the derived known figure {expected_cost_line:?}: {cost_screen}"
+    );
+
+    for (rows, cols) in [(35, 120), (24, 80)] {
+        terminal.resize(rows, cols)?;
+        terminal.command("/cost", None)?;
+        terminal.wait_composer_frame(&[&expected_cost_line, "↵ send"], READY_TIMEOUT)?;
+        let screen = terminal.screen();
+        let standing = dock(&screen);
+        ensure!(
+            standing.contains(&expected_dock_token),
+            "standing dock must carry the known-cost token {expected_dock_token:?} at {cols}x{rows}: {screen}"
+        );
+        ensure!(
+            screen.contains(&expected_cost_line),
+            "/cost must state the same known figure the dock renders at {cols}x{rows}: {screen}"
+        );
+    }
+    terminal.send(b"/quit\r")?;
+    terminal.wait_exit(EXIT_TIMEOUT)?;
+    terminal.assert_restored()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

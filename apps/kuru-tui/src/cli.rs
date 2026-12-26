@@ -112,8 +112,8 @@ pub struct Cli {
     /// Prompt privately for this project's or backup's memory recovery key.
     #[arg(long, global = true)]
     pub recover_memory: bool,
-    /// Choose ChatGPT (codex), an API key (responses) or the offline demo.
-    #[arg(long, global = true, value_parser = Config::PROVIDERS)]
+    /// Choose a configured provider name, ChatGPT (codex), an API key (responses), or the offline demo.
+    #[arg(long, global = true, value_parser = help::ProviderParser)]
     pub provider: Option<String>,
     /// Choose a built-in framework or an authored @ID from `kuru modes`.
     #[arg(long, global = true, value_parser = help::ModeParser, ignore_case = true)]
@@ -1180,8 +1180,12 @@ pub async fn select_model(
 pub(crate) fn apply_model_catalog(config: &mut Config, models: &[ModelInfo]) -> Result<()> {
     if config.model == "auto" {
         ensure!(
-            config.provider != "responses",
-            "the Responses model catalog does not advertise a default chat model; select --model MODEL_ID from kuru --provider responses models"
+            !matches!(
+                config.provider_route()?,
+                kuru_core::ProviderRoute::Responses { .. }
+            ),
+            "the Responses model catalog does not advertise a default chat model; select --model MODEL_ID from kuru --provider {} models",
+            config.provider
         );
         let model = models
             .first()
@@ -1884,7 +1888,11 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
             exclusion.clone(),
         )
         .await;
-        if route.is_none() {
+        if snapshot.other_providers_configured() {
+            eprintln!(
+                "Availability of other configured providers was not checked. Use kuru --provider NAME auth to check one."
+            );
+        } else if route.is_none() {
             eprintln!(
                 "note: Responses API-key availability was not checked; select --provider responses to inspect that route"
             );

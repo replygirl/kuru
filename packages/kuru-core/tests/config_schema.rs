@@ -13,10 +13,12 @@ fn schema() -> jsonschema::Validator {
 fn managed_schema() -> jsonschema::Validator {
     let mut schema: Value = serde_json::from_str(SCHEMA).unwrap();
     let properties = schema["properties"].clone();
+    let provider_aliases = schema["dependentSchemas"].clone();
     schema["$defs"]["configValues"] = serde_json::json!({
         "type": "object",
         "additionalProperties": false,
         "properties": properties,
+        "dependentSchemas": provider_aliases,
     });
     let root = schema.as_object_mut().unwrap();
     root.remove("properties");
@@ -1695,4 +1697,144 @@ fn workspace_package_names_and_digests_are_bounded_data() {
         assert!(!validator.is_valid(&json_from_toml(&input)), "{input}");
         assert!(parse_config(&input).is_err(), "{input}");
     }
+}
+
+#[test]
+fn provider_sections_match_layer_schema_and_require_independent_final_connections() {
+    let schema = schema();
+    let section = "protocol='responses'\napi_base='https://one.example/v1'\napi_key_env='ONE_KEY'";
+    let pair = format!(
+        "provider='private-2'\n[providers.one]\n{section}\n[providers.private-2]\nprotocol='responses'\napi_base='http://127.0.0.1:8080/v1'\napi_key_env='SECOND_KEY'"
+    );
+    let check = |text: &str, valid: bool| {
+        assert_eq!(
+            schema.is_valid(&json_from_toml(text)),
+            valid,
+            "schema: {text}"
+        );
+        assert_eq!(parse_config(text).is_ok(), valid, "parser: {text}");
+    };
+    check(&pair, true);
+    check(
+        "provider='responses'\n[providers.responses]\napi_key_env='_KEY'",
+        true,
+    );
+    check(
+        "api_base='https://one.example'\nproviders.responses.api_key_env='_KEY'",
+        true,
+    );
+    for invalid in [
+        "[providers.codex]",
+        "[providers.demo]",
+        "[providers.anthropic]",
+        "[providers.'bad.name']",
+        "[providers.responses]\nprotocol='other'",
+        "[providers.responses]\nmodel='bad'",
+        "providers.secret=[]",
+        "api_base='https://one.example'\nproviders.responses.api_base='https://one.example'",
+        "api_key_env='KEY'\nproviders.responses.api_key_env='KEY'",
+        "providers.other.api_base='ftp://one.example'",
+        "providers.other.api_base='https://embedded:secret@one.example'",
+        "providers.other.api_base='https://one.example/#fragment'",
+        "providers.other.api_base='${MALFORMED'",
+        "providers.other.api_key_env='2NO'",
+        "providers.other.effort='high'",
+    ] {
+        check(invalid, false);
+    }
+    let managed = managed_schema();
+    assert!(managed.is_valid(&json_from_toml(
+        "constraints.providers.two.api_base='https://two.example'"
+    )));
+    assert!(!managed.is_valid(&json_from_toml(
+        "constraints.api_key_env='KEY'\nconstraints.providers.responses.api_key_env='KEY'"
+    )));
+    let layer = "[providers.two]\napi_base='https://two.example'";
+    assert!(schema.is_valid(&json_from_toml(layer)));
+    assert!(
+        parse_config(layer).is_err(),
+        "no implicit protocol or credential"
+    );
+    assert!(parse_config("api_base='https://one.example'\n[providers.two]\nprotocol='responses'\napi_key_env='KEY'").is_err());
+    assert!(parse_config("api_key_env='KEY'\n[providers.two]\nprotocol='responses'\napi_base='https://one.example'").is_err());
+    assert!(parse_config("provider='undefined'").is_err());
+
+    let mut full = (0..64)
+        .map(|n| format!("[providers.p{n}]\n{section}\n"))
+        .collect::<String>();
+    check(&full, true);
+    full.push_str(&format!("[providers.p64]\n{section}"));
+    check(&full, false);
+}
+
+#[test]
+fn provider_model_assumptions_are_literal_bounded_layered_values() -> anyhow::Result<()> {
+    let validator = schema();
+    let complete = "[providers.responses.models.'org/name.v1:8b']\ncontext_window_tokens=16384\nmax_output_tokens=2048\ntools=true\nefforts=['normal','future']\nprices={input_per_million_usd='0.40',cached_input_per_million_usd='0',output_per_million_usd='1.60'}";
+    assert!(validator.is_valid(&json_from_toml(complete)));
+    parse_config(complete)?;
+    for field in [
+        "max_output_tokens=-1",
+        "context_window_tokens=0",
+        "max_output_tokens=2000001",
+        "tools='true'",
+        "enabled=true",
+        "efforts=[]",
+        "efforts=['']",
+        "efforts=['x','x']",
+        "efforts=['${PRIVATE}']",
+        "efforts=['  ']",
+        "prices={basis='pinned'}",
+        "prices={input_per_million_usd='1e3'}",
+        "prices={output_per_million_usd='.'}",
+        "prices={cached_input_per_million_usd='-0.5'}",
+        "prices={input_per_million_usd=0.5}",
+    ] {
+        let text = format!("[providers.responses.models.hidden]\n{field}");
+        assert!(!validator.is_valid(&json_from_toml(&text)), "{field}");
+        assert!(parse_config(&text).is_err(), "{field}");
+    }
+    for field in [
+        "context_window_tokens=5\nmax_output_tokens=6",
+        "prices={input_per_million_usd='1'}",
+    ] {
+        let text = format!("[providers.responses.models.hidden]\n{field}");
+        assert!(parse_config(&text).is_err());
+    }
+    let mut names = (0..256)
+        .map(|i| format!("providers.responses.models.m{i}.tools=true\n"))
+        .collect::<String>();
+    assert!(validator.is_valid(&json_from_toml(&names)));
+    parse_config(&names)?;
+    names.push_str("providers.responses.models.m256.tools=false");
+    assert!(!validator.is_valid(&json_from_toml(&names)));
+    assert!(parse_config(&names).is_err());
+    let patch = "providers.responses.models.'org/name.v1:8b'.prices.output_per_million_usd='1.71'";
+    assert!(validator.is_valid(&json_from_toml(patch)));
+    let root = TempDir::new()?;
+    let user = root.path().join("user.toml");
+    let project = root.path().join("project");
+    write(&user, complete);
+    write(project.join(".kuru/config.toml"), patch);
+    let config = ConfigSnapshot::parse_with_layers(
+        Some(&user),
+        &project,
+        None,
+        None,
+        None,
+        InvocationOverrides {
+            provider: Some("responses".into()),
+            typed_config: vec![
+                "providers.responses.models={'org/name.v1:8b'={tools=false}}".into(),
+            ],
+            ..Default::default()
+        },
+    )?
+    .finalize(&Default::default())?;
+    let models = serde_json::to_value(config.provider_models())?;
+    let entry = &models["org/name.v1:8b"];
+    assert_eq!(entry["tools"], false);
+    assert_eq!(entry["prices"]["input_per_million_usd"], "0.40");
+    assert_eq!(entry["prices"]["output_per_million_usd"], "1.71");
+    Ok(())
 }

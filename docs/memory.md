@@ -772,7 +772,7 @@ Kuru-Usage-State: <validator id> <state hash>
 ```
 
 - The validator id is ASCII of at most 128 bytes and names the check that ran,
-  by its version stem and the Kuru release (`kuru.usage.state.v2+<release>`).
+  by its version stem and the Kuru release (`kuru.usage.state.v3+<release>`).
 - The state hash is exactly 32 characters of `[0-9a-v]`: the engine's content
   hash of the branch's `state` table, which depends only on the table's rows.
 - Every ledger write commits the record for the content that write produced, in

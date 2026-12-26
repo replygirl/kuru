@@ -2,11 +2,39 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://replygirl.github.io/kuru/configuration.v1.schema.json",
   "title": "Kuru configuration v1",
+  "dependentSchemas": {
+    "api_base": {
+      "properties": {
+        "providers": { "properties": { "responses": { "not": { "required": ["api_base"] } } } }
+      }
+    },
+    "api_key_env": {
+      "properties": {
+        "providers": { "properties": { "responses": { "not": { "required": ["api_key_env"] } } } }
+      }
+    }
+  },
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "mode": { "$ref": "#/$defs/mode" },
-    "provider": { "type": "string", "enum": ["codex", "responses", "demo"], "default": "codex" },
+    "provider": {
+      "description": "Choose codex, responses, demo or a configured name. Selection is checked after merging the layers.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "not": { "const": "anthropic" },
+      "default": "codex"
+    },
+    "providers": {
+      "description": "Named connections. Layers may set individual fields. A merged connection needs protocol, api_base and api_key_env. The built-in responses section can use its existing defaults and shares fields with the top-level spelling.",
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9_-]{1,64}$",
+        "not": { "enum": ["codex", "demo", "anthropic"] }
+      },
+      "additionalProperties": { "$ref": "#/$defs/provider" }
+    },
     "model": {
       "$ref": "#/$defs/referenceText",
       "type": "string",
@@ -278,6 +306,64 @@
     "referenceText": {
       "description": "An eligible string supports ${VAR}, ${VAR:-default} for an unset variable and $${ for a literal ${. Kuru expands only authorized effective values, once. Model and effort are public. Automatic repository references are confined to those model choices. Credentials, rules and locks are literal. The native parser checks these cross-layer restrictions and the expanded bounds.",
       "pattern": "^(?:[^$]|\\$\\$\\{|\\$(?!\\{)|\\$\\{[A-Za-z_][A-Za-z0-9_]{0,255}(?::-(?:[^}$]|\\$(?!\\{))*)?\\})*$"
+    },
+    "provider": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "protocol": { "const": "responses" },
+        "api_base": {
+          "type": "string",
+          "$ref": "#/$defs/referenceUrl",
+          "anyOf": [
+            { "pattern": "(?i)^https?://[^/?#@\\s]+(?:[/?][^#\\s]*)?$" },
+            { "pattern": "\\$\\{" }
+          ]
+        },
+        "api_key_env": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,255}$" },
+        "models": {
+          "type": "object",
+          "maxProperties": 256,
+          "propertyNames": { "$ref": "#/$defs/modelText", "maxLength": 256 },
+          "additionalProperties": { "$ref": "#/$defs/modelAssumptions" }
+        }
+      }
+    },
+    "modelText": {
+      "type": "string",
+      "pattern": "\\S",
+      "not": { "pattern": "[\\x00-\\x1f\\x7f-\\x9f]|\\$\\{" }
+    },
+    "modelRate": {
+      "type": "string",
+      "maxLength": 32,
+      "pattern": "^(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)$"
+    },
+    "modelAssumptions": {
+      "type": "object",
+      "description": "Fallback facts for this provider and model. Native validation checks output against the model window and requires both ordinary prices after layers merge.",
+      "additionalProperties": false,
+      "properties": {
+        "context_window_tokens": { "type": "integer", "minimum": 1, "maximum": 2000000 },
+        "max_output_tokens": { "type": "integer", "minimum": 1, "maximum": 2000000 },
+        "tools": { "type": "boolean" },
+        "efforts": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/modelText", "maxLength": 128 }
+        },
+        "prices": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "input_per_million_usd": { "$ref": "#/$defs/modelRate" },
+            "cached_input_per_million_usd": { "$ref": "#/$defs/modelRate" },
+            "output_per_million_usd": { "$ref": "#/$defs/modelRate" }
+          }
+        }
+      }
     },
     "referenceUrl": {
       "$ref": "#/$defs/referenceText",

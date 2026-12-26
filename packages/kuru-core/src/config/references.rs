@@ -27,7 +27,7 @@ fn field(path: &[&str]) -> Field {
         | ["codex_parts", _, _, "model" | "effort"]
         | ["codex_deliberation", "model" | "effort"] => Field::Model,
         ["memory", "dolt_binary" | "cache_dir"] => Field::Memory,
-        ["api_base"] => Field::Endpoint,
+        ["api_base"] | ["providers", _, "api_base"] => Field::Endpoint,
         ["hooks", _, "command" | "args"] => Field::Hook,
         ["mcp", _, "command" | "args" | "url"]
         | ["mcp", _, "env", _]
@@ -35,6 +35,7 @@ fn field(path: &[&str]) -> Field {
         ["external_agents", _] => Field::Agent,
         ["lsp", _, "command" | "args"] => Field::LanguageServer,
         ["api_key_env"]
+        | ["providers", _, "api_key_env"]
         | ["mcp", _, "header_env", _]
         | ["mcp", _, "oauth", "client_secret_env"]
         | ["external_agent_headers", _, _] => Field::Credential,
@@ -168,7 +169,8 @@ impl References {
                         );
                         self.values.entry(key(name)).or_default();
                         Ok(())
-                    })?;
+                    })
+                    .with_context(|| format!("invalid reference in {label}"))?;
                 }
             }
             _ => {}
@@ -423,6 +425,21 @@ struct Resolution<'a> {
 }
 
 impl Resolution<'_> {
+    // Never recurse through the entire map. Inactive connection values
+    // can be absent on this machine and must not trigger a lookup.
+    fn named_endpoint(&mut self, fields: &mut toml::Table, name: &str) -> Result<()> {
+        let Some(base) = fields
+            .get_mut("providers")
+            .and_then(|providers| providers.get_mut(name))
+            .and_then(|section| section.get_mut("api_base"))
+        else {
+            return Ok(());
+        };
+        let path = format!("providers.{name}.api_base");
+        self.visit(base, &path)?;
+        endpoint(&path, base.as_str().context("invalid api_base")?)
+    }
+
     fn visit(&mut self, value: &mut toml::Value, path: &str) -> Result<()> {
         match value {
             toml::Value::Table(fields) => {
@@ -508,12 +525,30 @@ impl ConfigSnapshot {
         value: &mut toml::Value,
         origins: &BTreeMap<String, LayerOrigin>,
     ) -> Result<()> {
-        if value.get("provider").and_then(toml::Value::as_str) == Some("responses") {
-            let mut resolution = Resolution::new(self, origins, &|name| std::env::var(name));
+        let mut resolution = Resolution::new(self, origins, &|name| std::env::var(name));
+        let provider = value
+            .get("provider")
+            .and_then(toml::Value::as_str)
+            .context("expected provider")?
+            .to_owned();
+        if provider == "responses" {
             let base = value.get_mut("api_base").context("expected api_base")?;
             resolution.visit(base, "api_base")?;
             endpoint("api_base", base.as_str().context("invalid api_base")?)?;
             self.check_section("api_base", value)?;
+        } else if !Config::PROVIDERS.contains(&provider.as_str()) {
+            resolution.named_endpoint(
+                value
+                    .as_table_mut()
+                    .context("expected configuration table")?,
+                &provider,
+            )?;
+            for (path, expected) in &self.constraints {
+                if matches!(path.as_slice(), [section, name, ..] if section == "providers" && name == &provider)
+                {
+                    require_lock(path, expected, lookup_path(value, path))?;
+                }
+            }
         }
         Ok(())
     }
@@ -566,7 +601,18 @@ impl ConfigSnapshot {
             .as_table_mut()
             .context("expected configuration table")?;
         let scope = self.scope.as_ref();
-        let responses = fields.get("provider").and_then(toml::Value::as_str) == Some("responses");
+        let provider = fields
+            .get("provider")
+            .and_then(toml::Value::as_str)
+            .context("expected provider")?
+            .to_owned();
+        if !Config::PROVIDERS.contains(&provider.as_str()) {
+            if active(scope, Claim::ResponsesRoute) {
+                resolution.named_endpoint(fields, &provider)?;
+            } else {
+                inactive.push("providers");
+            }
+        }
         for (section, category) in [
             ("model", Claim::ModelEnvironment),
             ("effort", Claim::ModelEnvironment),
@@ -580,7 +626,7 @@ impl ConfigSnapshot {
             let Some(field) = fields.get_mut(section).filter(|v| contains(v)) else {
                 continue;
             };
-            if active(scope, category) && (section != "api_base" || responses) {
+            if active(scope, category) && (section != "api_base" || provider == "responses") {
                 resolution.visit(field, section)?;
             } else {
                 // Never hand an unexpanded command or target to a consumer.

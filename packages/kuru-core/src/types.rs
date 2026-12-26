@@ -457,6 +457,8 @@ pub struct ModelMetadata {
     /// normal request ceiling or a maximum output limit.
     pub extended_context_window_tokens: Option<Sourced<u64>>,
     pub prices: Option<PriceSchedule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub efforts_provenance: Option<FactProvenance>,
     /// Boolean names remain open because provider capability vocabularies grow.
     #[serde(default)]
     pub capabilities: std::collections::BTreeMap<String, Sourced<bool>>,
@@ -527,7 +529,8 @@ pub struct SourceCitation {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PriceSchedule {
     pub basis: PriceBasis,
-    pub source: SourceCitation,
+    /// Only the pinned catalog supplies a dated source.
+    pub source: Option<SourceCitation>,
     pub input_per_million_usd: String,
     pub cached_input_per_million_usd: Option<String>,
     pub output_per_million_usd: String,
@@ -543,6 +546,8 @@ pub struct PriceSchedule {
 pub enum PriceBasis {
     ApiStandard { api_model: String },
     ApiEquivalent { api_model: String },
+    RouteAdvertisement,
+    ConfiguredAssumption,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

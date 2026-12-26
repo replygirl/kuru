@@ -576,10 +576,10 @@ impl Provider for CompactAccountingProvider {
                     basis: PriceBasis::ApiStandard {
                         api_model: "frozen-compact-price".into(),
                     },
-                    source: SourceCitation {
+                    source: Some(SourceCitation {
                         url: "https://example.invalid/frozen-compact-price".into(),
                         checked_on: "2026-09-23".into(),
-                    },
+                    }),
                     input_per_million_usd: "1".into(),
                     cached_input_per_million_usd: None,
                     output_per_million_usd: "2".into(),

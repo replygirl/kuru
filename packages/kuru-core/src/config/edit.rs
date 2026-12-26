@@ -85,6 +85,7 @@ pub(super) fn constraint_values(config: &Config) -> Result<Value> {
             .context("expected configuration table")?
             .insert("effort".into(), Value::Boolean(false));
     }
+    provider::fill_protocol(&mut values)?;
     Ok(values)
 }
 
