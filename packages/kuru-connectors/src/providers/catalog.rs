@@ -8,15 +8,28 @@ use super::{
 use crate::{AuthManager, IO_TIMEOUT, http};
 use anyhow::{Context, Result};
 use diagnostics::Operation;
-use kuru_core::{ModelInfo, ResponsesRouteConfig};
+use kuru_core::{ApiRouteConfig, ModelInfo, ProviderProtocol, ResponsesRouteConfig};
 use reqwest::{RequestBuilder, StatusCode, Url};
 use serde::Deserialize;
 use serde_json::Value;
 
+/// Append only the requested API path, keeping any configured query distinct.
+pub(super) fn api_url(base: &str, segments: &[&str]) -> Result<Url> {
+    let mut url = http::endpoint(base).map_err(|_| anyhow::anyhow!("invalid API endpoint"))?;
+    url.path_segments_mut()
+        .map_err(|_| anyhow::anyhow!("invalid API endpoint"))?
+        .pop_if_empty()
+        .extend(segments);
+    Ok(url)
+}
+
 pub(super) fn url(base: &str, operation: Operation) -> Result<Url> {
+    if matches!(operation, Operation::ChatCatalog) {
+        return api_url(base, &["models"]);
+    }
     let mut url = Url::parse(&format!("{}/models", base.trim_end_matches('/')))
         .map_err(|_| diagnostics::invalid_endpoint())?;
-    if !operation.is_responses() {
+    if !operation.is_configured_api() {
         url.query_pairs_mut()
             .append_pair("client_version", CATALOG_COMPATIBILITY);
     }
@@ -24,7 +37,7 @@ pub(super) fn url(base: &str, operation: Operation) -> Result<Url> {
 }
 
 pub(super) fn decode(value: &Value, operation: Operation) -> Result<Vec<ModelInfo>> {
-    if !operation.is_responses() {
+    if !operation.is_configured_api() {
         return subscription_models(value);
     }
     let data = value["data"]
@@ -79,6 +92,21 @@ pub enum CatalogObservation {
     Unreachable,
     NeedsRefresh,
     Unavailable,
+}
+
+/// Inspect only the selected, reviewed endpoint with its own credential policy.
+pub async fn observe_api_catalog(route: &ApiRouteConfig) -> CatalogObservation {
+    let operation = match route.protocol() {
+        ProviderProtocol::Responses => Operation::ResponsesCatalog,
+        ProviderProtocol::ChatCompletions => Operation::ChatCatalog,
+    };
+    let Ok(key) = super::api_key(route.api_key_env()) else {
+        return CatalogObservation::Unavailable;
+    };
+    observe(route.api_base(), operation, |request| {
+        Ok(super::authorize(request, key.as_deref()))
+    })
+    .await
 }
 
 /// Inspect the approved API-key route, without consulting the subscription.

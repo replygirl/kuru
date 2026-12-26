@@ -94,7 +94,7 @@ shell, for example `-c 'model="${KURU_EXAMPLE_MODEL:-auto}"'`.
 | Setting                                                                          | Receiver and visibility                                                                                                                                                                     |
 | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `model`, `effort`, and those fields under `codex_parts` and `codex_deliberation` | The provider, status, history and usage records can see the effective choices. Use nonsecret values.                                                                                        |
-| `api_base` for Responses, MCP `url`, `external_agents.NAME`                      | The corresponding HTTP client sends requests to that address. The Responses approval identifies the effective origin and a digest. Use a public origin and keep credentials out of URLs.    |
+| `api_base` for an API connection, MCP `url`, `external_agents.NAME`              | The corresponding HTTP client sends requests to that address. The provider approval identifies the effective origin and a digest. Use a public origin and keep credentials out of URLs.     |
 | `memory.dolt_binary`, `memory.cache_dir`                                         | Use nonsecret absolute paths. The private service and operating system see them. Recovery instructions and private cleanup diagnostics can identify retained files inside the engine cache. |
 | `command` and `args` in hooks, MCP and language servers                          | The selected child receives the executable and argument vector. Process listings and the child's own output may reveal them.                                                                |
 | `mcp.NAME.env.KEY`                                                               | That child receives the value in its environment. Existing inspection redaction still applies.                                                                                              |
@@ -194,9 +194,9 @@ If an actor reaches new nested instructions, the terminal offers a separate work
 | Commands                                           | Automatic ancestor authority checked before activation                                                                                 |
 | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `login`, `logout`, `config`, `trust ...`, `update` | None. Login/logout use fixed ChatGPT authentication; config omits saved preferences; revoke works even if current config is malformed. |
-| `auth`                                             | Active Responses route. Under another provider the API-key route is reported as not checked.                                           |
+| `auth`                                             | Selected API connection and its own key setting. Other providers remain unchecked.                                                     |
 | `sessions`, `memory ...`, `undo-dream`             | Configured memory executable and cache paths                                                                                           |
-| `models`                                           | Configured memory paths used for saved selections and the active Responses route                                                       |
+| `models`                                           | Configured memory paths used for saved selections and the selected API connection                                                      |
 | `tool`                                             | Configured memory paths used for saved selections, write/shell grants, and stdio/HTTP MCP configuration                                |
 | `tools`                                            | Write/shell grants and stdio/HTTP MCP configuration; catalog inspection does not activate memory paths                                 |
 | `run`, `dream`, `serve`, terminal UI               | All applicable project-instruction, memory, provider, write, shell, hook, MCP, and external-agent claims                               |
@@ -429,7 +429,7 @@ credential service uses the private file under `auth/openai`. Use the same
 
 ## Named providers
 
-Keep several Responses connections in one file. Choose one with the top-level
+Keep several model connections in one file. Choose one with the top-level
 `provider`, a typed override such as `-c 'provider="studio"'`, or
 `--provider studio`. To see the available models, run
 `kuru --provider studio models`. To start a conversation, use
@@ -449,6 +449,10 @@ api_key_env = "STUDIO_KEY"
 protocol = "responses"
 api_base = "https://lab.example.org/v1"
 api_key_env = "LAB_KEY"
+
+[providers.local]
+protocol = "chat-completions"
+api_base = "http://127.0.0.1:11434/v1"
 ```
 
 Up to 64 sections can coexist. Names use 1–64 ASCII letters, digits, hyphens
@@ -458,10 +462,22 @@ key variable. Its `api_base` and `api_key_env` can also be written at the top
 level. Choose one spelling of each field per layer. All `-c` arguments form
 one layer.
 
-A new name requires all three fields after layering. Keep the model and
-effort at the top level. Store only a variable name in `api_key_env`. Kuru
-checks all sections, including syntax of references in unused endpoints,
-but uses only the selected connection. Unused keys are never read.
+A new name requires `protocol` and `api_base` after layering. Named
+Responses connections also need `api_key_env`. For Chat Completions, omit
+`api_key_env` when the server needs no key. Kuru then sends no authorization
+header. A configured key must be available before a request can start.
+
+Use `kuru --provider local --model MODEL_ID run hello` with a running
+server and a model it already serves. The base URL is the prefix before
+`/chat/completions`. You can choose a model by ID even if the server has no
+`/models` listing. Kuru sends typed text and tools to this connection.
+Use HTTPS for a remote service. Choose only a service you trust to receive
+the conversation and authorized tool results. See [Chat Completions](/guide/authentication#use-a-chat-completions-server)
+for tested protocol differences and limits.
+
+Keep the model and effort at the top level. Store only a variable name
+in `api_key_env`. Kuru checks all sections, including the syntax of
+references in unused endpoints, but uses only the selected connection. Unused keys are never read.
 `kuru --provider NAME auth` and `kuru --provider NAME doctor` check that
 selection and report other configured providers as unchecked.
 
@@ -475,7 +491,7 @@ secrets out of URLs.
 Use [`kuru doctor`](/guide/troubleshooting) for a bounded local view of
 configuration, workspace trust, separate authentication routes, project
 memory, and the embedded engine. Add `--online` to list models with the
-selected route and check for updates. A repository-selected Responses
+selected route and check for updates. A repository-selected provider
 endpoint or key variable needs applicable workspace approval first. A
 ChatGPT credential needing refresh stays unchanged. Neither mode repairs state.
 
