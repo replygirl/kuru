@@ -23,14 +23,17 @@ use symphonia::{
 };
 use symphonia_opus::OpusDecoder;
 
-const MAX_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_ATTACHMENT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PACKET_FRAMES: usize = 16384;
 const MAX_PACKETS: usize = 1 << 17;
 
 /// Run on a blocking worker. Only the normalized samples may go to the
 /// selected recognizer. Container metadata and codec errors stay private.
 pub fn decode(bytes: &[u8], mime_hint: Option<&str>) -> Result<Vec<i16>> {
-    ensure!(bytes.len() <= MAX_BYTES, "voice attachment exceeds 8 MiB");
+    ensure!(
+        bytes.len() <= MAX_ATTACHMENT_BYTES,
+        "voice attachment exceeds 8 MiB"
+    );
     normalize(bytes, mime_hint).map_err(|_| {
         anyhow::anyhow!(
             "Cannot read this voice message. Send a shorter recording or type a message"
