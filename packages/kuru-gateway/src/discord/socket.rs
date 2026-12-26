@@ -196,6 +196,7 @@ impl Session {
         sender: &mpsc::Sender<Result<Delivery>>,
     ) -> Result<()> {
         let mut retries = 0u8;
+        let mut recovery: Option<watch::Sender<bool>> = None;
         loop {
             // Keep only addressed messages. When the queue is full, hold a
             // single extra message and close before awaiting the consumer.
@@ -214,6 +215,14 @@ impl Session {
                 if frame["t"] == "READY" {
                     return Err(Issue::Invalid);
                 }
+                if frame["t"] == "RESUMED" {
+                    // Only an advancing dispatch on a resumed connection
+                    // can complete the outstanding outage.
+                    if let Some(done) = recovery.take() {
+                        let _ = done.send(true);
+                    }
+                    continue;
+                }
                 if let Some(delivery) = peer.classify(frame)? {
                     match sender.try_send(Ok(delivery)) {
                         Ok(()) => (),
@@ -231,9 +240,15 @@ impl Session {
             }
             self.link = loop {
                 if retries != 0 {
-                    if retries == 1 {
-                        // Signal an outage once. Never displace a pending delivery.
-                        let _ = sender.try_send(Err(Issue::Unavailable));
+                    if retries == 1 && recovery.is_none() {
+                        // Queue the outage behind any retained delivery while
+                        // disconnected. Confirmation never needs a
+                        // free message slot or a pause in heartbeats.
+                        let (done, resumed) = watch::channel(false);
+                        if sender.send(Ok(Delivery::Outage(resumed))).await.is_err() {
+                            return Ok(());
+                        }
+                        recovery = Some(done);
                     }
                     let jitter = (Uuid::new_v4().as_u128() % 250) as u64;
                     let delay = (250 + jitter) << (retries - 1).min(6);

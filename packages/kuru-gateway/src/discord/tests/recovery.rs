@@ -1,4 +1,5 @@
 use super::*;
+use futures::FutureExt;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 
 async fn resume(listener: &TcpListener, seq: u64) -> Stream {
@@ -11,20 +12,127 @@ async fn resume(listener: &TcpListener, seq: u64) -> Stream {
     next
 }
 
+async fn interrupted() -> (crate::Inbox, TcpListener, Stream) {
+    let (_bot, inbox, listener, mut ws) = connected().await;
+    let mut inbox = crate::Inbox::Discord(inbox);
+    send(&mut ws, json!({"op":7})).await;
+    for _ in 0..2 {
+        drop(listener.accept().await.unwrap());
+    }
+    assert_eq!(inbox.next().await.err(), Some(Issue::Unavailable));
+    assert!(!inbox.disconnected());
+    let ws = resume(&listener, 1).await;
+    (inbox, listener, ws)
+}
+
+// The heartbeat's sequence confirms the reader has processed our frames.
+async fn processed(ws: &mut Stream, sequence: u64) {
+    send(ws, json!({"op":1})).await;
+    loop {
+        let beat = message(ws).await;
+        assert_eq!(beat["op"], 1);
+        send(ws, json!({"op":11})).await;
+        if beat["d"] == sequence {
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn quiet_resume_releases_the_receiver_once_without_an_addressed_message() {
+    timeout(LIMIT, async {
+        let (mut inbox, _listener, mut ws) = interrupted().await;
+        send(&mut ws, json!({"op":0,"t":"GUILD_CREATE","s":2})).await;
+        send(&mut ws, json!({"op":0,"t":"RESUMED","s":3,"d":{}})).await;
+        send(&mut ws, json!({"op":0,"t":"RESUMED","s":4,"d":{}})).await;
+        processed(&mut ws, 4).await;
+        assert!(matches!(
+            inbox.next().now_or_never(),
+            Some(Ok(crate::Poll::Idle))
+        ));
+        send(&mut ws, json!({"op":9,"d":false})).await;
+        assert_eq!(inbox.next().await.err(), Some(Issue::Expired));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn replay_drains_a_full_inbox_and_a_retrying_room_check_before_recovery() {
+    timeout(LIMIT, async {
+        let (mut inbox, listener, mut ws) = interrupted().await;
+        for seq in 2..=9 {
+            let mut event = dispatch(seq);
+            if seq == 9 {
+                event["d"]["guild_id"] = Value::Null;
+                event["d"]["content"] = json!("kuru checkins off");
+            }
+            send(&mut ws, event).await;
+        }
+        send(&mut ws, json!({"op":0,"t":"RESUMED","s":10,"d":{}})).await;
+        processed(&mut ws, 10).await;
+        for seq in 2..=9 {
+            let poll = if seq == 9 {
+                let room = "GET /api/v10/channels/50";
+                let (failed, ()) = tokio::join!(inbox.next(), async {
+                    request(&listener, room).await.respond(503, "", "").await;
+                });
+                assert_eq!(failed.err(), Some(Issue::Unavailable));
+                assert!(inbox.replaying());
+                let (retry, ()) = tokio::join!(inbox.next(), async {
+                    request(&listener, room)
+                        .await
+                        .ok(json!({"id":"50","type":1,"recipients":[{"id":"88"}]}))
+                        .await;
+                });
+                retry
+            } else {
+                inbox.next().await
+            };
+            let crate::Poll::Update(row) = poll.unwrap() else {
+                panic!("recovery overtook replayed dispatch {seq}")
+            };
+            let message = row.message.unwrap().unwrap();
+            assert_eq!(message.id, (1000 + seq).to_string());
+            if seq == 9 {
+                assert!(matches!(message.body, Body::Text(text) if text == "kuru checkins off"));
+            }
+            inbox.settle(row.receipt).unwrap();
+            assert!(inbox.replaying());
+        }
+        assert!(matches!(inbox.next().await, Ok(crate::Poll::Idle)));
+        assert!(!inbox.replaying());
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn stale_resume_and_addressed_replay_do_not_clear_an_outage_before_expiry() {
+    timeout(LIMIT, async {
+        let (mut inbox, _listener, mut ws) = interrupted().await;
+        send(&mut ws, json!({"op":0,"t":"RESUMED","s":1,"d":{}})).await;
+        send(&mut ws, dispatch(2)).await;
+        processed(&mut ws, 2).await;
+        let crate::Poll::Update(row) = inbox.next().await.unwrap() else {
+            panic!("expected the replayed message")
+        };
+        inbox.settle(row.receipt).unwrap();
+        assert!(inbox.replaying());
+        assert!(inbox.next().now_or_never().is_none());
+        send(&mut ws, json!({"op":9,"d":false})).await;
+        assert_eq!(inbox.next().await.err(), Some(Issue::Expired));
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn busy_consumer_keeps_heartbeats_and_resumes_before_replaying_messages() {
     timeout(LIMIT, async {
         let (_bot, mut inbox, listener, mut ws) = connected().await;
         send(&mut ws, dispatch(2)).await;
-        send(&mut ws, json!({"op":1})).await;
-        loop {
-            let beat = message(&mut ws).await;
-            assert_eq!(beat["op"], 1);
-            send(&mut ws, json!({"op":11})).await;
-            if beat["d"] == 2 {
-                break;
-            }
-        }
+        processed(&mut ws, 2).await;
         send(&mut ws, json!({"op":7})).await;
         let mut next = resume(&listener, 2).await;
         send(&mut next, dispatch(2)).await;
@@ -257,9 +365,10 @@ async fn a_brief_outage_keeps_the_verified_session_and_stopping_drops_the_link()
             drop(stream);
         }
         let mut resumed = resume(&listener, 2).await;
-        send(&mut resumed, dispatch(3)).await;
+        send(&mut resumed, json!({"op":0,"t":"RESUMED","s":3,"d":{}})).await;
+        send(&mut resumed, dispatch(4)).await;
         assert_eq!(inbox.next().await.err(), Some(Issue::Unavailable));
-        assert_eq!(inbox.next().await.unwrap().id, "1003");
+        assert_eq!(inbox.next().await.unwrap().id, "1004");
         drop(inbox);
         while let Some(Ok(_)) = resumed.next().await {}
     })

@@ -7,7 +7,7 @@ use super::{
     store::State,
 };
 use anyhow::{Result, ensure};
-use kuru_gateway::{Address, Approver, Body, Incoming, Poll};
+use kuru_gateway::{Address, Approver, Body, Channel, Incoming, Poll};
 use kuru_runtime::control::{
     channel::Reply,
     review::{Decision, Question, ReviewEvent, Scope},
@@ -15,7 +15,7 @@ use kuru_runtime::control::{
 use std::time::Duration;
 use uuid::Uuid;
 
-/// Each poll returns every unconfirmed update, and the message under review
+/// Each Telegram poll returns every unconfirmed update. The message under review
 /// stays unconfirmed. No long poll can therefore wait for the reviewer. This
 /// only limits the request rate. Settling the turn, closing the question and
 /// stopping the gateway never wait for it.
@@ -281,7 +281,7 @@ impl Runner<'_> {
                     if let Some(at) = next_poll {
                         tokio::time::sleep_until(at).await;
                     }
-                    // A silent push socket never returns an empty page.
+                    // A silent push socket can wait indefinitely between events.
                     // Keep the in-flight room check pinned during revalidation.
                     let next = inbox.source.next();
                     tokio::pin!(next);
@@ -299,7 +299,7 @@ impl Runner<'_> {
                         }
                     }
                 }, if pending.is_some() => {
-                    next_poll = matches!(poll, Ok(Poll::Idle))
+                    next_poll = (self.service.channel == Channel::Telegram && matches!(poll, Ok(Poll::Idle)))
                         .then(|| tokio::time::Instant::now() + REPOLL);
                     if let Some((request, approver)) = pending {
                         let live = Live { target, approver, reviewer: &mut reviewer, request };
