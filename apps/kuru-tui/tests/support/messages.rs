@@ -2,20 +2,25 @@
 //! configuration may select either key, including in catalog requests.
 use super::*;
 
-pub(super) fn reply(model: &Value) -> Response {
-    if model == "busy" {
+pub(super) fn reply(payload: &Value) -> Response {
+    if payload["model"] == "busy" {
         return (
             StatusCode::from_u16(529).unwrap(),
             Json(json!({"error":{"type":"overloaded_error", "message":"REFUSED_BODY"}})),
         )
             .into_response();
     }
+    let text = if payload.pointer("/output_config/format").is_some() {
+        r#"{"count":7}"#
+    } else {
+        "MESSAGES_REPLY"
+    };
     let mut frames = String::new();
     for item in [
         json!({"type":"message_start","message":{"id":"m","role":"assistant","content":[],
              "usage":{"input_tokens":9,"cache_read_input_tokens":1,"cache_creation_input_tokens":2,"output_tokens":0}}}),
         json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
-        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"MESSAGES_REPLY"}}),
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}}),
         json!({"type":"content_block_stop","index":0}),
         json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}),
         json!({"type":"message_stop"}),
@@ -63,6 +68,75 @@ fn check(peer: &Peer, key: &str, model: Option<&str>) {
         }
     }
     assert_eq!(inferred, model.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn advertised_answer_schema_reaches_only_the_answer_and_is_checked_locally()
+-> anyhow::Result<()> {
+    kuru_memory::test_support::closing(async {
+        let peer = Peer::start().await;
+        let sandbox = Sandbox::new("");
+        let path = memory::configuration_warmed(sandbox.root.path())
+            .await?
+            .join("kuru/config.toml");
+        let cache = std::fs::read_to_string(&path)?;
+        std::fs::write(
+            &path,
+            format!(
+                "provider='anthropic'\nmodel='east-model'\nmax_rounds=1\nproviders.anthropic.api_base='{}'\n{cache}",
+                peer.base
+            ),
+        )?;
+        // The peer always sends an integer for a constrained answer, even
+        // when it was asked to enforce a string. The CLI must notice.
+        let input = sandbox.root.path().join("answer.json");
+        for (kind, status, verdict, expected) in
+            [("integer", 0, "matched", 1), ("string", 4, "mismatch", 3)]
+        {
+            let schema = json!({
+                "type":"object", "properties":{"count":{"type":kind}},
+                "required":["count"], "additionalProperties":false
+            });
+            std::fs::write(&input, serde_json::to_vec(&schema)?)?;
+            let answer = destinations::run(
+                &sandbox,
+                &[
+                    "run",
+                    "count",
+                    "--output-schema",
+                    input.to_str().unwrap(),
+                    "--json",
+                ],
+            );
+            assert_eq!(answer.status.code(), Some(status), "{}", text(&answer.stderr));
+            let reply: Value = serde_json::from_slice(&answer.stdout)?;
+            assert_eq!(reply["validation"], verdict);
+            assert_eq!(reply["text"], r#"{"count":7}"#);
+            let calls = std::mem::take(&mut *peer.observed.0.lock().unwrap());
+            let mut constrained = 0;
+            let mut private = 0;
+            for call in calls.iter().filter(|call| call.path == "/v1/messages") {
+                let system = call.body["system"].to_string();
+                assert!(!system.contains("Return the final answer as a single JSON"));
+                if system.contains("Phase: speak and act") {
+                    assert_eq!(
+                        call.body["output_config"]["format"],
+                        json!({"type":"json_schema","schema":schema})
+                    );
+                    if constrained > 0 {
+                        assert!(call.body.get("tools").is_none());
+                    }
+                    constrained += 1;
+                } else {
+                    assert!(call.body["output_config"].get("format").is_none());
+                    private += 1;
+                }
+            }
+            assert_eq!(constrained, expected);
+            assert!(private > 0);
+        }
+        Ok(())
+    }).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

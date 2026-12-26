@@ -1,9 +1,6 @@
 //! OpenAI-compatible Chat Completions. No subscription, Responses-native
 //! history or persistent reasoning is available to this connector.
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Result, ensure};
 use async_trait::async_trait;
@@ -32,7 +29,7 @@ pub(super) struct ChatProvider {
     variable: Option<String>,
     client: reqwest::Client,
     models: ProviderModels,
-    strict: Arc<Mutex<BTreeSet<String>>>,
+    features: Arc<catalog::Advertisements>,
     actors: Mutex<BTreeMap<String, Arc<Mutex<Option<Pending>>>>>,
 }
 
@@ -51,7 +48,7 @@ impl ChatProvider {
         base: &str,
         variable: Option<&str>,
         models: ProviderModels,
-        strict: Arc<Mutex<BTreeSet<String>>>,
+        features: Arc<catalog::Advertisements>,
     ) -> Result<Self> {
         catalog::api_url(base, &["chat", "completions"])?;
         Ok(Self {
@@ -59,7 +56,7 @@ impl ChatProvider {
             variable: variable.map(str::to_owned),
             client: provider_client()?,
             models,
-            strict,
+            features,
             actors: Mutex::default(),
         })
     }
@@ -125,24 +122,15 @@ impl Provider for ChatProvider {
 
     async fn models(&self) -> Result<Vec<ModelInfo>> {
         let models = self.catalog().await?;
-        *self.strict.lock().await = models
-            .iter()
-            .filter(|info| {
-                info.metadata
-                    .capabilities
-                    .get("strict_tools")
-                    .is_some_and(|fact| fact.value)
-            })
-            .map(|info| info.id.clone())
-            .collect();
+        self.features.update(&models).await;
         Ok(models)
     }
 
     async fn estimate_context(&self, request: &CompletionRequest) -> Result<ContextEstimate> {
         let actor = self.actor(&request.actor).await?;
         let pending = actor.lock().await;
-        let strict = self.strict.lock().await.contains(&request.model);
-        Ok(request::prepare(request, pending.as_ref(), strict)?.context)
+        let features = self.features.get(&request.model).await;
+        Ok(request::prepare(request, pending.as_ref(), features)?.context)
     }
 
     async fn stream(&self, request: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()> {
@@ -161,12 +149,12 @@ impl Provider for ChatProvider {
         let eligible = pending
             .as_ref()
             .filter(|p| p.scope == scope && p.key == fingerprint);
-        let strict = self.strict.lock().await.contains(&request.model);
+        let features = self.features.get(&request.model).await;
         let request::Prepared {
             payload,
             context,
             mut messages,
-        } = request::prepare(&request, eligible, strict)?;
+        } = request::prepare(&request, eligible, features)?;
         drop(pending);
         ensure!(
             payload.len() <= crate::MAX_BYTES,

@@ -701,13 +701,13 @@ async fn provider_with_auth(
         } => {
             // One catalog per configured endpoint. Every credential measures
             // and sends the same schema even when another key listed models.
-            let strict = Arc::default();
+            let features = Arc::default();
             pool::configured(config, api_key_env, |variable| {
                 Ok(Arc::new(chat::ChatProvider::new(
                     api_base,
                     variable,
                     config.provider_models().clone(),
-                    Arc::clone(&strict),
+                    Arc::clone(&features),
                 )?))
             })
         }

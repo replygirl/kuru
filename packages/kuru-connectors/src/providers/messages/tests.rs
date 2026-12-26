@@ -173,6 +173,95 @@ impl Captured {
 }
 
 #[tokio::test]
+async fn advertised_answer_format_keeps_effort_and_never_downgrades_a_refusal() -> Result<()> {
+    let mut refused = Reply::json(
+        json!({"type":"error","error":{"type":"invalid_request_error","message":"PRIVATE_SCHEMA"}}),
+    );
+    refused.status = StatusCode::BAD_REQUEST;
+    let server = HttpFixture::new(vec![
+        catalog(),
+        stream(text()),
+        stream(text()),
+        stream(text()),
+        stream(text()),
+        refused,
+    ])
+    .await;
+    let provider = provider(&server);
+    provider.models().await?;
+    let schema = json!({"type":"object","properties":{"count":{"type":"integer"}},
+        "required":["count"],"additionalProperties":false});
+    let mut req = input();
+    req.response_schema = Some(Box::new(schema.clone()));
+    let estimate = provider.estimate_context(&req).await?;
+    provider.complete(req.clone()).await?;
+    req.effort = None;
+    provider.complete(req.clone()).await?;
+    provider.complete(input()).await?;
+    let mut incompatible = req.clone();
+    incompatible.response_schema = Some(Box::new(json!({"type":"string"})));
+    provider.complete(incompatible).await?;
+    let error = provider.complete(req).await.unwrap_err();
+    assert!(!format!("{error:#}").contains("PRIVATE_SCHEMA"));
+    let records = server.requests.lock().await;
+    assert_eq!(records.len(), 6);
+    assert_eq!(
+        estimate.final_body_bytes,
+        serde_json::to_vec(&records[1].body)?.len() as u64
+    );
+    for index in [1, 2, 5] {
+        let body = &records[index].body;
+        assert_eq!(
+            body["output_config"]["format"],
+            json!({"type":"json_schema","schema":schema})
+        );
+        assert_eq!(body["system"].as_array().unwrap().len(), 2);
+        assert_eq!(body["tools"][0]["strict"], true);
+    }
+    assert_eq!(records[1].body["output_config"]["effort"], "future-effort");
+    assert!(records[2].body["output_config"].get("effort").is_none());
+    for index in [3, 4] {
+        assert!(records[index].body["output_config"].get("format").is_none());
+    }
+    assert_eq!(records[3].body["system"].as_array().unwrap().len(), 2);
+    assert!(
+        records[4].body["system"][2]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Return the final answer")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn advertised_answer_support_does_not_follow_strict_tools_or_another_model() -> Result<()> {
+    let server = HttpFixture::new(vec![
+        Reply::json(json!({"data":[
+            {"id":"future-model","capabilities":{"strict_tools":{"supported":true}}},
+            {"id":"other","capabilities":{"structured_outputs":{"supported":true}}}
+        ],"has_more":false})),
+        stream(text()),
+    ])
+    .await;
+    let provider = provider(&server);
+    provider.models().await?;
+    let mut req = input();
+    req.response_schema = Some(Box::new(req.tools[0].parameters.clone()));
+    provider.complete(req).await?;
+    let records = server.requests.lock().await;
+    let body = &records[1].body;
+    assert!(body["output_config"].get("format").is_none());
+    assert_eq!(body["tools"][0]["strict"], true);
+    assert!(
+        body["system"][2]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Return the final answer")
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn signed_blocks_are_private_and_multi_tool_results_share_one_reply() -> Result<()> {
     let server = HttpFixture::new(vec![
         catalog(),
