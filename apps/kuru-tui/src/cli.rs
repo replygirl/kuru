@@ -178,6 +178,7 @@ pub enum VoiceAction {
 pub enum Command {
     /// Check local speech or read the bundled licenses.
     Voice {
+        /// Run an offline speech test or show the bundled license notices.
         #[arg(value_enum)]
         action: VoiceAction,
     },

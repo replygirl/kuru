@@ -49,6 +49,48 @@ fn manifest(directory: &Path, bytes: &[u8]) {
     .unwrap();
 }
 
+#[cfg(feature = "test-support")]
+#[test]
+fn mise_compiler_zip_keeps_the_real_inventory_and_rejects_excess_input() {
+    let root = tempfile::tempdir().unwrap();
+    let image = root.path().join("compiler output");
+    let alias = root.path().join("cargo alias");
+    fs::copy(env!("CARGO_BIN_EXE_kuru-delivery-fixture"), &image).unwrap();
+    fs::hard_link(&image, &alias).unwrap();
+    let original = files::identity(&image);
+    let package = |explicit| archive::mise_fixture::package(&alias, explicit, *WINDOWS, "0.2.0");
+    let (release, expected) = package(None).unwrap();
+    let (fixture, digest) =
+        archive::mise_fixture::developer_zip(&alias, targets::find(*WINDOWS).unwrap()).unwrap();
+    assert!(
+        fixture == release,
+        "mise ZIP differs from the release inventory"
+    );
+    assert_eq!(digest, expected);
+    assert_eq!(digest, archive::digest(&fs::read(&image).unwrap()));
+    assert_eq!(files::identity(&alias), original);
+
+    // Enlarge the private copy beyond both budgets. Neither path should
+    // read the contents or start compressing before rejecting this input.
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&image)
+        .unwrap()
+        .set_len(2 * MAX_ARCHIVE_BYTES as u64)
+        .unwrap();
+    let release_error = "expanded release archive exceeds size limit";
+    assert_eq!(
+        package(Some(&alias)).unwrap_err().to_string(),
+        release_error
+    );
+    let error = package(None).unwrap_err().to_string();
+    if cfg!(debug_assertions) {
+        assert!(error.contains("outside mise fixture bound"), "{error}");
+    } else {
+        assert_eq!(error, release_error);
+    }
+}
+
 #[tokio::test]
 async fn real_packager_writes_exact_reproducible_windows_zip_and_installer_runs_host_fixture() {
     let root = tempfile::tempdir().unwrap();

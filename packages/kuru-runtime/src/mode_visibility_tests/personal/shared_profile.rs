@@ -308,32 +308,7 @@ async fn proposals(harness: &mut Harness, provider: &Recorder, foreign: i64) -> 
     assert!(review.can_confirm(sequence));
     assert!(!review.can_confirm(foreign));
     assert!(!format!("{review:?}").contains("PERSONAL-"));
-    let stopped = crate::CancellationToken::new();
-    stopped.cancel();
-    assert!(
-        harness
-            .confirm_profile(&review, sequence, &stopped)
-            .await
-            .is_err()
-    );
-    // Already approving both routes cannot transfer a pending review.
-    provider.approve_both.store(true, Ordering::Release);
-    provider.replace.store(true, Ordering::Release);
-    assert!(
-        harness
-            .confirm_profile(&review, sequence, &crate::CancellationToken::new())
-            .await
-            .is_err()
-    );
-    provider.replace.store(false, Ordering::Release);
-    provider.approved.store(false, Ordering::Release);
-    assert!(
-        harness
-            .confirm_profile(&review, sequence, &crate::CancellationToken::new())
-            .await
-            .is_err()
-    );
-    provider.approved.store(true, Ordering::Release);
+    Box::pin(refuse_changed_review(harness, provider, &review, sequence)).await?;
     // Fill this page up to the suggestion. Its original is now on
     // another page and must be read under the exact same revision.
     *provider.action.lock().unwrap() = Some(Action::Profile(
@@ -363,6 +338,51 @@ async fn proposals(harness: &mut Harness, provider: &Recorder, foreign: i64) -> 
             .await
             .is_err()
     );
+    Box::pin(read_after_correction(harness, provider, foreign)).await
+}
+
+async fn refuse_changed_review(
+    harness: &mut Harness,
+    provider: &Recorder,
+    review: &crate::ProfileReview,
+    sequence: i64,
+) -> Result<()> {
+    let stopped = crate::CancellationToken::new();
+    stopped.cancel();
+    assert!(
+        harness
+            .confirm_profile(review, sequence, &stopped)
+            .await
+            .is_err()
+    );
+    // Already approving both routes cannot transfer a pending review.
+    provider.approve_both.store(true, Ordering::Release);
+    provider.replace.store(true, Ordering::Release);
+    assert!(
+        harness
+            .confirm_profile(review, sequence, &crate::CancellationToken::new())
+            .await
+            .is_err()
+    );
+    provider.replace.store(false, Ordering::Release);
+    provider.approved.store(false, Ordering::Release);
+    assert!(
+        harness
+            .confirm_profile(review, sequence, &crate::CancellationToken::new())
+            .await
+            .is_err()
+    );
+    provider.approved.store(true, Ordering::Release);
+    Ok(())
+}
+
+async fn read_after_correction(
+    harness: &mut Harness,
+    provider: &Recorder,
+    foreign: i64,
+) -> Result<()> {
+    let parts = harness.profile.roles.seeds();
+    let reader = &parts[1].id;
     let updated = asks(harness, provider, &parts[2].id, "read correction").await?;
     let instructions = &first(&updated).instructions;
     assert!(instructions.contains(PROPOSAL));
@@ -409,6 +429,36 @@ async fn withdrawn(harness: &mut Harness, provider: &Recorder) -> Result<()> {
     Ok(())
 }
 
+async fn confirm_across_projects(
+    active: &mut Harness,
+    other: &mut Harness,
+    provider: &Recorder,
+    choice: &ParentDirectories,
+    on: PersonalChoice,
+    seq: i64,
+) -> Result<()> {
+    let reader = &other.profile.roles.seeds()[1].id;
+    withheld(&asks(other, provider, reader, "first use").await?);
+    choice.set_personal(None, PersonalChoice::Off).await?;
+    Box::pin(project_only(other, provider, reader)).await?;
+    choice.set_personal(Some(PersonalChoice::Off), on).await?;
+    let hidden = asks(other, provider, reader, "confirmed only").await?;
+    assert!(!first(&hidden).instructions.contains(WRITTEN));
+    let foreign = other.inspect_profile(None).await?;
+    assert!(!foreign.can_confirm(seq));
+    assert!(
+        other
+            .confirm_profile(&foreign, seq, &crate::CancellationToken::new())
+            .await
+            .is_err()
+    );
+    let authorized = active.inspect_profile(None).await?;
+    active
+        .confirm_profile(&authorized, seq, &crate::CancellationToken::new())
+        .await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn profile_uses_independent_project_consent_mode_grants_and_human_review() -> Result<()> {
     kuru_memory::test_support::closing(async {
@@ -450,27 +500,15 @@ async fn profile_uses_independent_project_consent_mode_grants_and_human_review()
                     true,
                 )
                 .await?;
-                let reader = &other.profile.roles.seeds()[1].id;
-                withheld(&asks(&mut other, &provider, reader, "first use").await?);
-                choice.set_personal(None, PersonalChoice::Off).await?;
-                Box::pin(project_only(&mut other, &provider, reader)).await?;
-                choice
-                    .set_personal(Some(PersonalChoice::Off), on.clone())
-                    .await?;
-                let hidden = asks(&mut other, &provider, reader, "confirmed only").await?;
-                assert!(!first(&hidden).instructions.contains(WRITTEN));
-                let foreign = other.inspect_profile(None).await?;
-                assert!(!foreign.can_confirm(seq));
-                assert!(
-                    other
-                        .confirm_profile(&foreign, seq, &crate::CancellationToken::new())
-                        .await
-                        .is_err()
-                );
-                let authorized = active.inspect_profile(None).await?;
-                active
-                    .confirm_profile(&authorized, seq, &crate::CancellationToken::new())
-                    .await?;
+                Box::pin(confirm_across_projects(
+                    &mut active,
+                    &mut other,
+                    &provider,
+                    &choice,
+                    on,
+                    seq,
+                ))
+                .await?;
                 active.shutdown(false).await?;
                 memory.close().await?;
                 // A standalone dream only has project locations to consolidate.
