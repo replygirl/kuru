@@ -6,9 +6,9 @@ use kuru_core::{ActorLocations, MemoryLayout, Part, Relationship, visibility::su
 use sqlx::{MySql, Transaction};
 
 mod edits;
-pub(super) use edits::revise;
 pub(crate) use edits::{Editor, RevisionRequest, corrected, correction_key, note_reference};
 pub use edits::{NoteEdit, NoteEditor, NoteEdits};
+pub(super) use edits::{edit_marker, revise};
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

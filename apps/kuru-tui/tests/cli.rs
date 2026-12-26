@@ -4968,6 +4968,27 @@ async fn compare_named_memory_changes_without_a_provider_or_candidate_authority(
         let originals = ModeProfile::builtin(Mode::Freudian).roles.seeds();
         let id = &originals[0].id;
         let notes = format!("{scope}/freudian/identity/{id}/notes");
+        let development = format!("{scope}/freudian/development");
+        let before = memory.revision().await?;
+        memory
+            .put(
+                &development,
+                &serde_json::json!({
+                    "scope":scope, "mode":Mode::Freudian, "stages":{},
+                    "values":{(format!("threshold/{id}")):500, "capacity":3}
+                }),
+            )
+            .await?;
+        let learned = memory.revision().await?;
+        // Undo returns the earlier shape with no learned values or stages.
+        memory
+            .put(
+                &development,
+                &serde_json::json!({
+                    "scope":scope, "mode":Mode::Freudian, "stages":{}
+                }),
+            )
+            .await?;
         let initial = memory.revision().await?;
         memory.append(&notes, "note", "one live note").await?;
         memory
@@ -5012,6 +5033,23 @@ async fn compare_named_memory_changes_without_a_provider_or_candidate_authority(
             ensure!(!diff.to_string().contains("private"));
             Ok(diff)
         };
+        let undo = compare(&[&learned, &initial])?;
+        ensure!(undo["total"] == 2, "values-only undo was omitted: {undo}");
+        let groups = undo["groups"].as_array().unwrap();
+        for (owner, parameter) in [(None, "capacity"), (Some(id.as_str()), "threshold")] {
+            let group = groups
+                .iter()
+                .find(|g| g["owner"].as_str() == owner)
+                .unwrap();
+            ensure!(
+                group["changes"]
+                    == serde_json::json!([{
+                        "action":"removed", "kind":"learned_value", "parameter":parameter
+                    }])
+            );
+        }
+        let earned = compare(&[&before, &learned, "--owner", id])?;
+        ensure!(earned["total"] == 1 && earned["groups"][0]["changes"][0]["action"] == "added");
         let full = compare(&[&initial, &latest])?;
         ensure!(full["total"] == 3 && full["groups"].as_array().unwrap().len() == 2);
         let selected = compare(&[&initial, &latest, "--owner", id, "--limit", "1"])?;
@@ -5167,6 +5205,30 @@ async fn trace_and_restore_only_confirmed_part_notes_without_a_provider() -> any
         ensure!(retained["notes"].as_array().unwrap().len() == 2);
         ensure!(call(&["revert", id, "--to", &target, "--apply", token]).is_err());
         ensure!(call(&["status"])?["revision"] == receipt["revision"]);
+        // Keeping an edited row leaves the original marker intact. Only a
+        // fresh confirmation to replace its wording earns another one.
+        let prior = call(&["edits", id, "--note", &edited])?;
+        ensure!(prior["entries"].as_array().unwrap().len() == 1);
+        let second = call(&["revert", id, "--to", &target])?;
+        let receipt = call(&[
+            "revert",
+            id,
+            "--to",
+            &target,
+            "--apply",
+            second["confirmation"].as_str().unwrap(),
+        ])?;
+        let history = call(&["edits", id, "--note", &edited])?;
+        ensure!(history["truncated"] == false);
+        let replacement = serde_json::json!({
+            "revision":receipt["revision"],
+            "editor":"person",
+            "previous":"corrected article",
+        });
+        assert_eq!(
+            history["entries"],
+            serde_json::json!([replacement, prior["entries"][0]])
+        );
         Ok(())
     })
     .await

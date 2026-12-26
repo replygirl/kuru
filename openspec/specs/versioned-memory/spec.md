@@ -1637,6 +1637,13 @@ A provider-free read SHALL compare two reachable project commits or exact retain
 - **AND** a live note excerpt requires a verified durable note address
 - **AND** the comparison never discloses conversations, private deliberation, reasoning or raw state and cannot be accessed by a model or tool.
 
+#### Scenario: A learned value changes without a stage
+
+- **WHEN** a person compares committed revisions across a change to a learned parameter or its undo
+- **THEN** the comparison shows each changed parameter once, including when the mode has no tracks
+- **AND** strength, threshold and range belong to the addressed part, while participation capacity belongs to the mode
+- **AND** unchanged tracks and observation counters add no changes, and a revision without learned values remains readable.
+
 ### Requirement: Trace a selected record to the write that produced it
 
 A provider-free operator read SHALL resolve a durable note or context summary at a checked main revision or exact retained candidate and identify the revision that introduced the record. It MUST distinguish a recorded turn, a known standalone operation and an unknown origin. It MUST use stored row and commit evidence without inferring a writer from timing or nearby commits. Context summaries MUST retain their own kind.

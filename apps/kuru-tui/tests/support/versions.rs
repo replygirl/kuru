@@ -28,7 +28,7 @@ async fn native_revision_browser_traces_reviews_and_compensates_one_part() -> Re
             kuru_runtime::mode_version(&profile),
             Some(harness.session.id.clone()),
         );
-        writes.project = Some(scope);
+        writes.project = Some(scope.clone());
         writes.turn_id = Some("browser-fixture".into());
         store
             .append(&location.history, "assistant", "PRIVATE conversation")
@@ -44,6 +44,15 @@ async fn native_revision_browser_traces_reviews_and_compensates_one_part() -> Re
             .await?;
         store
             .append(&location.notes, "note", "later reading")
+            .await?;
+        store
+            .put(
+                &format!("{scope}/ifs/development"),
+                &serde_json::json!({
+                    "scope":scope, "mode":Mode::Ifs, "stages":{},
+                    "values":{(format!("range/{id}")):400}
+                }),
+            )
             .await?;
         harness.shutdown(false).await?;
         drop(harness);
@@ -72,10 +81,33 @@ async fn native_revision_browser_traces_reviews_and_compensates_one_part() -> Re
             &[
                 "Memory changes",
                 "Changed",
+                "Learned range",
                 "original reading",
                 "revised reading",
             ],
         )?;
+        terminal.send(b"\x1b[B")?;
+        panel(&mut terminal, &["later reading", "r revert preview"])?;
+        terminal.send(b"\x1b[B")?;
+        for (width, height) in [(120, 36), (80, 24)] {
+            if width == 80 {
+                terminal.resize(height, width)?;
+            }
+            panel(&mut terminal, &["› Added · Learned range", "← revisions"])?;
+            ensure!(!terminal.screen().contains("revert preview"));
+            if let Some(root) = std::env::var_os("KURU_VISUAL_ARTIFACTS") {
+                std::fs::create_dir_all(&root)?;
+                std::fs::write(
+                    std::path::PathBuf::from(root).join(format!("revision-changes-{width}.txt")),
+                    terminal.screen(),
+                )?;
+            }
+        }
+        terminal.resize(36, 120)?;
+        terminal.send(b"\x1b[A")?;
+        panel(&mut terminal, &["later reading", "r revert preview"])?;
+        terminal.send(b"\x1b[A")?;
+        panel(&mut terminal, &["original reading", "revised reading"])?;
         terminal.send(b"\r")?;
         panel(
             &mut terminal,
@@ -136,7 +168,17 @@ async fn native_revision_browser_traces_reviews_and_compensates_one_part() -> Re
                 .as_deref()
                 == Some("browser-fixture")
         );
-        reader.close().await
+        let edits = reader.note_edits(&location.notes, edited, 3).await?;
+        reader.close().await?;
+        ensure!(
+            !edits.truncated && edits.entries.len() == 2,
+            "revert missing from the note's {} recorded edits",
+            edits.entries.len()
+        );
+        ensure!(edits.entries[0].editor == kuru_memory::NoteEditor::Person);
+        ensure!(edits.entries[0].previous == "revised reading");
+        ensure!(edits.entries[1].previous == "original reading");
+        Ok(())
     })
     .await
 }

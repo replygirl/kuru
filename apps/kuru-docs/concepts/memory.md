@@ -618,7 +618,9 @@ in history, and summaries, other dream notes and conversations remain
 unchanged and may still reflect it. By default the owning part reads the
 new wording without a notice. A mode can request a private notice of a
 correction. `kuru memory edits ID --note SEQUENCE` shows the editor, earlier
-text and revision of each recent change.
+text and revision of each recent change. Confirming a revert that replaces a
+live note's wording counts as a human edit. Keeping a note or restoring a
+forgotten one adds no edit.
 
 Press Ctrl+N in an idle composer to choose an identity without losing the
 draft, or use `/notes ID`. Select a note with ↑ or ↓. Press `e` to edit
@@ -639,6 +641,10 @@ Enter to compare it with the newest one shown. To compare two specific
 revisions, press Space on the first and Enter on the second. Tab switches
 to read-only dream candidates. Enter on a changed note or summary traces
 its origin. An unknown writer means the store lacks that evidence.
+
+Learned parameters appear separately from development stages. Strength,
+threshold and range belong to the part. Capacity belongs to the mode, so
+leave out `--owner` when checking it with `kuru memory diff`.
 
 To undo a note change, compare an earlier main revision with the latest.
 Select a note for a part in the current mode and press **r** to preview

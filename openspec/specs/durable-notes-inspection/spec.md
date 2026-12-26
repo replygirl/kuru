@@ -140,6 +140,13 @@ The project SHALL retain the author, revision and earlier wording of each note e
 - **THEN** the result distinguishes human and authorized part edits with each preceding text and revision.
 - **AND** historical evidence never becomes ordinary model input.
 
+#### Scenario: A person reverts the wording of a live note
+
+- **WHEN** an approved selective revert replaces wording on a retained sequence
+- **THEN** the same revision records a human edit with the previous wording available from that change and the correction evidence bound to the new wording
+- **AND** a retained, missing, forgotten or explicitly restored row does not acquire a new edit marker
+- **AND** stale or failed reverts leave the existing note and its edit evidence unchanged.
+
 ### Requirement: Distinct terminal note actions
 
 The terminal notes view MUST offer editing and the existing selected-note forget as separate deliberate actions. Selecting, modifying, canceling or completing an action SHALL preserve the independent composer draft and keep note text out of submitted prompts and recall.
