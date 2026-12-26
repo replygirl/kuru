@@ -741,6 +741,87 @@ async fn seed_summary(
 }
 
 #[tokio::test]
+async fn a_channel_turn_withholds_other_sessions_without_narrowing_later_local_turns() {
+    kuru_memory::test_support::closing(async {
+        use crate::control::channel::{Delivery, prepare};
+        let project = tempfile::tempdir().unwrap();
+        let memory = MemoryStore::temporary().await.unwrap();
+        let provider = Arc::new(RecordingDemo::default());
+        let mut harness = Harness::new_with_test_profile(
+            config(),
+            project.path(),
+            memory.clone(),
+            provider.clone(),
+            None,
+            ModeProfile::builtin(Mode::Ifs),
+        )
+        .await
+        .unwrap();
+        for part in harness.topology.parts.clone() {
+            seed_summary(
+                &memory,
+                &harness.namespace(&part.id),
+                "earlier-session",
+                &part.id,
+                "EARLIER_RAW",
+                "EARLIER_SESSION_SUMMARY",
+                "EARLIER_REASONING",
+            )
+            .await;
+        }
+        let delivery = |event| Delivery {
+            source: kuru_memory::ChannelSource {
+                channel: "telegram".into(),
+                conversation: "dm:90".into(),
+            },
+            installation: "17",
+            sender: "90",
+            event,
+        };
+        let seen = || {
+            let requests = std::mem::take(&mut *provider.requests.lock().unwrap());
+            assert!(!requests.is_empty());
+            requests
+                .iter()
+                .map(|r| serde_json::to_string(&r.request.messages).unwrap())
+                .any(|text| text.contains("EARLIER_SESSION_SUMMARY"))
+        };
+
+        Box::pin(harness.run("a local question")).await.unwrap();
+        assert!(seen(), "the local control never saw the earlier summary");
+
+        let (turn, _reviewer) = prepare(
+            &mut harness,
+            delivery("1"),
+            "a remote question".into(),
+            None,
+        )
+        .unwrap();
+        Box::pin(turn.run(None)).await.unwrap();
+        assert!(!seen(), "a channel turn drew on another conversation");
+
+        Box::pin(harness.run("another local question"))
+            .await
+            .unwrap();
+        assert!(seen(), "the restriction outlived the channel turn");
+
+        let (turn, _reviewer) = prepare(
+            &mut harness,
+            delivery("2"),
+            "an abandoned question".into(),
+            None,
+        )
+        .unwrap();
+        let mut abandoned = Box::pin(turn.run(None));
+        assert!(futures::poll!(&mut abandoned).is_pending());
+        drop(abandoned);
+        assert!(!harness.channel_turn);
+        harness.shutdown(false).await.unwrap();
+    })
+    .await
+}
+
+#[tokio::test]
 async fn own_history_admits_only_typed_same_actor_cross_session_summaries() {
     kuru_memory::test_support::closing(async {
         let project = tempfile::tempdir().unwrap();

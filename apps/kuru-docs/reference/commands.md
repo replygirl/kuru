@@ -720,6 +720,9 @@ you can still inspect access, but Kuru blocks dispatch.
 
 | Command                                                 | Effect                                                            |
 | ------------------------------------------------------- | ----------------------------------------------------------------- |
+| `kuru gateway run`                                      | Receive Telegram messages in the foreground.                      |
+| `kuru gateway run --token-stdin telegram`               | Read a token from a pipe for this run only.                       |
+| `kuru gateway status`                                   | Check the receiver locally, even during an outage.                |
 | `kuru gateway add telegram`                             | Store or rotate a Telegram bot token.                             |
 | `kuru gateway add discord`                              | Store or rotate a Discord bot token.                              |
 | `kuru gateway add slack`                                | Store or rotate the Slack bot and app token together.             |
@@ -760,6 +763,34 @@ messages and attachments. Group members can see replies, including facts
 a reply draws from an earlier conversation after a redirect. Review that
 audience before confirming. Revoking access does not erase memory or copies
 the platform already holds.
+
+### Chat from Telegram
+
+1. Create a bot with [BotFather](https://core.telegram.org/bots/tutorial#obtain-your-bot-token), keep the token private and stop any existing polling or webhook for that bot. Store the token with `kuru gateway add telegram` or pipe it to `kuru gateway run --token-stdin telegram`.
+2. Run `kuru gateway run` if you stored the token. Send your bot a direct message. Compare its pairing code and your account ID with `kuru gateway list` in another terminal.
+3. Pair locally with `kuru -C PROJECT gateway pair CODE --own`. Add `--approve` only if you want to answer tool requests there. Send a new message after that second. In a locally enabled group, start a message with `/ask@YourBotName` or `@YourBotName`.
+4. Send `kuru status` in chat to repeat the retention and audience notice. Use `kuru gateway list` locally to find the session ID, then `kuru -C PROJECT --resume ID` to see the conversation and its source.
+5. Press Ctrl+C where the gateway runs to stop it. Check `kuru gateway status` after an interruption. If a reply is uncertain, inspect the session before sending a new message that could repeat an effect.
+
+Each [local user](../concepts/data-privacy#local-user-profiles) has its own
+credentials, pairings and receiver. Add `--profile NAME` to a gateway
+command to work with another one.
+
+The bot treats conversation text literally. With a signed-in ChatGPT
+subscription and a model that accepts images, send one supported still
+image up to 20 MiB. Without a caption, Kuru asks for a description. The
+API-key and demo routes ask for text. Voice input is unavailable
+in this receiver. Authorize the project's exact
+workspace in Kuru before using any configured capabilities. An unavailable
+workspace, changed session or occupied driver keeps that message from
+starting a different conversation.
+
+Tool questions go privately to the designated approver. Use `kuru allow ID`
+or `kuru deny ID` with the complete request ID shown there. The answer
+covers one invocation. Session grants, saved grants and instruction review
+stay local. While a decision is pending, other senders may need to resend
+later. Replies include the public answer and any permission outcome.
+Telegram receives the question preview when you enable remote approvals.
 
 ## Headless input and output
 

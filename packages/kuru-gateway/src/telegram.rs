@@ -8,6 +8,9 @@ use std::time::Duration;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+mod inbox;
+pub use inbox::{TelegramInbox, TelegramPoll};
+
 #[cfg(test)]
 mod tests;
 mod transfer;
