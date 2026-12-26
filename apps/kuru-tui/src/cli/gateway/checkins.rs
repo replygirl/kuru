@@ -102,7 +102,7 @@ fn outcome(status: Outcome) -> &'static str {
     }
 }
 
-fn history(rows: &[Attempt]) -> Result<String> {
+pub(super) fn history(rows: &[Attempt]) -> Result<String> {
     let mut output = String::new();
     for item in rows {
         writeln!(
@@ -118,7 +118,7 @@ fn history(rows: &[Attempt]) -> Result<String> {
     }
     Ok(match rows.last() {
         Some(last) if last.number > 1 => format!(
-            "{output}Earlier attempts · kuru gateway checkins history --before {}",
+            "{output}Earlier attempts · repeat the same command with `--before {}`",
             last.number
         ),
         Some(_) => output.trim_end().to_owned(),

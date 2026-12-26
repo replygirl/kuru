@@ -50,7 +50,8 @@ fn local_user_follow_up_commands_bind_overrides_and_preserve_the_data_base() -> 
         let seal = env.run(&["--profile", name, "memory", "seal"]);
         ensure!(
             !seal.status.success()
-                && String::from_utf8(seal.stderr)?.contains(&format!("{prefix} memory seal --yes"))
+                && String::from_utf8(seal.stderr)?
+                    .contains(&format!("{prefix} memory seal --yes --data-dir"))
         );
 
         let trust = env.run(&[
@@ -63,16 +64,31 @@ fn local_user_follow_up_commands_bind_overrides_and_preserve_the_data_base() -> 
         ]);
         let reason = String::from_utf8(trust.stderr)?;
         ensure!(
-            !trust.status.success() && reason.contains(&format!("{prefix} trust approve")),
+            !trust.status.success()
+                && reason.contains(&format!("{prefix} trust approve --data-dir")),
             "{reason}"
         );
+        ensure!(!reason.contains(env.data.to_str().context("test data path")?));
+        let approval = kuru_delivery::command::BlockingCommand::new(env!("CARGO_BIN_EXE_kuru"))
+            .current_dir(&env.project)
+            .env("KURU_DATA_DIR", &env.data)
+            .env("XDG_CONFIG_HOME", env.root.path().join("config"))
+            .args(["--profile", name, "trust", "approve", "--data-dir"])
+            .output()?;
+        ensure!(approval.status.code() == Some(2));
         let report = env
             .command_for("codex")
             .args(["--profile", name, "doctor"])
             .output()?;
         let text = String::from_utf8(report.stdout)?;
-        ensure!(text.contains(&format!("{prefix} login")), "{text}");
-        ensure!(text.contains(&format!("{prefix} trust status")), "{text}");
+        ensure!(
+            text.contains(&format!("{prefix} login --data-dir")),
+            "{text}"
+        );
+        ensure!(
+            text.contains(&format!("{prefix} trust status --data-dir")),
+            "{text}"
+        );
     }
     ensure!(env.success(&["profiles"]).contains("Local user  ash"));
     Ok(())
@@ -90,7 +106,7 @@ async fn local_user_signed_out_launch_pins_the_requested_user() -> Result<()> {
             .output()?;
         let reason = String::from_utf8(refused.stderr)?;
         ensure!(
-            !refused.status.success() && reason.contains("kuru --profile default login"),
+            !refused.status.success() && reason.contains("kuru --profile default login --data-dir"),
             "{reason}"
         );
         ensure!(!env.data.join("kuru.ids").exists());

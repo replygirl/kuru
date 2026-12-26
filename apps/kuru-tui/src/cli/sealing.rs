@@ -34,8 +34,12 @@ pub(super) fn check(cli: &Cli) -> Result<()> {
         )?;
         if !yes {
             let user = super::profiles::Paths::resolve(cli)?.user;
-            let command = super::profiles::command(user.launch_override(cli));
-            bail!("review the storage change before confirming with `{command} memory seal --yes`");
+            let command = super::profiles::command(
+                user.launch_override(cli),
+                cli.data_dir.is_some(),
+                "memory seal --yes",
+            );
+            bail!("review the storage change before confirming with {command}");
         }
     }
     if cli.recover_memory {
