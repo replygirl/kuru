@@ -111,6 +111,10 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = [
 x11rb = { version = "=0.14.0", default-features = false }
 wl-clipboard-rs = { version = "=0.9.5", default-features = false }
 keyring = { version = "=4.2.0", default-features = false }
+security-framework = "=3.7.0"
+# Share the keyring adapter’s encrypted Secret Service and D-Bus dependencies.
+secret-service = { version = "=5.2.0", features = ["rt-async-io-crypto-rust"] }
+zbus = "=5.19.0"
 zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }
 crc32fast = "=1.5.2"
 portable-pty = "=0.9.0"

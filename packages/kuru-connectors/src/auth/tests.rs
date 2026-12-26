@@ -707,12 +707,12 @@ async fn durable_newer_generation_reuse_consumes_the_logical_rotation() {
             .await
             .unwrap()
             .unwrap();
-        let mut record = lease.read().unwrap().unwrap();
+        let mut record = lease.read().await.unwrap().unwrap();
         let session = record.session.as_mut().unwrap();
         session.generation = 1;
         session.access_token = "new-access".into();
         record.revision = random(32).unwrap();
-        lease.write(&record).unwrap();
+        lease.write(&record).await.unwrap();
     }
     let budget = OperationBudget::new();
     let current = fixture
@@ -898,7 +898,7 @@ async fn caller_loss_during_proved_unsent_backoff_rolls_back_before_lease_releas
         .await
         .unwrap()
         .unwrap();
-    let session = lease.read().unwrap().unwrap().session.unwrap();
+    let session = lease.read().await.unwrap().unwrap().session.unwrap();
     assert!(!session.refresh_pending);
     assert_eq!(session.access_token, "old-access");
     assert_eq!(session.generation, 0);
@@ -1082,7 +1082,7 @@ async fn owner_gate_caller_loss_and_expired_grant_stop_before_first_post() {
             .await
             .unwrap()
             .unwrap();
-        let after_record = lease.read().unwrap().unwrap();
+        let after_record = lease.read().await.unwrap().unwrap();
         assert_ne!(after_record.revision, before_revision);
         assert!(after_record.session.unwrap() == before);
         assert_eq!(manager.refresh_attempts(), 0);
@@ -1148,7 +1148,7 @@ async fn expired_allowance_before_start_and_at_second_gate_never_dispatch_late()
         .await
         .unwrap()
         .unwrap();
-    let after = lease.read().unwrap().unwrap();
+    let after = lease.read().await.unwrap().unwrap();
     assert_ne!(after.revision, before.revision);
     assert!(after.session == before.session);
     assert_eq!(manager.refresh_attempts(), 1);
@@ -1321,7 +1321,7 @@ async fn native_auth_refresh_survives_caller_runtime_destruction_and_persists_ro
         .await
         .unwrap()
         .unwrap();
-    let record = lease.read().unwrap().unwrap();
+    let record = lease.read().await.unwrap().unwrap();
     let session = record.session.unwrap();
     assert_eq!(session.generation, 1);
     assert!(!session.refresh_pending);
@@ -1403,9 +1403,9 @@ async fn native_auth_expiry_rotates_and_logout_fences_pending_browser_login() {
             .await
             .unwrap()
             .unwrap();
-        let mut record = lease.read().unwrap().unwrap();
+        let mut record = lease.read().await.unwrap().unwrap();
         record.session.as_mut().unwrap().expires_at = now().unwrap() - 1;
-        lease.write(&record).unwrap();
+        lease.write(&record).await.unwrap();
     }
     assert_eq!(
         fixture
@@ -1500,7 +1500,12 @@ async fn native_auth_rejects_symlinked_store_and_replaced_lock_identity() {
         .lock_file(std::ffi::OsStr::new("credentials.lock"))
         .unwrap();
     let original = fixture.bytes();
-    assert!(lease.write(&store::Record::new(None).unwrap()).is_err());
+    assert!(
+        lease
+            .write(&store::Record::new(None).unwrap())
+            .await
+            .is_err()
+    );
     assert_eq!(fixture.bytes(), original);
 }
 
@@ -1552,6 +1557,80 @@ async fn native_auth_fresh_logout_fences_browser_and_device_activation() {
     );
     assert_eq!(device.bytes(), tombstone);
     assert!(!device.manager.status().await.unwrap().authenticated);
+}
+
+async fn approve(login: BrowserLogin) -> Result<AuthStatus> {
+    let (port, state, _) = callback(&login);
+    let task = tokio::spawn(login.finish());
+    callback_request(
+        port,
+        &format!("/auth/callback?code=valid&state={state}"),
+        "GET",
+        &format!("localhost:{port}"),
+    )
+    .await;
+    task.await.unwrap()
+}
+
+/// A data directory restored to a new disk or machine still holds the marker
+/// for the original. Only an explicit login may replace it.
+#[tokio::test]
+async fn login_replaces_a_binding_copied_from_another_directory() {
+    let reply = || Reply::json(tokens("account-one"));
+    let fixture = Fixture::new(vec![reply(), reply()]).await;
+    let store = &fixture.manager.inner.store;
+    store.publish_foreign_marker().unwrap();
+    let copied = fixture.bytes();
+    for error in [
+        fixture.manager.status().await.unwrap_err(),
+        fixture.manager.credentials_snapshot().await.err().unwrap(),
+        fixture.manager.logout().await.unwrap_err(),
+    ] {
+        assert!(error.is::<CredentialIssue>());
+        assert!(error.to_string().contains("kuru login"), "{error}");
+    }
+    assert_eq!(fixture.count(), 0);
+    assert_eq!(fixture.bytes(), copied);
+
+    // A pending login replaces only the binding that it found.
+    let late = fixture.manager.begin_browser().await.unwrap();
+    store.publish_foreign_marker().unwrap();
+    let newer = fixture.bytes();
+    let error = approve(late).await.unwrap_err();
+    assert_eq!(error.downcast_ref(), Some(&LoginIssue::Superseded));
+    assert_eq!(fixture.bytes(), newer);
+
+    let status = approve(fixture.manager.begin_browser().await.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(status.account_id.as_deref(), Some("account-one"));
+    assert!(fixture.manager.status().await.unwrap().authenticated);
+}
+
+/// An item deleted from a readable store cannot come back, so login starts
+/// over. A store that cannot be read proves nothing about its items.
+#[tokio::test]
+async fn login_starts_over_only_when_the_store_can_show_the_item_is_gone() {
+    for (issue, starts) in [
+        (CredentialIssue::Missing, true),
+        (CredentialIssue::Locked, false),
+        (CredentialIssue::Denied, false),
+        (CredentialIssue::Unavailable, false),
+    ] {
+        let mut fixture = Fixture::new(vec![]).await;
+        let store = &fixture.manager.inner.store;
+        store.publish_native_marker().unwrap();
+        let bound = fixture.bytes();
+        fixture.manager.refuse_native_store(issue);
+        let login = fixture.manager.begin_browser().await;
+        assert_eq!(login.is_ok(), starts, "{issue:?}");
+        if let Err(error) = login {
+            assert_eq!(error.downcast_ref(), Some(&issue));
+        }
+        let status = fixture.manager.status().await.unwrap_err().to_string();
+        assert_eq!(status.contains("kuru login"), starts, "{status}");
+        assert_eq!(fixture.bytes(), bound);
+    }
 }
 
 /// A loopback issuer that accepts every connection and holds it open. With a

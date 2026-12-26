@@ -24,6 +24,16 @@ precedence over unverified checks.
   and complete the browser flow. If you use the API route, this check can
   be informational. Keep credentials in their own application. See
   [ChatGPT sign-in](./authentication#sign-in-with-chatgpt).
+- **Kuru cannot check the sign-in.** The `credential_issue` on the
+  `chatgpt_subscription` check identifies an inaccessible credential store.
+  For `locked`, unlock the desktop credential store. If it is already
+  unlocked on macOS, grant the current executable access. For `denied`, grant
+  the current executable access. For `unavailable`, restore the credential
+  service in the original user session. For `foreign`, the data directory was
+  copied from elsewhere, and for `missing`, the native item was deleted. Run
+  `kuru login` to sign in again. For `invalid`, restore the original data
+  directory and credential store.
+  See [sign-in storage](./authentication#where-your-sign-in-is-kept).
 - **The selected environment variable is absent or empty** (`route_key_absent`).
   Set the variable for the process that starts Kuru. Keep keys out of
   project files and diagnostic messages. See the

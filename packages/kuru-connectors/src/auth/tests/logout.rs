@@ -1,5 +1,5 @@
 use super::*;
-use std::future::pending;
+use std::{ffi::OsStr, future::pending, io::Write};
 use tokio::net::TcpListener;
 
 fn assert_signed_out(auth: &AuthManager) {
@@ -33,6 +33,38 @@ async fn logout_classifies_complete_replies_and_signs_out_only_once() {
             ChatGptRevocation::NoGrant
         );
         assert_eq!(fixture.count(), 1);
+    }
+}
+
+/// Until a file sign-in moves, the file alone holds it. A native store that
+/// cannot be opened has no part in revoking it or clearing it.
+#[tokio::test]
+async fn an_inaccessible_store_does_not_stop_a_file_sign_out() {
+    for refusal in [
+        CredentialIssue::Locked,
+        CredentialIssue::Denied,
+        CredentialIssue::Unavailable,
+    ] {
+        let mut fixture = Fixture::new(vec![Reply::json(json!({}))]).await;
+        fixture.seed().await;
+        // An earlier version can have stopped before publishing this copy.
+        let path = fixture.manager.inner.store.path();
+        let directory = kuru_platform::fs::Directory::ensure_private(path).unwrap();
+        let interrupted = OsStr::new("credentials-abcdefghijklmnop0123456789abcdef.tmp");
+        let mut leftover = directory.create_new(interrupted).unwrap();
+        leftover.write_all(&fixture.bytes()).unwrap();
+        drop(leftover);
+        fixture.manager.refuse_native_store(refusal);
+        let result = fixture.manager.logout_with_cancel(pending()).await;
+        assert_eq!(result.unwrap(), ChatGptRevocation::Acknowledged);
+        assert_eq!(fixture.count(), 1);
+        assert_signed_out(&fixture.manager);
+        assert!(
+            !String::from_utf8(fixture.bytes())
+                .unwrap()
+                .contains("old-refresh")
+        );
+        assert!(directory.read(interrupted).is_err());
     }
 }
 
@@ -72,7 +104,7 @@ async fn interrupt_and_dropped_caller_both_clear_the_session() {
             .await
             .unwrap()
             .unwrap();
-        assert!(lease.read().unwrap().unwrap().session.is_none());
+        assert!(lease.read().await.unwrap().unwrap().session.is_none());
         assert_eq!(fixture.count(), 1);
     }
 }

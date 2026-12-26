@@ -12,11 +12,13 @@ use tracing::Instrument;
 use crate::retry::{OperationBudget, RefreshAllowance};
 
 mod http;
+mod location;
 mod login;
 mod store;
 #[cfg(test)]
 mod tests;
 
+pub use location::{CredentialIssue, CredentialLocation};
 pub use login::{BrowserLogin, DeviceLogin};
 
 const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
@@ -30,9 +32,21 @@ const REFRESH_SKEW: u64 = 300;
 #[derive(Clone, Debug, Serialize)]
 pub struct AuthStatus {
     pub authenticated: bool,
+    pub credential_location: Option<CredentialLocation>,
     pub account_id: Option<String>,
     pub expires_at: Option<u64>,
     pub api_key_available: bool,
+}
+
+struct LoginBase {
+    found: Found,
+    native: bool,
+}
+
+/// What a login found when it began, and is therefore allowed to replace.
+enum Found {
+    Revision(Option<String>),
+    Unusable(store::Unusable),
 }
 
 /// What the issuer confirmed, independently of the local sign-out.
@@ -160,6 +174,7 @@ impl AuthManager {
                 .filter(|value| *value.ip() == std::net::Ipv4Addr::LOCALHOST && value.port() != 0)
                 .context("test issuer must use IPv4 loopback")?;
             let settings = Arc::get_mut(&mut manager.inner).unwrap();
+            settings.store.set_loopback_fixture()?;
             settings.issuer = format!("http://{address}");
             settings.callback_port = std::env::var_os("KURU_TEST_CHATGPT_CALLBACK_PORT")
                 .map(|value| {
@@ -205,6 +220,14 @@ impl AuthManager {
         })
     }
 
+    /// Remove only the known empty revision from the separate test service.
+    /// The same test executable owns the keychain ACL throughout the fixture.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub async fn retire_test_subscription(data: PathBuf, root: PathBuf) -> Result<()> {
+        store::Store::new(data, root)?.retire_fixture().await
+    }
+
     /// Seed an isolated synthetic subscription session for fresh-process tests.
     #[cfg(feature = "test-support")]
     pub async fn seed_test_subscription_session(
@@ -237,23 +260,81 @@ impl AuthManager {
             .lease(true, manager.inner.http_timeout)
             .await?
             .expect("test credential directory was created");
-        lease.write(&store::Record::new(Some(session))?)
+        lease.write(&store::Record::new(Some(session))?).await
+    }
+
+    async fn load(&self, login: bool) -> Result<store::Snapshot> {
+        let inner = self.inner.clone();
+        if let Some(visible) = tokio::task::spawn_blocking(move || inner.store.probe(login))
+            .await
+            .context("authentication read worker stopped")??
+        {
+            return Ok(visible);
+        }
+        let lease = self
+            .inner
+            .store
+            .lease(false, self.inner.http_timeout)
+            .await?
+            .ok_or(CredentialIssue::Changed)?;
+        let current = lease.snapshot().await?;
+        ensure!(
+            current.location == Some(CredentialLocation::Native),
+            CredentialIssue::Unavailable
+        );
+        Ok(current)
     }
 
     async fn read_record(&self) -> Result<Option<store::Record>> {
-        let inner = self.inner.clone();
-        tokio::task::spawn_blocking(move || inner.store.read())
-            .await
-            .context("authentication read worker stopped")?
+        Ok(self.load(false).await?.record)
+    }
+
+    async fn login_base(&self) -> Result<LoginBase> {
+        let before = match self.load(true).await {
+            Ok(before) => before,
+            Err(error)
+                if matches!(
+                    error.downcast_ref(),
+                    Some(CredentialIssue::Foreign | CredentialIssue::Missing)
+                ) =>
+            {
+                let inner = self.inner.clone();
+                let (binding, native) = tokio::task::spawn_blocking(move || inner.store.unusable())
+                    .await
+                    .context("authentication read worker stopped")??;
+                return Ok(LoginBase {
+                    found: Found::Unusable(binding),
+                    native,
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(LoginBase {
+            found: Found::Revision(before.record.map(|record| record.revision)),
+            native: before.location == Some(CredentialLocation::Native),
+        })
     }
 
     pub async fn status(&self) -> Result<AuthStatus> {
-        let record = self.read_record().await?;
-        Ok(self.status_from(record.as_ref().and_then(|record| record.session.as_ref())))
+        let inner = self.inner.clone();
+        let view = tokio::task::spawn_blocking(move || inner.store.inspect())
+            .await
+            .context("authentication inspection worker stopped")??;
+        Ok(self.status_from(
+            view.record
+                .as_ref()
+                .and_then(|record| record.session.as_ref()),
+            view.location,
+        ))
     }
 
-    fn status_from(&self, session: Option<&store::Session>) -> AuthStatus {
+    fn status_from(
+        &self,
+        session: Option<&store::Session>,
+        credential_location: Option<CredentialLocation>,
+    ) -> AuthStatus {
         AuthStatus {
+            credential_location,
             authenticated: session.is_some_and(|session| !session.refresh_pending),
             account_id: session.map(|session| session.account_id.clone()),
             expires_at: session.map(|session| session.expires_at),
@@ -307,7 +388,11 @@ impl AuthManager {
             .lease(true, self.inner.http_timeout)
             .await?
             .context("create private authentication lease")?;
-        let remote = match lease.read().map(|record| record.and_then(|r| r.session)) {
+        let remote = match lease
+            .read_in_place()
+            .await
+            .map(|record| record.and_then(|r| r.session))
+        {
             Ok(Some(session)) => {
                 let result = tokio::select! {
                     _ = interrupted => ChatGptRevocation::Unknown,
@@ -321,12 +406,13 @@ impl AuthManager {
                 }
             }
             Ok(None) => ChatGptRevocation::NoGrant,
-            // Keep logout usable for a malformed record, without sending it.
-            Err(_) => ChatGptRevocation::Unknown,
+            Err(error) if error.is::<store::InvalidFile>() => ChatGptRevocation::Unknown,
+            // A refusal is never permission to remove a native binding.
+            Err(error) => return Err(error),
         };
         // Even an empty store needs a fresh revision to fence pending login.
-        if let Err(error) = lease.write(&tombstone)
-            && lease.read().ok().flatten().as_ref() != Some(&tombstone)
+        if let Err(error) = lease.write(&tombstone).await
+            && lease.read_in_place().await.ok().flatten().as_ref() != Some(&tombstone)
         {
             return Err(error).with_context(|| {
                 format!(
@@ -507,7 +593,8 @@ impl AuthManager {
             .context("ChatGPT session was removed; run kuru login")?;
         allowance.check_dispatch(sender.is_closed())?;
         let mut record = lease
-            .read()?
+            .read()
+            .await?
             .context("ChatGPT session was removed; run kuru login")?;
         let original = record.clone();
         let session = record
@@ -535,9 +622,12 @@ impl AuthManager {
         session.refresh_pending = true;
         record.revision = random(32)?;
         let pending = record.clone();
-        let pending_write = lease.write(&pending);
-        let installed = lease.read().map_err(|_| {
-            anyhow::anyhow!("authentication pending publication is uncertain; run kuru login")
+        let pending_write = lease.write(&pending).await;
+        let installed = lease.read().await.map_err(|error| {
+            storage_failure(
+                error,
+                "authentication pending publication is uncertain; run kuru login",
+            )
         })?;
         if installed.as_ref() != Some(&pending) {
             if installed.as_ref() == Some(&original) {
@@ -547,27 +637,24 @@ impl AuthManager {
             bail!("authentication pending publication is uncertain; run kuru login")
         }
         if let Err(error) = allowance.check_dispatch(sender.is_closed()) {
-            rollback_refresh(&lease, &pending, &previous)?;
+            rollback_refresh(&lease, &pending, &previous).await?;
             return Err(error);
         }
         #[cfg(test)]
         if let Err(error) =
             wait_refresh_gate(self, RefreshPhase::BeforeFirst, sender, &allowance).await
         {
-            rollback_refresh(&lease, &pending, &previous)?;
+            rollback_refresh(&lease, &pending, &previous).await?;
             return Err(error);
         }
-        allowance.check_dispatch(sender.is_closed()).map_err(|error| {
-            if rollback_refresh(&lease, &pending, &previous).is_err() {
-                anyhow::anyhow!(
-                    "authentication refresh stopped before dispatch and rollback state is unknown; run kuru login"
-                )
-            } else {
-                error
-            }
-        })?;
+        if let Err(error) = allowance.check_dispatch(sender.is_closed()) {
+            rollback_refresh(&lease, &pending, &previous)
+                .await
+                .map_err(rollback_failure)?;
+            return Err(error);
+        }
         if let Err(error) = allowance.take_refresh_send(true) {
-            rollback_refresh(&lease, &pending, &previous)?;
+            rollback_refresh(&lease, &pending, &previous).await?;
             return Err(error);
         }
         let response = match prepared.send(allowance.deadline()).await {
@@ -577,96 +664,91 @@ impl AuthManager {
                     crate::retry::RetryDecision::Delay(delay) => {
                         tracing::info!(target: "kuru.provider", operation = "chatgpt-refresh", status = "not-dispatched", delay_ms = delay.as_millis() as u64, elapsed_ms = started.elapsed().as_millis() as u64, "refresh retry scheduled");
                         if let Err(error) = wait_refresh_backoff(sender, &allowance, delay).await {
-                            if rollback_refresh(&lease, &pending, &previous).is_err() {
-                                bail!(
-                                    "authentication refresh stopped before dispatch and rollback state is unknown; run kuru login"
-                                )
-                            }
+                            rollback_refresh(&lease, &pending, &previous)
+                                .await
+                                .map_err(rollback_failure)?;
                             return Err(error);
                         }
                     }
                     crate::retry::RetryDecision::Exhausted => {
                         tracing::info!(target: "kuru.provider", operation = "chatgpt-refresh", status = "retry-exhausted", elapsed_ms = started.elapsed().as_millis() as u64, "refresh retry exhausted");
-                        rollback_refresh(&lease, &pending, &previous)?;
+                        rollback_refresh(&lease, &pending, &previous).await?;
                         bail!("ChatGPT refresh retry budget exhausted")
                     }
                 }
                 if let Err(error) = allowance.check_dispatch(sender.is_closed()) {
-                    rollback_refresh(&lease, &pending, &previous)?;
+                    rollback_refresh(&lease, &pending, &previous).await?;
                     return Err(error);
                 }
                 #[cfg(test)]
                 if let Err(error) =
                     wait_refresh_gate(self, RefreshPhase::BeforeSecond, sender, &allowance).await
                 {
-                    rollback_refresh(&lease, &pending, &previous)?;
+                    rollback_refresh(&lease, &pending, &previous).await?;
                     return Err(error);
                 }
-                allowance.check_dispatch(sender.is_closed()).map_err(|error| {
-                    if rollback_refresh(&lease, &pending, &previous).is_err() {
-                        anyhow::anyhow!(
-                            "authentication refresh stopped before dispatch and rollback state is unknown; run kuru login"
-                        )
-                    } else {
-                        error
-                    }
-                })?;
+                if let Err(error) = allowance.check_dispatch(sender.is_closed()) {
+                    rollback_refresh(&lease, &pending, &previous)
+                        .await
+                        .map_err(rollback_failure)?;
+                    return Err(error);
+                }
                 if let Err(error) = allowance.take_refresh_send(true) {
-                    rollback_refresh(&lease, &pending, &previous)?;
+                    rollback_refresh(&lease, &pending, &previous).await?;
                     return Err(error);
                 }
                 match prepared.send(allowance.deadline()).await {
                     Ok(response) => response,
                     Err(http::RefreshFailure::NotDispatched) => {
                         tracing::info!(target: "kuru.provider", operation = "chatgpt-refresh", status = "not-dispatched-terminal", elapsed_ms = started.elapsed().as_millis() as u64, "refresh retry terminal");
-                        rollback_refresh(&lease, &pending, &previous)?;
+                        rollback_refresh(&lease, &pending, &previous).await?;
                         bail!("OpenAI authentication connection failed before token dispatch")
                     }
                     Err(http::RefreshFailure::PossiblyDispatched) => {
-                        ensure_pending(&lease, &pending)?;
+                        ensure_pending(&lease, &pending).await?;
                         bail!("OpenAI authentication request outcome is uncertain; run kuru login")
                     }
                 }
             }
             Err(http::RefreshFailure::NotDispatched) => {
-                rollback_refresh(&lease, &pending, &previous)?;
+                rollback_refresh(&lease, &pending, &previous).await?;
                 bail!("OpenAI authentication connection failed before token dispatch")
             }
             Err(http::RefreshFailure::PossiblyDispatched) => {
-                ensure_pending(&lease, &pending)?;
+                ensure_pending(&lease, &pending).await?;
                 bail!("OpenAI authentication request outcome is uncertain; run kuru login")
             }
         };
         let response = match http::json_response(response).await {
             Ok(response) => response,
             Err(error) => {
-                ensure_pending(&lease, &pending)?;
+                ensure_pending(&lease, &pending).await?;
                 return Err(error);
             }
         };
         let response: http::Tokens = match serde_json::from_value(response) {
             Ok(response) => response,
             Err(_) => {
-                ensure_pending(&lease, &pending)?;
+                ensure_pending(&lease, &pending).await?;
                 bail!("invalid refresh response fields")
             }
         };
         let mut refreshed = match response.session(Some(&previous)) {
             Ok(refreshed) => refreshed,
             Err(error) => {
-                ensure_pending(&lease, &pending)?;
+                ensure_pending(&lease, &pending).await?;
                 return Err(error);
             }
         };
         if refreshed.account_id != previous.account_id {
-            ensure_pending(&lease, &pending)?;
+            ensure_pending(&lease, &pending).await?;
             bail!("ChatGPT refresh changed the account; run kuru login again")
         }
         refreshed.session_id = previous.session_id;
         refreshed.generation = match previous.generation.checked_add(1) {
             Some(generation) => generation,
             None => {
-                ensure_pending(&lease, &pending)?;
+                ensure_pending(&lease, &pending).await?;
                 bail!("authentication generation exhausted")
             }
         };
@@ -674,13 +756,16 @@ impl AuthManager {
         let published = match store::Record::new(Some(refreshed)) {
             Ok(published) => published,
             Err(error) => {
-                ensure_pending(&lease, &pending)?;
+                ensure_pending(&lease, &pending).await?;
                 return Err(error);
             }
         };
-        let write = lease.write(&published);
-        let observed_record = lease.read().map_err(|_| {
-            anyhow::anyhow!("authentication rotation state is unknown; run kuru login")
+        let write = lease.write(&published).await;
+        let observed_record = lease.read().await.map_err(|error| {
+            storage_failure(
+                error,
+                "authentication rotation state is unknown; run kuru login",
+            )
         })?;
         if observed_record.as_ref() == Some(&published) {
             return Ok(credentials);
@@ -692,11 +777,7 @@ impl AuthManager {
         bail!("authentication rotation publication is uncertain; run kuru login")
     }
 
-    async fn activate(
-        &self,
-        response: http::Tokens,
-        expected_revision: Option<String>,
-    ) -> Result<AuthStatus> {
+    async fn activate(&self, response: http::Tokens, expected: LoginBase) -> Result<AuthStatus> {
         let session = response.session(None)?;
         let lease = self
             .inner
@@ -704,14 +785,19 @@ impl AuthManager {
             .lease(true, self.inner.http_timeout)
             .await?
             .context("create private authentication lease")?;
-        let current = lease.read()?;
-        ensure!(
-            current.as_ref().map(|record| &record.revision) == expected_revision.as_ref(),
-            LoginIssue::Superseded
-        );
-        let status = self.status_from(Some(&session));
-        lease.write(&store::Record::new(Some(session))?)?;
-        Ok(status)
+        match expected.found {
+            Found::Revision(revision) => {
+                let current = lease.read().await?;
+                ensure!(
+                    current.map(|record| record.revision) == revision,
+                    LoginIssue::Superseded
+                );
+            }
+            Found::Unusable(binding) => lease.start_over(binding).await?,
+        }
+        let next = store::Record::new(Some(session))?;
+        let location = lease.install(&next, expected.native).await?;
+        Ok(self.status_from(next.session.as_ref(), Some(location)))
     }
 
     #[cfg(test)]
@@ -753,7 +839,15 @@ impl AuthManager {
             .lease(true, self.inner.http_timeout)
             .await?
             .unwrap();
-        lease.write(&store::Record::new(Some(session))?)
+        lease.write(&store::Record::new(Some(session))?).await
+    }
+
+    #[cfg(test)]
+    fn refuse_native_store(&mut self, refusal: CredentialIssue) {
+        Arc::get_mut(&mut self.inner)
+            .expect("test manager must be uniquely owned")
+            .store
+            .refuse_native(refusal);
     }
 
     #[cfg(test)]
@@ -798,24 +892,51 @@ fn allowance_wait(limit: Duration, deadline: std::time::Instant) -> Duration {
         .min(limit)
 }
 
-fn rollback_refresh(
+// A local store refusal has a specific remedy. Otherwise report only the
+// observed phase of the rotation, without propagating backend text.
+fn storage_failure(error: anyhow::Error, fallback: &'static str) -> anyhow::Error {
+    if error.is::<CredentialIssue>() {
+        error
+    } else {
+        anyhow::anyhow!(fallback)
+    }
+}
+
+fn rollback_failure(error: anyhow::Error) -> anyhow::Error {
+    storage_failure(
+        error,
+        "authentication refresh stopped before dispatch and rollback state is unknown; run kuru login",
+    )
+}
+
+async fn rollback_refresh(
     lease: &store::Lease,
     pending: &store::Record,
     previous: &store::Session,
 ) -> Result<()> {
-    let current = lease
-        .read()
-        .map_err(|_| anyhow::anyhow!("authentication rollback state is unknown; run kuru login"))?;
+    let current = lease.read().await.map_err(|error| {
+        storage_failure(
+            error,
+            "authentication rollback state is unknown; run kuru login",
+        )
+    })?;
     ensure!(
         current.as_ref() == Some(pending),
         "authentication rollback state is unknown; run kuru login"
     );
-    let rollback = store::Record::new(Some(previous.clone()))
-        .map_err(|_| anyhow::anyhow!("authentication rollback state is unknown; run kuru login"))?;
-    let write = lease.write(&rollback);
-    let observed = lease
-        .read()
-        .map_err(|_| anyhow::anyhow!("authentication rollback state is unknown; run kuru login"))?;
+    let rollback = store::Record::new(Some(previous.clone())).map_err(|error| {
+        storage_failure(
+            error,
+            "authentication rollback state is unknown; run kuru login",
+        )
+    })?;
+    let write = lease.write(&rollback).await;
+    let observed = lease.read().await.map_err(|error| {
+        storage_failure(
+            error,
+            "authentication rollback state is unknown; run kuru login",
+        )
+    })?;
     if observed.as_ref() == Some(&rollback) {
         return Ok(());
     }
@@ -825,11 +946,13 @@ fn rollback_refresh(
     bail!("authentication rollback state is unknown; run kuru login")
 }
 
-fn ensure_pending(lease: &store::Lease, pending: &store::Record) -> Result<()> {
+async fn ensure_pending(lease: &store::Lease, pending: &store::Record) -> Result<()> {
     ensure!(
         lease
             .read()
-            .map_err(|_| anyhow::anyhow!(
+            .await
+            .map_err(|error| storage_failure(
+                error,
                 "authentication refresh state is unknown; run kuru login"
             ))?
             .as_ref()
