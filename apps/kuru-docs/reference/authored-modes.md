@@ -112,6 +112,10 @@ Removing a part archives it with its notes. Restoring its ID restores the
 same part. An unrelated edit leaves dream additions and retirements in
 place. Undoing a dream restores membership with the current wording.
 
+An edit can also withdraw a relationship kind or tighten its member limits.
+Links that no longer fit are paused with their histories. They take no part
+in the conversation and return when a later edit admits them again.
+
 Changing the mode ID starts a separate history. If two definitions disagree
 on one ID, neither wins by directory order. Resolve the conflict and reopen.
 For an invalid or missing file you can still list sessions, inspect the

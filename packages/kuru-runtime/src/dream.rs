@@ -1147,10 +1147,27 @@ fn restore_topology(mut previous: Topology, current: &Topology, dream: Option<Uu
     }
     if let Some(now) = &current.file {
         // Later launches may have edited the file. Undo keeps what they
-        // supplied, then reconciles against the reviewed file.
+        // supplied and paused, then reconciles against the reviewed file.
         let file = previous.file.get_or_insert_with(Default::default);
         file.supplied.extend(now.supplied.iter().cloned());
         file.suspended = suspended;
+        let live = |id: &str| previous.relationships.iter().any(|link| link.id == id);
+        file.paused.retain(|link| !live(&link.relation.id));
+        for link in &now.paused {
+            if live(&link.relation.id) {
+                if let Some(first) = &link.first {
+                    previous
+                        .first_members
+                        .insert(link.relation.id.clone(), first.clone());
+                }
+            } else if !file
+                .paused
+                .iter()
+                .any(|old| old.relation.id == link.relation.id)
+            {
+                file.paused.push(link.clone());
+            }
+        }
         file.generation.clear();
     }
     previous

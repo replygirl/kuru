@@ -2,7 +2,7 @@
 //! is a preview, a request projection, or a checked membership publication.
 
 use super::*;
-use crate::topology_state::TopologySnapshot;
+use crate::topology_state::{PausedLink, TopologySnapshot};
 use std::borrow::Cow;
 
 #[derive(Debug, Serialize)]
@@ -126,6 +126,34 @@ pub(crate) fn apply_file(
             .filter(|seed| remaining.contains_key(seed.id.as_str()))
             .cloned(),
     );
+    // Withdrawing a relationship kind pauses its links, as withdrawing a role
+    // pauses a peer. Their records and histories stay for a later definition.
+    let edges = profile.peering.edges();
+    let admitted = |relation: &Relationship| {
+        relation.members.iter().all(|id| profile.units.voiced(id))
+            && edges
+                .rule(relation.kind)
+                .and_then(|rule| rule.check_membership(relation))
+                .is_ok()
+    };
+    let first = &mut topology.first_members;
+    let stored = std::mem::take(&mut topology.relationships)
+        .into_iter()
+        .map(|relation| PausedLink {
+            first: first.remove(&relation.id),
+            relation,
+        })
+        .collect::<Vec<_>>();
+    for link in stored.into_iter().chain(std::mem::take(&mut file.paused)) {
+        if admitted(&link.relation) {
+            if let Some(member) = link.first {
+                first.insert(link.relation.id.clone(), member);
+            }
+            topology.relationships.push(link.relation);
+        } else {
+            file.paused.push(link);
+        }
+    }
     file.generation = generation.into();
     topology_state::clear_inactive_focus(topology);
     Ok(true)

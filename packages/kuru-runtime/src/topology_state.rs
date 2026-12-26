@@ -19,25 +19,111 @@ pub struct FileRoster {
     pub(crate) generation: String,
     pub(crate) supplied: BTreeSet<String>,
     pub(crate) suspended: BTreeSet<String>,
+    /// Relationships that leave the pool under this definition. A saved
+    /// membership keeps their records beside the others, where the memory
+    /// store looks up its owners, and names them here.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    paused_ids: BTreeSet<String>,
+    #[serde(skip)]
+    pub(crate) paused: Vec<PausedLink>,
+}
+
+/// A stored relationship whose kind or members the reviewed definition does
+/// not admit. It leaves the pool with its side assignment and returns intact.
+#[derive(Clone, Debug)]
+pub(crate) struct PausedLink {
+    pub(crate) relation: Relationship,
+    pub(crate) first: Option<String>,
 }
 
 pub(crate) const MEMBERSHIP_FORMAT: &str = "membership.v1";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(from = "StoredMembership", into = "StoredMembership")]
 pub(crate) struct MembershipRecord {
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub first_members: BTreeMap<String, String>,
-    #[serde(default)]
     pub record_format: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<Box<crate::topology_state::FileRoster>>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub changes: BTreeMap<String, crate::UnitChange>,
     pub parts: Vec<Part>,
     pub relationships: Vec<Relationship>,
 }
 
+/// The saved shape. Every relationship stays in the one list.
+#[derive(Serialize, Deserialize)]
+struct StoredMembership {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    first_members: BTreeMap<String, String>,
+    #[serde(default)]
+    record_format: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file: Option<Box<FileRoster>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    changes: BTreeMap<String, crate::UnitChange>,
+    parts: Vec<Part>,
+    relationships: Vec<Relationship>,
+}
+
+impl From<StoredMembership> for MembershipRecord {
+    fn from(mut stored: StoredMembership) -> Self {
+        if let Some(file) = &mut stored.file {
+            let paused = std::mem::take(&mut file.paused_ids);
+            let links = std::mem::take(&mut stored.relationships);
+            for relation in links {
+                if paused.contains(&relation.id) {
+                    file.paused.push(PausedLink {
+                        first: stored.first_members.remove(&relation.id),
+                        relation,
+                    });
+                } else {
+                    stored.relationships.push(relation);
+                }
+            }
+        }
+        Self {
+            first_members: stored.first_members,
+            record_format: stored.record_format,
+            file: stored.file,
+            changes: stored.changes,
+            parts: stored.parts,
+            relationships: stored.relationships,
+        }
+    }
+}
+
+impl From<MembershipRecord> for StoredMembership {
+    fn from(mut record: MembershipRecord) -> Self {
+        if let Some(file) = &mut record.file {
+            for link in std::mem::take(&mut file.paused) {
+                let id = link.relation.id.clone();
+                if let Some(first) = link.first {
+                    record.first_members.insert(id.clone(), first);
+                }
+                record.relationships.push(link.relation);
+                file.paused_ids.insert(id);
+            }
+        }
+        Self {
+            first_members: record.first_members,
+            record_format: record.record_format,
+            file: record.file,
+            changes: record.changes,
+            parts: record.parts,
+            relationships: record.relationships,
+        }
+    }
+}
+
 impl MembershipRecord {
+    /// Every link a person may still inspect, whether or not it takes part.
+    pub fn links(&self) -> impl Iterator<Item = &Relationship> {
+        self.relationships.iter().chain(
+            self.file
+                .iter()
+                .flat_map(|file| file.paused.iter().map(|link| &link.relation)),
+        )
+    }
+
     pub fn from_topology(topology: &Topology) -> Self {
         Self {
             record_format: MEMBERSHIP_FORMAT.into(),

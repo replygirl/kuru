@@ -306,3 +306,86 @@ async fn undo_between_edits(memory: &MemoryStore, path: &Path) -> Result<()> {
     again.shutdown(false).await?;
     Ok(())
 }
+
+/// A file can stop admitting a relationship that people already use. The
+/// mode stays usable, and the link comes back with its side and history.
+#[tokio::test]
+async fn a_withdrawn_relationship_kind_pauses_its_links_until_it_returns() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let project = tempfile::tempdir()?;
+        let (memory, _, _data) = open_memory(project.path()).await;
+        let result = Box::pin(withdraw_links(&memory, project.path())).await;
+        memory.close().await?;
+        result
+    })
+    .await
+}
+
+async fn withdraw_links(memory: &MemoryStore, path: &Path) -> Result<()> {
+    let sided = format!(
+        "{EXAMPLE}\"peering.relationships\" = {{ json = '{}' }}\n",
+        r#"{"protection":{"instruction":"Ask what this protects.","sides":{"first":"protector","others":"stake"}}}"#
+    );
+    let original = capture(path, &sided)?;
+    let (mut h, _) = open(memory, path, original.clone(), None).await?;
+    let link = h
+        .relate(
+            kuru_core::RelationshipKind::Protection,
+            vec![READER.into(), MAKER.into()],
+        )
+        .await?;
+    let sides = h.topology.first_members.clone();
+    ensure!(sides[&link.id] == READER);
+    let session = h.session.id.clone();
+    let private = h.checked_namespace(&link.id)?;
+    h.shutdown(false).await?;
+    memory.append(&private, "note", "link-only").await?;
+    let without = format!("{EXAMPLE}\"peering.relationships\" = {{ none = true }}\n");
+    let withdrawn = capture(path, &without)?;
+    for resume in [None, Some(session.as_str())] {
+        let (mut h, _) = open(memory, path, withdrawn.clone(), resume).await?;
+        ensure!(h.topology.relationships.is_empty() && h.topology.first_members.is_empty());
+        ensure!(h.topology.focus.is_none());
+        h.run("Continue without the link").await?;
+        // Membership changes made meanwhile keep the paused link too, and
+        // the person can still read what it holds.
+        if resume.is_none() {
+            let report = h
+                .apply_dream(vec![DreamProposal::Add {
+                    name: "Reviser".into(),
+                    role: "builder".into(),
+                    instruction: "Offer another draft.".into(),
+                }])
+                .await?;
+            ensure!(report.accepted.len() == 1, "{report:?}");
+            h.undo_dream().await?;
+        }
+        ensure!(h.relationship_activity(&link.id).await.is_ok());
+        // The memory store finds the owners of private rows in this list.
+        let key = h
+            .profile
+            .memory
+            .state_keys(&h.scope, h.profile.mode)
+            .membership;
+        let stored = memory.get(&key).await?.context("membership")?;
+        ensure!(stored["relationships"][0]["id"] == link.id.as_str());
+        ensure!(stored["file"]["paused_ids"] == serde_json::json!([link.id]));
+        h.shutdown(false).await?;
+    }
+    let (mut h, _) = open(memory, path, original, Some(&session)).await?;
+    ensure!(h.topology.relationships == [link.clone()] && h.topology.first_members == sides);
+    ensure!(h.checked_namespace(&link.id)? == private);
+    ensure!(
+        memory
+            .history(&private, 8)
+            .await?
+            .iter()
+            .any(|row| row.plain_text() == Some("link-only"))
+    );
+    // The person can address the group again, and turns go on as before.
+    h.focus(Some(&link.id)).await?;
+    h.focus(None).await?;
+    h.run("Continue together").await?;
+    h.shutdown(false).await?;
+    Ok(())
+}

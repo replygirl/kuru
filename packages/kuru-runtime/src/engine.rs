@@ -8067,7 +8067,9 @@ async fn retained_identity(
     let scope = memory.history_scope(&canonical_scope)?;
     let keys = checked_state_keys(scope, profile)?;
     let topology = if let Some(value) = memory.get(&keys.membership).await? {
-        let members = MembershipRecord::decode(value, false)?;
+        let mut members = MembershipRecord::decode(value, false)?;
+        // A paused link keeps its history open to inspection.
+        members.relationships = members.links().cloned().collect();
         Topology {
             file: members.file,
             first_members: members.first_members,

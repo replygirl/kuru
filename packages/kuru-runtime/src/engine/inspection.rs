@@ -86,8 +86,7 @@ impl Harness {
             .context("unavailable membership")?;
         let members = MembershipRecord::decode(stored, false)?;
         let relation = members
-            .relationships
-            .iter()
+            .links()
             .find(|r| r.id == id)
             .context("unknown relationship")?;
         ensure!(
