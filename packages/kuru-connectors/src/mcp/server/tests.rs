@@ -197,7 +197,7 @@ async fn cancellation_disconnect_and_shutdown_drain_before_returning() -> Result
                 assert!(replies.recv().await.is_none());
             } else if exit == "cancel" {
                 send.send(Ok(serde_json::to_vec(&call)?)).await?;
-                let (bytes, flush) = replies.recv().await.unwrap();
+                let (bytes, flush, _) = replies.recv().await.unwrap();
                 assert_eq!(
                     serde_json::from_slice::<Value>(&bytes)?["error"]["code"],
                     -32600
@@ -205,7 +205,7 @@ async fn cancellation_disconnect_and_shutdown_drain_before_returning() -> Result
                 flush.send(Ok(())).unwrap();
                 call["id"] = json!("busy");
                 send.send(Ok(serde_json::to_vec(&call)?)).await?;
-                let (bytes, flush) = replies.recv().await.unwrap();
+                let (bytes, flush, _) = replies.recv().await.unwrap();
                 assert_eq!(
                     serde_json::from_slice::<Value>(&bytes)?["error"]["code"],
                     -32000
@@ -216,7 +216,7 @@ async fn cancellation_disconnect_and_shutdown_drain_before_returning() -> Result
                 let mut ping = request("ping");
                 ping["id"] = json!(3);
                 send.send(Ok(serde_json::to_vec(&ping)?)).await?;
-                let (bytes, flush) = replies.recv().await.unwrap();
+                let (bytes, flush, _) = replies.recv().await.unwrap();
                 assert_eq!(serde_json::from_slice::<Value>(&bytes)?["id"], 3);
                 flush.send(Ok(())).unwrap();
             }
@@ -230,6 +230,42 @@ async fn cancellation_disconnect_and_shutdown_drain_before_returning() -> Result
         .await??;
         assert_eq!(probe.drained.load(Ordering::SeqCst), 1);
     }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn progress_renews_the_write_limit_and_active_work_can_settle() -> Result<()> {
+    let (output, mut replies): (stdio::Output, _) = mpsc::channel(1);
+    let (release, proceed) = tokio::sync::oneshot::channel();
+    let (done, settled) = tokio::sync::oneshot::channel();
+    let mut active = Some(Active {
+        id: json!("one"),
+        cancel: watch::channel(false).0,
+        work: Box::pin(async move {
+            proceed.await.unwrap();
+            done.send(()).unwrap();
+            json!({"id":"one"})
+        }),
+    });
+    let first = json!({"id":"ping","result":"x".repeat(16384)});
+    let reader = async {
+        let (bytes, flush, progress) = replies.recv().await.unwrap();
+        let progress = progress.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes)?, first);
+        release.send(()).unwrap();
+        settled.await?;
+        for count in [4096, 8192, 12288, bytes.len()] {
+            tokio::time::sleep(Duration::from_secs(40)).await;
+            progress.send_replace(count);
+        }
+        assert!(replies.try_recv().is_err());
+        flush.send(Ok(())).unwrap();
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::try_join!(send_reply(&output, first.clone(), &mut active), reader)?;
+    assert_eq!(settle(&mut active).await["id"], "one");
+    let stalled = stdio::send(&output, json!({"id":2})).await.unwrap_err();
+    assert!(stalled.to_string().contains("stalled"));
     Ok(())
 }
 
@@ -302,7 +338,7 @@ async fn failed_inspection_and_oversized_replies_remain_private_and_framed() -> 
     let (output, mut replies): (stdio::Output, _) = mpsc::channel(1);
     let oversized = json!({"id":3,"result":"z".repeat(crate::MAX_BYTES)});
     let client = async {
-        let (bytes, flush) = replies.recv().await.unwrap();
+        let (bytes, flush, _) = replies.recv().await.unwrap();
         assert!(bytes.ends_with(b"\n") && bytes.len() < 1024);
         let frame = serde_json::from_slice::<Value>(&bytes)?;
         assert_eq!(frame["id"], 3);

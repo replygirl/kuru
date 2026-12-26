@@ -1565,11 +1565,16 @@ Point the MCP client's executable at `kuru` with arguments
 the child process. Kuru reads newline-delimited JSON-RPC from stdin,
 writes only protocol messages to stdout and opens no port. Close stdin or
 interrupt the server to stop it. Pending work drains before exit.
+Each successful write renews the 60-second output silence limit. Each reply
+occupies one complete frame while the active tool keeps running. Check the
+child's stderr for local diagnostics if a tool reports that it is unavailable.
 
 The read-only `pool_state` tool takes an empty object. It returns the
 selected mode, active and archived parts (ID, name, role and active flag),
 and each relationship's kind and member IDs. A new workspace returns the
-mode's initial roster. The tool starts no session or model request. Private
+mode's initial roster. If legacy memory awaits import, open the project
+once in Kuru first. Inspection cannot import it or assume the initial
+roster. The tool starts no session or model request. Private
 notes, modeled state, instructions, reasoning and conversation history stay
 out of the result. A response beyond the inventory or frame limits fails
 without yielding a partial roster.
@@ -1614,6 +1619,9 @@ A completed turn returns `answer`, `speaker`, `session`, `turn`,
 `response_outcome`, `limited`, `limit_reasons`, `input_tokens` and
 `output_tokens`. The answer uses the public text filter. Its `truncated`
 flag indicates clipping at 128 KiB. The result omits the private event trace.
+If cleanup fails after a committed turn or confirmed delivery, the child
+reports the failure on stderr and still returns the result. Keep the session
+ID and continue that conversation to avoid repeating the work.
 
 To hand one part or relationship a message, allow `remember` separately.
 Any client you launch under that permission can send outside mail. The
