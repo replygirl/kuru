@@ -2,7 +2,7 @@
 //! The caller owns devices, visibility, source selection and cancellation.
 //! Run CPU work on a blocking worker.
 mod decode;
-pub use decode::decode;
+pub use decode::{MAX_ATTACHMENT_BYTES, decode};
 
 use anyhow::{Result, bail, ensure};
 use flite_rs::Flow;
@@ -20,6 +20,7 @@ use uuid::Uuid;
 pub const SAMPLE_RATE: usize = roest_whisper::SAMPLE_RATE;
 pub const MAX_SAMPLES: usize = 4 * 1024 * 1024;
 pub const MAX_PASSAGE_BYTES: usize = 1024;
+const WAV_HEADER_BYTES: usize = 44;
 const MAX_TRANSCRIPT_BYTES: usize = 64 * 1024;
 const MODEL_BYTES: usize = 29_889_227;
 const MODEL_DIGEST: [u8; 32] = [
@@ -58,7 +59,7 @@ pub fn wav(samples: &[i16]) -> Result<Vec<u8>> {
     check_recording(samples)?;
     let size = u32::try_from(std::mem::size_of_val(samples))?;
     let rate = SAMPLE_RATE as u32;
-    let mut bytes = Vec::with_capacity(44 + size as usize);
+    let mut bytes = Vec::with_capacity(WAV_HEADER_BYTES + size as usize);
     bytes.extend_from_slice(b"RIFF");
     bytes.extend_from_slice(&(36 + size).to_le_bytes());
     bytes.extend_from_slice(b"WAVEfmt ");
@@ -175,6 +176,40 @@ pub enum Voice {
     Slt,
 }
 
+/// Break at whitespace when possible. Even an unbroken URL makes progress
+/// without exceeding the synthesizer's byte budget or splitting a codepoint.
+pub fn passages(mut text: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        text = text.trim_start();
+        if text.is_empty() {
+            return None;
+        }
+        let mut end = text.floor_char_boundary(MAX_PASSAGE_BYTES.min(text.len()));
+        if end < text.len()
+            && let Some(at) = text[..end].rfind(char::is_whitespace)
+        {
+            end = at;
+        }
+        let (passage, rest) = text.split_at(end);
+        text = rest;
+        Some(passage)
+    })
+}
+
+fn attachment_audio(chunks: impl Iterator<Item = Result<Vec<i16>>>) -> Result<Vec<u8>> {
+    const CAPACITY: usize = (MAX_ATTACHMENT_BYTES - WAV_HEADER_BYTES) / size_of::<i16>();
+    let mut recording = Vec::new();
+    for chunk in chunks {
+        let samples = chunk?;
+        ensure!(
+            samples.len() <= CAPACITY - recording.len(),
+            "spoken reply exceeds the attachment limit"
+        );
+        recording.extend(samples);
+    }
+    wav(&recording)
+}
+
 pub struct Synthesizer(flite_rs::Engine);
 
 impl Synthesizer {
@@ -182,6 +217,22 @@ impl Synthesizer {
         flite_rs::Engine::try_new()
             .map(Self)
             .map_err(|_| anyhow::anyhow!("local voices unavailable. Check the installation"))
+    }
+
+    /// Render the whole public reply for a single upload. An interrupted or
+    /// oversized reply must never be sent as a partial recording.
+    pub fn attachment(
+        &mut self,
+        voice: Voice,
+        text: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<u8>> {
+        interrupted(cancelled)?;
+        ensure!(text.len() <= MAX_TRANSCRIPT_BYTES, "spoken reply too long");
+        let bytes =
+            attachment_audio(passages(text).map(|part| self.speak(voice, part, cancelled)))?;
+        interrupted(cancelled)?;
+        Ok(bytes)
     }
 
     /// Synthesize one bounded passage into the same format as capture.

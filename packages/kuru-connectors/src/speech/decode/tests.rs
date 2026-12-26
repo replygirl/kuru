@@ -113,7 +113,7 @@ fn malformed_unexpected_or_excessive_input_yields_no_partial_audio() -> Result<(
         assert!(error.to_string().contains("type a message"));
     }
     assert!(decode(&wav, Some("audio/ogg")).is_err());
-    assert!(decode(&vec![0; MAX_BYTES + 1], None).is_err());
+    assert!(decode(&vec![0; MAX_ATTACHMENT_BYTES + 1], None).is_err());
     let mut output = Mono::default();
     assert!(output.push(0, 1, &[1]).is_err());
     assert!(output.push(16000, 3, &[1, 2, 3]).is_err());
