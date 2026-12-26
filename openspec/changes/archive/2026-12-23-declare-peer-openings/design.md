@@ -12,7 +12,7 @@ Enable the approved common mappings without a new provider call, session service
 
 - Resolve a bounded list of literal request cues and stable identity preferences in core. An extra classification request would spend budget before the peers can act and would receive a copy of the request. A cue can only rank existing candidates or select a checked direct route.
 - Record waiting identities at the existing completion boundary from successful preservation of leftover mail. A per-actor history scan on each turn would read private records and add store work to ordinary startup. This hint cannot open any source and expires after selection or loss of eligibility.
-- Use the existing current turn evidence and tie policy for ranking. Prior speaker continuity is still available through the reference choices. Clipping or replacing observed scores would make notices unreliable.
+- Use the existing current turn evidence and tie policy for ranking. Under `target_then_bids` the previous speaker can continue only within a declared margin and on its own positive bid. Ties and missing bids give it no priority. Clipping or replacing observed scores would make notices unreliable.
 - Add an identity-specific register after the shared instruction prefix on ordinary requests. Rewriting stored seeds would need a migration and alter the approved identities.
 
 ## Risks / Trade-offs
