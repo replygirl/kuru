@@ -579,6 +579,12 @@ jobs:
         env:
           KURU_EMBEDDED_TEST_BINARY: ${{ runner.temp }}/kuru-bin/kuru${{ runner.os == 'Windows' && '.exe' || '' }}
         run: mise run //apps/kuru-tui:test:embedded-runtime
+      - name: Prepare pinned npm tools
+        run: mise run //packages/kuru-delivery:setup:npm
+      - name: Accept the native package through npm
+        env:
+          KURU_NPM_TEST_BINARY: ${{ runner.temp }}/kuru-bin/kuru${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: mise run //packages/kuru-delivery:test:npm:native
       - name: Inspect native shipping DLL imports
         if: runner.os == 'Windows'
         env:
@@ -609,7 +615,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: mise run //packages/kuru-delivery:test:homebrew
       - name: Require unchanged dependency locks
-        run: git diff --exit-code -- mise.lock apps/kuru-docs/mise.lock apps/kuru-docs/package-lock.json packages/kuru-delivery/mise.lock Cargo.lock
+        run: git diff --exit-code -- mise.lock apps/kuru-docs/mise.lock apps/kuru-docs/package-lock.json packages/kuru-delivery/mise.lock packages/kuru-delivery/mise.npm.lock Cargo.lock
 
   native-gate:
     if: ${{ !cancelled() }}

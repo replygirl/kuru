@@ -49,6 +49,33 @@ Release notes run on Ubuntu with the delivery package's task-scoped Cocogitto
 packaging task and do not need the notes toolchain. Full maintainer tests and notes generation run on
 Linux, Apple Silicon macOS or Windows x86_64. App installation does not require these tools.
 
+## npm publisher setup
+
+Before dispatch, the maintainer must have registered the public package
+`@replygirl/kuru` and appear as `replygirl` among its maintainers. npm
+[requires an existing package](https://docs.npmjs.com/cli/v12/commands/npm-trust/)
+for the trust configuration. Initial registration is a separate public action.
+Kuru never reserves a name or publishes a placeholder.
+
+1. In the GitHub repository, configure an environment named `npm` for release
+   from `main`. Grant Actions the ability to request an OIDC identity in the
+   `publish-npm` job. The workflow already requests this permission.
+2. In npm's package settings, add a
+   [GitHub Actions trusted publisher](https://docs.npmjs.com/trusted-publishers/)
+   for owner `replygirl`, repository `kuru`, workflow filename `release.yml`
+   and environment `npm`. Require that exact environment. The separate
+   signing jobs must have no publishing authority for this package.
+3. Enable direct publication. The workflow needs no permission for standalone
+   dist-tag changes and uses no stored npm token. Complete the first successful
+   publication within npm's two-day activation window. Recreate an expired
+   configuration in npm before retrying.
+
+The plan reads public metadata and checks ownership, version order and
+registration before the version commit. It cannot verify the private
+publisher settings, environment approval or the first OIDC exchange. Only
+an authorized Release can establish those. No identity is requested by
+the npm preflight or assembly.
+
 ## Native signing setup
 
 Configure these Actions secrets and variables on `replygirl/kuru` before the next
@@ -281,6 +308,9 @@ runtime is involved.
    release is verified and reused without replacing notes or assets after a lost
    response. GitHub selects the latest release by version and date; recovering
    an older draft does not force it to become latest.
+9. After GitHub publication, `publish-npm` reconciles the checked package
+   set through [npm's trusted publisher](#npm-publication-and-recovery).
+   A registry failure leaves the GitHub release available.
 
 The Unix archives retain `kuru-VERSION-TARGET.tar.gz`; both Windows targets use
 `kuru-VERSION-TARGET.zip` with exactly `kuru.exe`, `LICENSE` and `README.md`. All are published alongside `SHA256SUMS`. Users install through
@@ -358,6 +388,76 @@ then `mise run //packages/kuru-delivery:test:npm` to test the pinned client.
 These checks install only fixtures from a private loopback registry, stop
 that registry, and exercise argument, stream, status, signal and refusal
 behavior offline. They use a temporary prefix and user configuration.
+
+For the native check on a supported host, run the same `setup:npm` task.
+Set `KURU_NPM_TEST_BINARY` to the absolute path of the **trusted** Kuru
+build for this checkout, then run `mise run //packages/kuru-delivery:test:npm:native`.
+The task prepares the pinned speech model and Dolt archive before compiling
+the terminal test, including on Windows hosts with an empty build cache.
+The fixture packages that executable, installs the launcher and matching
+carrier with scripts disabled and checks the installed bytes. Once the
+local registry stops, it checks the exit status, diagnostics and update
+refusal, starts an offline demo with an empty engine cache, and opens
+and closes the real terminal. The package client uses new configuration
+and cache directories and receives no ambient registry credentials.
+
+CI runs the check on each shipping platform. For staged acceptance, the
+Release workflow instead supplies `KURU_NPM_RELEASE_DIR` (the absolute
+candidate `dist` directory), `KURU_NPM_TARGET` and `KURU_NPM_VERSION`.
+The host and checkout version must agree with the selection. The fixture
+verifies the corresponding archive and builds the same two packages.
+Neither route publishes to npm.
+
+## npm publication and recovery
+
+`assemble-candidate` creates six npm archives from the selected checked
+release. It records each SHA-512 sum and passes the manifest SHA-256 and
+immutable artifact ID separately to `publish-npm`. The publisher checks
+the exact source checkout, input directory, manifest, version and file
+inventory before passing a tarball to npm. It runs the pinned client with
+scripts disabled in an empty working directory.
+
+The publisher checks public registry integrity before the first write
+and again after each publication. It publishes missing platform versions
+under `native-PLATFORM` tags. Only after all five match does it publish
+the stable launcher as `latest`. A connection failure after a successful
+write can be recovered from the registry's recorded integrity alone.
+The publisher requests the current registry document with `?write=true`.
+Each read has a 30-second limit. If an expected version is still missing
+after a publish, the job reads again after 1, 2, 4 and 8 seconds. It reports
+each wait and makes no second publish attempt for those bytes in that run.
+
+The pinned client sets a five-minute registry request limit. The job allows
+six minutes between client diagnostics, including HTTP stage reports.
+If npm goes quiet for longer, the job stops it and checks the registry.
+The job reports startup failures, exit status, signals or inactivity and recognizes common
+npm errors without copying raw client output or issuer URLs into the log.
+
+- On an unconfirmed publish, check the public registry first. Wait until any
+  accepted versions are visible. For an authentication error, check
+  [publisher setup](#npm-publisher-setup) and package access. For a network
+  or server error, check runner connectivity and registry availability.
+  Then rerun the failed jobs of the **original** Release. A matching version
+  is skipped.
+- If npm reports different bytes for an existing version, an unexpected
+  `latest` on the selected stable version, or an incomplete published
+  launcher, stop and investigate the registry record. Never delete or
+  replace a published version to complete the run. An older rerun refuses
+  to publish over a newer release.
+
+The public [release attestations](install.md#verify-release-provenance)
+refer to the exact release archives, manifest and embedded engines. The
+wrapper tarballs are a separate distribution. Because a Release dispatch
+can precede its signed version commit, Kuru disables the npm client's
+automatic provenance for the dispatch SHA. Registry integrity alone
+cannot prove how a program was built.
+
+For local verification, run `mise run //packages/kuru-delivery:setup:npm`
+then `mise run //packages/kuru-delivery:test:npm:publish` on Unix. The
+fixture uses the pinned client with a synthetic credential scoped to a
+disposable loopback listener. It exercises delayed registry visibility,
+partial success, a lost reply, rejection of an older rerun, changed bytes
+and private error reporting without sending any package to npm.
 
 ## Verify the staged candidate
 
@@ -605,10 +705,13 @@ A failed run never deletes or retargets a tag, force-pushes a commit, or replace
 a published release. It can leave a checked version commit, an immutable tag,
 or a partial draft. Recovery does not require copying a version or commit SHA.
 
-In the existing Release run, prefer **Re-run failed jobs**. **Re-run all jobs** is
-also supported: [GitHub preserves the original dispatch SHA](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs),
-the version commit is recovered even if its API response was lost, and repeated build/notes uploads
-replace only that run's temporary workflow artifacts. Later commits on main do
+In the existing Release run, prefer **Re-run failed jobs**. **Re-run all jobs**
+also works while the candidate still passes the previous-release and npm
+version checks. A newer stable release on GitHub or a newer npm version
+blocks a full rerun. [GitHub preserves the original dispatch SHA](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs).
+The workflow recovers the version commit even if its API response was lost.
+Repeated build and notes uploads replace only that run's temporary workflow
+artifacts. Later commits on main do
 not enter the release. A completed publication returns its existing URL after
 verifying the tag, source marker and published checksums; it remains unchanged.
 

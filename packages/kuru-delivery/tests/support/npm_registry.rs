@@ -1,26 +1,29 @@
 //! Test-only registry. Package metadata and tarballs stay on loopback.
 
-use super::{NAME, unpack};
-use anyhow::{Result, ensure};
+use super::NAME;
+use anyhow::{Context, Result, ensure};
 use axum::{
     Router,
+    body::Bytes,
     extract::{Request, State},
     http::StatusCode,
     response::{IntoResponse, Response},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
+use flate2::read::GzDecoder;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha512};
 use std::{
     collections::BTreeMap,
     fs,
+    io::Read,
     path::Path,
     sync::{Arc, Mutex},
 };
 
 struct Catalog {
     metadata: Value,
-    archives: BTreeMap<String, Vec<u8>>,
+    archives: BTreeMap<String, Bytes>,
     fetched: Arc<Mutex<Vec<String>>>,
 }
 
@@ -50,22 +53,39 @@ impl Registry {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = format!("http://{}", listener.local_addr()?);
         let fetched = Arc::new(Mutex::new(Vec::new()));
-        let mut metadata = json!({"name":NAME,"dist-tags":{"latest":"1.2.3"},"versions":{}});
+        let mut metadata = json!({"name":NAME,"dist-tags":{},"versions":{}});
         let mut archives = BTreeMap::new();
         for entry in fs::read_dir(directory)? {
             let entry = entry?;
-            let (mut manifest, _, _) = unpack(&entry.path())?;
-            let version = manifest["version"].as_str().unwrap().to_owned();
+            let bytes = Bytes::from(fs::read(entry.path())?);
+            // The package encoder always writes the manifest first. Avoid
+            // decompressing the entire native image just to serve metadata.
+            let mut tar = tar::Archive::new(GzDecoder::new(&bytes[..]));
+            let mut member = tar.entries()?.next().context("empty package")??;
+            ensure!(member.path()?.as_ref() == Path::new("package/package.json"));
+            ensure!(member.size() <= 16 * 1024);
+            let mut contents = Vec::new();
+            member.read_to_end(&mut contents)?;
+            let mut manifest: Value = serde_json::from_slice(&contents)?;
+            ensure!(manifest["name"] == NAME && manifest.get("scripts").is_none());
+            let version = manifest["version"]
+                .as_str()
+                .context("package version")?
+                .to_owned();
+            if manifest["bin"]["kuru"] == "kuru.cjs" {
+                ensure!(metadata["dist-tags"]["latest"].is_null());
+                metadata["dist-tags"]["latest"] = json!(version);
+            }
             let name = entry.file_name().into_string().unwrap();
-            let bytes = fs::read(entry.path())?;
             manifest["dist"] = json!({
                "tarball":format!("{address}/{NAME}/-/{name}"),
                "integrity":format!("sha512-{}",STANDARD.encode(Sha512::digest(&bytes))),
             });
             ensure!(metadata["versions"][&version].is_null());
             metadata["versions"][&version] = manifest;
-            archives.insert(name, bytes);
+            archives.insert(name, bytes.clone());
         }
+        ensure!(metadata["dist-tags"]["latest"].is_string());
         let state = Arc::new(Catalog {
             metadata,
             archives,
