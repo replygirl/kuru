@@ -66,3 +66,65 @@ The runtime SHALL capture optional MCP identity on the stored tool use from the 
 
 - **WHEN** a provider completion includes a fabricated alias on a known MCP name and on a native name
 - **THEN** only the checked MCP entry supplies a label for the recorded use.
+
+### Requirement: Images follow admitted user content
+
+A locally admitted turn SHALL carry its prepared images as ordered blocks of the user message. The runtime SHALL deliver them only to actors whose selected context includes that message. Rewriting user text SHALL retain its images. Kuru SHALL keep image bytes out of prompt text, debug displays, traces, control events and turn summaries.
+
+#### Scenario: Selective flow with a rewritten prompt
+
+- **WHEN** a hook rewrites the text of a local image turn and the mode selects only some parts
+- **THEN** each part receiving the rewritten user message sees the actual ordered images, and the omitted part receives no copy
+
+#### Scenario: Later actor reads selected history
+
+- **WHEN** a later request is allowed to see the public user entry but has no private copy
+- **THEN** the image reaches the request as visual input and no textual instruction embeds its encoded bytes
+
+### Requirement: Checked local image attachments
+
+Kuru SHALL authorize each explicit project-relative image under the same file-read rules, retained root and regular-file checks as ordinary reads. It SHALL bound bytes before decoding one file at a time through the shared image preparation path and report any reduction. Selected pixels SHALL come from the reviewed capture. An ordinary mention, pasted path, prompt or tool output SHALL NOT cause an attachment read.
+
+#### Scenario: File authority changes during review
+
+- **WHEN** a file-read decision is denied, requires unavailable review, or its authorized target or workspace changes before capture
+- **THEN** Kuru refuses the selection and withholds the file contents
+
+#### Scenario: Content and dimensions
+
+- **WHEN** a person selects image data under an unrelated filename extension
+- **THEN** Kuru identifies it by content, reports original and reduced dimensions when scaled and refuses unsupported, animated, invalid or over-limit input
+
+### Requirement: Keep image results with their invoking part
+
+A successful actor image read SHALL associate the checked image with its own typed tool result in the private history and on the matching model continuation. The ordinary textual result SHALL pass through the tool host's redaction boundary. Kuru MUST NOT include pixels in tool cards, hooks, plain command output, public observations or another part's context.
+
+#### Scenario: Later continuation
+
+- **WHEN** a provider requests an image and follows up on the admitted call ID
+- **THEN** its private tool result contains a successful receipt and the matching image, and any later selected history preserves those blocks
+
+#### Scenario: Untrusted apparent image data
+
+- **WHEN** another tool returns an apparent image or the model embeds pixel-like data in its arguments
+- **THEN** this creates no typed image tool result and grants no authority to read a file
+
+### Requirement: Prepare clipboard images with the attachment codec
+
+Kuru SHALL apply existing image safety, scaling, draft, context and provider limits to clipboard input. Native bitmap interchange SHALL be confined to its platform source.
+
+#### Scenario: Encoded transfer
+
+- **WHEN** a selected clipboard supplies encoded file bytes
+- **THEN** the file size, signature, still-image and decoding checks apply before admission
+
+#### Scenario: Native bitmap
+
+- **WHEN** the selected clipboard supplies a native bitmap
+- **THEN** Kuru bounds the native representation, dimensions and decoded allocation, then uses the same orientation, proportional scaling and normalized PNG output as file input
+- **AND** a file of a clipboard-only type still fails file selection
+
+#### Scenario: Invalid and repeated input
+
+- **WHEN** an image fails validation or adding it would exceed the draft budget
+- **THEN** the selection fails without adding any bytes, and diagnostics contain no clipboard body

@@ -165,6 +165,7 @@ impl ServedPool<'_> {
                     config: self.snapshot.finalize(&preferences)?,
                     preferences,
                     memory: memory.clone(),
+                    images: Default::default(),
                 };
                 perform(workspace, data, cold, stop.clone()).await
             }

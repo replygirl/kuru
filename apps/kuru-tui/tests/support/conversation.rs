@@ -13,11 +13,15 @@ use kuru_memory::{MemoryStore, test_support};
 use serde_json::json;
 use std::{path::PathBuf, sync::Arc};
 
+#[path = "conversation/clipboard.rs"]
+mod clipboard;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Example {
     Exercise,
     Public,
     Task,
+    Clipboard,
 }
 
 struct Scripted(Example);
@@ -273,6 +277,7 @@ fn exercise_terminal_child() -> Result<()> {
             let example = match std::env::var("KURU_TEST_PUBLIC_FORMS").as_deref() {
                 Ok("1") => Example::Public,
                 Ok("task") => Example::Task,
+                Ok("clipboard") => Example::Clipboard,
                 _ => Example::Exercise,
             };
             let declaration = test_declaration(mode, example);
@@ -295,11 +300,16 @@ fn exercise_terminal_child() -> Result<()> {
                 dream_on_exit: false,
                 ..Config::default()
             };
+            let provider: Arc<dyn Provider> = if example == Example::Clipboard {
+                clipboard::private_source()
+            } else {
+                Arc::new(Scripted(example))
+            };
             let mut harness = kuru_runtime::Harness::new_with_test_profile(
                 config,
                 &project,
                 memory.clone(),
-                Arc::new(Scripted(example)),
+                provider,
                 None,
                 profile,
             )
@@ -314,6 +324,7 @@ fn launch(sandbox: &Sandbox, cache: &std::path::Path, example: Example) -> Resul
     let public = match example {
         Example::Public => "1",
         Example::Task => "task",
+        Example::Clipboard => "clipboard",
         Example::Exercise => "0",
     };
     let args = [

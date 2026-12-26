@@ -56,8 +56,21 @@ impl Admitted {
         expanded: Option<&str>,
         questions: Option<kuru_connectors::questions::Sender>,
     ) -> Result<ControlledTurnOutput> {
+        self.run_with_attachments(harness, expanded, None, questions)
+            .await
+    }
+
+    /// Pixels stay local to the terminal until its own draft is admitted.
+    pub async fn run_with_attachments(
+        self,
+        harness: &mut Harness,
+        expanded: Option<&str>,
+        images: Option<&kuru_connectors::images::Attachments>,
+        questions: Option<kuru_connectors::questions::Sender>,
+    ) -> Result<ControlledTurnOutput> {
         let result =
-            Box::pin(self.execute(harness, expanded, questions.filter(|_| self.local))).await;
+            Box::pin(self.execute(harness, expanded, images, questions.filter(|_| self.local)))
+                .await;
         self.host.settle(&result);
         result
     }
@@ -66,8 +79,13 @@ impl Admitted {
         &self,
         harness: &mut Harness,
         expanded: Option<&str>,
+        images: Option<&kuru_connectors::images::Attachments>,
         questions: Option<kuru_connectors::questions::Sender>,
     ) -> Result<ControlledTurnOutput> {
+        ensure!(
+            self.local || images.is_none(),
+            "only a local submission can carry images"
+        );
         ensure!(
             harness.session.id == self.host.session(),
             "session changed before dispatch"
@@ -115,7 +133,13 @@ impl Admitted {
                 }
                 None => {
                     harness
-                        .run_interactive_with_reviews(prompt, &active.inbox, &active.stop, reviews)
+                        .run_interactive_with_reviews(
+                            prompt,
+                            images,
+                            &active.inbox,
+                            &active.stop,
+                            reviews,
+                        )
                         .await
                 }
             }

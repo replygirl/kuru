@@ -12,16 +12,26 @@ use super::{
 // Native Windows console input cannot distinguish a pasted return from
 // Enter. Keep it in the draft and require a separate function key there.
 #[cfg(windows)]
-pub(super) const RUN_SHELL: KeyCode = KeyCode::F(9);
+pub(super) const EXPLICIT_SUBMIT: KeyCode = KeyCode::F(9);
 #[cfg(unix)]
-pub(super) const RUN_SHELL: KeyCode = KeyCode::Enter;
+pub(super) const EXPLICIT_SUBMIT: KeyCode = KeyCode::Enter;
+
+#[derive(Clone, Debug)]
+pub(super) enum Prepared {
+    Expanded(String),
+    /// The pixels, and the source labels that a returned draft shows again.
+    Images(kuru_connectors::images::Attachments, Vec<String>),
+}
 
 /// A fresh workspace must never inherit a turn inbox, a pending input
 /// ticket, or permission to dispatch anything queued in the old workspace.
 pub(super) struct WorkspaceDraft {
     draft: SavedDraft,
     unsent: VecDeque<SavedDraft>,
+    omitted_images: bool,
 }
+
+const REATTACH: &str = "Text returned to draft · use Alt+I to reattach images";
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct Queue {
@@ -31,7 +41,7 @@ pub(super) struct Queue {
     waiting: usize,
     ids: VecDeque<Uuid>,
     /// A selection remains local. Only its raw draft enters the shared queue.
-    prepared: BTreeMap<Uuid, (String, String)>,
+    prepared: BTreeMap<Uuid, (String, Prepared)>,
     /// The raw draft whose MCP content is being fetched. No turn owns it yet,
     /// so it returns to the composer unless the fetch succeeds.
     pub(super) fetching: Option<String>,
@@ -67,10 +77,20 @@ impl Queue {
         self.waiting = 0;
     }
 
-    pub(super) fn take_prepared(&mut self, id: Uuid, session: &str, draft: &str) -> Option<String> {
-        let (origin, text) = self.prepared.remove(&id)?;
-        let position = self.ids.iter().position(|queued| *queued == id)?;
-        (origin == session && self.entries.get(position)?.0 == draft).then_some(text)
+    pub(super) fn take_prepared(
+        &mut self,
+        id: Uuid,
+        session: &str,
+        draft: &str,
+    ) -> Result<Option<Prepared>, ()> {
+        let Some((origin, content)) = self.prepared.remove(&id) else {
+            return Ok(None);
+        };
+        let position = self.ids.iter().position(|queued| *queued == id).ok_or(())?;
+        if origin != session || self.entries.get(position).ok_or(())?.0 != draft {
+            return Err(());
+        }
+        Ok(Some(content))
     }
 
     /// The public queue conveys IDs and order. Never render a remote draft.
@@ -142,6 +162,19 @@ impl Queue {
             .is_none_or(|input| input.withdraw(self.ids[index]))
     }
 
+    fn has_images(&self, index: usize) -> bool {
+        matches!(
+            self.ids.get(index).and_then(|id| self.prepared.get(id)),
+            Some((_, Prepared::Images(..)))
+        )
+    }
+
+    fn any_images(&self) -> bool {
+        self.prepared
+            .values()
+            .any(|(_, p)| matches!(p, Prepared::Images(..)))
+    }
+
     fn remove(&mut self, index: usize) -> Option<SavedDraft> {
         let draft = self.entries.remove(index)?;
         if let Some(id) = self.ids.remove(index) {
@@ -163,9 +196,10 @@ impl View {
     /// queue nor a later prompt or slash-command expansion passes here.
     pub(super) fn take_shell_draft(&mut self, event: &TerminalEvent) -> Option<String> {
         if matches!(event, TerminalEvent::Key(KeyEvent {
-            kind: KeyEventKind::Press, code: RUN_SHELL, modifiers, ..
+            kind: KeyEventKind::Press, code: EXPLICIT_SUBMIT, modifiers, ..
         }) if modifiers.is_empty())
             && self.input.starts_with('!')
+            && !self.images.selected()
             && self.idle_composer()
             && !self.input[1..].trim().is_empty()
         {
@@ -180,6 +214,23 @@ impl View {
     }
 
     pub(super) fn submit_or_queue(&mut self, join: bool) -> Option<String> {
+        if self.images.loading.is_some() {
+            self.notify("Finish the image selection before submitting");
+            return None;
+        }
+        if self.images_for_draft() {
+            if self.input.trim().is_empty() {
+                self.notify("Type a prompt for your images");
+                return None;
+            }
+            if self.busy
+                || self.input.starts_with(['!', '/'])
+                || super::mcp_input::selected(&self.input)
+            {
+                self.notify("Images need an idle plain prompt · Alt+I to remove");
+                return None;
+            }
+        }
         if self.input.trim().is_empty() {
             return None;
         }
@@ -253,7 +304,15 @@ impl View {
         match input.queue(command.clone(), None) {
             Ok(id) => {
                 if let Some(content) = prepared {
-                    self.queue.prepared.insert(id, content);
+                    self.queue
+                        .prepared
+                        .insert(id, (content.0, Prepared::Expanded(content.1)));
+                } else if self.images_for_draft() {
+                    let labels = std::mem::take(&mut self.images.labels);
+                    let images = std::mem::take(&mut self.images.group);
+                    self.queue
+                        .prepared
+                        .insert(id, (self.session.clone(), Prepared::Images(images, labels)));
                 }
                 self.queue
                     .push((command, cursor, Default::default()), id, false);
@@ -272,6 +331,7 @@ impl View {
         };
         let mut dirty = false;
         let mut refused = VecDeque::new();
+        let mut omitted_images = false;
         while let Some(receipt) = input.try_receipt() {
             let Some(index) = self.queue.ids.iter().position(|id| *id == receipt.id) else {
                 continue;
@@ -280,6 +340,7 @@ impl View {
                 // Group stopped drafts in composer order on settlement.
                 continue;
             }
+            omitted_images |= self.queue.has_images(index);
             let Some(draft) = self.queue.remove(index) else {
                 continue;
             };
@@ -307,7 +368,14 @@ impl View {
             }
         }
         if !refused.is_empty() {
-            self.restore_entries(refused, "Declined text returned to draft");
+            self.restore_entries(
+                refused,
+                if omitted_images {
+                    REATTACH
+                } else {
+                    "Declined text returned to draft"
+                },
+            );
         }
         dirty
     }
@@ -340,6 +408,9 @@ impl View {
                 self.notify("Empty the draft before taking back a command");
             }
             'e' => {
+                if self.queue.has_images(index) {
+                    self.notify(REATTACH);
+                }
                 if let Some(draft) = self.queue.remove(index) {
                     self.prepend_draft(draft);
                 }
@@ -367,6 +438,7 @@ impl View {
     /// commands have already refreshed the session, model and review handles.
     pub(super) fn ready_for_input(&self) -> bool {
         !(self.busy
+            || self.images.panel.is_some()
             || self.account.reviewing
             || self.picker.is_some_and(|picker| picker != Picker::Themes)
             || self.permission_prompt.is_some()
@@ -398,14 +470,20 @@ impl View {
                     input.withdraw(id);
                 }
             }
-            let entries = std::mem::take(&mut self.queue).entries;
-            self.restore_entries(entries, "Queue stopped · unsent messages returned to draft");
+            let queue = std::mem::take(&mut self.queue);
+            let notice = if queue.any_images() {
+                REATTACH
+            } else {
+                "Queue stopped · unsent messages returned to draft"
+            };
+            self.restore_entries(queue.entries, notice);
         }
     }
 
     pub(super) fn take_workspace_draft(&mut self) -> WorkspaceDraft {
         self.drain_inputs();
         WorkspaceDraft {
+            omitted_images: self.images.selected() || self.queue.any_images(),
             draft: self.take_draft(),
             unsent: std::mem::take(&mut self.queue).entries,
         }
@@ -417,6 +495,9 @@ impl View {
             saved.unsent,
             "Queue stopped · unsent messages returned to draft",
         );
+        if saved.omitted_images {
+            self.notify(REATTACH);
+        }
     }
 
     /// Build the prefix in one pass. Repeatedly inserting at the front of
@@ -456,6 +537,67 @@ impl View {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn prepared_image_is_bound_to_one_ticket_and_the_original_message() {
+        kuru_memory::test_support::closing(async {
+            let id = Uuid::new_v4();
+            let mut queue = Queue::default();
+            queue.push(("prompt".into(), 6, Default::default()), id, false);
+            let mut images = kuru_connectors::images::Attachments::default();
+            images
+                .push(
+                    kuru_connectors::images::PreparedImage::from_bytes(
+                        kuru_connectors::images::fixture_png(10, 8),
+                    )
+                    .await
+                    .unwrap(),
+                )
+                .unwrap();
+            queue
+                .prepared
+                .insert(id, ("session".into(), Prepared::Images(images, vec!["file".into()])));
+            assert!(
+                queue
+                    .take_prepared(Uuid::new_v4(), "session", "prompt")
+                    .unwrap()
+                    .is_none()
+            );
+            for (session, text) in [("second", "prompt"), ("session", "correction")] {
+                let mut stale = queue.clone();
+                assert!(stale.take_prepared(id, session, text).is_err());
+                assert!(stale.prepared.is_empty());
+            }
+            for action in ["take back", "queue stopped", "workspace changed"] {
+                let mut view = super::super::tests::fixture();
+                view.queue = queue.clone();
+                match action {
+                    "take back" => view.queue_control('e'),
+                    "queue stopped" => view.withdraw_queue(),
+                    _ => {
+                        let carry = view.take_workspace_draft();
+                        view.restore_workspace_draft(carry);
+                    }
+                }
+                assert_eq!(view.input, "prompt");
+                assert_eq!(view.notice.as_deref(), Some(REATTACH));
+                assert!(!view.queue.any_images());
+            }
+            let mut withdrawn = queue.clone();
+            withdrawn.remove(0);
+            assert!(withdrawn.prepared.is_empty());
+            assert!(
+                matches!(queue.take_prepared(id,"session","prompt"),Ok(Some(Prepared::Images(group, _))) if group.items()[0].dimensions()==(10,8))
+            );
+            assert!(
+                queue
+                    .take_prepared(id, "session", "prompt")
+                    .unwrap()
+                    .is_none()
+            );
+        })
+        .await
+    }
+
     #[test]
     fn prepared_mcp_input_stays_with_one_unmodified_local_submission() {
         let id = Uuid::new_v4();
@@ -464,11 +606,11 @@ mod tests {
         queue.push((draft.into(), draft.len(), Default::default()), id, false);
         queue
             .prepared
-            .insert(id, ("origin".into(), "filtered".into()));
+            .insert(id, ("origin".into(), Prepared::Expanded("filtered".into())));
         for (session, text) in [("other", draft), ("origin", "edited")] {
             let mut stale = queue.clone();
-            assert!(stale.take_prepared(id, session, text).is_none());
-            assert!(stale.take_prepared(id, "origin", draft).is_none());
+            assert!(stale.take_prepared(id, session, text).is_err());
+            assert!(stale.take_prepared(id, "origin", draft).unwrap().is_none());
         }
         let mut withdrawn = queue.clone();
         withdrawn.remove(0);
@@ -476,12 +618,13 @@ mod tests {
         assert!(
             queue
                 .take_prepared(Uuid::new_v4(), "origin", draft)
+                .unwrap()
                 .is_none()
         );
-        assert_eq!(
-            queue.take_prepared(id, "origin", draft).as_deref(),
-            Some("filtered")
-        );
-        assert!(queue.take_prepared(id, "origin", draft).is_none());
+        assert!(matches!(
+            queue.take_prepared(id, "origin", draft),
+            Ok(Some(Prepared::Expanded(value))) if value == "filtered"
+        ));
+        assert!(queue.take_prepared(id, "origin", draft).unwrap().is_none());
     }
 }

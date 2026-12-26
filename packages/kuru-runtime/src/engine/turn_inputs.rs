@@ -153,6 +153,7 @@ impl Harness {
     ) -> Result<ControlledTurnOutput> {
         self.run_interactive_with_reviews(
             prompt,
+            None,
             inbox,
             cancellation,
             kuru_connectors::ToolReviews {
@@ -168,6 +169,7 @@ impl Harness {
     pub(crate) async fn run_interactive_with_reviews(
         &mut self,
         prompt: &str,
+        images: Option<&kuru_connectors::images::Attachments>,
         inbox: &TurnInbox,
         cancellation: &CancellationToken,
         tools: kuru_connectors::ToolReviews<'_>,
@@ -185,7 +187,7 @@ impl Harness {
             prompt,
             None,
             &inbox.turn,
-            TurnOrigin::Local,
+            images.map_or(TurnOrigin::Local, TurnOrigin::Images),
             cancellation,
             TurnReviewChannels {
                 tools,

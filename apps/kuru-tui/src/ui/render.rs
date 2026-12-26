@@ -276,6 +276,9 @@ pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mu
         }
         return;
     }
+    if let Some(form) = &view.images.panel {
+        return draw_images(frame, view, form, area);
+    }
     if let Some(program) = view.active_program() {
         draw_program(frame, view, area, program);
     }
@@ -2189,6 +2192,22 @@ fn draw_footer(frame: &mut Frame<'_>, view: &View, mut area: Rect) {
         frame.render_widget(Paragraph::new(hint).style(style(theme, AMBER)), area);
         return;
     }
+    if view.images_for_draft()
+        && let Some(last) = view.images.group.items().last()
+    {
+        let send = if view.busy {
+            "wait"
+        } else if cfg!(windows) {
+            "F9 send"
+        } else {
+            "↵ send"
+        };
+        let count = view.images.group.items().len();
+        let size = super::attachments::size(last);
+        let hint = format!("  Images {count} · {size} · Alt+I manage · {send}");
+        frame.render_widget(Paragraph::new(hint).style(bold(theme, MINT)), area);
+        return;
+    }
     let shell = view.input.starts_with('!') && view.saved_input.is_none();
     let mcp = view.saved_input.is_none() && super::mcp_input::selected(&view.input);
     if !shell && !mcp && view.paste_chips.get_at(&view.input, view.cursor).is_some() {
@@ -2238,6 +2257,9 @@ fn draw_footer(frame: &mut Frame<'_>, view: &View, mut area: Rect) {
     let remaining = usize::from(area.width).saturating_sub(if right { 20 } else { 0 });
     if area.width >= 65 && remaining >= hint.width() + 10 {
         spans.push(Span::styled("  ·  /help", style(theme, MUTED)));
+        if remaining >= hint.width() + 29 && !view.busy && !shell && !mcp && view.queue.len() == 0 {
+            spans.push(Span::styled("  ·  Alt+I images", style(theme, MUTED)));
+        }
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
     if right {
@@ -2252,6 +2274,74 @@ fn draw_footer(frame: &mut Frame<'_>, view: &View, mut area: Rect) {
             Rect::new(area.right().saturating_sub(width), area.y, width, 1),
         );
     }
+}
+
+fn draw_images(frame: &mut Frame<'_>, view: &View, form: &super::attachments::Panel, area: Rect) {
+    let theme = &view.theme;
+    let group = view.images.group.items();
+    let outer = panel(
+        theme,
+        format!(" Attach image · {} selected ", group.len()),
+        MINT,
+    );
+    let inner = outer.inner(area);
+    frame.render_widget(outer, area);
+    let [path, keys, help, rows] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .areas(inner);
+    let text = format!("Path › {}", safe_preview_line(&form.path));
+    let scroll = (text.width() + 1).saturating_sub(usize::from(path.width)) as u16;
+    if !path.is_empty() {
+        frame.set_cursor_position((path.x + text.width() as u16 - scroll, path.y));
+    }
+    frame.render_widget(
+        Paragraph::new(text)
+            .scroll((0, scroll))
+            .style(bold(theme, TEXT)),
+        path,
+    );
+    let submit = if cfg!(windows) { "F9" } else { "↵" };
+    frame.render_widget(
+        Paragraph::new(format!(
+            "{submit} attach · F2 paste image · Esc done · ↑↓ select · Delete remove"
+        ))
+        .style(style(theme, MINT)),
+        keys,
+    );
+    frame.render_widget(
+        Paragraph::new(
+            form.hint
+                .unwrap_or("PNG, JPEG, WebP or still GIF · Pixels are not redacted"),
+        )
+        .style(style(theme, AMBER)),
+        help,
+    );
+    let start = (form.selected + 1).saturating_sub(usize::from(rows.height));
+    let list = group
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(usize::from(rows.height))
+        .map(|(index, image)| {
+            let selected = index == form.selected;
+            let cursor = if selected { "›" } else { " " };
+            let item = format!(
+                "{cursor} Image {} · {} · {}",
+                index + 1,
+                super::attachments::size(image),
+                view.images.labels[index]
+            );
+            ListItem::new(item).style(if selected {
+                bold(theme, MINT)
+            } else {
+                style(theme, TEXT)
+            })
+        });
+    frame.render_widget(List::new(list), rows);
 }
 
 fn draw_notes(

@@ -82,7 +82,8 @@ pub use providers::{
 };
 #[cfg(feature = "test-support")]
 pub use providers::{
-    subscription_canary_test_endpoint, subscription_canary_with_auth_test_endpoint,
+    estimate_subscription_fixture, subscription_canary_test_endpoint,
+    subscription_canary_with_auth_test_endpoint,
 };
 pub use redaction::{
     MIN_EXCERPT_BYTES, ProjectionError, json as project_json, text as project_text,
@@ -92,7 +93,7 @@ pub use shell_diagnostic::{
     MAX_SHELL_PREVIEW_BYTES, McpProgress, ShellPreview, ShellPreviewSnapshot, ShellProgress,
     ShellStream, ToolPreviewSnapshot, ToolProgress,
 };
-pub use tool_output::is_permission_denied;
+pub use tool_output::{is_permission_denied, is_permission_required};
 pub use tool_result::{ProjectedToolResult, RETAINED_TOOL_BYTES, ToolResultBudget};
 #[cfg(any(test, feature = "test-support"))]
 pub use tools::ParallelReadTestGate;

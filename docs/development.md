@@ -211,6 +211,10 @@ to `[workspace.dependencies]` and unrecognized inputs. Changes to `.cargo`
 or the Rust toolchain also select all packages.
 
 Ubuntu secret-store tests run in an isolated D-Bus session.
+Linux clipboard tests use `xvfb` and `xauth` for a private X11 server and
+`timeout` from GNU coreutils to bound the fixture.
+The equivalent macOS and Windows fixtures use a named pasteboard and a
+private window station. None of these tests writes to your clipboard.
 The separate PR title check and path-filtered engine reproducibility job
 still run.
 

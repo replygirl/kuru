@@ -214,6 +214,23 @@ Help, settings, status messages, errors, notices and tool data remain literal.
 HTML, mathematical notation, diagrams, images and footnotes keep their source
 text. Session exports and headless output retain the original messages.
 
+### Image attachments
+
+Alt+I opens a project path field and lists the images on the current
+draft, in order. Press F2 in that panel to attach an image from the
+desktop clipboard. Normal text paste still inserts text. If the clipboard
+is unavailable, enter a project path. Enter attaches a file and later sends the prompt.
+Use F9 for both actions on Windows, where pasted returns can look like
+keystrokes. The selection shows names, dimensions and reductions.
+Press ↑ or ↓ and Delete to remove one, or Esc to return to the draft.
+An unsupported file leaves the prompt and earlier selections intact.
+
+Use an idle plain prompt. Image attachments stay out of shell drafts,
+slash commands and MCP inclusions. The terminal shows a placeholder for
+each sent image. Recalled text and text returned from the queue need
+a fresh selection. The terminal prompts you to reattach images. Review
+the [image formats and limits](usage.md#attach-an-image) before sending.
+
 ### Shell drafts
 
 A leading `!` offers a shell command only in the idle interactive composer.

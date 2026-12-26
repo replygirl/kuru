@@ -165,6 +165,14 @@ jobs:
           rustup component add llvm-tools-preview --toolchain 1.99.0
           cov="$(mise bin-paths aqua:taiki-e/cargo-llvm-cov)/cargo-llvm-cov"
           "$cov" llvm-cov show-env --sh > "$RUNNER_TEMP/test-profile.sh"
+      - name: Ensure an isolated X11 display for clipboard tests
+        if: runner.os == 'Linux' && contains(matrix.batch.tests, 'kuru-platform:')
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          if ! command -v xvfb-run || ! command -v Xvfb || ! command -v xauth; then
+            timeout 187 sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=/dev/null install -y --no-install-recommends xvfb xauth
+          fi
       - name: Test changed packages
         if: matrix.batch.tests != ''
         env:

@@ -3,6 +3,8 @@
 
 pub mod attached;
 pub mod browser;
+#[cfg(feature = "clipboard")]
+pub(crate) mod clipboard;
 pub mod console;
 pub mod console_input;
 pub(crate) mod credential_lock;

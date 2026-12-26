@@ -26,6 +26,8 @@ pub(crate) enum AgentRole {
 #[derive(Clone, Copy)]
 pub(super) enum TurnOrigin<'a> {
     Local,
+    Images(&'a kuru_connectors::images::Attachments),
+    Retry(Option<&'a str>),
     Other,
     Agent(&'a AgentMessage),
 }
@@ -41,7 +43,7 @@ impl<'a> TurnOrigin<'a> {
     pub(super) fn agent(self) -> Option<&'a AgentMessage> {
         match self {
             Self::Agent(message) => Some(message),
-            Self::Local | Self::Other => None,
+            Self::Local | Self::Images(_) | Self::Retry(_) | Self::Other => None,
         }
     }
 }

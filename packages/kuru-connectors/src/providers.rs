@@ -138,6 +138,23 @@ fn estimate_native_input(
 
 #[async_trait]
 pub trait Provider: Send + Sync {
+    /// Whether this exact route and model can take pixels in a tool result.
+    /// The connector still checks the actual continuation against its limits.
+    fn supports_image_tools(&self, _model: &str) -> bool {
+        false
+    }
+
+    /// Whether the actor's next continuation has room for the images that its
+    /// current batch of calls has read. A continuation keeps every image of
+    /// the request before it, and the runtime cannot take any of them out.
+    async fn check_tool_images(
+        &self,
+        _actor: &str,
+        _images: &crate::images::Attachments,
+    ) -> Result<()> {
+        Ok(())
+    }
+
     /// Validate this route's local identity for a stored result without
     /// listing models, refreshing credentials or sending any request.
     async fn check_local_identity(&self) -> Result<()> {
@@ -268,8 +285,11 @@ pub async fn largest_fitting_context_prefix(
             estimate: base_estimate,
         });
     }
-    let all = measure(source.len()).await?;
-    if fits(&all) {
+    let candidate = |result: Result<ContextEstimate>| match result {
+        Err(error) if error.is::<crate::images::RequestLimit>() => Ok(None),
+        other => other.map(|estimate| fits(&estimate).then_some(estimate)),
+    };
+    if let Some(all) = candidate(measure(source.len()).await)? {
         return Ok(ContextPrefixEstimate {
             selected_messages: source.len(),
             estimate: all,
@@ -284,8 +304,7 @@ pub async fn largest_fitting_context_prefix(
     let mut selected = base_estimate;
     while low + 1 < high {
         let middle = low + (high - low) / 2;
-        let estimate = measure(middle).await?;
-        if fits(&estimate) {
+        if let Some(estimate) = candidate(measure(middle).await)? {
             low = middle;
             selected = estimate;
         } else {
@@ -711,6 +730,8 @@ struct Pending {
     native_output_ranges: Vec<Range<usize>>,
     output: Vec<Value>,
     calls: Vec<String>,
+    /// Limits of the model that made these calls.
+    limits: vision::Limits,
 }
 
 /// Standard Responses API transport. Pending native output (including encrypted
@@ -786,7 +807,7 @@ impl ResponsesProvider {
     ) -> vision::Projection {
         let limits = if self.is_subscription()
             && (pending.is_some_and(|p| p.images.any())
-                || request.messages.iter().any(vision::has_images))
+                || request.messages.iter().any(Message::has_images))
         {
             self.vision.limits(&request.model)
         } else {
@@ -1056,7 +1077,7 @@ fn provider_text(message: &Message) -> Result<String> {
 }
 
 fn encoded_message(message: &Message, projection: &mut vision::Projection) -> Result<Value> {
-    if vision::has_images(message) {
+    if message.has_images() {
         return Ok(json!({"role":"user","content":projection.content(message,false)?}));
     }
     let content = provider_text(message)?;
@@ -1093,7 +1114,7 @@ fn input_items_selected(
     // matching tool receipt must not let an earlier unsupported block vanish
     // from validation and reach a provider dispatch.
     for message in messages {
-        if subscription && vision::has_images(message) {
+        if subscription && message.has_images() {
             vision::validate(message)?;
         } else {
             provider_text(message)?;
@@ -1185,7 +1206,7 @@ fn input_items_selected(
     ranges.push(output_start..input.len());
     for call in &pending.calls {
         let (output, message) = &found[call];
-        let output = if vision::has_images(message) {
+        let output = if message.has_images() {
             projection.content(message, true)?
         } else {
             Value::String(output_text(output))
@@ -1209,7 +1230,12 @@ struct PreparedResponsesRequest {
     context: ContextEstimate,
 }
 
-#[cfg(test)]
+#[cfg(feature = "test-support")]
+pub fn estimate_subscription_fixture(request: &CompletionRequest) -> Result<ContextEstimate> {
+    Ok(prepare_responses_request(ModelRoute::CodexSubscription, true, request, None)?.context)
+}
+
+#[cfg(any(test, feature = "test-support"))]
 fn prepare_responses_request(
     route: ModelRoute,
     subscription: bool,
@@ -1397,7 +1423,7 @@ fn prepare_projected_request(
                     .current_message_count
                     .unwrap_or(request.messages.len()),
             )
-            .any(vision::has_images);
+            .any(Message::has_images);
         context.sources.push(
             projection
                 .images
@@ -1506,6 +1532,24 @@ fn usage(value: &Value) -> Usage {
 
 #[async_trait]
 impl Provider for ResponsesProvider {
+    fn supports_image_tools(&self, model: &str) -> bool {
+        self.is_subscription() && self.vision.limits(model).supports_input()
+    }
+
+    async fn check_tool_images(
+        &self,
+        actor: &str,
+        images: &crate::images::Attachments,
+    ) -> Result<()> {
+        let actor = self.actor(actor).await?;
+        let pending = actor.lock().await;
+        let Some(pending) = pending.as_ref() else {
+            return Ok(());
+        };
+        let text = serde_json::to_vec(&(&pending.input, &pending.output))?.len();
+        pending.images.check_with(images, pending.limits, text)
+    }
+
     fn destination(&self) -> Option<ContextDestination> {
         match &self.auth {
             Authentication::Environment(_) => ContextDestination::responses(&self.base),
@@ -1759,6 +1803,7 @@ impl ResponsesProvider {
                     .context("missing output")?
                     .clone(),
                 calls: result.calls().into_iter().map(|call| call.id).collect(),
+                limits: self.vision.limits(&request.model),
             })
         };
         Ok(SettledCompletion {
@@ -3171,6 +3216,7 @@ mod tests {
                 json!({"type":"function_call","call_id":"a","name":"file_read","arguments":"{}"}),
             ],
             calls: vec!["a".into()],
+            limits: vision::Limits::default(),
         };
         request.messages = vec![Message::tool_result("a", json!("receipt"), false)];
         request.current_message_count = Some(1);
@@ -3226,6 +3272,7 @@ mod tests {
             native_output_ranges: vec![],
             output: vec![],
             calls: vec!["a".into(), "b".into()],
+            limits: vision::Limits::default(),
         };
         let messages = vec![Message::tool_result("a", json!("ok"), false)];
         assert!(input_items(&messages, Some(&pending), Some(1)).is_err());

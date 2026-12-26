@@ -37,7 +37,7 @@ tempfile.workspace = true
 cap-std.workspace = true
 cap-fs-ext.workspace = true
 kuru-core.workspace = true
-kuru-platform.workspace = true
+kuru-platform = { workspace = true, features = ["clipboard"] }
 getrandom.workspace = true
 sha2.workspace = true
 similar.workspace = true
@@ -53,8 +53,15 @@ url.workspace = true
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+image = { workspace = true, features = ["tiff"] }
+
+[target.'cfg(windows)'.dependencies]
+image = { workspace = true, features = ["bmp"] }
+
 [dev-dependencies]
 axum.workspace = true
+image = { workspace = true, features = ["bmp"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

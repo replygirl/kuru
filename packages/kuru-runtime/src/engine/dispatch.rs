@@ -15,6 +15,7 @@ pub(super) struct Dispatch<'a> {
     pub(super) hook_host: Arc<HookHost>,
     pub(super) hook_budget: &'a Arc<HookBudget>,
     pub(super) catalog: Arc<kuru_connectors::ToolCatalog>,
+    pub(super) images: kuru_connectors::images::Attachments,
     pub(super) used: usize,
     pub(super) jobs: Vec<work::Assignment>,
     pub(super) speaker_results: Vec<work::Reply>,
@@ -123,6 +124,11 @@ impl Harness {
         let hook_budget = turn.hook_budget;
         let offer = turn.catalog.clone();
         let mut catalog = self.turn_tools(actor, offer.tools(), pending.is_some());
+        if catalog.iter().any(|tool| tool.name == "image_read")
+            && !self.tool_batches.image_read_offered(actor)
+        {
+            catalog.to_mut().retain(|tool| tool.name != "image_read");
+        }
         // The shared turn catalog predates each actor's personal grant.
         // Reconstruct the same offer from this exact outstanding batch.
         if let Some(grant) = self.tool_batches.grant(actor)
@@ -164,6 +170,8 @@ impl Harness {
         let replying = matches!(self.activation.exchange, exchange::State::Pending(_));
         let mut reports = Vec::new();
         let mut inputs = Vec::new();
+        // Images that this batch has read so far for its one continuation.
+        let mut batch_images = kuru_connectors::images::Attachments::default();
         let mut instructions_refreshed = proposed_at != turn.instruction_generation;
         let mut call_index = 0;
         let mut pending_admission: Option<(ToolHookAdmission, tokio::time::Instant)> = None;
@@ -306,6 +314,7 @@ impl Harness {
                 project_receipt,
                 admitted,
             );
+            let mut image = None;
             let mut origin = if project_receipt {
                 ResultOrigin::Runtime
             } else {
@@ -502,6 +511,32 @@ impl Harness {
                     if result.is_err() {
                         self.tools.drain_file_workers().await;
                     }
+                    let mut result = result;
+                    if let Ok(outcome) = &mut result
+                        && outcome.result.is_ok()
+                        && let Some(pixels) = &outcome.image
+                    {
+                        // The next request carries these pixels whether or not
+                        // they fit. Let the part choose while it still can.
+                        let mut with_this = batch_images.clone();
+                        let room = match with_this.push(pixels.clone()) {
+                            Ok(()) => {
+                                self.provider
+                                    .check_tool_images(&self.namespace(actor), &with_this)
+                                    .await
+                            }
+                            Err(error) => Err(error),
+                        };
+                        match room {
+                            Ok(()) => batch_images = with_this,
+                            Err(error) => {
+                                outcome.image = None;
+                                outcome.result = Err(anyhow::anyhow!(
+                                    "the image does not fit beside the images already in this request: {error}"
+                                ));
+                            }
+                        }
+                    }
                     let result = result
                         .and_then(|outcome| {
                             if let Some(instructions) = outcome.instructions {
@@ -514,7 +549,12 @@ impl Harness {
                                 turn.instruction_generation += 1;
                                 instructions_refreshed = true;
                             }
-                            outcome.result
+                            let metadata = outcome.result?;
+                            if let Some(pixels) = outcome.image {
+                                turn.images.push(pixels.clone())?;
+                                image = Some(pixels);
+                            }
+                            Ok(metadata)
                         })
                         .map_err(|error| {
                             if effect.load(Ordering::Acquire) {
@@ -528,8 +568,14 @@ impl Harness {
                     result
                 }
             };
-            let (receipt, settled, post) =
-                self.record_tool(actor, &call, &result, admitted, origin, card.as_ref());
+            let (receipt, settled, post) = self.record_tool(
+                actor,
+                &call,
+                (&result, image),
+                admitted,
+                origin,
+                card.as_ref(),
+            );
             self.emit_event(settled);
             self.tool_batches.flush(&self.memory, actor).await?;
             self.settle_post_tool_hooks(

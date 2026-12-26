@@ -5,6 +5,8 @@ use serde_json::Value;
 
 /// A producer result before the single ToolHost projection boundary.
 pub(crate) enum ToolExecution {
+    /// The only producer of an image result is checked native file access.
+    Image(crate::images::PreparedImage),
     /// Producer text that has not crossed ToolHost's redaction boundary.
     Text(String),
     /// Producer JSON that has not crossed ToolHost's redaction boundary.
@@ -127,4 +129,12 @@ pub fn is_permission_denied(error: &Error) -> bool {
                 ToolFailureKind::PermissionDenied | ToolFailureKind::PermissionRequired
             )
         })
+}
+
+/// A foreground decision could authorize this request. An explicit deny
+/// never satisfies this predicate.
+pub fn is_permission_required(error: &Error) -> bool {
+    error
+        .downcast_ref::<ProjectedToolError>()
+        .is_some_and(|error| error.kind == ToolFailureKind::PermissionRequired)
 }

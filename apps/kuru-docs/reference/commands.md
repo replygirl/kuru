@@ -616,6 +616,43 @@ owned cleanup.
 | `141` | Broken stdout after awaited owned cleanup                                              |
 | `1`   | Other failure, uncertainty or cleanup failure                                          |
 
+With a ChatGPT subscription, type a plain prompt and press Alt+I.
+Press F2 in the panel to paste an image from your desktop clipboard.
+If the clipboard is unavailable, attach a project file by path. Enter
+the path and press Enter, or F9 on Windows. The same key sends the draft.
+Open Alt+I again to review the names and dimensions.
+Use ↑ and ↓ to select, Delete to remove and Esc to return.
+
+```sh
+kuru --provider codex run "Compare the diagrams" --image first.png --image next.jpg
+```
+
+Repeat `--image PATH` for ordered images under the selected workspace.
+The `file_read` policy applies. A headless refusal ends with
+`permission_required` or `permission_denied` in the final JSON line on
+stderr (status 3). Invalid files give `image_rejected` (status 2). Use
+PNG, JPEG, still GIF or still WebP up to 20 MiB each. Clipboard bitmaps
+in the desktop's native format can transfer up to 128 MiB. Images scale down
+proportionally to fit 2048 × 2048. Kuru reports the reduction. A prompt
+can hold up to 1,500 images, 14 MiB of prepared Base64 data and 128 MiB
+of decoded pixels. Smaller model and context limits still apply. Repeat
+the same images in order for exact retry. Check pixels for secrets before
+sending. They remain in conversation history and typed exports.
+
+With a ChatGPT subscription a part can use `image_read` to see a
+project image. The prepared pixels go to the calling part and remain
+in its private history. A direct command prints the image format, sizes
+and scaling flag. It does not print the pixels or send them to a model.
+
+```sh
+kuru tool image_read --args '{"path":"diagram.png"}'
+```
+
+If a direct `image_read` or `lsp` call needs permission, the command
+leaves stdout empty and exits with status 3. The final JSON line on
+stderr includes `tool`, `message` and `error`. An unresolved ask reports
+`permission_required`. An explicit denial reports `permission_denied`.
+
 For an unconfirmed ChatGPT destination, memory startup notices may appear
 first. The final stderr line is a JSON object with
 `error` set to `chatgpt_destination_unconfirmed`, a message and an action.

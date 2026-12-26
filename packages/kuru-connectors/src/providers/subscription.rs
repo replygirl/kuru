@@ -67,6 +67,22 @@ impl SubscriptionSession {
 
 #[async_trait]
 impl Provider for SubscriptionSession {
+    fn supports_image_tools(&self, model: &str) -> bool {
+        self.0.try_read().ok().is_some_and(|active| {
+            active
+                .as_ref()
+                .is_some_and(|provider| provider.supports_image_tools(model))
+        })
+    }
+
+    async fn check_tool_images(
+        &self,
+        actor: &str,
+        images: &crate::images::Attachments,
+    ) -> Result<()> {
+        self.active().await?.check_tool_images(actor, images).await
+    }
+
     fn reports_attempts(&self) -> bool {
         true
     }

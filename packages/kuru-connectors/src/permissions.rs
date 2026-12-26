@@ -703,6 +703,7 @@ fn selector_label(selector: &PermissionSelector) -> String {
 const fn native_label(name: NativeTool) -> &'static str {
     match name {
         NativeTool::FileRead => "file read",
+        NativeTool::ImageRead => "image read (pixels are not redacted)",
         NativeTool::Lsp => "language server file query",
         NativeTool::FileList => "file list",
         NativeTool::Grep => "grep",
