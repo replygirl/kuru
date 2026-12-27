@@ -2,6 +2,7 @@
 
 mod authentication;
 pub mod cli;
+pub use cli::sdk;
 mod commands;
 mod control;
 mod diagnostics;

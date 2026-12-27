@@ -34,6 +34,10 @@ pub(super) async fn spawn(
         "--no-dream".into(),
     ];
     args.extend(suffix.iter().map(OsString::from));
+    spawn_program(env, env!("CARGO_BIN_EXE_kuru"), args).await
+}
+
+pub(super) fn isolated_environment(env: &Sandbox) -> Vec<(OsString, OsString)> {
     let root = env.root.path();
     let mut environment: Vec<(OsString, OsString)> = vec![
         (
@@ -62,9 +66,19 @@ pub(super) async fn spawn(
             environment.push((key.into(), value));
         }
     }
+    environment
+}
+
+pub(super) async fn spawn_program(
+    env: &Sandbox,
+    program: &str,
+    args: Vec<OsString>,
+) -> Result<(Worker, Input, Output)> {
+    let root = env.root.path();
+    let environment = isolated_environment(env);
     #[cfg(unix)]
     let (child, input, output) = {
-        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_kuru"));
+        let mut cmd = std::process::Command::new(program);
         cmd.current_dir(root)
             .args(&args)
             .env_clear()
@@ -78,7 +92,7 @@ pub(super) async fn spawn(
     #[cfg(windows)]
     let (child, input, output) = {
         use kuru_platform::windows::process::{Lifetime, NativeSpawnSpec, Stdio};
-        let mut spec = NativeSpawnSpec::new(env!("CARGO_BIN_EXE_kuru").into(), root.to_owned());
+        let mut spec = NativeSpawnSpec::new(program.into(), root.to_owned());
         spec.lifetime = Lifetime::FixtureBreakawayJob;
         spec.args = args;
         spec.environment = environment;
@@ -145,7 +159,7 @@ impl Drop for Worker {
     }
 }
 
-/// A real provider exchange proposes one file write, then observes its receipt.
+/// A real provider exchange proposes file writes, then observes the receipt.
 /// The token, workspace and HTTP service are isolated to the test.
 pub(super) struct WriteFixture {
     refused: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -157,6 +171,21 @@ impl WriteFixture {
         env: &Sandbox,
         permission: &str,
         target: &'static str,
+    ) -> Result<Self> {
+        let fixture = Self::unapproved(env, permission, target, None).await?;
+        let approved = env
+            .command_for("responses")
+            .args(["trust", "approve", "--yes"])
+            .output()?;
+        ensure!(approved.status.success(), "{approved:?}");
+        Ok(fixture)
+    }
+
+    pub(super) async fn unapproved(
+        env: &Sandbox,
+        permission: &str,
+        target: &'static str,
+        second: Option<&'static str>,
     ) -> Result<Self> {
         use axum::{
             Json, Router,
@@ -179,11 +208,6 @@ impl WriteFixture {
                 listener.local_addr()?
             ),
         )?;
-        let approved = env
-            .command_for("responses")
-            .args(["trust", "approve", "--yes"])
-            .output()?;
-        ensure!(approved.status.success(), "{approved:?}");
         let refused = Arc::new(AtomicBool::new(false));
         let captured = refused.clone();
         let app=Router::new()
@@ -197,10 +221,21 @@ impl WriteFixture {
                     json!([{"type":"message","content":[{"type":"output_text","text":"PRIVATE_DELIBERATION"}]}])
                 } else if let Some(receipt)=receipt {
                     captured.store(receipt.to_string().contains("permission required"), Ordering::SeqCst);
-                    json!([{"type":"message","content":[{"type":"output_text","text":"Final answer"}]}])
+                    // Confirm both prompt activation and mutation deferral in
+                    // the SDK fixture without returning private source text.
+                    let answer = if request["instructions"].as_str().is_some_and(|v| v.contains("PRIVATE_INSTRUCTION_BODY"))
+                        && receipt.to_string().contains("the original call made no change") { "Replanned" } else { "Final answer" };
+                    json!([{"type":"message","content":[{"type":"output_text","text":answer}]}])
                 } else {
-                    json!([{"type":"function_call","id":"step","call_id":"attempt","name":"file_write",
-                        "arguments":json!({"path":target,"content":"PRIVATE_FILE_DATA"}).to_string()}])
+                    let write = |id: &str, path: &str| json!({
+                        "type":"function_call", "id":format!("step-{id}"),"call_id":id,"name":"file_write",
+                        "arguments":json!({"path":path,"content":"PRIVATE_FILE_DATA"}).to_string()
+                    });
+                    let mut calls = vec![write("attempt", target)];
+                    if let Some(other) = second {
+                        calls.push(write("extra", other));
+                    }
+                    Value::Array(calls)
                 };
                 let event=json!({"type":"response.completed","response":{
                     "id":"fixture","status":"completed","output":output,
