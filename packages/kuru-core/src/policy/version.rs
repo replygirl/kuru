@@ -65,11 +65,13 @@ fn hex(bytes: &[u8]) -> String {
 pub(super) fn digest(value: impl Serialize) -> String {
     // Nested declaration values must be independent of input object order
     // even if another dependency enables serde_json's preserve_order feature.
+    #[expect(
+        clippy::expect_used,
+        reason = "Only resolved policy values with JSON keys, bounded numbers and derived data serialization reach the internal digest"
+    )]
     let mut value = serde_json::to_value(value).expect("serializable mode values");
     value.sort_all_objects();
-    hex(&Sha256::digest(
-        serde_json::to_vec(&value).expect("JSON value"),
-    ))
+    hex(&Sha256::digest(value.to_string().as_bytes()))
 }
 
 impl ModeProfile {
