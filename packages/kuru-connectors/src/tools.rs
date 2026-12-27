@@ -234,16 +234,21 @@ mod language;
 mod mentions;
 pub use mentions::{MentionListing, MentionSource};
 mod parallel;
+pub(crate) mod profiles;
 #[cfg(any(test, feature = "test-support"))]
 pub use parallel::ParallelReadTestGate;
 pub use parallel::{
     ParallelReadAdmission, ParallelReadCancellation, ParallelReadCancelled, PreparedRead,
 };
+pub use profiles::ShellReview;
+use profiles::{Launch, SetupRefused};
 
-/// File tools operate under an opened directory capability. Shell and MCP
-/// authorization grant process/server authority; cwd is not an OS sandbox.
+/// File tools use a directory capability. A restricted shell separately
+/// needs native enforcement. MCP servers keep their own authority.
 pub struct ToolHost {
     files: FileTools,
+    #[cfg(target_os = "macos")]
+    shell_user_config: Option<PathBuf>,
     subscription: bool,
     language: Option<language::Servers>,
     root_excluded: bool,
@@ -336,6 +341,7 @@ pub struct ToolReviews<'a> {
     /// What the question panel calls whoever asks. Without it, the panel
     /// shows the actor's ID.
     pub asker: Option<&'a str>,
+    pub shell: Option<&'a ShellReview>,
 }
 
 /// The concrete provider call that proposed a tool effect. Direct user file
@@ -383,7 +389,7 @@ impl ToolInvocationContext {
 
 enum ToolInvocationOrigin {
     DirectUser,
-    ComposerShell(Arc<AtomicBool>),
+    ComposerShell,
     Actor(ToolInvocationContext, Option<Box<crate::JobScope>>),
     ActorUnattributed,
 }
@@ -550,6 +556,8 @@ impl ToolHost {
         root_guard.revalidate()?;
         Ok(Self {
             subscription: config.provider == "codex",
+            #[cfg(target_os = "macos")]
+            shell_user_config: None,
             mcp: McpHosts::with_retained_root(root_guard.clone(), &config.mcp)?
                 .with_unavailable(&config.unavailable.mcp),
             language: language::Servers::new(&config.lsp),
@@ -603,8 +611,14 @@ impl ToolHost {
             .find(|p| p.is_dir())
             .context("missing user configuration root")?;
         let prefix = existing.canonicalize()?;
+        let resolved = prefix.join(absolute.strip_prefix(existing)?);
+        #[cfg(target_os = "macos")]
+        {
+            // An extra cache root could cover configuration outside the
+            // ordinary workspace. Keep that write exclusion as well.
+            self.shell_user_config = Some(resolved.clone());
+        }
         if DirectoryExclusion::new(&self.files.root)?.excludes_path(&prefix)? {
-            let resolved = prefix.join(absolute.strip_prefix(existing)?);
             self.files.user_config = Some(Arc::new(DirectoryExclusion::new(&resolved)?));
         }
         Ok(self)
@@ -1130,7 +1144,7 @@ impl ToolHost {
             .permissions
             .advertises(&PermissionSelector::native(NativeTool::Shell))
         {
-            let authority = self.permissions.shell_authority()?;
+            let authority = self.permissions.shell_description()?;
             specs.push(spec(
                 "shell",
                 &format!(
@@ -1341,16 +1355,17 @@ impl ToolHost {
         cancelled: impl std::future::Future<Output = ()>,
     ) -> Result<Option<String>> {
         let result = {
-            let launched = Arc::new(AtomicBool::new(false));
+            let review = ShellReview::default();
             let dispatch = self.execute_dispatch(
                 "shell",
                 json!({"command": command}),
                 ToolReviews {
                     permission: approval,
+                    shell: Some(&review),
                     ..Default::default()
                 },
                 false,
-                ToolInvocationOrigin::ComposerShell(launched.clone()),
+                ToolInvocationOrigin::ComposerShell,
                 None,
                 Some(hold),
                 None,
@@ -1358,14 +1373,7 @@ impl ToolHost {
             tokio::pin!(dispatch);
             tokio::select! {
                 biased;
-                // Never advance permission review after cancellation. Once
-                // launched, collect a result already delivered by the owner
-                // before dropping the caller and interrupting pending work.
-                () = cancelled => if launched.load(Ordering::Relaxed) {
-                    futures::FutureExt::now_or_never(dispatch)
-                } else {
-                    None
-                },
+                () = cancelled => review.collect_on_cancel(dispatch.as_mut()),
                 outcome = &mut dispatch => Some(outcome),
             }
         };
@@ -1912,33 +1920,6 @@ impl FileTools {
 }
 
 impl ToolHost {
-    /// Bind the profile decision to the immutable, validated post-hook
-    /// arguments. Never infer a broader profile from a failed launch.
-    async fn shell_gate(
-        &self,
-        tool: NativeTool,
-        args: &Value,
-        selected: Option<ShellSelection>,
-        approval: Option<&ApprovalSender>,
-    ) -> Result<Option<&'static str>> {
-        let selected = selected.context("shell selection missing at dispatch")?;
-        self.permissions.check_shell(selected)?;
-        if !selected.profile.restricted() {
-            return Ok(None);
-        }
-        let invocation = PermissionInvocation::new(PermissionSelector::native(tool), None, args)?;
-        ensure!(
-            self.permissions
-                .unrestricted_once(&invocation, selected, approval)
-                .await?,
-            "Kuru shell · {}\nOS enforcement unavailable · command never started",
-            selected.profile
-        );
-        self.files.check_root().await?;
-        self.permissions.check_shell(selected)?;
-        Ok(Some("unrestricted once"))
-    }
-
     #[expect(
         clippy::too_many_arguments,
         reason = "native and MCP dispatch keeps approval, authority and result projection explicit"
@@ -1963,6 +1944,7 @@ impl ToolHost {
             questions,
             stop,
             asker,
+            shell: shell_review,
         } = reviews;
         if !args.is_object() {
             return Err(ToolFailure::built_in(anyhow::anyhow!(
@@ -2125,26 +2107,43 @@ impl ToolHost {
                         "expected one shell job argument"
                     );
                     if name == "shell_start" {
-                        let command = string(&args, "command")?.to_owned();
+                        let command = string(&args, "command")?;
                         let hold = hold.context("missing shell job session ownership")?;
                         ensure!(!command.trim().is_empty(), "shell start refused");
-                        let note = self
-                            .shell_gate(NativeTool::ShellStart, &args, shell, approval)
-                            .await?;
-                        let info = self
-                            .jobs
-                            .start(
-                                &context,
-                                *scope,
-                                command,
-                                note,
-                                self.files.root_guard.clone(),
-                                self.files.root.clone(),
-                                hold,
-                                effect,
-                            )
-                            .await?;
-                        Ok(serde_json::to_value(info)?)
+                        let mut attempts = Some(*scope);
+                        self.checked_shell(
+                            NativeTool::ShellStart,
+                            &args,
+                            shell,
+                            approval,
+                            None,
+                            |launch| {
+                                let attempt = attempts.take().map(|scope| {
+                                    if !launch.confined() {
+                                        return scope;
+                                    }
+                                    let (attempt, retry) = scope.with_retry();
+                                    attempts = Some(retry);
+                                    attempt
+                                });
+                                async {
+                                    let info = self
+                                        .jobs
+                                        .start(
+                                            &context,
+                                            attempt.context("shell job launch already consumed")?,
+                                            command.to_owned(),
+                                            launch,
+                                            self.files.root_guard.clone(),
+                                            hold.clone(),
+                                            effect,
+                                        )
+                                        .await?;
+                                    Ok(serde_json::to_value(info)?)
+                                }
+                            },
+                        )
+                        .await
                     } else {
                         self.jobs
                             .access(
@@ -2182,44 +2181,40 @@ impl ToolHost {
                         .transpose()?
                         .unwrap_or(Limit::Idle(SHELL_IDLE));
                     let command = string(&args, "command")?;
-                    let note = Box::pin(self.shell_gate(NativeTool::Shell, &args, shell, approval))
-                        .await?;
-                    if let Some(effect) = effect {
-                        effect.store(true, Ordering::Release);
-                    }
-                    if let ToolInvocationOrigin::ComposerShell(launched) = origin {
-                        launched.store(true, Ordering::Relaxed);
-                    }
-                    let result = shell_with_progress(
-                        &self.shells,
-                        self.files.root_guard.clone(),
-                        self.files.root.clone(),
-                        command,
-                        limit,
-                        progress,
-                        hold.clone(),
-                    )
-                    .await
-                    .map_err(|error| {
-                        if let Some(note) = note {
-                            if let Some(diagnostic) =
-                                error.downcast_ref::<ProjectedShellDiagnostic>()
-                            {
-                                return ProjectedShellDiagnostic(format!(
-                                    "Kuru shell · {note}\n{diagnostic}"
-                                ))
-                                .into();
+                    Box::pin(self.checked_shell(
+                        NativeTool::Shell,
+                        &args,
+                        shell,
+                        approval,
+                        shell_review,
+                        |launch| async {
+                            if let Some(effect) = effect {
+                                effect.store(true, Ordering::Release);
                             }
-                            return error.context(format!("Kuru shell · {note}"));
-                        }
-                        error
-                    })?;
-                    let mut output: Value =
-                        serde_json::from_str(&result).context("shell emitted invalid result")?;
-                    if let Some(note) = note {
-                        output["kuru_shell"] = json!(note);
-                    }
-                    Ok(ToolExecution::ProjectedJson(output))
+                            let result = shell_with_progress(
+                                &self.shells,
+                                self.files.root_guard.clone(),
+                                launch,
+                                command,
+                                limit,
+                                progress,
+                                hold.clone(),
+                            )
+                            .await;
+                            // Waiting for a human after a proven startup refusal
+                            // is safe to cancel without inventing an effect.
+                            if let Some(effect) = effect
+                                && result
+                                    .as_ref()
+                                    .is_err_and(|error| error.is::<SetupRefused>())
+                            {
+                                effect.store(false, Ordering::Release);
+                            }
+                            serde_json::from_str(&result?).context("shell emitted invalid result")
+                        },
+                    ))
+                    .await
+                    .map(ToolExecution::ProjectedJson)
                 }
                 .await;
                 // A normal result (including a nonzero exit) or a rejected
@@ -2818,7 +2813,7 @@ impl FileTools {
         let lease = store.lease()?;
         let id = match origin {
             ToolInvocationOrigin::DirectUser => uuid::Uuid::new_v4().to_string(),
-            ToolInvocationOrigin::ComposerShell(_) => {
+            ToolInvocationOrigin::ComposerShell => {
                 bail!("shell authority cannot admit a file tool")
             }
             ToolInvocationOrigin::Actor(context, _) => context.receipt_id()?,
@@ -3271,35 +3266,35 @@ fn project_walker(root: PathBuf, hidden: bool, ignored: bool) -> WalkBuilder {
     walker
 }
 
+const HIDDEN_NAMES: &[&str] = &[
+    ".git",
+    ".kuru",
+    ".codex",
+    ".agents",
+    ".claude",
+    ".ssh",
+    ".aws",
+    ".azure",
+    ".gnupg",
+    ".mcp.json",
+    "auth.json",
+    "credentials.json",
+    "memory.sqlite",
+    "memory.db",
+    ".env",
+];
+// A failed checked publication can leave its staged replacement in the
+// project. Keep its bytes outside every file, search and shell projection.
+const HIDDEN_PREFIXES: &[&str] = &[".env.", ".kuru-edit-"];
+const PROTECTED_NAMES: &[&str] = &["agents.md", "claude.md", "mise.toml", "hk.pkl"];
+
 fn protected_component(value: &str, writing: bool) -> bool {
     let name = value.to_ascii_lowercase();
-    matches!(
-        name.as_str(),
-        ".git"
-            | ".kuru"
-            | ".codex"
-            | ".agents"
-            | ".claude"
-            | ".ssh"
-            | ".aws"
-            | ".azure"
-            | ".gnupg"
-            | ".mcp.json"
-            | "auth.json"
-            | "credentials.json"
-            | "memory.sqlite"
-            | "memory.db"
-    ) || name == ".env"
-        || name.starts_with(".env.")
-        // A failed checked publication can leave its staged replacement in
-        // the project directory. Keep its private bytes outside every native
-        // file and search projection, including include_hidden searches.
-        || name.starts_with(".kuru-edit-")
-        || (writing
-            && matches!(
-                name.as_str(),
-                "agents.md" | "claude.md" | "mise.toml" | "hk.pkl"
-            ))
+    HIDDEN_NAMES.contains(&name.as_str())
+        || HIDDEN_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+        || (writing && PROTECTED_NAMES.contains(&name.as_str()))
 }
 
 fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
@@ -3352,12 +3347,15 @@ fn spec(name: &str, description: &str, fields: &[&str], required: &[&str]) -> To
 pub(crate) async fn shell_with_progress(
     registry: &ShellRegistry,
     root_guard: Arc<Directory>,
-    root: PathBuf,
+    launch: Launch,
     command: &str,
     limit: Limit,
     progress: Option<&crate::ShellProgress>,
     hold: Option<crate::InvocationHold>,
 ) -> Result<String> {
+    let root = root_guard.path().to_owned();
+    #[cfg(windows)]
+    let _ = launch;
     #[cfg(windows)]
     return registry
         .execute(
@@ -3371,19 +3369,29 @@ pub(crate) async fn shell_with_progress(
         .await;
     #[cfg(unix)]
     {
+        let restricted = launch.confined();
         let result = registry
             .execute_with_progress_and_lifetime(
                 root_guard,
                 root,
                 command.into(),
                 limit,
-                || unix_shell_environment(std::env::vars_os()),
+                move || {
+                    if restricted {
+                        Vec::new()
+                    } else {
+                        unix_shell_environment(std::env::vars_os())
+                    }
+                },
+                launch,
                 progress.cloned(),
                 hold,
             )
             .await;
         match result {
-            Err(error) if error.downcast_ref::<ProjectedShellDiagnostic>().is_some() => Err(error),
+            Err(error) if error.is::<ProjectedShellDiagnostic>() || error.is::<SetupRefused>() => {
+                Err(error)
+            }
             Err(_) => Err(shell_failure(
                 ShellFailureCategory::OperationFailed,
                 &ShellCapture::new(),

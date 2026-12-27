@@ -442,9 +442,18 @@ fn structured_cut(
         out["matches"] = json!([]);
     }
     if matches!(name, "shell" | "shell_start" | "shell_poll" | "shell_kill")
-        && fields.remove("kuru_shell").as_ref().and_then(Value::as_str) == Some("unrestricted once")
+        && let Some(note) = fields.remove("kuru_shell")
+        && matches!(
+            note.as_str(),
+            Some(
+                "unrestricted once"
+                    | "unrestricted once after possible effects"
+                    | "read-only"
+                    | "workspace-write"
+            )
+        )
     {
-        out["kuru_shell"] = json!("unrestricted once");
+        out["kuru_shell"] = note;
     }
     let mut room = JsonRoom {
         left: limit.saturating_sub(wire_bytes(&out.to_string(), false)) + 1,
@@ -731,11 +740,18 @@ mod tests {
             assert!(shell["stdout"].as_str().unwrap().contains(TRUNCATED));
             assert!(shell["stderr"].as_str().unwrap().contains(TRUNCATED));
         }
-        let exception = project(
-            call("shell"),
-            json!({"success":true, "exit_code":0, "kuru_shell":"unrestricted once", "stdout":escaped, "stderr":escaped}),
-        );
-        assert_eq!(exception["kuru_shell"], "unrestricted once");
+        for note in [
+            "unrestricted once",
+            "unrestricted once after possible effects",
+            "read-only",
+            "workspace-write",
+        ] {
+            let exception = project(
+                call("shell"),
+                json!({"success":true, "exit_code":0, "kuru_shell":note, "stdout":escaped, "stderr":escaped}),
+            );
+            assert_eq!(exception["kuru_shell"], note);
+        }
         let malformed = project(
             call("shell"),
             json!({"exit_code":escaped,"stdout":1,"stderr":[]}),

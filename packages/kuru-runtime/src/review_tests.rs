@@ -880,6 +880,78 @@ async fn assert_unknown_receipt(harness: &Harness, actor: &str, id: &str) {
     );
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn cancelling_a_shell_retry_settles_the_filtered_first_exit_without_replay() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        use kuru_connectors::{ApprovalAnswer, ApprovalSender};
+        use kuru_platform::fs::DirectoryExclusion;
+
+        let root = TempDir::new()?;
+        let private = TempDir::new()?;
+        std::fs::create_dir(root.path().join(".kuru"))?;
+        let mut settings = config(Mode::Freudian);
+        settings.allow_shell = true;
+        settings.shell.profile = kuru_core::ShellProfile::WorkspaceWrite;
+        let private_path = private.path().canonicalize()?;
+        let tools = ToolHost::new(root.path(), &settings)?
+            .with_directory_exclusion(Arc::new(DirectoryExclusion::new(&private_path)?))?;
+        let (provider, _unused_receipt) = OneToolProvider::new(call(
+            "first-exit", "shell", json!({
+                "command":"printf step >> visible; printf 'sk-%s' abcdefghijklmnop; echo no >> .kuru/private"
+            }),
+        ));
+        let mut harness = Harness::with_tool_host_and_instructions(
+            settings, root.path(), String::new(), MemoryStore::temporary().await?,
+            provider.clone(), None, tools,
+        ).await?;
+        let actor = harness.topology.parts[0].id.clone();
+        let mut events = harness.subscribe();
+        let cancellation = CancellationToken::new();
+        let (tx, mut requests) = tokio::sync::mpsc::channel(1);
+        let error = {
+            let turn = harness.run_local_controlled_with_approval(
+                "one command", Some(&actor), "interrupted-review", &cancellation, ApprovalSender::new(tx)
+            );
+            tokio::pin!(turn);
+            // Reaching review requires admission, context reads and an actual
+            // foreground shell completion under the process idle bound.
+            let request = tokio::select! {
+                request = tokio::time::timeout(crate::tests::turn_admission_deadline(), requests.recv()) =>
+                    request?.expect("missing shell review"),
+                result = &mut turn => panic!("turn settled before review: {result:?}"),
+            };
+            assert!(request.display.label.contains("may already have had effects"));
+            cancellation.cancel();
+            request.reply.send(ApprovalAnswer::Once).unwrap();
+            turn.await.unwrap_err()
+        };
+        assert!(turn_was_cancelled(&error), "{error:#}");
+        assert_eq!(provider.issued.load(Ordering::SeqCst), 1);
+        assert_eq!(std::fs::read_to_string(root.path().join("visible"))?, "step");
+        assert!(!root.path().join(".kuru/private").exists());
+        let settled = std::iter::from_fn(|| events.try_recv().ok()).filter_map(|event| match event {
+            crate::Event::ToolSettled { observation, .. } => Some(observation),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert_eq!(settled.len(), 1);
+        assert_eq!(settled[0].call_id, "first-exit");
+        assert_eq!(settled[0].outcome, crate::ToolOutcome::Error);
+        assert!(settled[0].result_sha256.is_some());
+        let receipts = harness.memory_for(&actor).await?.iter()
+            .filter(|message| message.role == "tool")
+            .map(crate::test_receipt).collect::<Result<Vec<_>>>()?;
+        assert_eq!(receipts.len(), 1);
+        let output: Value = serde_json::from_str(receipts[0]["output"].as_str().unwrap())?;
+        assert_eq!(output["kuru_shell"], "workspace-write");
+        assert_eq!(output["success"], false);
+        assert!(output["stdout"].as_str().unwrap().contains("[REDACTED"));
+        assert!(!output.to_string().contains("sk-abcdefghijklmnop"));
+        harness.shutdown(false).await?;
+        harness.memory.close().await
+    }).await
+}
+
 #[tokio::test]
 async fn cancelled_shell_turn_reaps_the_observed_owned_process_without_replay() {
     kuru_memory::test_support::closing(cancel_shell(false)).await

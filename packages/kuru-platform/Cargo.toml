@@ -11,6 +11,7 @@ description = "Checked native filesystem plus owned Windows and Unix process pri
 default = []
 test-support = [
   "dep:serde_json",
+  "rustix/net",
   "windows-sys/Win32_Graphics_Gdi",
   "windows-sys/Win32_System_StationsAndDesktops",
 ]

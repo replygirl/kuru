@@ -101,6 +101,74 @@ async fn managed_shell_profile_cannot_be_relaxed_in_the_terminal() -> Result<()>
     .await
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shell_profile_review_distinguishes_a_partial_write_before_retry() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let sandbox = Sandbox::warmed().await?;
+        let mut command = sandbox.command("demo");
+        command.args(["--allow-shell", "--shell-profile", "workspace-write"]);
+        let mut terminal = Terminal::spawn(command, 32, 112)?;
+        terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
+        terminal.submit("!exit 42")?;
+        terminal.wait_composer_frame(
+            &["User shell command · exit 42 · workspace-write", "↵ send"],
+            READY_TIMEOUT,
+        )?;
+        ensure!(!String::from_utf8_lossy(&terminal.output).contains("Permission request"));
+        let source = "!printf step >> first; printf final >> .env.profile";
+        let first = sandbox.project.join("first");
+        let protected = sandbox.project.join(".env.profile");
+        let warning = [
+            "Permission request",
+            "command may already have had effects",
+            "Unrestricted once",
+            "1 once",
+        ];
+        terminal.submit(source)?;
+        terminal.wait_composer_frame(&warning, READY_TIMEOUT)?;
+        ensure!(terminal.screen().contains("printf final >> .env.profile"));
+        ensure!(fs::read_to_string(&first)? == "step" && !protected.exists());
+        terminal.send(b"1")?;
+        terminal.wait_composer_frame(
+            &[
+                "exit 0 · unrestricted once after possible effects",
+                "↵ send",
+            ],
+            READY_TIMEOUT,
+        )?;
+        ensure!(
+            fs::read_to_string(&first)? == "stepstep" && fs::read_to_string(&protected)? == "final"
+        );
+        terminal.submit(source)?;
+        terminal.wait_composer_frame(&warning, READY_TIMEOUT)?;
+        terminal.send(b"4")?;
+        terminal.wait_composer_frame(
+            &["workspace-write", "Operation not permitted", "↵ send"],
+            READY_TIMEOUT,
+        )?;
+        terminal.submit(source)?;
+        terminal.wait_composer_frame(&warning, READY_TIMEOUT)?;
+        terminal.send(b"\x03")?;
+        terminal.wait_composer_frame(
+            &[
+                "Cancelled · kept completed shell result",
+                "workspace-write",
+                "Operation not permitted",
+                "↵ send",
+            ],
+            READY_TIMEOUT,
+        )?;
+        finish(terminal)?;
+        ensure!(
+            fs::read_to_string(first)? == "stepstepstepstep"
+                && fs::read_to_string(protected)? == "final"
+        );
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn user_shell_once_does_not_authorize_the_same_actor_command() -> Result<()> {
     kuru_memory::test_support::closing(async {
