@@ -341,9 +341,26 @@ action = "ask"
 selector = { kind = "mcp", alias = "local_service", tool = "write_document" }
 
 [[permissions]]
+action = "deny"
+selector = { kind = "mcp_resource", alias = "local_service", uri = "manual://staff/*" }
+
+[[permissions]]
+action = "ask"
+selector = { kind = "mcp_prompt", alias = "local_service", prompt = "review" }
+
+[[permissions]]
 action = "ask"
 selector = { kind = "a2a", alias = "research_peer" }
 ```
+
+Find an enabled server's `resources` and `prompts` under its alias in
+`kuru tools` or `/tools`. Inspecting the listing never requests the bodies.
+A resource rule compares the full URI as written. Only `*` is a wildcard,
+matching any sequence including slashes. A question mark stays literal.
+A prompt rule matches the exact listed name for all arguments.
+Both use the same `deny`, `ask`, `allow` precedence and default to allow
+after workspace trust. The server's `allow_tools` and `deny_tools` filters
+apply only to tools.
 
 Tools served by `kuru mcp serve` have their own `mcp_server` selector.
 For example, `selector = { kind = "mcp_server", name = "pool_state" }`
@@ -419,7 +436,9 @@ MCP servers have exactly one transport: `command` or `url`. Stdio entries may ha
 
 Kuru requests [tool progress](./mcp#tool-progress) automatically on both
 transports. A trusted server can request the [workspace root](./mcp#workspace-root)
-during a call. Sampling requests are always refused.
+during a call. A separate [request for input](./mcp#requests-for-input)
+requires your explicit response even if the tool is allowed. Sampling
+requests are always refused.
 
 An enabled OAuth table requires an HTTPS HTTP transport. Choose one configured
 `client_id`, one HTTPS `client_metadata_url` with a non-root document path, or an authorization server that

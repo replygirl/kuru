@@ -2146,7 +2146,11 @@ impl Config {
         target: Option<&ProjectRelativeTarget>,
     ) -> PermissionAction {
         match selector {
-            PermissionSelector::Mcp { alias, .. } if !self.mcp.contains_key(alias) => {
+            PermissionSelector::Mcp { alias, .. }
+            | PermissionSelector::McpResource { alias, .. }
+            | PermissionSelector::McpPrompt { alias, .. }
+                if !self.mcp.get(alias).is_some_and(|server| server.enabled) =>
+            {
                 return PermissionAction::Deny;
             }
             PermissionSelector::A2a { alias } if !self.external_agents.contains_key(alias) => {
@@ -2207,7 +2211,9 @@ impl Config {
         self.hooks.validate(&self.mcp)?;
         for rule in &self.permissions {
             match &rule.selector {
-                PermissionSelector::Mcp { alias, .. } => {
+                PermissionSelector::Mcp { alias, .. }
+                | PermissionSelector::McpResource { alias, .. }
+                | PermissionSelector::McpPrompt { alias, .. } => {
                     ensure!(
                         self.mcp.contains_key(alias),
                         "permission MCP alias is not configured"

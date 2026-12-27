@@ -1,7 +1,7 @@
 //! Local draft contents stay editable until the driver admits their proposal.
 
 use kuru_runtime::control::{Composer, Disposition};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use uuid::Uuid;
 
 use super::{
@@ -30,6 +30,11 @@ pub(super) struct Queue {
     /// them, they already precede every explicitly queued submission.
     waiting: usize,
     ids: VecDeque<Uuid>,
+    /// A selection remains local. Only its raw draft enters the shared queue.
+    prepared: BTreeMap<Uuid, (String, String)>,
+    /// The raw draft whose MCP content is being fetched. No turn owns it yet,
+    /// so it returns to the composer unless the fetch succeeds.
+    pub(super) fetching: Option<String>,
     active: Option<Uuid>,
     pub(super) composer: Option<Composer>,
     /// `/retry` found this submission. It runs before any waiting draft.
@@ -57,8 +62,15 @@ impl Queue {
         self.waiting
     }
     pub(super) fn settled(&mut self) {
+        self.fetching = None;
         self.active = None;
         self.waiting = 0;
+    }
+
+    pub(super) fn take_prepared(&mut self, id: Uuid, session: &str, draft: &str) -> Option<String> {
+        let (origin, text) = self.prepared.remove(&id)?;
+        let position = self.ids.iter().position(|queued| *queued == id)?;
+        (origin == session && self.entries.get(position)?.0 == draft).then_some(text)
     }
 
     /// The public queue conveys IDs and order. Never render a remote draft.
@@ -132,7 +144,9 @@ impl Queue {
 
     fn remove(&mut self, index: usize) -> Option<SavedDraft> {
         let draft = self.entries.remove(index)?;
-        self.ids.remove(index);
+        if let Some(id) = self.ids.remove(index) {
+            self.prepared.remove(&id);
+        }
         if index < self.waiting {
             self.waiting -= 1;
         }
@@ -190,6 +204,10 @@ impl View {
             return None;
         }
         if action == BusyAction::Queue {
+            if self.queue.fetching.is_some() || super::mcp_input::selected(&self.input) {
+                self.notify("MCP input needs an idle session · draft kept");
+                return None;
+            }
             let during = self
                 .queue
                 .active
@@ -220,7 +238,12 @@ impl View {
         self.queue.push(draft, id, during.is_some());
     }
 
-    pub(super) fn enqueue_prompt(&mut self, command: String) {
+    pub(super) fn return_draft(&mut self, command: String) {
+        let cursor = command.len();
+        self.prepend_draft((command, cursor, Default::default()));
+    }
+
+    pub(super) fn enqueue_prompt(&mut self, command: String, prepared: Option<(String, String)>) {
         // Idle Enter already removed this text from the editor. Keep it
         // local if another surface filled the queue before submission.
         let Some(input) = self.queue.composer.as_ref() else {
@@ -228,11 +251,15 @@ impl View {
         };
         let cursor = command.len();
         match input.queue(command.clone(), None) {
-            Ok(id) => self
-                .queue
-                .push((command, cursor, Default::default()), id, false),
+            Ok(id) => {
+                if let Some(content) = prepared {
+                    self.queue.prepared.insert(id, content);
+                }
+                self.queue
+                    .push((command, cursor, Default::default()), id, false);
+            }
             Err(_) => {
-                self.prepend_draft((command, cursor, Default::default()));
+                self.return_draft(command);
                 self.notify("Queue unavailable · draft kept");
             }
         }
@@ -354,6 +381,7 @@ impl View {
         if let Some(input) = &self.queue.composer {
             let text = &self.queue.entries.front()?.0;
             if !text.starts_with('/')
+                || self.queue.prepared.contains_key(self.queue.ids.front()?)
                 || self.command_registry.custom(text).is_some()
                 || !input.take_command(*self.queue.ids.front()?)
             {
@@ -421,5 +449,39 @@ impl View {
             self.prepend_draft((messages, cursor, chips));
             self.notify(notice);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prepared_mcp_input_stays_with_one_unmodified_local_submission() {
+        let id = Uuid::new_v4();
+        let draft = "/mcp prompt selected active";
+        let mut queue = Queue::default();
+        queue.push((draft.into(), draft.len(), Default::default()), id, false);
+        queue
+            .prepared
+            .insert(id, ("origin".into(), "filtered".into()));
+        for (session, text) in [("other", draft), ("origin", "edited")] {
+            let mut stale = queue.clone();
+            assert!(stale.take_prepared(id, session, text).is_none());
+            assert!(stale.take_prepared(id, "origin", draft).is_none());
+        }
+        let mut withdrawn = queue.clone();
+        withdrawn.remove(0);
+        assert!(withdrawn.prepared.is_empty());
+        assert!(
+            queue
+                .take_prepared(Uuid::new_v4(), "origin", draft)
+                .is_none()
+        );
+        assert_eq!(
+            queue.take_prepared(id, "origin", draft).as_deref(),
+            Some("filtered")
+        );
+        assert!(queue.take_prepared(id, "origin", draft).is_none());
     }
 }

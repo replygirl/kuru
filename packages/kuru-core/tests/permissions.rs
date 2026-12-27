@@ -302,3 +302,89 @@ fn layered_rule_arrays_replace_and_effective_ancestor_rules_bind_trust() {
         PermissionSelector::native(NativeTool::Shell)
     );
 }
+
+#[test]
+fn mcp_content_rules_match_opaque_addresses_and_prompt_names_only_on_their_enabled_alias() {
+    use PermissionAction::{Allow, Ask, Deny};
+    let resource = |alias: &str, uri: &str| PermissionSelector::McpResource {
+        alias: alias.into(),
+        uri: uri.into(),
+    };
+    let prompt = |alias: &str, name: &str| PermissionSelector::McpPrompt {
+        alias: alias.into(),
+        prompt: name.into(),
+    };
+    let mut config = Config {
+        permissions: vec![
+            rule(Allow, resource("docs", "note:public/*"), None),
+            rule(Ask, resource("docs", "note:public/**/details?*"), None),
+            rule(
+                Deny,
+                resource("docs", "note:public/*/details?*scope=private"),
+                None,
+            ),
+            rule(Deny, resource("docs", "note:α"), None),
+            rule(Deny, resource("docs", "abc*bc"), None),
+            rule(Ask, prompt("docs", "review"), None),
+            rule(Deny, prompt("docs", "review*"), None),
+        ],
+        ..Config::default()
+    };
+    let remote = McpConfig {
+        url: Some("https://example.test/mcp".into()),
+        ..Default::default()
+    };
+    assert!(config.validate().is_err());
+    config.mcp.insert("docs".into(), remote.clone());
+    config.mcp.insert("other".into(), remote);
+    config.validate().unwrap();
+    let check = |uri| config.permission_decision(&resource("docs", uri), None);
+    assert_eq!(
+        check("note:public/team/a/details?section=3&scope=private"),
+        Deny
+    );
+    assert_eq!(check("note:public/team/a/details?scope=private"), Deny);
+    assert_eq!(check("note:public/team/a/details?scope=private-more"), Ask);
+    assert_eq!(check("note:public/team/a/details!scope=private"), Allow);
+    assert_eq!(check("note:public/other"), Allow);
+    assert_eq!(check("note:α"), Deny);
+    assert_eq!(check("note:Α"), Allow);
+    assert_eq!(check("abc"), Allow);
+    assert_eq!(
+        config.permission_decision(&resource("other", "note:α"), None),
+        Allow
+    );
+    assert_eq!(
+        config.permission_decision(&prompt("docs", "review"), None),
+        Ask
+    );
+    assert_eq!(
+        config.permission_decision(&prompt("docs", "review*"), None),
+        Deny
+    );
+    assert_eq!(
+        config.permission_decision(&prompt("docs", "review-x"), None),
+        Allow
+    );
+    assert_eq!(
+        config.permission_decision(&prompt("other", "review"), None),
+        Allow
+    );
+    assert_eq!(
+        config.permission_decision(&PermissionSelector::mcp("docs", "review").unwrap(), None),
+        Allow
+    );
+    assert_eq!(
+        config.permission_decision(&resource("missing", "note:x"), None),
+        Deny
+    );
+    config.mcp.get_mut("docs").unwrap().enabled = false;
+    assert_eq!(
+        config.permission_decision(&resource("docs", "note:x"), None),
+        Deny
+    );
+    assert_eq!(
+        config.permission_decision(&prompt("docs", "review"), None),
+        Deny
+    );
+}

@@ -1346,3 +1346,46 @@ Kuru SHALL observe configured MCP tool-list changes on active stdio and HTTP str
 
 - **WHEN** a configured alias is disabled, lacks an advertised list-change capability or negotiates a revision without the legacy HTTP listening contract
 - **THEN** the client makes no standing GET for that alias
+
+### Requirement: Read checked MCP content as untrusted text
+
+Kuru SHALL authorize an exact configured alias and listed URI or prompt before fetching, bind the read to current authority and validate the response. Only a user path can retrieve a prompt. Both operations SHALL preserve bounded redacted text and alias attribution, never convert server text into instructions or tool grants, and preserve cancellation, transport cleanup and no automatic replay.
+
+#### Scenario: Denied or unattended request
+
+- **WHEN** a selected address or prompt is denied or requires an unavailable foreground choice
+- **THEN** Kuru reports a structured refusal without sending a fetch, including before opening a new server for that operation
+
+#### Scenario: Text and identity
+
+- **WHEN** a listed resource or a prompt with its required arguments returns valid text
+- **THEN** Kuru projects bounded text with the server alias and original identity, excluding recognized secrets, role changes and unrelated metadata
+
+#### Scenario: Unsafe or interrupted result
+
+- **WHEN** the URI differs, required arguments are absent, the body is unsupported or oversized, or a request is cancelled
+- **THEN** no partial body enters the result, no second fetch starts and Kuru retains transport ownership through cleanup
+
+### Requirement: Answer MCP questions on the originating tool call
+
+Kuru SHALL support bounded MCP elicitation on the originating tool call, in form mode from 2025-06-18 and URL mode from 2025-11-25. The client MUST validate answers, MUST NOT infer them from server defaults or model output, and SHALL cancel without waiting when no human is available. Sampling and unrelated or unsupported requests MUST remain refused.
+
+#### Scenario: Answer the right server
+
+- **WHEN** an active stdio or Streamable HTTP tool requests a valid form or link
+- **THEN** the original request ID receives the person's accept, decline or cancel action, with typed content only for an accepted form, and no answer is sent on another call.
+
+#### Scenario: No eligible respondent
+
+- **WHEN** a headless or relay turn receives a supported request or the foreground respondent disappears
+- **THEN** Kuru returns cancellation without opening a browser, consulting a model or waiting for anyone else.
+
+#### Scenario: Preserve transport ownership
+
+- **WHEN** human review takes longer than the normal inactivity interval
+- **THEN** Kuru excludes human waiting from inactivity, keeps cancellation effective, limits repeated questions and resumes ordinary progress checks on reply.
+
+#### Scenario: Invalid or unsupported question
+
+- **WHEN** a server sends malformed fields, an unsafe URL, an elicitation outside a call or a request incompatible with the negotiated version
+- **THEN** Kuru withholds private input and launches no external process.

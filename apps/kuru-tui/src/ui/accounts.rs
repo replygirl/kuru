@@ -107,6 +107,7 @@ impl View {
     pub(super) fn sends_context(&self) -> bool {
         !self.input.trim().is_empty() && !self.input.starts_with(['/', '!'])
             || self.command_registry.custom(&self.input).is_some()
+            || super::mcp_input::prompt_args(&self.input).is_some()
             || commands::parse(&self.input).is_some_and(|command| {
                 matches!(
                     command.id,

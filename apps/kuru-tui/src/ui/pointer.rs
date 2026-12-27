@@ -13,6 +13,11 @@ pub(super) struct Targets {
     pub(super) overlay: Rect,
     pub(super) scroll: usize,
     pub(super) account_review: bool,
+    /// A new prompt or edit invalidates the previous frame. A visible
+    /// intermediate page permits paging but never acceptance.
+    pub(super) question: Option<bool>,
+    /// The page of that question's frame.
+    pub(super) question_page: usize,
     pub(super) personal_recipient: bool,
 }
 
@@ -24,6 +29,8 @@ impl Targets {
         self.overlay = Rect::default();
         self.scroll = 0;
         self.account_review = false;
+        self.question = None;
+        self.question_page = 0;
         self.personal_recipient = false;
     }
 }

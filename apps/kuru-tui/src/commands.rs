@@ -224,8 +224,8 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::Mcp,
         name: "/mcp",
-        usage: "/mcp login [--device|--no-browser] ALIAS | status ALIAS | logout ALIAS",
-        summary: "Manage one configured MCP OAuth login",
+        usage: "/mcp prompt ALIAS NAME [JSON] | login [--device|--no-browser] ALIAS | status ALIAS | logout ALIAS",
+        summary: "Use a server prompt or manage its OAuth login",
     },
     CommandSpec {
         id: CommandId::Memory,
