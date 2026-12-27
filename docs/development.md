@@ -165,18 +165,20 @@ still runs the whole package.
 Integration targets often define helpers with the same names. For each
 changed Rust file under the package's `tests/` directory, the selector also
 traces calls within that file. This pass follows a one-line HTTP handler
-registration such as `post(complete)` through its callers. Helpers split
-across files still rely on the package trace. The file pass can only add
-matches to an existing filter. When the package trace has no matches,
-the full-package fallback still applies.
+registration such as `post(complete)` through its callers. The file pass
+can only add matches to an existing filter. When the package trace has
+no matches, the full-package fallback still applies.
 
 For unchanged integration files, the selector follows bare calls to affected
 public functions through helpers in the same file. For example, a test can
 call `render()`, which calls the library's `draw()` from a terminal callback.
 Other files may define their own `render` or `draw`. A local definition of
 `draw` and a receiver call such as `terminal.draw()` do not start this trace.
-This uses function names, so aliases and calls across module boundaries can
-still escape detection.
+The same trace follows a directly edited test helper imported on one
+top-level line, such as `use super::sender::transmit;`. The path must start
+with `super`, `self` or `crate`, and exactly one `sender.rs` or `sender/mod.rs`
+must exist under the package's `tests/`. Aliases, grouped imports, globs
+and other module layouts still rely on the package trace.
 
 Within a package's integration tests the trace also follows explicit
 calls such as `Peer::start()` through a simple `impl Peer` block, even

@@ -26,6 +26,9 @@ function mark(symbol) {
 # widen an existing selection when a shared name stops the package walk.
 function location(file) {
     source_file = file
+    module_file = file
+    sub(/\/mod[.]rs$/, ".rs", module_file)
+    sub(/^.*\//, "", module_file)
     sub(/[^\/]+$/, "", file)
     scope = "?" file SUBSEP
 }
@@ -33,7 +36,10 @@ function mark_edit() {
     # A top-level function cannot be a receiver method. An indented
     # declaration might be one, including when its signature wraps.
     if (depth ? parent_indent[1] : indent) possible_method[name] = 1
-    else free_edit[name] = 1
+    else {
+        free_edit[name] = 1
+        if (test_unit && !data) edited_helper[module_file, name] = 1
+    }
     if (!workspace && !integration && !test_unit && indent && !depth && !data) {
         touched[scope] = 1
         local_edit[source_file, name] = 1
@@ -392,12 +398,21 @@ function binary(line,    fields) {
             location($0)
             cargo = $0 == "Cargo.toml"
             test_unit = index($0, "tests/") == 1
+            if (test_unit) module_count[module_file]++
             edited_source = !test_unit && ($0 in edited_file)
             fixture = executables[$0]
             next
         }
         sub(/^[0-9]+:/, "")
         if (cargo) { binary($0); next }
+        # A simple use path can identify a helper despite unrelated free
+        # functions with the same name. Require a unique module below.
+        if (test_unit && /^use (super|self|crate)::([A-Za-z_][A-Za-z0-9_]*::)+[a-z_][A-Za-z0-9_]*;$/) {
+            n = split($2, parts, /::|;/)
+            module = parts[n-2] ".rs"
+            symbol = owner SUBSEP parts[n-1]
+            if ((module, symbol) in edited_helper) helper_import[unit, symbol] = module
+        }
     }
     if (container || !name) field_types($0)
     scan($0, 0)
@@ -485,6 +500,8 @@ END {
         for (key in local_symbol) if (local_symbol[key] in ambiguous) mark(key)
         # A file's own definition shadows an identically named entry point.
         for (key in entry) if (!(key in defined_here) && entry[key] in affected) mark(key)
+        for (key in helper_import)
+            if (!(key in defined_here) && module_count[helper_import[key]] == 1) mark(key)
         for (child in member) if (child in affected) mark("~" child)
         walk(first)
     }
