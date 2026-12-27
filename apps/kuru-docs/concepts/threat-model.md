@@ -21,7 +21,7 @@ The operating system account protects the local data directory. [Sealing a proje
 
 A copy of the native [ChatGPT sign-in binding](/guide/authentication#where-your-sign-in-is-kept) contains no tokens. This protects against a copy of Kuru's files once the sign-in has moved. Previous backups and a private file on a host without a credential service can still contain a sign-in. Another process running under your account, including an approved shell command, may be able to request credentials directly from the operating system. A lock, refusal or service failure leaves a native sign-in in place.
 
-The `codex` ChatGPT subscription route and `responses` API-key route remain separate. Kuru does not switch routes after a failure. Plain doctor checks local status. Explicit `--online` checks access to the selected model catalog and reads the latest release manifest. A successful listing leaves inference untested. Inference requests send their selected content to the configured provider.
+The `codex` ChatGPT subscription route, the `responses` API-key route and each [named connection](/reference/configuration#named-providers) remain separate. A named connection uses only its own endpoint and key variable. Kuru does not switch routes after a failure. Plain doctor checks local status. Explicit `--online` checks access to the selected model catalog and reads the latest release manifest. A successful listing leaves inference untested. Inference requests send their selected content to the configured provider.
 
 ## Memory ownership and the bundled engine
 

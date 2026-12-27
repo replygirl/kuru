@@ -444,3 +444,44 @@ A workspace SHALL be able to declare a bounded set of expected package names and
 - **WHEN** an automatic layer declares an unavailable digest
 - **THEN** the review identifies the missing package and digest
 - **AND** changing the expectation invalidates the stored approval
+
+### Requirement: Approve a named destination before use
+
+An automatic repository contribution to a selected API connection SHALL put the effective tuple and its supplying origins under exact-root workspace trust. Kuru MUST require applicable approval before activating the selected target, looking up credentials or making a request. A route absent from the invocation MUST NOT cause a credential lookup or connection.
+
+#### Scenario: Override a single field
+
+- **WHEN** a project overrides only the selected section's endpoint or credential variable
+- **THEN** the provider operation requires review and a later change invalidates the previous grant
+- **AND** an unrelated inactive section cannot redirect the request.
+
+#### Scenario: Bind a mixed target privately
+
+- **WHEN** a caller's reference supplies the target and the project supplies another field
+- **THEN** workspace approval binds that target by digest without displaying its value
+- **AND** changing the referenced target requires new review.
+
+#### Scenario: Leave dormant variables alone
+
+- **WHEN** the selected provider has an approved target and an unrelated provider contains a syntactically valid reference to an absent variable
+- **THEN** the selected route can run without resolving that reference
+- **AND** selecting the affected route requires a usable value before sending anything.
+
+### Requirement: Review a configured Chat Completions destination
+
+Kuru SHALL require the existing workspace review when an automatic project source contributes to the selected Chat Completions route. The approved authority MUST bind the selected connection, protocol, endpoint and optional credential variable to their sources. Approval for another provider or protocol MUST NOT authorize access. Local status SHALL reveal only fixed diagnostic facts.
+
+#### Scenario: A project selects an unkeyed endpoint
+- **WHEN** a project chooses a Chat Completions endpoint without an API-key variable
+- **THEN** Kuru withholds discovery and inference until authorized
+- **AND** editing the reviewed endpoint invalidates prior workspace approval
+
+#### Scenario: Inspect a configured key
+- **WHEN** an automatic source chooses the credential variable or endpoint of a named connection
+- **THEN** unapproved inspection withholds its environment values
+- **AND** after approval local diagnosis distinguishes absent, present and unnecessary key material without sending a request or printing the configured name, endpoint, variable or value
+
+#### Scenario: Reuse private context
+- **WHEN** a user switches from Responses to Chat Completions at the same base URL
+- **THEN** approval to send private context to one protocol does not authorize the other
+- **AND** failures on the selected route leave other routes and subscription credentials untouched

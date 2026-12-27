@@ -112,8 +112,8 @@ pub struct Cli {
     /// Prompt privately for this project's or backup's memory recovery key.
     #[arg(long, global = true)]
     pub recover_memory: bool,
-    /// Choose ChatGPT (codex), an API key (responses) or the offline demo.
-    #[arg(long, global = true, value_parser = Config::PROVIDERS)]
+    /// Choose a configured provider name, ChatGPT (codex), an API key (responses), or the offline demo.
+    #[arg(long, global = true, value_parser = help::ProviderParser)]
     pub provider: Option<String>,
     /// Choose a built-in framework or an authored @ID from `kuru modes`.
     #[arg(long, global = true, value_parser = help::ModeParser, ignore_case = true)]
@@ -1180,8 +1180,19 @@ pub async fn select_model(
 pub(crate) fn apply_model_catalog(config: &mut Config, models: &[ModelInfo]) -> Result<()> {
     if config.model == "auto" {
         ensure!(
-            config.provider != "responses",
-            "the Responses model catalog does not advertise a default chat model; select --model MODEL_ID from kuru --provider responses models"
+            !matches!(
+                config.provider_route()?,
+                kuru_core::ProviderRoute::Responses { .. }
+            ),
+            "the Responses model catalog does not advertise a default chat model; select --model MODEL_ID from kuru --provider {} models",
+            config.provider
+        );
+        ensure!(
+            !matches!(
+                config.provider_route()?,
+                kuru_core::ProviderRoute::ChatCompletions { .. }
+            ),
+            "select an explicit --model MODEL_ID for the configured chat provider"
         );
         let model = models
             .first()
@@ -1874,17 +1885,18 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     root.revalidate()
         .context("workspace changed after trust preflight")?;
 
-    if matches!(cli.command, Some(Command::Auth)) {
-        let route = snapshot.responses_route()?;
-        let result = crate::authentication::run(
-            cli.command
-                .as_ref()
-                .expect("matched authentication command"),
-            route.as_ref().map(|route| route.api_key_env()),
-            exclusion.clone(),
-        )
-        .await;
-        if route.is_none() {
+    if let Some(command @ Command::Auth) = cli.command.as_ref() {
+        let route = snapshot.api_route()?;
+        let key = route.as_ref().and_then(|route| route.api_key_env());
+        let result = crate::authentication::run(command, key, exclusion.clone()).await;
+        if route.is_some() && key.is_none() {
+            eprintln!("The selected connection uses no API key.");
+        }
+        if snapshot.other_providers_configured() {
+            eprintln!(
+                "Availability of other configured providers was not checked. Use kuru --provider NAME auth to check one."
+            );
+        } else if route.is_none() {
             eprintln!(
                 "note: Responses API-key availability was not checked; select --provider responses to inspect that route"
             );
@@ -3178,6 +3190,7 @@ pub(crate) fn all_claim_categories() -> std::collections::BTreeSet<AuthorityClai
         Category::MemoryDoltBinary,
         Category::MemoryCacheDir,
         Category::ResponsesRoute,
+        Category::ProviderConnection,
         Category::ExternalAgent,
         Category::ProjectInstructions,
         Category::ProjectSkillMetadata,
@@ -3297,6 +3310,9 @@ fn command_claim_categories(
         ) => &[],
     };
     let mut categories: std::collections::BTreeSet<_> = categories.iter().copied().collect();
+    if categories.contains(&Category::ResponsesRoute) {
+        categories.insert(Category::ProviderConnection);
+    }
     if matches!(
         command,
         None | Some(
@@ -3347,9 +3363,12 @@ fn explicitly_selected_models(cli: &Cli) -> bool {
 
 fn relevant_claims(cli: &Cli) -> std::collections::BTreeSet<AuthorityClaimCategory> {
     if explicitly_selected_models(cli) {
-        [AuthorityClaimCategory::ResponsesRoute]
-            .into_iter()
-            .collect()
+        [
+            AuthorityClaimCategory::ResponsesRoute,
+            AuthorityClaimCategory::ProviderConnection,
+        ]
+        .into_iter()
+        .collect()
     } else {
         command_claim_categories(cli.command.as_ref())
     }

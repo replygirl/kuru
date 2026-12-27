@@ -2,6 +2,10 @@ mod edit;
 pub use edit::{ChoiceEdit, ChoiceTarget, ConfigChoice};
 mod user;
 pub use user::{UserPrompts, instruction_heading};
+mod provider;
+pub use provider::{
+    ApiRouteConfig, ModelRates, ProviderModels, ProviderProtocol, ProviderRoute, ProviderSection,
+};
 mod references;
 mod shell;
 pub use shell::{ShellConfig, ShellProfile};
@@ -40,6 +44,8 @@ use crate::{
     permissions,
 };
 
+pub(crate) const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
+const DEFAULT_KEY_VARIABLE: &str = "OPENAI_API_KEY";
 const MAX_FILE_BYTES: usize = 256 * 1024;
 const MAX_COMBINED_BYTES: usize = 1024 * 1024;
 const MAX_INSTRUCTION_PATHS: usize = 128;
@@ -492,6 +498,7 @@ pub enum AuthorityClaimCategory {
     LanguageServer,
     ModelEnvironment,
     ProjectPackages,
+    ProviderConnection,
 }
 
 impl AuthorityClaimCategory {
@@ -506,6 +513,7 @@ impl AuthorityClaimCategory {
             Self::MemoryDoltBinary => "memory executable",
             Self::MemoryCacheDir => "memory cache",
             Self::ResponsesRoute => "Responses route",
+            Self::ProviderConnection => "provider connection",
             Self::ExternalAgent => "external agent",
             Self::ProjectInstructions => "project instructions",
             Self::ProjectSkillMetadata => "project skill metadata",
@@ -903,6 +911,8 @@ pub struct Config {
     pub allow_write: bool,
     pub permissions: Vec<PermissionRule>,
     pub hooks: LifecycleHooks,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub providers: BTreeMap<String, ProviderSection>,
     pub api_base: String,
     pub api_key_env: String,
     pub mcp: BTreeMap<String, McpConfig>,
@@ -947,8 +957,9 @@ impl Default for Config {
             allow_write: false,
             permissions: Vec::new(),
             hooks: LifecycleHooks::default(),
-            api_base: "https://api.openai.com/v1".into(),
-            api_key_env: "OPENAI_API_KEY".into(),
+            providers: BTreeMap::new(),
+            api_base: OPENAI_API_BASE.into(),
+            api_key_env: DEFAULT_KEY_VARIABLE.into(),
             mcp: BTreeMap::new(),
             packages: BTreeMap::new(),
             lsp: BTreeMap::new(),
@@ -965,6 +976,8 @@ impl Default for Config {
 /// Its fields are private so callers cannot add authority after review.
 #[derive(Debug, Clone)]
 pub struct ConfigSnapshot {
+    typed: toml::Value,
+    other_providers: bool,
     references: References,
     // Most commands can reuse the checked paths without rebuilding
     // the entire layered configuration before opening project memory.
@@ -1036,6 +1049,10 @@ fn flatten_display_value(
 }
 
 fn is_redacted_config_path(path: &[String]) -> bool {
+    if path.len() == 2 && path[0] == "providers" {
+        // A provider name such as `token` is a table, never a secret leaf.
+        return false;
+    }
     if path.len() >= 4 && path[0] == "lsp" && path[2] == "args" {
         return true;
     }
@@ -1102,10 +1119,10 @@ fn redact_snapshot_value(value: &mut toml::Value, path: &mut Vec<String>) {
         *value = toml::Value::String("[redacted]".into());
         return;
     }
-    if is_url_config_path(path) {
-        if let toml::Value::String(url) = value {
-            *url = redact_url_value(url);
-        }
+    if is_url_config_path(path)
+        && let toml::Value::String(url) = value
+    {
+        *url = redact_url_value(url);
         return;
     }
     match value {
@@ -1129,6 +1146,11 @@ fn redact_snapshot_value(value: &mut toml::Value, path: &mut Vec<String>) {
 
 fn redact_url_value(value: &str) -> String {
     let Ok(mut url) = Url::parse(value) else {
+        // An unresolved template can contain userinfo or a secret query
+        // before a valid URL exists. Inspection must not resolve it.
+        if value.contains(['@', '?', '#']) {
+            return "[redacted]".to_owned();
+        }
         return value.to_owned();
     };
     let has_userinfo = !url.username().is_empty() || url.password().is_some();
@@ -1465,6 +1487,7 @@ impl ConfigSnapshot {
                 .map_err(|error| config_parse_error(&canonical, &source, &error))?;
             let mut defaults = policy.defaults.unwrap_or_else(empty_table);
             remove_plain_preference(&mut defaults, &canonical)?;
+            provider::normalize(&mut defaults)?;
             references.capture(&defaults, &safe_source(&canonical), false, false)?;
             validate_patch(&defaults, &canonical)?;
             merge_with_origins(
@@ -1475,6 +1498,7 @@ impl ConfigSnapshot {
             );
             let mut constraints = policy.constraints.unwrap_or_else(empty_table);
             remove_plain_preference(&mut constraints, &canonical)?;
+            provider::normalize(&mut constraints)?;
             references.capture(&constraints, &safe_source(&canonical), false, true)?;
             let typed = validate_patch(&constraints, &canonical)?;
             let mut locks = Vec::new();
@@ -1531,6 +1555,7 @@ impl ConfigSnapshot {
                 remove_plain_preference(&mut patch, &path)?;
                 reject_non_user_seal(&patch)?;
             }
+            provider::normalize(&mut patch)?;
             references.capture(&patch, &safe_source(&path), automatic, false)?;
             ensure!(
                 !automatic
@@ -1574,6 +1599,7 @@ impl ConfigSnapshot {
             reject_removed_settings(&patch).map_err(|_| config_error("validation", path))?;
             reject_non_user_seal(&patch)?;
             remove_plain_preference(&mut patch, path)?;
+            provider::normalize(&mut patch)?;
             references.capture(&patch, &safe_source(path), false, false)?;
             let mut checked = merged.clone();
             merge(&mut checked, patch.clone());
@@ -1619,17 +1645,23 @@ impl ConfigSnapshot {
         if let Some(patch) = &local {
             model_settings.capture(patch, selection::Layer::Explicit);
         }
+        let mut typed = empty_table();
         for assignment in &overrides.typed_config {
             let patch = typed_assignment(assignment)?;
+            provider::check_layer(&patch)?;
             references.capture(&patch, &command_line_origin().source, false, false)?;
             model_settings.capture(&patch, selection::Layer::Invocation);
+            merge(&mut typed, patch);
         }
+        provider::normalize(&mut typed)?;
         let mut flags = empty_table();
         apply_overrides(&mut flags, &mut BTreeMap::new(), &overrides)?;
         references.capture(&flags, &command_line_origin().source, false, false)?;
         references.check_credentials()?;
         model_settings.lock(&constraints)?;
         let mut provisional = Self {
+            typed,
+            other_providers: false,
             references,
             literal_memory: None,
             scope: None,
@@ -1694,6 +1726,12 @@ impl ConfigSnapshot {
             .try_into()
             .map_err(|error| config_type_error(provisional.workspace(), &value, &error))?;
         provisional.retain_inactive_package_servers(&mut config);
+        config.check_providers()?;
+        provisional.other_providers = config.providers.keys().any(|name| name != &config.provider)
+            || (config.provider != "responses"
+                && ["api_base", "api_key_env"]
+                    .iter()
+                    .any(|name| value_origins.contains_key(*name)));
         config.ui.themes = provisional.themes.clone();
         config.ui.validate_theme()?;
         crate::extensions::validate_expectations(&config.packages)?;
@@ -2093,19 +2131,57 @@ impl ConfigSnapshot {
         Ok(())
     }
 
-    /// Return an active Responses route without loading saved preferences or memory.
+    /// Presence only. Diagnostic reports do not enumerate or activate these routes.
+    pub fn other_providers_configured(&self) -> bool {
+        self.other_providers
+    }
+
+    /// Preserve the existing Responses-only inspection interface.
     pub fn responses_route(&self) -> Result<Option<ResponsesRouteConfig>> {
+        Ok(self
+            .checked_api(Some(ProviderProtocol::Responses))?
+            .and_then(|route| {
+                Some(ResponsesRouteConfig {
+                    api_base: route.api_base,
+                    api_key_env: route.api_key_env?,
+                })
+            }))
+    }
+
+    /// Inspect one approved API connection without opening memory or
+    /// resolving the endpoint of any other configured provider.
+    pub fn api_route(&self) -> Result<Option<ApiRouteConfig>> {
+        self.checked_api(None)
+    }
+
+    fn checked_api(&self, required: Option<ProviderProtocol>) -> Result<Option<ApiRouteConfig>> {
         let (mut value, origins) = self.value_with_preferences(&ProjectPreferences::default())?;
+        let fields = value.as_table().context("expected configuration table")?;
+        let selected = fields
+            .get("provider")
+            .and_then(toml::Value::as_str)
+            .context("expected provider")?;
+        let Some(protocol) = provider::protocol(fields, selected)? else {
+            return Ok(None);
+        };
+        if required.is_some_and(|expected| expected != protocol)
+            || self
+                .scope
+                .as_ref()
+                .is_some_and(|scope| !scope.contains(&protocol.claim()))
+        {
+            return Ok(None);
+        }
         self.resolve_route(&mut value, &origins)?;
         let config: Config = value
             .try_into()
             .map_err(|_| config_error("type", self.workspace()))?;
-        Ok(
-            (config.provider == "responses").then_some(ResponsesRouteConfig {
-                api_base: config.api_base,
-                api_key_env: config.api_key_env,
-            }),
-        )
+        let route = config.provider_route()?;
+        Ok(route.api().map(|(protocol, api_base)| ApiRouteConfig {
+            protocol,
+            api_base: api_base.to_owned(),
+            api_key_env: route.api_key_env().map(str::to_owned),
+        }))
     }
 
     /// Parseable effective TOML before saved project preferences are loaded.
@@ -2125,6 +2201,14 @@ impl ConfigSnapshot {
         let (value, origins) = self.value_with_preferences(preferences)?;
         let mut leaves = Vec::new();
         flatten_display_value(&value, &mut Vec::new(), &mut leaves);
+        // A large alias catalog must not crowd its active connection out
+        // of the bounded settings view. Preserve order within each group.
+        if leaves.len() > bounds.max_rows
+            && let Some(name) = value.get("provider").and_then(toml::Value::as_str)
+            && value.get("providers").is_some()
+        {
+            leaves.sort_by_key(|(path, _)| !provider::connection_leaf(path, name));
+        }
         let mut rows = Vec::new();
         let mut truncated_values = 0;
         let mut truncated_sources = 0;
@@ -2272,6 +2356,25 @@ impl ConfigSnapshot {
         preferences: &ProjectPreferences,
         lookup: references::Lookup<'_>,
     ) -> Result<Config> {
+        let (mut config, inactive) = self.resolve_using(preferences, lookup)?;
+        // Keep the full catalog only on the inspection snapshot.
+        config
+            .providers
+            .retain(|name, _| name == &config.provider && !inactive.contains(&"providers"));
+        if config.provider != "responses" {
+            OPENAI_API_BASE.clone_into(&mut config.api_base);
+            DEFAULT_KEY_VARIABLE.clone_into(&mut config.api_key_env);
+        }
+        Ok(config)
+    }
+
+    /// Every checked setting, including connections this invocation leaves
+    /// unused, with the sections whose references stayed unread.
+    fn resolve_using(
+        &self,
+        preferences: &ProjectPreferences,
+        lookup: references::Lookup<'_>,
+    ) -> Result<(Config, Vec<&'static str>)> {
         let lookup_model = self
             .scope
             .as_ref()
@@ -2307,7 +2410,7 @@ impl ConfigSnapshot {
         config.modes =
             crate::authored::Catalog::resolve(&self.prompt_catalog.modes, config.max_parts);
         config.initial_profile.clone_from(&preferences.profile);
-        Ok(config)
+        Ok((config, inactive))
     }
 
     fn check_constraints(
@@ -2336,7 +2439,10 @@ impl ConfigSnapshot {
                 continue;
             }
             let actual = lookup_path(&final_value, path);
-            if !include_saved_choices && actual.is_some_and(references::contains) {
+            if actual.is_some_and(references::contains)
+                && (!include_saved_choices
+                    || matches!(path.as_slice(), [section, name, ..] if section == "providers" && name != &config.provider))
+            {
                 continue;
             }
             if let [section, alias, ..] = path.as_slice()
@@ -2367,10 +2473,7 @@ impl ConfigSnapshot {
     ) -> Result<(toml::Value, BTreeMap<String, LayerOrigin>)> {
         let mut value = self.merged.clone();
         let mut origins = self.origins.clone();
-        let mut typed = empty_table();
-        for assignment in &self.overrides.typed_config {
-            merge(&mut typed, typed_assignment(assignment)?);
-        }
+        let typed = &self.typed;
         let provider = self
             .overrides
             .provider
@@ -2451,17 +2554,19 @@ impl ConfigSnapshot {
             );
             origins.extend(self.local_origins.clone());
         }
-        for assignment in &self.overrides.typed_config {
-            let patch = typed_assignment(assignment)?;
-            merge_with_origins(&mut value, &mut origins, patch, command_line_origin());
-        }
+        merge_with_origins(
+            &mut value,
+            &mut origins,
+            self.typed.clone(),
+            command_line_origin(),
+        );
         apply_overrides(&mut value, &mut origins, &self.overrides)?;
         Ok((value, origins))
     }
 }
 
 impl Config {
-    /// Provider spellings accepted in configuration and invocation overrides.
+    /// Built-in provider names. Other choices require a configured section.
     pub const PROVIDERS: [&'static str; 3] = ["codex", "responses", "demo"];
 
     /// Decide a checked invocation. The caller must have validated the physical
@@ -2575,10 +2680,7 @@ impl Config {
         crate::extensions::validate_expectations(&self.packages)?;
         self.hooks.validate(&self.mcp, &self.unavailable)?;
         self.check_permission_aliases()?;
-        ensure!(
-            Self::PROVIDERS.contains(&self.provider.as_str()),
-            "provider must be codex, responses, or demo"
-        );
+        self.check_providers()?;
         self.model_settings
             .check(&self.model, self.effort.as_deref())?;
         if let Some(choice) = &self.codex_deliberation {
@@ -3065,6 +3167,7 @@ fn parse_captured_patch(
     let mut patch: toml::Value =
         toml::from_str(source).map_err(|error| config_parse_error(path, source, &error))?;
     remove_plain_preference(&mut patch, path)?;
+    provider::normalize(&mut patch)?;
     reject_non_user_seal(&patch)?;
     reject_removed_settings(&patch).map_err(|_| config_error("validation", path))?;
     let mut checked = base.clone();
@@ -3555,19 +3658,37 @@ fn derive_manifest(
             "configured memory cache",
         )?;
     }
-    if config.provider == "responses" {
-        let response_origins = ["provider", "api_base", "api_key_env"]
-            .into_iter()
-            .flat_map(|path| automatic_origins(origins, path))
-            .collect::<Vec<_>>();
-        if !response_origins.is_empty() {
-            push_claim(
-                &mut claims,
-                AuthorityClaimCategory::ResponsesRoute,
-                (&config.provider, &config.api_base, &config.api_key_env),
-                &response_origins,
-                "Responses credential route",
-            )?;
+    let route = config.provider_route()?;
+    if let Some((protocol, api_base)) = route.api() {
+        let mut provider_origins = automatic_origins(origins, "provider");
+        provider_origins.extend(automatic_origins(
+            origins,
+            &format!("providers.{}", config.provider),
+        ));
+        if config.provider == "responses" {
+            provider_origins.extend(automatic_origins(origins, "api_base"));
+            provider_origins.extend(automatic_origins(origins, "api_key_env"));
+        }
+        if !provider_origins.is_empty() {
+            let target = (&config.provider, api_base, route.api_key_env());
+            if protocol == ProviderProtocol::Responses {
+                // Keep the existing Responses digest and grants stable.
+                push_claim(
+                    &mut claims,
+                    protocol.claim(),
+                    target,
+                    &provider_origins,
+                    "Responses credential route",
+                )?;
+            } else {
+                push_claim(
+                    &mut claims,
+                    protocol.claim(),
+                    (protocol, target),
+                    &provider_origins,
+                    format!("{} provider connection", protocol.as_str()),
+                )?;
+            }
         }
     }
     // A user-configured server can itself execute code from the opened

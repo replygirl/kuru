@@ -24,7 +24,7 @@
 //!
 //! 1. **Row-locality.** [`validate_owned_row`]'s verdict depends only on one
 //!    key and its value. Adding a cross-row check, or any other input, to the
-//!    scan requires bumping the `v2` stem of [`VALIDATOR`] and redoing this
+//!    scan requires bumping the `v3` stem of [`VALIDATOR`] and redoing this
 //!    argument.
 //! 2. **Same function.** Writes call [`validate_owned_row`] from
 //!    `put_state_tx`, the only statement that writes owned rows; there is no
@@ -65,9 +65,9 @@ const RANGE_ANY: &str = "SELECT 1 FROM state WHERE `key` >= ? AND `key` < ? LIMI
 
 /// The identity of [`validate_owned_row`] and the decoders it calls, bound to
 /// the release: every release boundary, in either direction, costs one full
-/// scan. Bump the `v2` stem together with the golden corpus whenever a verdict
+/// scan. Bump the `v3` stem together with the golden corpus whenever a verdict
 /// changes within one version string.
-pub(crate) const VALIDATOR: &str = concat!("kuru.usage.state.v2+", env!("CARGO_PKG_VERSION"));
+pub(crate) const VALIDATOR: &str = concat!("kuru.usage.state.v3+", env!("CARGO_PKG_VERSION"));
 const RECORD_TRAILER: &str = "Kuru-Usage-State:";
 const RECORD_SUBJECT: &str = "usage ledger validation v1";
 const RECORD_MESSAGE_MAX: usize = 512;
@@ -1648,6 +1648,9 @@ struct SessionFold {
     complete: UsageCompleteness,
     api_standard: EstimateFold,
     api_equivalent: EstimateFold,
+    advertised: Option<Box<EstimateFold>>,
+    configured_assumption: Option<Box<EstimateFold>>,
+    unpriced: bool,
 }
 
 impl SessionFold {
@@ -1667,6 +1670,9 @@ impl SessionFold {
             },
             api_standard: EstimateFold::default(),
             api_equivalent: EstimateFold::default(),
+            advertised: None,
+            configured_assumption: None,
+            unpriced: false,
         }
     }
 
@@ -1722,10 +1728,14 @@ impl SessionFold {
         {
             Some(PriceBasis::ApiStandard { .. }) => &mut self.api_standard,
             Some(PriceBasis::ApiEquivalent { .. }) => &mut self.api_equivalent,
+            Some(PriceBasis::RouteAdvertisement) => {
+                self.advertised.get_or_insert_default().as_mut()
+            }
+            Some(PriceBasis::ConfiguredAssumption) => {
+                self.configured_assumption.get_or_insert_default().as_mut()
+            }
             None => {
-                self.api_standard.mark(UnappliedPriceTerm::InvocationPrice);
-                self.api_equivalent
-                    .mark(UnappliedPriceTerm::InvocationPrice);
+                self.unpriced = true;
                 return Ok(());
             }
         };
@@ -1736,7 +1746,19 @@ impl SessionFold {
         Ok(())
     }
 
-    fn finish(self) -> Result<SessionUsage> {
+    fn finish(mut self) -> Result<SessionUsage> {
+        // An unpriced invocation may precede the first priced one.
+        if self.unpriced {
+            self.api_standard.mark(UnappliedPriceTerm::InvocationPrice);
+            self.api_equivalent
+                .mark(UnappliedPriceTerm::InvocationPrice);
+            for fold in [&mut self.advertised, &mut self.configured_assumption]
+                .into_iter()
+                .flatten()
+            {
+                fold.mark(UnappliedPriceTerm::InvocationPrice);
+            }
+        }
         Ok(SessionUsage {
             session_id: self.session_id,
             historical_complete: self.historical_complete,
@@ -1746,6 +1768,10 @@ impl SessionFold {
             component_complete: self.complete,
             api_standard: self.api_standard.finish(),
             api_equivalent: self.api_equivalent.finish(),
+            advertised: self.advertised.map(|price| Box::new(price.finish())),
+            configured_assumption: self
+                .configured_assumption
+                .map(|price| Box::new(price.finish())),
         })
     }
 }
@@ -2168,6 +2194,77 @@ mod tests {
             .await?,
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn provider_rates_stay_separate_across_actors_and_reopens() -> Result<()> {
+        let root = crate::test_support::tempdir()?;
+        let store = reopen(&root).await?;
+        let ledger = store.usage_ledger()?;
+        ledger.mark_new_session("rates").await?;
+        for (id, basis, rate) in [
+            ("unknown", None, "0"),
+            ("first", Some(PriceBasis::ConfiguredAssumption), "2"),
+            ("second", Some(PriceBasis::ConfiguredAssumption), "3"),
+            ("published", Some(PriceBasis::RouteAdvertisement), "7"),
+        ] {
+            let mut invocation = start("rates", id);
+            invocation.actor_id = if id == "published" { "peer" } else { "self" }.into();
+            invocation.route = "studio".into();
+            invocation.price_at_invocation = basis.map(|basis| PriceSchedule {
+                basis,
+                source: None,
+                input_per_million_usd: rate.into(),
+                cached_input_per_million_usd: None,
+                output_per_million_usd: "1".into(),
+                long_context_tier: None,
+                cache_write: None,
+                promotional_available_at_least_through: None,
+            });
+            ledger.admit(invocation).await?;
+            ledger
+                .observe(
+                    id,
+                    UsageObservation {
+                        sequence: 1,
+                        terminal: true,
+                        usage: Usage {
+                            input_tokens: Some(100),
+                            cached_input_tokens: Some(0),
+                            output_tokens: Some(10),
+                            reasoning_output_tokens: Some(0),
+                        },
+                    },
+                )
+                .await?;
+            ledger.settle(id, InvocationOutcome::Succeeded).await?;
+        }
+        drop(ledger);
+        store.close().await?;
+        let reopened = reopen(&root).await?;
+        let breakdown = reopened.usage_ledger()?.breakdown("rates").await?;
+        let totals = breakdown.session;
+        assert_eq!(totals.invocation_count, 4);
+        assert!(
+            totals.api_equivalent.known_usd.is_none() && totals.api_standard.known_usd.is_none()
+        );
+        let assumed = totals.configured_assumption.unwrap();
+        let advertised = totals.advertised.unwrap();
+        assert_eq!(assumed.known_usd.as_deref(), Some("0.000520"));
+        assert_eq!(advertised.known_usd.as_deref(), Some("0.000710"));
+        assert_eq!(advertised.unapplied, [UnappliedPriceTerm::InvocationPrice]);
+        assert!(assumed.incomplete && advertised.incomplete);
+        let peer = &breakdown.actors["peer"].totals;
+        assert!(!peer.advertised.as_ref().unwrap().incomplete);
+        assert!(peer.configured_assumption.is_none());
+        assert_eq!(
+            breakdown.actors["self"]
+                .totals
+                .configured_assumption
+                .as_ref(),
+            Some(&assumed)
+        );
+        reopened.close().await
     }
 
     #[tokio::test]
@@ -2937,10 +3034,10 @@ mod tests {
             basis: PriceBasis::ApiStandard {
                 api_model: "model".into(),
             },
-            source: SourceCitation {
+            source: Some(SourceCitation {
                 url: "https://example.invalid/prices".into(),
                 checked_on: "2026-09-16".into(),
-            },
+            }),
             input_per_million_usd: "1".into(),
             cached_input_per_million_usd: Some("0.5".into()),
             output_per_million_usd: "2".into(),
@@ -2998,10 +3095,10 @@ mod tests {
     fn reducer_keeps_complete_and_partial_frozen_price_subtotals_honest() -> Result<()> {
         let price = |basis, cached_input_per_million_usd| PriceSchedule {
             basis,
-            source: SourceCitation {
+            source: Some(SourceCitation {
                 url: "https://example.invalid/prices".into(),
                 checked_on: "2026-09-16".into(),
-            },
+            }),
             input_per_million_usd: "1".into(),
             cached_input_per_million_usd,
             output_per_million_usd: "2".into(),
@@ -3845,14 +3942,14 @@ mod tests {
 
     // T18, the tripwire beside `VALIDATOR`: fixed bytes, one accepted row per
     // class and refused near-misses. A decoder or key change that flips any
-    // verdict here must update this corpus and bump the `v2` stem together,
+    // verdict here must update this corpus and bump the `v3` stem together,
     // or a recorded ledger would skip the changed check until the next
     // release.
     #[test]
     fn golden_corpus_pins_the_validator_verdicts() -> Result<()> {
         assert_eq!(
             VALIDATOR,
-            format!("kuru.usage.state.v2+{}", env!("CARGO_PKG_VERSION"))
+            format!("kuru.usage.state.v3+{}", env!("CARGO_PKG_VERSION"))
         );
         for (key, value) in [
             (GOLDEN_SESSION_KEY, GOLDEN_MARKER),
@@ -3863,6 +3960,28 @@ mod tests {
             validate_owned_row(key.as_bytes(), value)
                 .with_context(|| format!("golden row {key} was refused"))?;
         }
+        let rates = r#"{"basis":"configured-assumption","source":null,"input_per_million_usd":"1","cached_input_per_million_usd":null,"output_per_million_usd":"2","long_context_tier":null,"cache_write":null,"promotional_available_at_least_through":null}"#;
+        let assumed = GOLDEN_RECORD.replace(
+            r#""price_at_invocation":null"#,
+            &format!(r#""price_at_invocation":{rates}"#),
+        );
+        for row in [
+            &assumed,
+            &assumed.replace("configured-assumption", "route-advertisement"),
+        ] {
+            validate_owned_row(GOLDEN_RECORD_KEY.as_bytes(), row)?;
+            assert_eq!(serde_json::to_string(&decode_record(row)?)?, *row);
+        }
+        let as_standard = assumed.replace(
+            r#""configured-assumption""#,
+            r#"{"api-standard":{"api_model":"model"}}"#,
+        );
+        assert!(decode_record(&as_standard).is_err());
+        let verified = as_standard.replace(
+            r#""source":null"#,
+            r#""source":{"url":"https://example.invalid","checked_on":"2026-09-16"}"#,
+        );
+        assert_eq!(serde_json::to_string(&decode_record(&verified)?)?, verified);
         let mut settled = decode_record(GOLDEN_RECORD)?;
         ensure!(serde_json::to_string(&settled)? == GOLDEN_RECORD);
         settled.start.effort = Some("future".into());
@@ -3964,7 +4083,7 @@ mod tests {
     // value (pinned by the fn-pointer type), and rows that are individually
     // valid pass whatever else the table holds or lacks: an observation and
     // an index whose record is absent are accepted. A cross-row check would
-    // fail this test and requires bumping the `v2` stem of `VALIDATOR`.
+    // fail this test and requires bumping the `v3` stem of `VALIDATOR`.
     #[test]
     fn the_row_validator_is_row_local() -> Result<()> {
         let validator: fn(&[u8], &str) -> Result<()> = validate_owned_row;

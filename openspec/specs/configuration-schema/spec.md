@@ -472,3 +472,64 @@ The parser and published schema SHALL accept a boolean `ui.plain`. Only the pers
 - **WHEN** input or output is redirected for an interactive invocation
 - **THEN** Kuru refuses with guidance naming `kuru run`
 - **AND** noninteractive invocations retain their output contracts
+
+### Requirement: Layer named provider connections
+
+Kuru SHALL accept up to 64 named provider sections, applying the existing configuration order and retaining the source of each effective field. A named Responses connection MUST supply its protocol, endpoint and credential environment name after layering. The parser and published schema SHALL enforce the same supported section shapes. Provider, model and effort remain top-level choices.
+
+#### Scenario: Combine two layers
+
+- **WHEN** a user supplies one connection field and another layer supplies the rest
+- **THEN** the selected route uses its own completed section and keeps each field's source
+- **AND** typed overrides and dedicated flags follow their ordinary precedence.
+
+#### Scenario: Preserve the existing Responses settings
+
+- **WHEN** a layer uses top-level `api_base` or `api_key_env`
+- **THEN** these are the same settings as their counterparts under `providers.responses`
+- **AND** duplicate spellings in a single layer fail naming both places, while managed locks apply across both spellings.
+
+#### Scenario: Check every section
+
+- **WHEN** even an unselected section has an unknown key, invalid literal, forbidden field or malformed reference
+- **THEN** loading fails with the affected setting identified and no credential value exposed
+- **AND** Kuru rejects sections for `codex` and `demo`, any attempt to change the Responses protocol, and an undefined selection.
+
+#### Scenario: Review the effective values
+
+- **WHEN** a person inspects effective configuration from the CLI or terminal
+- **THEN** the values and source information remain available under the existing inspection contracts
+- **AND** credentials and secret query values are redacted in every URL, including those of inactive connections.
+
+#### Scenario: Save a choice beside several connections
+
+- **WHEN** a person saves a mode, model or effort while connections are inactive or their references are unset
+- **THEN** the choice is checked against every managed lock without reading a reference
+- **AND** the edit leaves the connection settings unchanged.
+
+### Requirement: Per-model assumptions under named providers
+
+The parser and schema SHALL support a bounded `models` map keyed by exact model IDs within provider sections. They SHALL check optional positive limits, effort names, boolean tool support and decimal USD-per-million price strings. A declaration supplies assumptions only for that provider and SHALL NOT select a model or grant a tool.
+
+#### Scenario: Partial overrides and punctuation in IDs
+- **WHEN** a file declares limits and prices for a model with a period in its name and a later layer overrides its output rate
+- **THEN** the input rate and compatible limits remain in effect for that exact name, and another provider with the same model ID receives none of these values
+
+#### Scenario: Unselected section has malformed facts
+- **WHEN** a provider contains an invalid effort, unknown field, invalid rate or a maximum output above its context window
+- **THEN** loading fails even if the section is inactive
+- **AND** a merged price declaration missing the input or output rate fails before provider activation
+
+### Requirement: Select a Chat Completions connection
+
+A named provider SHALL accept the `chat-completions` protocol with its own required HTTP(S) endpoint and optional API-key environment name. Native validation and the schema SHALL agree on field shapes. The built-in Responses connection MUST retain its fixed protocol. A connection without a key setting MUST send no authorization header.
+
+#### Scenario: Local service beside an authenticated service
+- **WHEN** a configuration contains a local connection, a keyed connection and legacy Responses credentials
+- **THEN** selecting the local connection sends no key and does not resolve either other credential
+- **AND** the keyed connection uses only its configured variable and refuses missing or unusable key material before dispatch
+
+#### Scenario: Validate after layering
+- **WHEN** personal and workspace layers supply different fields of one Chat Completions connection
+- **THEN** the selected connection respects all ordinary typed overrides, managed constraints and validation of dormant literals
+- **AND** no connection can change the built-in Responses protocol or silently use an endpoint borrowed from another section
