@@ -10,6 +10,7 @@ mod hooks;
 mod http;
 pub mod images;
 mod instruction_review;
+mod lsp;
 mod mcp;
 pub use mcp::server as mcp_server;
 mod mcp_cache;

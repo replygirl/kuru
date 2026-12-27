@@ -282,6 +282,14 @@ impl LifecycleHooks {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct LanguageServerConfig {
+    pub command: String,
+    pub args: Vec<String>,
+    pub extensions: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct McpConfig {
@@ -442,7 +450,7 @@ impl From<SelectionOverrides<'_>> for InvocationOverrides {
     }
 }
 
-/// Authority effects whose effective value has an automatic ancestor origin.
+/// Authority effects requiring review in the current workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AuthorityClaimCategory {
     WorkspaceWrite,
@@ -462,6 +470,7 @@ pub enum AuthorityClaimCategory {
     // Claim ordinals feed the trust digest. Keep new variants at the end.
     ProjectProfiles,
     ProjectModes,
+    LanguageServer,
 }
 
 impl AuthorityClaimCategory {
@@ -471,6 +480,7 @@ impl AuthorityClaimCategory {
             Self::Shell => "shell",
             Self::ToolPermissions => "tool permissions",
             Self::McpStdio => "stdio MCP",
+            Self::LanguageServer => "language server",
             Self::McpHttp => "HTTP MCP",
             Self::MemoryDoltBinary => "memory executable",
             Self::MemoryCacheDir => "memory cache",
@@ -864,6 +874,7 @@ pub struct Config {
     pub api_base: String,
     pub api_key_env: String,
     pub mcp: BTreeMap<String, McpConfig>,
+    pub lsp: BTreeMap<String, LanguageServerConfig>,
     pub external_agents: BTreeMap<String, String>,
     /// Per-alias HTTP field names mapped to environment references. Values
     /// are resolved by the connector only after negotiation and approval.
@@ -902,6 +913,7 @@ impl Default for Config {
             api_base: "https://api.openai.com/v1".into(),
             api_key_env: "OPENAI_API_KEY".into(),
             mcp: BTreeMap::new(),
+            lsp: BTreeMap::new(),
             external_agents: BTreeMap::new(),
             external_agent_headers: BTreeMap::new(),
             memory: MemoryConfig::default(),
@@ -978,6 +990,9 @@ fn flatten_display_value(
 }
 
 fn is_redacted_config_path(path: &[String]) -> bool {
+    if path.len() >= 4 && path[0] == "lsp" && path[2] == "args" {
+        return true;
+    }
     if path.len() >= 4 && path[0] == "mcp" && path[2] == "env" {
         return true;
     }
@@ -2301,6 +2316,34 @@ impl Config {
         endpoint("api_base", &self.api_base)?;
         environment_name("api_key_env", &self.api_key_env)?;
         ensure!(
+            self.lsp.len() <= 64,
+            "at most 64 language servers may be configured"
+        );
+        let mut extensions = BTreeSet::new();
+        for (language, server) in &self.lsp {
+            alias("language", language)?;
+            nonempty("language server command", &server.command, 4096)?;
+            ensure!(
+                !server.command.chars().any(char::is_control),
+                "invalid language server command"
+            );
+            ensure!(
+                server.args.len() <= 256 && server.args.iter().all(|arg| !arg.contains('\0')),
+                "invalid language server arguments"
+            );
+            ensure!(
+                (1..=64).contains(&server.extensions.len()),
+                "expected 1–64 language server extensions"
+            );
+            for ext in &server.extensions {
+                alias("language server extension", ext)?;
+                ensure!(
+                    extensions.insert(ext.to_ascii_lowercase()),
+                    "overlapping language server extensions"
+                );
+            }
+        }
+        ensure!(
             self.mcp.len() <= 64,
             "at most 64 MCP servers may be configured"
         );
@@ -3123,6 +3166,26 @@ fn derive_manifest(
                 "Responses credential route",
             )?;
         }
+    }
+    // A user-configured server can itself execute code from the opened
+    // checkout. Every server therefore needs project-specific review.
+    for (language, server) in &config.lsp {
+        let prefix = format!("lsp.{language}.");
+        let sources = origins
+            .iter()
+            .filter_map(|(key, origin)| key.starts_with(&prefix).then_some(origin))
+            .collect::<Vec<_>>();
+        ensure!(
+            !sources.is_empty(),
+            "language server has no configuration source"
+        );
+        push_claim(
+            &mut claims,
+            AuthorityClaimCategory::LanguageServer,
+            (language, server),
+            &sources,
+            format!("{} language server process", safe_text(language, 64)),
+        )?;
     }
     for (name, mcp) in &config.mcp {
         if !mcp.enabled {

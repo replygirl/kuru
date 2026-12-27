@@ -264,6 +264,8 @@ pub enum Step {
     /// Otherwise read it as [`Step::Read`] does.
     ExitOnProbe,
     Read,
+    ReadLanguage,
+    WriteLanguage(Value),
     Write(Value),
     Raw(&'static str),
     Repeat(usize),
@@ -322,6 +324,8 @@ impl StdioFixture {
                 Step::LegacyProbe => "legacy-probe\n".into(),
                 Step::ExitOnProbe => "exit-on-probe\n".into(),
                 Step::Read => "read\n".into(),
+                Step::ReadLanguage => "read-language\n".into(),
+                Step::WriteLanguage(value) => format!("write-language {value}\n"),
                 Step::Write(value) => format!("write {value}\n"),
                 Step::Raw(line) => format!("write {line}\n"),
                 Step::Repeat(count) => format!("repeat {count}\n"),

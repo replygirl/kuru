@@ -104,6 +104,7 @@ impl Admitted {
             permission: Some(&permission),
             instructions: Some(&manifests),
             questions: questions.as_ref(),
+            stop: None,
         };
         let mut task = Box::pin(async {
             match &self.retry {

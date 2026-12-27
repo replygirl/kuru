@@ -1193,6 +1193,7 @@ impl View {
                 ),
             ),
             Event::Mcp { actor, detail } => ("mcp".into(), actor, detail),
+            Event::LanguageServer { actor, detail } => ("lsp".into(), actor, detail),
             Event::Dream { actor, detail } => ("dream".into(), actor, detail),
             Event::PeerWork { actor, route } => {
                 if actor == route.recipient {
@@ -2107,6 +2108,7 @@ fn grant_scope_label(scope: &GrantScope) -> String {
     let selector = match scope.selector() {
         PermissionSelector::Native { name } => match name {
             NativeTool::FileRead => "native file read".to_owned(),
+            NativeTool::Lsp => "native language server file query".to_owned(),
             NativeTool::FileList => "native file list".to_owned(),
             NativeTool::Grep => "native grep".to_owned(),
             NativeTool::Glob => "native glob".to_owned(),

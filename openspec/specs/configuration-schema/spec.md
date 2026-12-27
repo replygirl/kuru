@@ -367,3 +367,12 @@ The parser and published schema SHALL accept distinct MCP resource and prompt se
 
 - **WHEN** an alias or identity is missing, empty or mixed with fields for another kind
 - **THEN** the parser and schema reject that selector
+
+### Requirement: Explicit language server commands
+
+Kuru SHALL default language servers to off. The configuration and published schema SHALL support an opt-in map of language identifiers to executable commands, arguments and file extensions. Kuru SHALL reject ambiguous extension ownership.
+
+#### Scenario: Explicit language association
+
+- **WHEN** a person configures a command for a language and its extensions
+- **THEN** unrelated extensions do not start it and an overlapping association fails validation
