@@ -1,0 +1,8 @@
+# Verification
+
+## 1. Native installation [critical]
+
+- [x] 1.1 @regression (agent) Check matching test profiles, required npm cases and the installation workflow on macOS -> Both the new profile check and the extended macOS budget check failed on the old setup. All four targeted cases then passed. The delivery suite passed 544 tests, with four opt-in fixtures skipped by that command.
+- [x] 1.2 @benchmark (agent) Inspect native timings and compile logs from GitHub Actions -> The [macOS job](https://github.com/replygirl/kuru/actions/runs/52122602789/job/161171891071) spent 722 seconds on lint and hit the 45-minute limit during Homebrew upgrade. Cargo compiled the runtime and app again for npm. Its test build took 177 seconds on that job and 166 seconds on [Windows x64](https://github.com/replygirl/kuru/actions/runs/52122602789/job/161171891251).
+- [x] 1.3 @integration (agent) Check test command expansion, formatting, workflow tooling and contributor docs -> Both commands expanded to the same runtime setting on macOS. The Unix and Windows targets include the same npm fixture. Formatting, host and Windows delivery lint, workflow lint, tooling checks, docs build, links and lockfile checks passed.
+- [~] 1.4 @runtime (agent) Follow GitHub Actions native CI on macOS, Linux and both Windows runners -> defer: hosted runners need the pushed commit. A fresh private macOS release install passed all ten embedded-runtime checks and the installed npm terminal case. With CI settings, the npm test build took 13.28 seconds and listed only `kuru` for compilation. The local shared-cache run also passed but rebuilt the runtime. Follow the four installation jobs, including Homebrew on macOS and previous-release update acceptance on each host, before merging.

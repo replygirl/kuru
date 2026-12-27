@@ -159,7 +159,7 @@ run = '''
 KURU_TEST_NODE="$(mise -E npm which node)"
 KURU_TEST_NPM="$(mise -E npm where npm)"
 export KURU_TEST_NODE KURU_TEST_NPM
-cargo test -p kuru --all-features --locked --test terminal -- --ignored --exact npm_install::installed_npm_launcher_works_offline --nocapture --test-threads=1
+mise run //apps/kuru-tui:test:installed-npm
 '''
 run_windows = '''
 $ErrorActionPreference = 'Stop'
@@ -167,7 +167,7 @@ $env:KURU_TEST_NODE = (mise -E npm which node).Trim()
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $env:KURU_TEST_NPM = (mise -E npm where npm).Trim()
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
-cargo test -p kuru --all-features --locked --test windows_terminal -- --ignored --exact npm_install::installed_npm_launcher_works_offline --nocapture --test-threads=1
+mise run //apps/kuru-tui:test:installed-npm
 exit $LASTEXITCODE
 '''
 
