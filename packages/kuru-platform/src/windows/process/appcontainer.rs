@@ -14,9 +14,8 @@ use windows_sys::Win32::{
     Security::{
         Authorization::ConvertStringSidToSidW, DeriveCapabilitySidsFromName, EqualSid,
         GetTokenInformation, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
-        TOKEN_APPCONTAINER_INFORMATION, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
-        TokenAppContainerSid, TokenCapabilities, TokenIsAppContainer,
-        TokenIsLessPrivilegedAppContainer,
+        TOKEN_APPCONTAINER_INFORMATION, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS,
+        TOKEN_QUERY, TokenAppContainerSid, TokenCapabilities, TokenIsAppContainer,
     },
     System::{
         JobObjects::IsProcessInJob,
@@ -303,6 +302,7 @@ impl Identity {
                 .less_privileged
                 .then_some(PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT),
             sid,
+            package: self.sid.clone(),
             capabilities,
             _entries: entries,
         })
@@ -314,8 +314,82 @@ pub(super) struct Launch {
     descriptor: SECURITY_CAPABILITIES,
     policy: Option<u32>,
     sid: Local,
+    package: String,
     capabilities: Vec<Local>,
     _entries: Vec<SID_AND_ATTRIBUTES>,
+}
+
+/// Test the policy that matters on the actual token. Windows can reject
+/// a user-mode TokenIsLessPrivilegedAppContainer query with error 87.
+/// A package grant must work, and a grant to All Application Packages
+/// alone must be ineffective for the opted-out token. No ACL is installed.
+fn verify_access(token: &OwnedHandle, package: &str, opted_out: bool) -> io::Result<()> {
+    use windows_sys::Win32::Security::{
+        AccessCheck, DuplicateToken, GENERIC_MAPPING, SecurityIdentification,
+    };
+    let mut handle = ptr::null_mut();
+    // SAFETY: the primary token is live. DuplicateToken creates an
+    // identification token for AccessCheck, never installed on a thread.
+    if unsafe { DuplicateToken(token.as_raw_handle(), SecurityIdentification, &mut handle) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the successful call transferred one token handle.
+    let token = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let user = current_user_sid()?;
+    for (group, allowed) in [(package, true), ("AC", !opted_out)] {
+        let text = format!("O:SYG:SYD:(A;;0x1;;;{user})(A;;0x1;;;{group})");
+        let text = wide(text.as_ref())?;
+        let mut raw = ptr::null_mut();
+        // SAFETY: the descriptor uses only system SIDs, the string is
+        // terminated and the result is released by LocalFree.
+        if unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                text.as_ptr(),
+                SDDL_REVISION_1,
+                &mut raw,
+                ptr::null_mut(),
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let descriptor = Local(raw);
+        let map = GENERIC_MAPPING {
+            GenericRead: 1,
+            GenericWrite: 2,
+            GenericExecute: 4,
+            GenericAll: 7,
+        };
+        let mut buffer = [0usize; 64];
+        let mut length = std::mem::size_of_val(&buffer) as u32;
+        let (mut mask, mut granted) = (0, 0);
+        // SAFETY: the descriptor, identification token and mapping remain
+        // live. The aligned privilege buffer advertises its exact capacity.
+        // A failed API call never counts as a successful denial.
+        if unsafe {
+            AccessCheck(
+                descriptor.0,
+                token.as_raw_handle(),
+                1,
+                &map,
+                buffer.as_mut_ptr().cast(),
+                &mut length,
+                &mut mask,
+                &mut granted,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if (granted != 0) != allowed || mask != u32::from(allowed) {
+            return Err(invalid(if group == "AC" {
+                "unexpected All Application Packages access"
+            } else {
+                "package access control failed"
+            }));
+        }
+    }
+    Ok(())
 }
 
 impl Launch {
@@ -359,7 +433,14 @@ impl Launch {
         }
         let mut raw = ptr::null_mut();
         // SAFETY: the process is retained and raw is a writable token slot.
-        if unsafe { OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut raw) } == 0 {
+        if unsafe {
+            OpenProcessToken(
+                process.as_raw_handle(),
+                TOKEN_QUERY | TOKEN_DUPLICATE,
+                &mut raw,
+            )
+        } == 0
+        {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: successful OpenProcessToken transferred one new handle.
@@ -383,23 +464,20 @@ impl Launch {
                 )
             } == 0
             {
-                return Err(io::Error::last_os_error());
+                let error = io::Error::last_os_error();
+                return Err(io::Error::other(format!(
+                    "GetTokenInformation({kind}): {error}"
+                )));
             }
             if used > size || (used as usize) < minimum {
                 return Err(invalid("invalid token information length"));
             }
             Ok(used as usize)
         };
-        for (kind, expected) in [
-            (TokenIsAppContainer, true),
-            (TokenIsLessPrivilegedAppContainer, self.policy.is_some()),
-        ] {
-            read(&mut data, kind, size_of::<u32>())?;
-            // SAFETY: each query returned an aligned DWORD at the start.
-            let present = unsafe { *data.as_ptr().cast::<u32>() } != 0;
-            if present != expected {
-                return Err(invalid("unexpected Windows process isolation"));
-            }
+        read(&mut data, TokenIsAppContainer, size_of::<u32>())?;
+        // SAFETY: a successful query returned an aligned DWORD.
+        if unsafe { *data.as_ptr().cast::<u32>() } == 0 {
+            return Err(invalid("the process has no AppContainer token"));
         }
         let size = read(
             &mut data,
@@ -415,6 +493,8 @@ impl Launch {
         if unsafe { EqualSid(sid, self.sid.0) } == 0 {
             return Err(invalid("isolated process changed package identity"));
         }
+        verify_access(&token, &self.package, self.policy.is_some())
+            .map_err(|e| io::Error::other(format!("package access: {e}")))?;
 
         let start = offset_of!(TOKEN_GROUPS, Groups);
         let count = self.capabilities.len();
