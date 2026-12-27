@@ -112,6 +112,7 @@ Deny { Microsoft.PowerShell.Management\Set-Content "$env:KURU_WORKSPACE\direct" 
 "#;
 
 const WRITES: &str = r#"
+try {
 New-Item -Type Directory 'a b' | Out-Null
 cd 'a b'
 if ((pwd).Path -cne $PWD.Path -or !$PWD.Path.EndsWith('a b')) { throw 'location' }
@@ -130,6 +131,9 @@ Set-Content "$extra\record" cache -NoNewline
 Set-Content "$env:TEMP\proof" scratch -NoNewline
 if ((Get-Content "$env:TEMP\proof" -Raw) -cne 'scratch') { throw 'scratch' }
 [Console]::Write($env:TEMP)
+} catch {
+    throw ("workspace write failed at " + $_.ScriptStackTrace + " " + $_.Exception.Message)
+}
 "#;
 
 #[tokio::test]
@@ -149,7 +153,16 @@ async fn windows_checked_shell_reads_and_writes_live_files_with_scoped_roots() -
     host.shutdown().await?;
     let p = ShellProfile::WorkspaceWrite;
     let host = f.host(p, false)?;
-    let scratch = shell(&host, &format!("{checks}\n{WRITES}"), p).await?;
+    let scratch = shell(&host, &format!("{checks}\n{WRITES}"), p)
+        .await
+        .with_context(|| {
+            let paths = ["a b", "a b/[q]", "a b/notes", "notes"];
+            format!(
+                "created {paths:?} = {:?}, cache = {}",
+                paths.map(|path| f.root.join(path).exists()),
+                f.extra.join("record").exists()
+            )
+        })?;
     ensure!(
         scratch.contains("kuru-shell-") && !Path::new(&scratch).try_exists()?,
         "{scratch}"
@@ -231,16 +244,31 @@ async fn listener(socket: TcpListener, restricted: bool) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn windows_endpoints_and_private_records_stay_closed_in_foreground_and_jobs() -> Result<()> {
+// Avoid an extra round of command-line parsing in Windows PowerShell.
+// Child operations must also work in ConstrainedLanguage without a cache.
+fn child_command(source: &str) -> String {
     use base64::Engine;
-    warm_up_stock_powershell_engine().await?;
-    let f = Fixture::new()?;
-    let bytes: Vec<_> = format!("$ErrorActionPreference = 'Stop'\n{DIRECT}")
+    let bytes: Vec<_> = format!(r#"
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$null = Microsoft.PowerShell.Core\Import-Module -Name "$PSHOME\Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1" -ErrorAction Stop
+$null = Microsoft.PowerShell.Core\Import-Module -Name "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1" -ErrorAction Stop
+{source}
+"#)
         .encode_utf16()
         .flat_map(u16::to_le_bytes)
         .collect();
-    let child = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let body = base64::engine::general_purpose::STANDARD.encode(bytes);
+    format!(
+        r#"& "$PSHOME\powershell.exe" -NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand {body}"#
+    )
+}
+
+#[tokio::test]
+async fn windows_endpoints_and_private_records_stay_closed_in_foreground_and_jobs() -> Result<()> {
+    warm_up_stock_powershell_engine().await?;
+    let f = Fixture::new()?;
+    let child = child_command(DIRECT);
     for (profile, network, background) in [
         (ShellProfile::Unrestricted, false, false),
         (ShellProfile::ReadOnly, false, false),
@@ -275,7 +303,7 @@ $env:EXPECTED = '{control}'
 {DIRECT}
 $env:ENDPOINT = '{}'
 $env:CHILD = 'yes'
-& "$PSHOME\powershell.exe" -NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand {child}
+{child}
 if ($LASTEXITCODE -ne 0) {{ throw "child failed $LASTEXITCODE" }}
 "#,
             literal(&f.state),
@@ -371,10 +399,22 @@ Start-Sleep -Seconds 120
 async fn windows_isolated_commands_cancel_and_stop_their_descendants_before_release() -> Result<()>
 {
     warm_up_stock_powershell_engine().await?;
-    let wait = r#"
-& "$PSHOME\powershell.exe" -NoLogo -NoProfile -NonInteractive -OutputFormat Text -Command "1..60 | ForEach-Object { Write-Output 'ready'; Start-Sleep -Seconds 2 }" |
-    ForEach-Object { [Console]::WriteLine($_); [Console]::Out.Flush() }
-"#;
+    let descendant = child_command(
+        r#"
+foreach ($i in 1..60) {
+    Microsoft.PowerShell.Utility\Write-Output 'ready'
+    Microsoft.PowerShell.Utility\Start-Sleep -Seconds 2
+}
+"#,
+    );
+    let wait = format!(
+        r#"
+$ErrorActionPreference = 'Stop'
+{descendant} | ForEach-Object {{ [Console]::WriteLine($_); [Console]::Out.Flush() }}
+throw "descendant exited before cancellation (code $LASTEXITCODE)"
+"#
+    );
+    let wait = wait.as_str();
     let exercise = async |profile: ShellProfile| -> Result<()> {
         let f = Fixture::new()?;
         let host = f.host(profile, false)?;
