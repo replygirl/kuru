@@ -1858,8 +1858,15 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
     let features = tree().await;
     assert_eq!(batches(&plan(&locked, &features).await), batches(&result));
     repo.write("Cargo.toml", &with_features.replace("  \"read\",\n", ""));
+    // Both comparisons add the same direct lock edge. Without that edge
+    // the planner would go broad even if it accepted a fragment of a list.
+    let edge_only = tree().await;
+    repo.write("Cargo.lock", &lock);
     let partial = tree().await;
-    assert!(plan(&partial, &features).await.contains("\nshared=true\n"));
+    repo.write("Cargo.lock", &updated);
+    assert_eq!(batches(&plan(&partial, &edge_only).await), batches(&result));
+    let fragment = plan(&partial, &features).await;
+    assert!(fragment.contains("\nshared=true\n"), "{fragment}");
     repo.write(
         "Cargo.toml",
         &with_features.replace("  \"read\",", "  \"read\", # new"),
@@ -1997,6 +2004,38 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
         &large("kuru_core::decide", 200).replacen("decide()", "decide_again()", 1),
     );
     assert_eq!(batches(&plan(&before, &tree().await).await), separate);
+
+    // An integration test can import a support module owned by a
+    // different crate, without declaring a Cargo dependency on it.
+    let bridge = "packages/kuru-core/tests/support/setup.rs";
+    let inner = "packages/kuru-core/tests/support/cleanup.rs";
+    let root_test = "apps/kuru-tui/tests/installer.rs";
+    repo.write(
+        root_test,
+        "#[path = \"../../../packages/kuru-core/tests/support/setup.rs\"]\nmod setup;\n#[test]\nfn install() { setup::run(); }\n",
+    );
+    repo.write(
+        bridge,
+        "#[path = \"cleanup.rs\"]\nmod cleanup;\npub fn run() { cleanup::check(); }\n",
+    );
+    repo.write(inner, "pub fn check() {}\n");
+    let baseline = tree().await;
+    repo.write(inner, "pub fn check() { assert!(true); }\n");
+    let indirect = tree().await;
+    repo.write(bridge, "pub fn run() {}\n");
+    let direct = tree().await;
+    repo.write(
+        "packages/kuru-core/tests/other/setup.rs",
+        "pub fn run() {}\n",
+    );
+    let unrelated = tree().await;
+    repo.write(root_test, "#[test]\nfn unrelated() {}\n");
+    assert_eq!(batches(&plan(&baseline, &indirect).await), both);
+    assert_eq!(batches(&plan(&indirect, &direct).await), both);
+    assert_eq!(
+        batches(&plan(&direct, &unrelated).await),
+        ["//packages/kuru-core:test"]
+    );
 
     // Later changes in this checkout must never change the earlier plan.
     assert_eq!(
@@ -2527,6 +2566,49 @@ fn unrelated() { check(3); }
     repo.write(source, &shared.replace("&self,", "value: usize,"));
     let mixed = tree().await;
     assert_eq!(select(&before, &mixed, "ok", 0).await, [full]);
+
+    // A free function and two methods can share a name. Editing a test as
+    // well must not hide direct checks of the method or its local caller.
+    let mixed = r#"fn snapshot() { check(1); }
+impl Store {
+    pub(crate) fn snapshot(&self) { check(2); }
+    fn inspect_record(&self) { self.snapshot(); }
+    fn read_other(&self) { itself.snapshot(); }
+}
+impl Reader {
+    fn snapshot(&self) { check(3); }
+}
+#[test]
+fn other_receiver() { observer.read_other(); }
+#[test]
+fn via_store() { observer.inspect_record(); }
+#[test]
+fn free_record() { snapshot(); }
+#[test]
+fn edited() { check(4); }
+#[test]
+fn unrelated() { check(5); }
+"#;
+    repo.write(
+        "packages/kuru-core/src/records.rs",
+        "#[test]\nfn live_record() { observer.snapshot(); }\n",
+    );
+    repo.write(
+        "packages/kuru-core/src/other/tests.rs",
+        "#[test]\nfn outside_record() { observer.snapshot(); }\n",
+    );
+    repo.write(source, mixed);
+    let before = tree().await;
+    let changed = mixed.replace("check(2)", "check(6)");
+    repo.write(source, &changed);
+    let ambiguous = tree().await;
+    assert_eq!(select(&before, &ambiguous, "ok", 0).await, [full]);
+    repo.write(source, &changed.replace("check(4)", "check(7)"));
+    let both = tree().await;
+    assert_eq!(
+        select(&before, &both, "ok", 0).await,
+        [format!("{full} -- -- edited live_record via_store")]
+    );
 
     // A subprocess test drives a command by argv, without naming its
     // implementation. A different variant uses the same dispatcher.

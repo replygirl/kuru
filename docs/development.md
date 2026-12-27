@@ -128,7 +128,14 @@ method with an explicit `self` parameter, a bare call to a same-named
 free function in the package stays separate. Qualified paths such as
 `Reader::unpack(&reader)` remain candidates. When a directly edited name
 is shared only by methods with explicit receivers, the selector follows
-callers of all of them. Ambiguous names can still stop an indirect trace.
+callers of all of them.
+
+When a shared name stops that trace, a nonempty package filter can still
+pick up unit tests in the edited file's directory. The selector looks for
+direct calls like `store.snapshot()` and calls through a method in the
+edited file that uses `self.snapshot()`. It cannot infer the type of
+`store`, so it may include a nearby test of another type or miss a caller
+further away. An empty selection still runs the whole package.
 
 Integration targets often define helpers with the same names. For each
 changed Rust file under the package's `tests/` directory, the selector also
@@ -196,6 +203,10 @@ no ordinary matches.
 A second pass follows public names across the workspace dependencies declared
 in the proposed Cargo manifests. A change inside a library can therefore
 select an unchanged test through a chain of callers in other packages.
+An integration test can also compile another package's Rust files directly.
+The selector follows explicit `#[path = "..."]` modules under `tests/`,
+including nested paths, and includes the tests declared in the importing
+integration target when one of those external sources changes.
 Each package keeps its own matches and full-suite fallback. Inspect the
 cross-package matches with `bash packages/kuru-delivery/support/pr-impact.sh HEAD^1 HEAD`.
 

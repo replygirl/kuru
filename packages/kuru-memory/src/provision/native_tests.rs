@@ -1216,24 +1216,11 @@ async fn held_cold_probe_copy_does_not_block_candidate_activation() {
 async fn held_descendant_releases_after_checked_no_move_and_activation_recovers() {
     let root = crate::test_support::tempdir().unwrap();
     let cache = root.path().join("cache café 東京");
-    private_directory(&cache).unwrap();
-    let lock = gated_cache_lock(&cache, Duration::from_secs(1))
-        .await
-        .unwrap();
-    let lock_identity = regular_file_info(&lock).unwrap().identity;
-    let stage = PrivateTemp::new(".install-", Some(&cache)).unwrap();
-    let stage_path = stage.path().to_owned();
-    let candidate = stage_path.join("runtime");
-    extract(EMBEDDED_ARCHIVE, &candidate, BUNDLED_ASSET).unwrap();
-    gated_verify_version(
-        &candidate.join(BUNDLED_ASSET.executable_name),
-        &stage_path.join("probe"),
-    )
-    .await
-    .unwrap();
+    // Running the candidate can leave another holder after we release
+    // LICENSES. The separate cold probe test exercises the real engine.
+    let (stage, lock, lock_identity, candidate) = fixture_activation_stage(&cache).await;
     let source_identity = files::directory(&candidate).unwrap().identity();
-    // Even a delete-sharing data handle prevents moving its containing Windows
-    // directory. The real probe already exited before this known blocker opens.
+    // A delete-sharing license handle still blocks the directory move.
     let (parent, blocker) = files::read(&candidate.join("LICENSES"), Privacy::OwnerOnly).unwrap();
     // The parent was needed only to establish the checked read. Retaining it
     // would keep an ancestor of the disposable stage open after the leaf
@@ -1277,31 +1264,22 @@ async fn held_descendant_releases_after_checked_no_move_and_activation_recovers(
         source_identity
     );
     assert!(!candidate.exists());
-    verify_payload(
-        &destination.join(BUNDLED_ASSET.executable_name),
-        BUNDLED_ASSET.executable_bytes,
-        BUNDLED_ASSET.executable_sha256,
-        true,
-    )
+    with_asset(&zip(), |asset| {
+        verify_payload(
+            &destination.join(asset.executable_name),
+            asset.executable_bytes,
+            asset.executable_sha256,
+            true,
+        )?;
+        verify_payload(
+            &destination.join("LICENSES"),
+            asset.license_bytes,
+            asset.license_sha256,
+            false,
+        )
+    })
     .unwrap();
-    verify_payload(
-        &destination.join("LICENSES"),
-        BUNDLED_ASSET.license_bytes,
-        BUNDLED_ASSET.license_sha256,
-        false,
-    )
-    .unwrap();
-    let contender = open_regular(&lock_path).unwrap();
-    assert_eq!(
-        regular_file_info(&contender).unwrap().identity,
-        lock_identity
-    );
-    {
-        // Held across the actual flock acquisition this assertion proves
-        // succeeds; see `crate::spawn_gate`.
-        let _gate = crate::spawn_gate::locking_async().await;
-        contender.try_lock().unwrap();
-    }
+    assert_cache_lock_released(&lock_path, lock_identity).await;
 }
 
 #[cfg(windows)]
