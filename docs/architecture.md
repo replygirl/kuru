@@ -376,18 +376,40 @@ releases its provider slot first, so a single slot suffices. The worker
 receives the brief and applicable user and project instructions on a fresh transport with
 the caller's provider, model and context budget. It has no part history,
 personal memory, roster entry, relationship, speaking turn or question tool.
-The part receives up to 8 KiB of the result. A private transcript stores
-the brief and up to 64 KiB of the answer, keyed to the initiating session,
-turn, part and action. Only the initiating part's private history contains
-the handoff. A public event identifies that part and reports the worker's
-ordinal, outcome and request count.
+
+From the initiating part's actual offer a worker can use native file,
+search (`grep` and `glob`), language server, shell and `web_fetch` tools.
+The runtime checks the final arguments after any hook rewrite and applies
+the same permissions and nested instructions. Newly activated instructions
+invalidate pending proposals from before the review. Each call spends a
+tool slot and all hooks draw from the same turn allowance.
+
+The immediate requester receives up to 8 KiB of the result. A private
+transcript stores the brief, typed tool exchanges and up to 64 KiB of
+the answer, keyed to the initiating session, turn, part and action.
+Kuru reserves room for
+receipts under the 1 MiB transcript limit before running a batch. A nested
+handoff stays in the requesting worker's transcript. Its child starts
+with a fresh brief and a reference to the requester. Public activity
+names the initiating part and reports the worker's ordinal, outcome
+and request count.
 
 Each delegation spends a tool slot from the turn. The runtime admits up to
-four direct workers per part per turn. Each worker can ask for inference up
-to eight times, counting transport retries and repeated empty replies.
+four direct workers per part or worker per turn and at most three levels.
+A mode can lower either limit. For consecutive handoffs from one part,
+Kuru reserves starts in proposal order. Independent first requests can
+overlap up to `max_parallel`. The runtime still processes tool effects,
+spending and receipts in proposal order. A nested request uses the same
+permit pool, tool allowance and cancellation signal.
+
+Each worker can ask for inference up to eight times, counting transport
+retries and repeated empty replies.
 Every provider call is attributed to the initiating part in the usage ledger.
-Workers share the turn's cancellation signal. An interrupted checkpoint
-leaves the worker's outcome unconfirmed. Kuru never resends it automatically.
+Each worker's shell jobs end when it finishes, including on cancellation.
+On a live turn a worker receives its own checkpointed tool errors, including
+shell timeouts, and can decide how to continue. If the turn stops before
+an effect can be checked, or a checkpoint is interrupted, the worker's
+outcome stays unconfirmed. Kuru never resends it automatically.
 Background result and takeover choices default to the initiator and confer
 no process authority.
 

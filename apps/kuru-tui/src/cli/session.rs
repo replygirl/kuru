@@ -6,6 +6,68 @@ use crate::headless::{RunInput, RunSignal};
 use crate::{authentication::session::Terminal, memory_notice::MemoryNotice};
 use kuru_memory::SessionCatalogRecord;
 
+/// Inspection works against the checked existing store, including an older
+/// worktree's separate store. No driver or provider is opened for it.
+pub(super) async fn inspect(
+    command: &SessionCommand,
+    memory: &MemoryStore,
+    scope: &str,
+    cwd: &Path,
+) -> Result<()> {
+    use crate::memory_export::{OutputTarget, StagedExport};
+    match command {
+        SessionCommand::Export {
+            session,
+            format,
+            output,
+        } => crate::session_export::export(memory, session, *format, output.as_deref(), cwd).await,
+        SessionCommand::Workers { session } => {
+            let mut page = memory
+                .workers(memory.history_scope(scope)?, session)?
+                .page()
+                .await?;
+            loop {
+                let batch = page.clone();
+                tokio::task::spawn_blocking(move || -> Result<()> {
+                    let mut out = io::stdout().lock();
+                    for info in batch.rows() {
+                        serde_json::to_writer(&mut out, info)?;
+                        writeln!(out)?;
+                    }
+                    Ok(())
+                })
+                .await??;
+                if !page.advance().await? {
+                    return Ok(());
+                }
+            }
+        }
+        SessionCommand::WorkerExport {
+            session,
+            worker,
+            output,
+        } => {
+            let transcript = memory
+                .workers(memory.history_scope(scope)?, session)?
+                .read(worker)
+                .await
+                .map_err(|_| {
+                    anyhow::anyhow!("could not read that worker in the selected session")
+                })?;
+            let (output, cwd) = (output.clone(), cwd.to_owned());
+            tokio::task::spawn_blocking(move || {
+                let target = OutputTarget::open(&output, &cwd)?;
+                let mut staged = StagedExport::new(target.directory())?;
+                serde_json::to_writer_pretty(staged.file_mut(), &transcript)?;
+                staged.complete()?;
+                staged.publish(target)
+            })
+            .await?
+        }
+        _ => bail!("a writable session command cannot run during inspection"),
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Sources {
     user: Option<PathBuf>,

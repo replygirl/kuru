@@ -244,9 +244,9 @@ impl Reader<'_> {
                     return default;
                 }
                 if !value.is_null() && let Ok(decoded) = serde_json::from_value::<T>(value.clone())
-                    // Persisted parts accept future fields, but an authored
-                    // seed must not silently request an unsupported ability.
-                    && (key != "roles.seeds" || serde_json::to_value(&decoded).ok().as_ref() == Some(value))
+                    // Require named bounds and prevent an authored seed
+                    // from silently requesting an unsupported ability.
+                    && (!matches!(key, "roles.seeds" | "work.workers") || serde_json::to_value(&decoded).ok().as_ref() == Some(value))
                 {
                     return decoded;
                 }
@@ -309,6 +309,7 @@ impl Reader<'_> {
                         | "expression.observer" => "runtime.public_drivers",
                         "flow.contributions" if value.is_object() => "runtime.truthful_record",
                         "work.apparent_origin" => "runtime.truthful_record",
+                        "work.workers" => "runtime.worker_limits",
                         "peering.relationships"
                             if value.as_object().is_some_and(|rules| {
                                 rules.values().any(|rule| {
@@ -443,6 +444,7 @@ impl Reader<'_> {
                 defaults.handoffs,
                 Some(crate::Handoffs::None),
             ),
+            workers: self.choice("work.workers", "runtime_limits", defaults.workers, None),
             results: self.choice("work.results", "requester", defaults.results, None),
             speaker_inputs: self.choice(
                 "work.speaker_inputs",
@@ -463,10 +465,17 @@ impl Reader<'_> {
                 Some(crate::BackgroundAccess::InitiatorOnly),
             ),
         };
-        if let Err(error) = work.validate() {
+        if let Err(error) = work.handoffs.validate() {
             self.errors.push(Refusal::new(
                 "work.handoffs",
                 "runtime.handoff_weights",
+                &error.to_string(),
+            ));
+        }
+        if let Err(error) = work.workers.validate() {
+            self.errors.push(Refusal::new(
+                "work.workers",
+                "runtime.worker_limits",
                 &error.to_string(),
             ));
         }
@@ -688,6 +697,7 @@ fn departure_applies(key: &str, rule: &str) -> bool {
         "roles.registers" => rule == "runtime.register",
         "flow.contributors" => rule == "runtime.isolation",
         "work.handoffs" => rule == "runtime.handoff_weights",
+        "work.workers" => rule == "runtime.worker_limits",
         "work.workspace" | "work.results" | "work.speaker_inputs" => rule == "runtime.equal_peers",
         "memory.consolidation" | "memory.digests" => rule == "runtime.consolidation",
         "peering.direct" | "peering.consent" => rule == "runtime.equal_peers",

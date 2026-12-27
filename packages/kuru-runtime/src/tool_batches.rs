@@ -10,7 +10,8 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use kuru_connectors::ToolResultBudget;
 use kuru_core::{
-    ContentBlock, InvocationStart, McpToolIdentity, Message, ToolCall, visibility::NamespaceGrant,
+    ContentBlock, InvocationStart, McpToolIdentity, Message, ToolCall, ToolSpec,
+    visibility::NamespaceGrant,
 };
 use kuru_memory::{ActorMemory, MemoryStore};
 use serde_json::{Value, json};
@@ -33,6 +34,38 @@ pub(crate) struct WorkerOffer {
     pub invocation: InvocationStart,
     pub destination: Option<kuru_connectors::ContextDestination>,
     pub budget: kuru_core::ContextBudget,
+    pub tools: Arc<[ToolSpec]>,
+}
+
+impl WorkerOffer {
+    /// Inherit a positive subset of the initiating part's actual offer.
+    /// New tools never become worker capabilities implicitly.
+    pub fn workspace(tools: &[ToolSpec]) -> Arc<[ToolSpec]> {
+        tools
+            .iter()
+            .filter(|tool| {
+                tool.mcp.is_none()
+                    && matches!(
+                        tool.name.as_str(),
+                        "delegate"
+                            | "file_read"
+                            | "file_list"
+                            | "file_delete"
+                            | "file_write"
+                            | "file_edit"
+                            | "grep"
+                            | "glob"
+                            | "lsp"
+                            | "shell"
+                            | "shell_start"
+                            | "shell_poll"
+                            | "shell_kill"
+                            | "web_fetch"
+                    )
+            })
+            .cloned()
+            .collect()
+    }
 }
 
 pub(crate) struct Offered {
@@ -190,11 +223,12 @@ impl ToolBatches {
         batch.admitted += 1;
     }
 
-    /// Only serial dispatch crosses an effect boundary.
+    /// Admission crosses effect boundaries serially. Each handoff can have
+    /// several earlier, admitted siblings still awaiting settlement.
     pub(crate) fn serial_effect(&self, actor: &str) -> Arc<AtomicBool> {
         let flag = Arc::default();
         if let Some(batch) = self.lock().get_mut(actor) {
-            batch.pending[0].effect = Some(Arc::clone(&flag));
+            batch.pending[batch.admitted.saturating_sub(1)].effect = Some(Arc::clone(&flag));
         }
         flag
     }

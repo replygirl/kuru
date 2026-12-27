@@ -1,6 +1,7 @@
 //! Private evidence, reachable only through the project owner. Worker streams
 //! have no part layout, public node or resumable actor state.
 use super::*;
+use crate::StateReadCursor;
 use crate::{MessageNamespace, MessageStream, StateExpectation, service::rpc::encoded_bytes};
 use kuru_core::ContentBlock;
 use sha2::{Digest, Sha256};
@@ -57,13 +58,88 @@ pub struct WorkerTranscript {
     pub messages: Vec<Message>,
 }
 
-/// A session need not still appear in the catalog. Reads are always pinned to
-/// the originally selected session, including after removal or a checked restore.
+/// Workers remain bound to their original session, including after reversible
+/// removal or a checked restore. Owner inspection checks the retained catalog row.
 pub struct Workers {
     store: MemoryStore,
     scope: String,
     session_id: String,
     prefix: String,
+}
+
+struct Selection {
+    workers: Workers,
+    cut: StateReadCut,
+    session: crate::SessionCatalogRecord,
+}
+
+/// One page of identities, with the selected store, session and read cut
+/// retained until the last panel or pending request releases it.
+#[derive(Clone)]
+pub struct WorkerPage {
+    selection: Arc<Selection>,
+    rows: Arc<[WorkerInfo]>,
+    next: Option<StateReadCursor>,
+}
+
+impl std::fmt::Debug for WorkerPage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkerPage")
+            .field("count", &self.rows.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl WorkerPage {
+    /// Session names can repeat across projects and restored copies.
+    pub fn belongs_to(
+        &self,
+        store: &MemoryStore,
+        project: &crate::project::Project,
+        session: &str,
+    ) -> Result<bool> {
+        let selected = &self.selection.workers;
+        let scope = project.scope();
+        Ok(selected.session_id == session
+            && selected.scope == store.history_scope(&scope)?
+            && selected.store.store_instance(&scope)? == store.store_instance(&scope)?
+            && store.session_in_workspace(project, &self.selection.session)?)
+    }
+
+    pub fn rows(&self) -> &[WorkerInfo] {
+        &self.rows
+    }
+
+    pub fn has_more(&self) -> bool {
+        self.next.is_some()
+    }
+
+    /// A full state page can end at the last record. Preserve the page and
+    /// clear the continuation in that case, so the last selection still works.
+    pub async fn advance(&mut self) -> Result<bool> {
+        let Some(cursor) = self.next.clone() else {
+            return Ok(false);
+        };
+        let (rows, next) = self
+            .selection
+            .workers
+            .metadata(&self.selection.cut, Some(cursor))
+            .await?;
+        self.next = next;
+        if rows.is_empty() {
+            return Ok(false);
+        }
+        self.rows = rows.into();
+        Ok(true)
+    }
+
+    pub async fn read(&self, index: usize) -> Result<WorkerTranscript> {
+        let info = self.rows.get(index).context("invalid worker selection")?;
+        self.selection
+            .workers
+            .read_at(&self.selection.cut, &info.id)
+            .await
+    }
 }
 
 impl MemoryStore {
@@ -122,7 +198,8 @@ impl Workers {
     }
 
     fn decode(&self, key: &str, value: Value) -> Result<Record> {
-        let record: Record = serde_json::from_value(value)?;
+        let record: Record =
+            serde_json::from_value(value).map_err(|_| anyhow::anyhow!("invalid worker record"))?;
         let info = &record.info;
         ensure!(
             self.key(&info.id)? == key
@@ -189,20 +266,59 @@ impl Workers {
         })
     }
 
-    /// Visit metadata in key order at one revision. Returning false stops the
+    async fn metadata(
+        &self,
+        cut: &StateReadCut,
+        cursor: Option<StateReadCursor>,
+    ) -> Result<(Vec<WorkerInfo>, Option<StateReadCursor>)> {
+        let page = cut.page(&self.prefix, cursor).await?;
+        let mut rows = page
+            .values
+            .into_iter()
+            .map(|(key, value)| self.decode(&key, value.value).map(|record| record.info))
+            .collect::<Result<Vec<_>>>()?;
+        // The cursor is a storage key, independent of presentation. Keep
+        // each read bounded and group related starts before displaying it.
+        rows.sort_unstable_by(|a, b| {
+            a.origin
+                .turn_id
+                .cmp(&b.origin.turn_id)
+                .then_with(|| a.origin.ordinal.cmp(&b.origin.ordinal))
+        });
+        Ok((rows, page.next))
+    }
+
+    /// Open only the requested session's private index, including after
+    /// reversible removal. No message bodies are loaded until selection.
+    pub async fn page(self) -> Result<WorkerPage> {
+        let cut = self.store.begin_state_read_cut().await?;
+        let session = self.session(&cut).await?;
+        let (rows, next) = self.metadata(&cut, None).await?;
+        Ok(WorkerPage {
+            selection: Arc::new(Selection {
+                workers: self,
+                cut,
+                session,
+            }),
+            rows: rows.into(),
+            next,
+        })
+    }
+
+    /// Visit metadata at one revision, grouped by turn and ordinal per page. Returning false stops the
     /// scan early. A page and its private cursor never leave the selected cut.
     pub async fn visit(&self, mut visit: impl FnMut(WorkerInfo) -> Result<bool>) -> Result<()> {
         self.store
             .with_state_read_cut(async |cut| {
                 let mut cursor = None;
                 loop {
-                    let page = cut.page(&self.prefix, cursor).await?;
-                    for (key, value) in page.values {
-                        if !visit(self.decode(&key, value.value)?.info)? {
+                    let (rows, next) = self.metadata(cut, cursor).await?;
+                    for row in rows {
+                        if !visit(row)? {
                             return Ok(());
                         }
                     }
-                    let Some(next) = page.next else { return Ok(()) };
+                    let Some(next) = next else { return Ok(()) };
                     cursor = Some(next);
                 }
             })
@@ -211,8 +327,17 @@ impl Workers {
 
     pub async fn read(&self, id: &str) -> Result<WorkerTranscript> {
         self.store
-            .with_state_read_cut(async |cut| self.read_at(cut, id).await)
+            .with_state_read_cut(async |cut| {
+                self.session(cut).await?;
+                self.read_at(cut, id).await
+            })
             .await
+    }
+
+    async fn session(&self, cut: &StateReadCut) -> Result<crate::SessionCatalogRecord> {
+        cut.session_catalog_record(&self.session_id)
+            .await?
+            .context("session is absent from this project")
     }
 
     async fn read_at(&self, cut: &StateReadCut, id: &str) -> Result<WorkerTranscript> {
@@ -297,6 +422,19 @@ pub struct WorkerWriter {
 impl WorkerWriter {
     pub fn info(&self) -> &WorkerInfo {
         &self.record.info
+    }
+
+    /// Check the complete proposed step, including empty result envelopes,
+    /// and reserve the projected output allowance before issuing effects.
+    pub fn fits(&self, messages: &[Message], reserve_bytes: usize) -> Result<bool> {
+        let mut available = MAX_BYTES - self.record.bytes;
+        for message in messages {
+            let Some(next) = available.checked_sub(entry_bytes(message)?) else {
+                return Ok(false);
+            };
+            available = next;
+        }
+        Ok(messages.len() <= MAX_ENTRIES - self.record.entries && reserve_bytes <= available)
     }
 
     pub async fn checkpoint(

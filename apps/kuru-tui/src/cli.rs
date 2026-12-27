@@ -611,6 +611,21 @@ pub enum SessionCommand {
         #[arg(long)]
         output: Option<PathBuf>,
     },
+    /// List a session's worker identities and outcomes as JSON Lines.
+    Workers {
+        /// Active or removed session ID.
+        session: String,
+    },
+    /// Save one private worker transcript, including its brief and tool exchanges.
+    WorkerExport {
+        /// Active or removed session ID.
+        session: String,
+        /// Worker ID from `kuru sessions workers SESSION`.
+        worker: String,
+        /// New private JSON file. An existing path is never replaced.
+        #[arg(long)]
+        output: PathBuf,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -2132,22 +2147,6 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 let memory = existing_memory
                     .as_ref()
                     .context("this project has no memory yet; start a conversation first")?;
-                if let SessionCommand::Export {
-                    session,
-                    format,
-                    output,
-                } = command
-                {
-                    crate::session_export::export(
-                        memory,
-                        session,
-                        *format,
-                        output.as_deref(),
-                        &cwd,
-                    )
-                    .await?;
-                    return Ok(());
-                }
                 let source = match command {
                     SessionCommand::Rename { session, .. }
                     | SessionCommand::Remove { session }
@@ -2156,7 +2155,9 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                         .session_catalog_record(session)
                         .await?
                         .context("session is absent from this project")?,
-                    SessionCommand::Export { .. } => unreachable!("session export returned above"),
+                    SessionCommand::Export { .. } | SessionCommand::Workers { .. } | SessionCommand::WorkerExport { .. } => {
+                        return Box::pin(session::inspect(command, memory, &scope, &cwd)).await;
+                    }
                 };
                 let outcome = match command {
                     SessionCommand::Rename { label, .. } => {
@@ -2199,7 +2200,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                             )
                             .await?
                     }
-                    SessionCommand::Export { .. } => unreachable!("session export returned above"),
+                    SessionCommand::Export { .. } | SessionCommand::Workers { .. } | SessionCommand::WorkerExport { .. } => unreachable!("session inspection returned above"),
                 };
                 println!("{}", serde_json::to_string_pretty(&outcome)?);
                 return Ok(());

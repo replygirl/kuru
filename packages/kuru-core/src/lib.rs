@@ -81,5 +81,6 @@ pub use types::{
     SourceCitation, Sourced, ToolCall, ToolSpec, TurnLimitReason, Usage,
 };
 pub use work::{
-    BackgroundAccess, Handoffs, SpeakerInputs, TurnOrder, WorkPolicy, WorkResults, WorkspaceTools,
+    BackgroundAccess, Handoffs, SpeakerInputs, TurnOrder, WorkPolicy, WorkResults, WorkerLimits,
+    WorkspaceTools,
 };

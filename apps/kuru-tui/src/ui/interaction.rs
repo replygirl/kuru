@@ -25,6 +25,9 @@ impl View {
                 use kuru_runtime::WorkerState;
                 let label = match state {
                     WorkerState::Started => "started",
+                    WorkerState::ToolReturned => "tool returned",
+                    WorkerState::ToolFailed => "tool failed",
+                    WorkerState::Unconfirmed => "outcome unknown",
                     WorkerState::Returned => "returned",
                     WorkerState::Limited => "limited",
                     WorkerState::Failed => "failed",

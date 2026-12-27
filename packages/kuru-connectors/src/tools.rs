@@ -2653,6 +2653,10 @@ impl ToolHost {
         self.jobs.close(Some(session)).await
     }
 
+    pub async fn close_worker_jobs(&self, session: &str, worker: &str) -> Result<()> {
+        self.jobs.close_selected(Some(session), Some(worker)).await
+    }
+
     #[cfg(all(unix, test))]
     fn test_shells(&self) -> &ShellRegistry {
         &self.shells

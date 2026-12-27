@@ -803,6 +803,7 @@ each destination a positive integer weight.
 ```toml
 [statements]
 "work.handoffs" = { value = { mixed = { parts = 1, workers = 3 } } }
+"work.workers" = { value = { depth = 2, fan_out = 1 } }
 ```
 
 At `max_tool_calls = 10`, that allows up to three peer tasks and eight
@@ -810,11 +811,23 @@ worker starts. Each share rounds up, and **all** tools together still get
 only ten calls. With one slot, either destination can use it. These
 ceilings reserve no slots and do not change workspace access.
 
+The optional second line limits each part or worker to one direct worker
+per turn. A part can ask a worker, which can ask one more. Set `depth = 1`
+for direct workers only. The defaults and maximums are three levels and
+four direct workers per requester. Specify both limits as positive
+integers. The limits alone cannot enable delegation. Starts at any depth
+use the same handoff share and turn budget.
+
 The `delegate` tool asks before sharing a brief of up to 4,096 UTF-8 bytes.
 A saved grant covers further briefs in its scope. Its selector takes no
 path. To disable it, use `action = "deny"` with
 `selector = { kind = "native", name = "delegate" }` in a permission rule.
 Direct tool commands cannot supply the required active turn.
+
+Worker tool calls use the initiating part's grants. For example, a
+session grant to read one file still covers that file when a worker
+acts for the part. A second path needs its own authorization.
+Permission prompts identify the worker and initiating part.
 
 ### Shell profiles
 

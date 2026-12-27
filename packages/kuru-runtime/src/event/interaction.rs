@@ -33,6 +33,9 @@ pub enum TransferStatus {
 #[serde(rename_all = "snake_case")]
 pub enum WorkerState {
     Started,
+    ToolReturned,
+    ToolFailed,
+    Unconfirmed,
     Returned,
     Limited,
     Failed,
