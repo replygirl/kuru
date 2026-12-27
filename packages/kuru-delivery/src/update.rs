@@ -765,11 +765,26 @@ async fn helper_errors(
     }
 }
 
+/// Refuse before a source build or download, independently of the loaded
+/// image and directory checks that authorize eventual replacement.
+pub async fn check_ownership() -> Result<()> {
+    tokio::task::spawn_blocking(|| {
+        ensure!(
+            !crate::npm::owns(&std::env::current_exe()?.canonicalize()?)?,
+            "This Kuru is managed by npm. Update it with '{}'.",
+            crate::npm::UPDATE
+        );
+        Ok(())
+    })
+    .await?
+}
+
 pub async fn replace_running(
     base: &str,
     version: &str,
     helper_cache: &Path,
 ) -> Result<UpdateOutcome> {
+    check_ownership().await?;
     let target = crate::archive::host_target()?;
     let (bytes, support) = crate::archive::verified_release(base, version, target).await?;
     if let Some(files) = &support {
@@ -794,6 +809,7 @@ pub async fn replace_running_binary(
     candidate: &Path,
     helper_cache: &Path,
 ) -> Result<UpdateOutcome> {
+    check_ownership().await?;
     let bytes = candidate_bytes(candidate)?;
     replace_bytes(&bytes, helper_cache).await
 }
@@ -949,21 +965,23 @@ async fn replace_bytes_owned(
     }
     .await;
     drop(helper_file);
-    let stopped = if operation.is_err() {
-        // A lost connection does not prove the helper has stopped moving
-        // files. Observe exit or retain the stage. Never terminate the helper.
-        Some(child.wait(STARTUP + CLEANUP).await)
-    } else {
-        None
+    let operation = match operation {
+        Ok(updated) => Ok(updated),
+        Err(error) => {
+            // A lost connection does not prove the helper has stopped moving
+            // files. Observe exit or retain the stage. Never terminate the helper.
+            Err((error, child.wait(STARTUP + CLEANUP).await))
+        }
     };
+    let stopped = operation.as_ref().err().map(|(_, exit)| exit);
     let diagnostics = if let Some((stop, task)) = errors {
-        helper_errors(stop, task, stopped.as_ref().is_some_and(Result::is_ok)).await
+        helper_errors(stop, task, stopped.is_some_and(Result::is_ok)).await
     } else {
         String::new()
     };
     // ACK proves the helper owns durable copies. On failure, only an observed
     // process exit proves it has stopped using our scratch source.
-    let cleanup = if stopped.as_ref().is_some_and(Result::is_err) {
+    let cleanup = if stopped.is_some_and(Result::is_err) {
         let retained = stage.keep();
         Err(anyhow::anyhow!(
             "trusted helper exit was not observed; candidate stage retained at {}",
@@ -973,8 +991,8 @@ async fn replace_bytes_owned(
         stage.finish()
     };
     match operation {
-        Err(error) => {
-            let exit = match stopped.expect("failed handoff observes helper exit") {
+        Err((error, observed)) => {
+            let exit = match observed {
                 Ok(status) => format!("helper exit: {status}"),
                 Err(error) => format!("helper exit unobserved: {error}"),
             };

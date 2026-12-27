@@ -46,6 +46,31 @@ brew upgrade kuru
 
 `kuru update` refuses Homebrew-owned installations before download or staging.
 
+## Installing a release packaged for npm
+
+Native verification and publication of `@replygirl/kuru` are pending.
+Use the existing installation routes until a release includes the npm package.
+
+For an npm release, enable optional dependencies and choose a supported
+Node.js release with `process.execve` on Unix, such as Node.js 24 or 26.
+
+```sh
+npm install -g @replygirl/kuru@latest
+kuru --version
+```
+
+To pin a project dependency, use `npm install --save-exact @replygirl/kuru@VERSION`.
+Replace `VERSION` with the published stable version. Launch the installed `kuru` command
+from a package script. npm selects the native package for Apple silicon macOS,
+glibc Linux on x64 or Arm64, or Windows on x64 or Arm64. Intel macOS and musl
+Linux have no native npm package.
+
+The launcher passes the original arguments and terminal streams to the release
+executable. Installation uses no lifecycle script. No executable download is
+needed at launch. If npm omitted the native package, reinstall with
+`--include=optional` on the destination platform. Avoid copying `node_modules`
+between different platforms.
+
 ## Install with the shell bootstrap
 
 On macOS or Linux:
@@ -221,6 +246,13 @@ mise upgrade github:replygirl/kuru
 ```
 
 For an exact pin, select the new version with `mise use -g github:replygirl/kuru@VERSION`. Update mise-managed binaries through mise.
+
+On Unix and Windows, npm installations use
+`npm install -g @replygirl/kuru@latest` to upgrade a global command.
+For a project dependency, select the new version in that project.
+`kuru update` recognizes the native package behind the launcher and refuses
+both source and release updates before any build, download or replacement.
+Update notices include the npm command.
 
 On Unix, `kuru update` refuses mise- and Homebrew-owned installations in both release and source modes before downloads or builds. It detects ownership from the resolved installation path, including aliases, and names the owning manager's command: `mise upgrade github:replygirl/kuru` or `brew upgrade kuru`. See [Install with Homebrew](#install-with-homebrew) for the tap.
 

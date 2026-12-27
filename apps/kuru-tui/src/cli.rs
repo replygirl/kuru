@@ -3564,6 +3564,7 @@ async fn update(
     return update_unix(version, release_base, source).await;
     #[cfg(windows)]
     {
+        kuru_delivery::update::check_ownership().await?;
         if let Some(source) = source {
             let candidate = build_windows_source(source).await?;
             let outcome =
@@ -3676,7 +3677,14 @@ async fn update_unix(
     let executable = std::env::current_exe()?;
     let environment = kuru_delivery::ownership::OwnershipEnv::capture();
     // Manager refusal and permission preflight precede even recovery state.
-    let mut installation = kuru_delivery::ownership::installed(&executable, &environment)?;
+    let inspect = || {
+        let executable = executable.clone();
+        let environment = environment.clone();
+        tokio::task::spawn_blocking(move || {
+            kuru_delivery::ownership::installed(&executable, &environment)
+        })
+    };
+    let mut installation = inspect().await??;
     let destination = executable
         .parent()
         .context("executable has no parent")?
@@ -3695,7 +3703,7 @@ async fn update_unix(
         }
     };
     if recovered.is_some() {
-        installation = kuru_delivery::ownership::installed(&executable, &environment)?;
+        installation = inspect().await??;
     }
     let host = kuru_delivery::archive::host_target()?.to_owned();
     let (candidate, support) = if let Some(source) = source {
