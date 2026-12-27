@@ -27,7 +27,9 @@ fn status_name(channel: Channel) -> &'static str {
 
 fn displaced_report(error: &anyhow::Error) -> bool {
     error.downcast_ref::<io::Error>().is_some_and(|error| {
-        error.kind() == ErrorKind::NotFound || kuru_platform::fs::is_name_replaced(error)
+        error.kind() == ErrorKind::NotFound
+            || kuru_platform::fs::is_name_replaced(error)
+            || kuru_platform::fs::is_unlinked_file_denial(error)
     })
 }
 

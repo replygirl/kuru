@@ -74,17 +74,19 @@ fn live_status_bounds_refresh_and_checks_the_successor() -> Result<()> {
     let root = tempdir()?;
     let observer = area(root.path())?;
     let receiver = Receiver::open(area(root.path())?)?;
-    let mut reads = 0;
-    let churn = observer.status_with(|channel, check| {
-        if channel == Channel::Slack && check == ReportCheck::Identity {
-            reads += 1;
-            ensure!(reads <= 2);
-            receiver.report(channel, store::State::Working)?;
-        }
-        Ok(())
-    });
-    assert!(churn.is_err());
-    assert_eq!(reads, 2);
+    for at in [ReportCheck::Size, ReportCheck::Identity] {
+        let mut reads = 0;
+        let churn = observer.status_with(|channel, check| {
+            if channel == Channel::Slack && check == at {
+                reads += 1;
+                ensure!(reads <= 2);
+                receiver.report(channel, store::State::Working)?;
+            }
+            Ok(())
+        });
+        assert!(churn.is_err());
+        assert_eq!(reads, 2);
+    }
 
     let directory = Directory::open(
         &root.path().join("private/gateway"),

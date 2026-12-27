@@ -130,6 +130,23 @@ unsafe fn query<T: Default>(file: &File, kind: i32) -> io::Result<T> {
     }
 }
 
+fn check_standard(standard: &FILE_STANDARD_INFO, retained: bool) -> io::Result<()> {
+    const MESSAGE: &str = "filesystem object is pending deletion or has an invalid size";
+    if standard.EndOfFile < 0 || (standard.DeletePending && standard.NumberOfLinks != 0) {
+        return Err(denied(MESSAGE));
+    }
+    if standard.DeletePending && !retained {
+        if standard.Directory {
+            return Err(denied(MESSAGE));
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            UnlinkedFile(MESSAGE),
+        ));
+    }
+    Ok(())
+}
+
 fn inspect_info(file: &File, allow_retained_delete_pending: bool) -> io::Result<ObjectInfo> {
     // SAFETY: each class below is paired with its exact plain native record.
     let attributes: FILE_ATTRIBUTE_TAG_INFO = unsafe { query(file, FileAttributeTagInfo)? };
@@ -138,13 +155,7 @@ fn inspect_info(file: &File, allow_retained_delete_pending: bool) -> io::Result<
     }
     // SAFETY: FILE_STANDARD_INFO is the documented output for FileStandardInfo.
     let standard: FILE_STANDARD_INFO = unsafe { query(file, FileStandardInfo)? };
-    if (standard.DeletePending && (!allow_retained_delete_pending || standard.NumberOfLinks != 0))
-        || standard.EndOfFile < 0
-    {
-        return Err(denied(
-            "filesystem object is pending deletion or has an invalid size",
-        ));
-    }
+    check_standard(&standard, allow_retained_delete_pending)?;
     // SAFETY: FILE_ID_INFO retains the complete documented 128-bit identity.
     let identity: FILE_ID_INFO = unsafe { query(file, FileIdInfo)? };
     Ok(ObjectInfo {
@@ -935,6 +946,25 @@ mod tests {
     use windows_sys::Win32::Storage::FileSystem::FILE_LIST_DIRECTORY;
     use windows_sys::Win32::System::IO::DeviceIoControl;
     use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
+
+    #[test]
+    fn pending_deletion_alone_cannot_prove_file_displacement() {
+        for (links, directory, size) in [(1, false, 1), (0, true, 1), (0, false, -1)] {
+            let info = FILE_STANDARD_INFO {
+                DeletePending: true,
+                NumberOfLinks: links,
+                Directory: directory,
+                EndOfFile: size,
+                ..Default::default()
+            };
+            let error = check_standard(&info, false).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            assert!(!is_unlinked_file_denial(&error));
+            if !directory {
+                assert!(check_standard(&info, true).is_err());
+            }
+        }
+    }
 
     #[test]
     fn pinned_directory_open_prevents_delete_and_rename_until_release() {
