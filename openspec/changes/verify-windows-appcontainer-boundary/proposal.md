@@ -6,12 +6,12 @@ The earlier Windows process environment could not protect every name inside a wr
 
 ## What Changes
 
-- Exercise an unregistered, per-launch AppContainer identity only in the Windows process tests. Run stock Windows PowerShell in the ordinary owned Job with the explicit stdio handles.
+- Compare the initial unregistered identity with a Windows-created AppContainer profile in the process tests. Create a unique test profile, reject collisions, observe its private storage and retire it when the child has exited. Run stock Windows PowerShell in the ordinary owned Job with the explicit stdio handles.
 - Compare access to controlled files, aliases, an isolated working directory, a private pipe and a loopback listener from the shell and a child. Check that the same ordinary launch can reach the controls.
 
 ## Impact
 
-The existing Windows platform jobs exercise the new cases. Only local, synthetic data is used. No profile is installed and the tests grant no rights to the checkout or a user's credentials. Shipping behavior and shell permissions stay unchanged.
+The existing Windows platform jobs exercise the new cases. Only local, synthetic data is used. The registered test deletes only its own fresh profile. The tests grant no rights to the checkout or a user's credentials. Shipping behavior and shell permissions stay unchanged.
 
 ## Surfaces
 

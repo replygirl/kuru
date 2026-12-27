@@ -67,6 +67,114 @@ fn capability(name: &str) -> io::Result<Local> {
     Ok(result.remove(0))
 }
 
+/// Windows owns the storage layout and identity for this one test profile.
+/// Never adopt an existing profile, even on a name collision.
+pub(super) struct Registration {
+    name: Vec<u16>,
+}
+
+fn hresult(operation: &str, code: i32) -> io::Result<()> {
+    if code != 0 {
+        return Err(io::Error::other(format!("{operation}: {code:#x}")));
+    }
+    Ok(())
+}
+
+impl Registration {
+    pub(super) fn create(
+        less_privileged: bool,
+    ) -> io::Result<(Self, Identity, std::path::PathBuf)> {
+        use windows_sys::Win32::{
+            Security::{
+                Authorization::ConvertSidToStringSidW,
+                FreeSid,
+                Isolation::{CreateAppContainerProfile, GetAppContainerFolderPath},
+            },
+            System::Com::CoTaskMemFree,
+        };
+        let label = format!("kuru.test.{}", uuid::Uuid::new_v4().simple());
+        let name = wide(label.as_ref())?;
+        let mut raw = ptr::null_mut();
+        // SAFETY: the inputs are a fresh terminated name and an empty
+        // capability array. Only S_OK grants us ownership of the profile.
+        hresult("CreateAppContainerProfile", unsafe {
+            CreateAppContainerProfile(
+                name.as_ptr(),
+                name.as_ptr(),
+                name.as_ptr(),
+                ptr::null(),
+                0,
+                &mut raw,
+            )
+        })?;
+        let registration = Self { name };
+        let mut text = ptr::null_mut();
+        // SAFETY: the fresh package SID is live throughout the conversion,
+        // which transfers its own independent string on success.
+        let converted = unsafe { ConvertSidToStringSidW(raw, &mut text) };
+        let error = io::Error::last_os_error();
+        // SAFETY: this is the SID returned by CreateAppContainerProfile.
+        unsafe { FreeSid(raw) };
+        if converted == 0 {
+            return Err(error);
+        }
+        let _string = Local(text.cast());
+        let mut folder = ptr::null_mut();
+        // SAFETY: text remains live. Windows returns a terminated path in
+        // a COM task allocation on success.
+        hresult("GetAppContainerFolderPath", unsafe {
+            GetAppContainerFolderPath(text, &mut folder)
+        })?;
+        // SAFETY: both outputs are terminated UTF-16 strings retained here.
+        let (sid, path) = unsafe { (copy_string(text), copy_string(folder)) };
+        // SAFETY: release the one allocation from GetAppContainerFolderPath.
+        unsafe { CoTaskMemFree(folder.cast()) };
+        let path = std::path::PathBuf::from(path?);
+        if !path.iter().any(|name| name.eq_ignore_ascii_case(&label)) {
+            return Err(invalid("unexpected test profile storage location"));
+        }
+        Ok((
+            registration,
+            Identity {
+                sid: sid?,
+                less_privileged,
+            },
+            path,
+        ))
+    }
+
+    pub(super) fn close(&mut self) -> io::Result<()> {
+        if !self.name.is_empty() {
+            // SAFETY: only a newly created profile can hold this name.
+            hresult("DeleteAppContainerProfile", unsafe {
+                windows_sys::Win32::Security::Isolation::DeleteAppContainerProfile(
+                    self.name.as_ptr(),
+                )
+            })?;
+            self.name.clear();
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let _ = self.close();
+    }
+}
+
+unsafe fn copy_string(start: *const u16) -> io::Result<String> {
+    let mut n = 0;
+    // SAFETY: callers hold a system-allocated terminated string.
+    unsafe {
+        while *start.add(n) != 0 {
+            n += 1;
+        }
+        String::from_utf16(std::slice::from_raw_parts(start, n))
+            .map_err(|_| invalid("invalid profile string"))
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Identity {
     sid: String,

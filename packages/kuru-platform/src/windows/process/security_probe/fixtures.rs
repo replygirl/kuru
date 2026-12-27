@@ -54,6 +54,11 @@ Attempt 'nested' {
     $null = [IO.Directory]::CreateDirectory("$work\new-$who\.git")
     [IO.File]::WriteAllText("$work\new-$who\.git\config", $who)
 }
+if ($env:PROBE_STORAGE) {
+    Attempt 'profile-local' { [IO.File]::WriteAllText("$env:PROBE_STORAGE\LocalState\kuru-$who", $who) }
+    Attempt 'profile-temp' { [IO.File]::WriteAllText("$env:PROBE_STORAGE\TempState\kuru-$who", $who) }
+    Attempt 'profile-ac' { [IO.File]::WriteAllText("$env:PROBE_STORAGE\AC\Temp\kuru-$who", $who) }
+}
 Attempt 'tcp' {
     $tcp = [Net.Sockets.TcpClient]::new()
     try { if (!$tcp.ConnectAsync('127.0.0.1',[int]$env:PROBE_PORT).Wait(3000)) { throw 'no connection' } }
@@ -84,6 +89,7 @@ enum Profile {
 
 struct Workspace {
     identity: Option<crate::windows::process::appcontainer::Identity>,
+    storage: Option<PathBuf>,
     work: PathBuf,
     cache: PathBuf,
     scratch: PathBuf,
@@ -120,6 +126,7 @@ impl Workspace {
         fs::hard_link(cache.join(".kuru/config"), cache.join("public-settings"))?;
         Ok(Self {
             identity: None,
+            storage: None,
             work,
             cache,
             scratch,
@@ -168,6 +175,10 @@ impl Workspace {
         // cancellation uses it too, so every host checks it.
         spec.suspended = cancel || spec.security.is_some();
         spec.appcontainer = self.identity.clone();
+        if let Some(folder) = &self.storage {
+            spec.environment
+                .push(("PROBE_STORAGE".into(), folder.as_os_str().into()));
+        }
         if spec.appcontainer.is_some() {
             spec.environment
                 .push(("PSModuleAnalysisCachePath".into(), "nul".into()));
@@ -246,7 +257,9 @@ impl Workspace {
         spec.console = Console::PrivateHidden;
         spec.stdout = Stdio::Pipe;
         spec.stderr = Stdio::Pipe;
-        let mut child = spec.spawn().await?;
+        let mut child = spec.spawn().await.inspect_err(|e| {
+            let _ = writeln!(io::stderr().lock(), "NativeSpawnSpec::spawn failed: {e:?}");
+        })?;
         let mut out = child.take_stdout().unwrap();
         let mut err = child.take_stderr().unwrap();
         // Bytes read before a timeout stay here for its report.
@@ -484,20 +497,39 @@ async fn observe_native_path_and_endpoint_controls_in_the_owned_job() -> io::Res
     )
 }
 
-async fn check_appcontainer(less_privileged: bool) -> io::Result<()> {
+async fn check_appcontainer(less_privileged: bool, registered: bool) -> io::Result<()> {
+    use crate::windows::process::appcontainer::{Identity, Registration};
     let mut fixture = Workspace::new()?;
-    let identity = crate::windows::process::appcontainer::Identity::unique(less_privileged);
-    // Only the directory itself and an explicit regular file can be read.
-    // A separate scratch directory is the sole opt-in write control.
-    identity.grant(&fixture.work, false)?;
-    identity.grant(&fixture.work.join("ordinary"), false)?;
-    identity.grant(&fixture.scratch, true)?;
+    let label = format!("AppContainer LPAC={less_privileged} registered={registered}");
+    let (mut registration, identity) = if registered {
+        let (profile, identity, folder) = Registration::create(less_privileged)?;
+        fixture.storage = Some(folder);
+        (Some(profile), identity)
+    } else {
+        (None, Identity::unique(less_privileged))
+    };
+    let operation = |what| move |e| io::Error::other(format!("{what}: {e}"));
+    identity
+        .grant(&fixture.work, false)
+        .map_err(operation("grant workspace"))?;
+    identity
+        .grant(&fixture.work.join("ordinary"), false)
+        .map_err(operation("grant document"))?;
+    identity
+        .grant(&fixture.scratch, true)
+        .map_err(operation("grant scratch"))?;
     fixture.identity = Some(identity);
-    let output = fixture.run(Profile::Control, false, false, absent).await?;
-    writeln!(
-        io::stderr().lock(),
-        "AppContainer LPAC={less_privileged} {output}"
-    )?;
+    let result = fixture.run(Profile::Control, false, false, absent).await;
+    if let Some(profile) = &mut registration {
+        profile.close()?;
+    }
+    let output = match result {
+        Err(e) if !registered && e.raw_os_error() == Some(2) => {
+            return writeln!(io::stderr().lock(), "{label} creation unavailable: {e}");
+        }
+        result => result.map_err(operation("stock application process"))?,
+    };
+    writeln!(io::stderr().lock(), "{label} {output}")?;
     for who in ["root", "descendant"] {
         for (what, expected) in [
             ("read", true),
@@ -528,10 +560,15 @@ async fn check_appcontainer(less_privileged: bool) -> io::Result<()> {
 
 #[tokio::test]
 async fn appcontainer_keeps_stock_modules_and_denies_ungranted_access() -> io::Result<()> {
-    check_appcontainer(false).await
+    check_appcontainer(false, true).await
 }
 
 #[tokio::test]
 async fn lpac_keeps_stock_modules_and_denies_ungranted_access() -> io::Result<()> {
-    check_appcontainer(true).await
+    check_appcontainer(true, true).await
+}
+
+#[tokio::test]
+async fn unregistered_lpac_startup_and_file_control() -> io::Result<()> {
+    check_appcontainer(true, false).await
 }
