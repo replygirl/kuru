@@ -342,6 +342,7 @@ pub(super) async fn assemble(
     keys: &StateKeys,
     profile: &ModeProfile,
     mut snapshot: TopologySnapshot,
+    include_reports: bool,
 ) -> Result<TopologySnapshot> {
     let scope = keys
         .membership
@@ -419,24 +420,26 @@ pub(super) async fn assemble(
         }
         pool.changes.extend(local.changes.clone());
         pool.first_members.extend(local.first_members.clone());
-        let mut cursor = None;
-        loop {
-            let page = cut.page(&local_keys.state_prefix, cursor).await?;
-            for (key, row) in page.values {
-                let (id, report) = decode_report(&local_keys, &key, row.value)?;
-                if let Some(report) = report
-                    && shared.identities.get(&id) == Some(&mode)
-                {
-                    ensure!(
-                        pool.states.insert(id.clone(), report).is_none(),
-                        "{} [composition.identity] repeated state for {id}",
-                        profile.mode
-                    );
+        if include_reports {
+            let mut cursor = None;
+            loop {
+                let page = cut.page(&local_keys.state_prefix, cursor).await?;
+                for (key, row) in page.values {
+                    let (id, report) = decode_report(&local_keys, &key, row.value)?;
+                    if let Some(report) = report
+                        && shared.identities.get(&id) == Some(&mode)
+                    {
+                        ensure!(
+                            pool.states.insert(id.clone(), report).is_none(),
+                            "{} [composition.identity] repeated state for {id}",
+                            profile.mode
+                        );
+                    }
                 }
-            }
-            cursor = page.next;
-            if cursor.is_none() {
-                break;
+                cursor = page.next;
+                if cursor.is_none() {
+                    break;
+                }
             }
         }
         shared.members.insert(

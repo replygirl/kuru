@@ -371,3 +371,56 @@ Each public channel prompt SHALL retain the checked channel and conversation thr
 
 - **WHEN** a reader does not support the public encoding, its source fails validation or its format tag changes
 - **THEN** it refuses the record without silently dropping its origin on a later write.
+
+### Requirement: Durable public admission time
+
+The managed store SHALL record its UTC time at fresh admission of a public user turn or shell evidence. The original entry SHALL retain that time across interruptions, added input, settlement, forks and retries. An earlier record without a time SHALL remain readable and undated.
+
+#### Scenario: A request outlives its process
+
+- **WHEN** a request is admitted, interrupted, resumed and settled
+- **THEN** checked transcript reads after restart retain its original time and a fork reads the same time
+- **AND** later additions and a linked continuation do not create a second user admission
+
+#### Scenario: Old public history remains available
+
+- **WHEN** an undated public entry is read or an older pending turn settles
+- **THEN** no clock, commit date or related turn supplies a guessed time
+- **AND** a malformed new envelope fails the checked read
+
+#### Scenario: Explicit shell evidence
+
+- **WHEN** a completed shell command joins a public transcript
+- **THEN** its own admission is dated and its existing role, redaction and ordering remain unchanged
+
+### Requirement: Deliberate local sharing of conversation passages
+
+The person SHALL be able to preview and confirm an offline printable HTML selection for one session at a single committed main revision. The document SHALL present attributed prose, dates where known, selected notes and a plain account of scope, exclusions, omissions and truncation. No provider request, upload or memory write is permitted.
+
+#### Scenario: Review a calendar range
+
+- **WHEN** the person previews a session for an inclusive UTC calendar range
+- **THEN** each included public passage retains its user or speaker attribution and order, including later input and linked answers
+- **AND** undated entries are marked when unfiltered and excluded from date-restricted views
+
+#### Scenario: Leave out a passage
+
+- **WHEN** a person identifies one passage to omit
+- **THEN** the reviewed selection omits that passage without repeating its wording in labels or summaries
+- **AND** an unmatched omission cannot yield an apparently successful document
+
+#### Scenario: Confirm the reviewed bytes
+
+- **WHEN** the same result is confirmed at a new local path
+- **THEN** a single self-contained document presents the reviewed prose and revision without raw records, active code or external dependencies
+- **AND** markup in the text is literal, and Kuru's contributions are identified as computational interpretations
+
+#### Scenario: Refuse unexpected publication
+
+- **WHEN** the revision or rendering changes after preview, or the destination already exists
+- **THEN** no new selection is published and any previous file stays intact
+
+#### Scenario: Private records coexist
+
+- **WHEN** the project also holds private histories, hidden reasoning, state reports, mode-specific records, attachment bytes, pending work and candidates
+- **THEN** those contents stay out of the preview, manifest and final document

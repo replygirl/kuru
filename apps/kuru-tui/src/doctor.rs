@@ -2,7 +2,7 @@
 
 mod online;
 
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 
 use anyhow::Result;
 use kuru_connectors::{AuthManager, CredentialIssue, CredentialLocation};
@@ -159,11 +159,12 @@ impl Report {
         }
     }
 
-    fn print(&self, json: bool) -> Result<()> {
+    fn print(&self, json: bool, profile: Option<&str>) -> Result<()> {
         if json {
             println!("{}", serde_json::to_string(self)?);
         } else {
             println!("Kuru doctor (schema {})", self.schema_version);
+            let command = cli::profiles::command(profile);
             let online = self
                 .checks
                 .iter()
@@ -196,7 +197,7 @@ impl Report {
                     } else {
                         human_condition(check.condition)
                     },
-                    human_action(check.action)
+                    human_action(check.action, &command)
                 );
                 if let Some(location) = check.credential_location {
                     println!("  Sign-in storage · {location}");
@@ -302,15 +303,17 @@ fn human_condition(value: Condition) -> &'static str {
     }
 }
 
-fn human_action(value: Action) -> &'static str {
+fn human_action(value: Action, command: &str) -> String {
     match value {
         Action::None => "No action is indicated.",
-        Action::SignIn => "Run `kuru login` to sign in to the ChatGPT subscription route.",
+        Action::SignIn => {
+            return format!("Run `{command} login` to sign in to the ChatGPT subscription route.");
+        }
         Action::ConfigureResponses => {
             "Configure the selected Responses API-key environment variable."
         }
         Action::ReviewWorkspaceTrust => {
-            "Review the exact workspace manifest with `kuru trust status`."
+            return format!("Review the exact workspace manifest with `{command} trust status`.");
         }
         Action::CheckConfiguration => "Correct the local configuration and run the doctor again.",
         Action::OpenProjectNormally => "Open the project normally to activate its memory store.",
@@ -318,21 +321,28 @@ fn human_action(value: Action) -> &'static str {
             "See the troubleshooting guide before changing project memory."
         }
         Action::ResumeSealing => {
-            "Preserve the memory directories and retry `kuru memory seal --yes`."
+            return format!(
+                "Preserve the memory directories and retry `{command} memory seal --yes`."
+            );
         }
         Action::RetryInspection => {
             "Retry the local check after resolving the reported access issue."
         }
         Action::ReinstallKuru => "Reinstall Kuru from a verified release.",
         Action::UpgradeKuru => "Open this memory with a newer Kuru.",
-        Action::RetryOnline => "Check connectivity and retry `kuru doctor --online`.",
+        Action::RetryOnline => {
+            return format!("Check connectivity and retry `{command} doctor --online`.");
+        }
         Action::CheckProvider => "Check the selected provider and model listing access.",
-        Action::RefreshSignIn => "Run `kuru --provider codex models` to allow a refresh.",
+        Action::RefreshSignIn => {
+            return format!("Run `{command} --provider codex models` to allow a refresh.");
+        }
         Action::ReviewUpdate => "Review the update command in the installation guide.",
         Action::CheckInvocation => {
             "Check `-C`, `--data-dir`, and the local data-directory environment."
         }
     }
+    .into()
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -365,7 +375,7 @@ pub(crate) async fn run_from_cli(
     json: bool,
     online: Option<crate::headless::RunSignal>,
 ) -> Result<()> {
-    let (cwd, data, user) = match cli::paths(cli) {
+    let cli::profiles::Paths { cwd, data, user } = match cli::profiles::Paths::resolve(cli) {
         Ok(paths) => paths,
         Err(_) => return invocation_failure(json),
     };
@@ -379,19 +389,11 @@ pub(crate) async fn run_from_cli(
         Err(_) => return invocation_failure(json),
     };
     // blocking-review: Capture the state exclusion with the inspected root before any checks.
-    let exclusion = match DirectoryExclusion::new(&data) {
+    let exclusion = match cli::profiles::exclusion(&data) {
         Ok(exclusion) => Arc::new(exclusion),
         Err(_) => return invocation_failure(json),
     };
-    run(
-        cli,
-        user.as_deref(),
-        &Arc::new(root),
-        exclusion,
-        json,
-        online,
-    )
-    .await
+    run(cli, &user, &Arc::new(root), exclusion, json, online).await
 }
 
 fn invocation_failure(json: bool) -> Result<()> {
@@ -405,13 +407,13 @@ fn invocation_failure(json: bool) -> Result<()> {
             Action::CheckInvocation,
         )],
     };
-    report.print(json)?;
+    report.print(json, None)?;
     Err(report.exit_code.into())
 }
 
 async fn run(
     cli: &Cli,
-    user: Option<&Path>,
+    user: &cli::profiles::User,
     root: &Arc<Directory>,
     exclusion: Arc<DirectoryExclusion>,
     json: bool,
@@ -544,7 +546,7 @@ async fn run(
         checks.extend(observations);
     }
     let report = Report::new(checks);
-    report.print(json)?;
+    report.print(json, user.launch_override(cli))?;
     match report.exit_code {
         DoctorExit::Healthy => Ok(()),
         code => Err(code.into()),
@@ -558,7 +560,7 @@ enum ConfigurationFailure {
 
 async fn capture_configuration(
     cli: &Cli,
-    user: Option<&Path>,
+    user: &cli::profiles::User,
     root: &Arc<Directory>,
     exclusion: Arc<DirectoryExclusion>,
 ) -> std::result::Result<(ConfigSnapshot, bool), ConfigurationFailure> {
@@ -566,10 +568,13 @@ async fn capture_configuration(
         .await
         .map_err(|_| ConfigurationFailure::Unreadable)?;
     let managed = std::env::var_os("KURU_MANAGED_CONFIG").map(std::path::PathBuf::from);
-    let user_prompt_root = cli::user_config_directory();
+    let settings = user
+        .configuration_async(cli.config.clone())
+        .await
+        .map_err(classify_configuration_error)?;
     let snapshot = ConfigSnapshot::parse_with_sources_excluding(
-        user,
-        user_prompt_root.as_deref(),
+        settings.as_deref(),
+        user.directory.as_deref(),
         root.path(),
         local
             .as_ref()

@@ -253,7 +253,7 @@ fn message_starts() -> [MessageStart; 2] {
     ]
 }
 
-fn message_reads() -> [MessageRead; 2] {
+fn message_reads() -> [MessageRead; 3] {
     [
         MessageRead::Lookup {
             id: message_id(),
@@ -263,6 +263,11 @@ fn message_reads() -> [MessageRead; 2] {
             direction: MessageDirection::Newer,
             start: message_starts()[0].clone(),
             limit: 1,
+        },
+        MessageRead::SharedNote {
+            sequence: 1,
+            revision: "revision".into(),
+            substitute: true,
         },
     ]
 }
@@ -1574,6 +1579,10 @@ fn wire_enums() -> Result<Vec<(&'static str, Vec<String>)>> {
             serde_variants::<crate::TurnBoundary>("TurnBoundary", unknown_unit())?,
         ),
         (
+            "public_turn_format",
+            serde_variants::<crate::PublicTurnFormat>("PublicTurnFormat", unknown_unit())?,
+        ),
+        (
             "public_turn_kind",
             serde_variants::<crate::store::PublicTurnKind>("PublicTurnKind", unknown_unit())?,
         ),
@@ -2458,6 +2467,28 @@ fn wire_surface() -> Result<String> {
     lines.push(format!(
         "reply episode {}",
         shape(&serde_json::to_value(&derived)?)
+    ));
+    lines.push(format!(
+        "reply public_turn {}",
+        shape(&serde_json::to_value(crate::PublicTurnRecord {
+            node_id: "node".into(),
+            origin_session_id: "session".into(),
+            turn_id: "turn".into(),
+            kind: crate::PublicTurnKind::Primary,
+            continuation_of_node_id: None,
+            predecessor_node_id: None,
+            settlement: crate::PublicTurnSettlement::Pending,
+            admitted_at_unix_ms: Some(7),
+            channel_source: Some(Box::new(crate::ChannelSource {
+                channel: "service".into(),
+                conversation: "conversation".into(),
+            })),
+            user_entry: Some(message()),
+            speaker_id: None,
+            added_inputs: None,
+            terminal_entries: vec![],
+            record_format: crate::PublicTurnFormat::Dated,
+        })?)
     ));
     let selected = digest_selection();
     let digest = crate::DerivedRecord::Digest {

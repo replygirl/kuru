@@ -16,6 +16,26 @@ for precedence and resetting effort. Inside the terminal, `/config` inspects
 the launch settings. `/config set model MODEL_ID` saves and switches the
 current model while idle.
 
+## Choose a local user
+
+Use `kuru profiles` to check which user and directories are active. Existing
+installations keep their original data as `default`. `kuru --profile robin`
+chooses a separate local user once. `kuru profiles use robin` remembers that
+choice until you choose another, such as `kuru profiles use default`.
+The terminal's User label and `/status` identify the local user. The Profile
+label refers to the conversation style chosen with `/profile`.
+
+Keep the same profile and data directory when following instructions to
+approve a workspace, sign in or purge personal records. If a purge command
+ends in `--data-dir`, supply the same base directory as its final argument.
+
+Each user has separate sign-in, settings, grants, trust, sessions, forks and
+project and personal memory. This includes [MCP logins](protocols.md#mcp-authorization).
+A running terminal retains its choice across workspace changes.
+Anyone using the same operating system account
+can select any user and open files. Use separate operating system accounts
+if you need access control. See [local user profiles](../apps/kuru-docs/concepts/data-privacy.md#local-user-profiles).
+
 ## Terminal controls
 
 | Control | Action |
@@ -707,6 +727,7 @@ kuru sessions restore SESSION_ID
 kuru sessions fork SESSION_ID SETTLED_NODE_ID --label "New branch"
 kuru sessions export SESSION_ID --format jsonl --output transcript.jsonl
 kuru sessions export SESSION_ID --format markdown --output transcript.md
+kuru sessions share SESSION_ID --output conversation.html
 kuru sessions workers SESSION_ID
 kuru sessions worker-export SESSION_ID WORKER_ID --output private-worker.json
 kuru --continue --provider demo run "Continue the latest active session."
@@ -789,6 +810,14 @@ dispatch, supply the same prompt, `--turn-id` and `--output-schema` to
 `kuru run` in the same session.
 See the [headless options and exit statuses](../apps/kuru-docs/reference/commands.md#headless-input-and-output).
 
+For each new public request, Kuru records when the local memory service
+accepted it. In a session export, `admitted_at_unix_ms` gives that time in
+milliseconds since the Unix epoch (UTC). Added input, retries and forks keep
+the original request time. An answer continued in a later transcript entry
+links back to the request. A recorded shell command has its own time.
+Older requests without a recorded time stay undated. Kuru keeps the original
+conversation order even if the computer's clock changes.
+
 Each public turn has a durable boundary ID. `kuru sessions` reports the latest
 settled `head_node_id`. Open `/resume` or `/sessions`, filter by ID or label,
 then press Ctrl+F on a session to see public words and the speaker at each
@@ -811,6 +840,17 @@ the message body. Forks preserve that label. In both session export formats,
 carry the original coordinates. Local messages omit `channel_source`.
 There is no separate sender or delivery field. A private chat ID can identify
 the sender, so check the conversation ID before sharing an export.
+
+For a human reader, [preview a printable selection](../apps/kuru-docs/concepts/sessions.md#share-a-selection-with-a-person)
+with `kuru sessions share SESSION_ID --output conversation.html`. Choose
+inclusive UTC dates with `--from` and `--through`, omit individual passages
+with `--omit ID` and optionally include ordinary project notes with
+`--note OWNER_ID:SEQUENCE`. You may select a visible dream episode's text,
+excluding its source history. Digests and originals hidden by a digest
+are unavailable. Use the printed confirmation command to save
+the exact reviewed document to a new file under the same selected user.
+The command reads one committed
+revision without contacting a provider. Both preview and file are plaintext.
 
 `kuru sessions export` writes one public transcript in chronological order,
 including typed content, settlement and fork provenance. Markdown is the default;

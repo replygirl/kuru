@@ -33,6 +33,8 @@ mod modes;
 mod packages;
 #[path = "support/personal_memory.rs"]
 mod personal_memory;
+#[path = "support/profiles.rs"]
+mod profiles;
 #[path = "support/rpc.rs"]
 mod rpc;
 #[cfg(feature = "sdk-example")]
@@ -42,6 +44,8 @@ mod sdk;
 mod sealing;
 #[path = "support/search_cli.rs"]
 mod search_cli;
+#[path = "support/share.rs"]
+mod share;
 
 #[path = "support/mcp_oauth_https.rs"]
 mod mcp_oauth_https;
@@ -610,6 +614,7 @@ fn installed_help_manual_and_shell_answers_agree_without_project_access() {
         "Memory and chat do not expire automatically.",
         "Original/shared legacy SQLite inputs",
         "kuru sessions fork SESSION NODE --label Review",
+        "kuru sessions share SESSION --output conversation.html",
         "echo hello | kuru --provider demo run --json",
         "kuru memory history --limit 5",
         "kuru tool file_list --args",
@@ -3132,6 +3137,64 @@ fn shell_profile_excludes_the_selected_account_directory_inside_the_workspace() 
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn shell_profile_excludes_the_whole_base_when_a_named_user_is_active() {
+    let mut env = Sandbox::new();
+    env.data = env.project.join("reserved/users");
+    let records = ["original", "kuru.ids/u-ash/other", "kuru.ids/u-robin/self"];
+    for record in records {
+        let path = env.data.join(record);
+        kuru_platform::fs::Directory::ensure_private(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "private-profile").unwrap();
+    }
+    // An alias on a case-insensitive volume must hide the kernel spelling.
+    let alias = env.project.join("reserved/USERS");
+    if alias.is_dir() {
+        env.data = alias;
+    }
+    std::fs::write(env.project.join("ordinary"), "visible").unwrap();
+    std::os::unix::fs::symlink("reserved/users/kuru.ids/u-ash", env.project.join("alias")).unwrap();
+    let args = serde_json::json!({"command":r#"
+        cat ordinary || exit 1
+        for file in reserved/users/original reserved/users/kuru.ids/u-ash/other reserved/users/kuru.ids/u-robin/self alias/other; do
+            if sh -c 'cat "$1"' _ "$file" || (echo bad >> "$file"); then exit 2; fi
+        done
+        if mv reserved/users public; then exit 3; fi
+        printf protected
+    "#})
+    .to_string();
+    let extra = format!(
+        "shell.writable_directories=[{}]",
+        serde_json::json!(env.project.join("reserved"))
+    );
+    for profile in ["read-only", "workspace-write"] {
+        let response = env.success(&[
+            "--profile",
+            "robin",
+            "--allow-shell",
+            "--shell-profile",
+            profile,
+            "-c",
+            &extra,
+            "tool",
+            "shell",
+            "--args",
+            &args,
+        ]);
+        let value: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(value["kuru_shell"], profile);
+        assert_eq!(value["stdout"], "visibleprotected");
+        assert!(!response.contains("private-profile"));
+        for record in records {
+            assert_eq!(
+                std::fs::read_to_string(env.data.join(record)).unwrap(),
+                "private-profile"
+            );
+        }
+    }
+}
+
 #[test]
 fn managed_locks_and_typed_overrides_apply_before_demo_dispatch() {
     let env = Sandbox::new();
@@ -3738,9 +3801,9 @@ async fn normal_cli_exports_large_parent_and_fork_in_complete_chronological_reco
     kuru_memory::test_support::closing(async {
         use kuru_core::{Message, Mode};
         use kuru_memory::{
-            MemoryStore, PUBLIC_TURN_RECORD_FORMAT, PublicTurnKind, PublicTurnRecord,
-            PublicTurnSettlement, SESSION_CATALOG_RECORD_FORMAT, SessionCatalogRecord,
-            SessionLifecycleState, SessionTurnCheckpoint, public_turn_node_id,
+            MemoryStore, PublicTurnFormat, PublicTurnKind, PublicTurnRecord, PublicTurnSettlement,
+            SESSION_CATALOG_RECORD_FORMAT, SessionCatalogRecord, SessionLifecycleState,
+            SessionTurnCheckpoint, public_turn_node_id,
         };
         use kuru_runtime::project_scope;
         use std::io::{BufRead, BufReader};
@@ -3780,12 +3843,12 @@ async fn normal_cli_exports_large_parent_and_fork_in_complete_chronological_reco
                     "assistant",
                     format!("answer-{index:04}:{large_answer}"),
                 )],
+                admitted_at_unix_ms: None,
                 record_format: if index == 1_023 {
-                    "public_turn.v3"
+                    PublicTurnFormat::Channel
                 } else {
-                    PUBLIC_TURN_RECORD_FORMAT
-                }
-                .into(),
+                    PublicTurnFormat::Original
+                },
             });
             predecessor = Some(node_id);
         }
@@ -4019,7 +4082,7 @@ fn cli_requires_explicit_project_purge_confirmation_and_removes_its_diagnostics_
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
         format!(
-            "Project directory {:?}\nParent stores and personal memory are excluded.\nRemove personal memory separately with `kuru memory --personal purge --yes`.\n",
+            "Project directory {:?}\nParent stores and personal memory are excluded.\nRemove personal memory separately with `kuru --profile default memory --personal purge --yes --data-dir` followed by the same data directory.\n",
             env.project.canonicalize().unwrap()
         )
     );
@@ -4150,7 +4213,7 @@ async fn cli_project_purge_preserves_shared_legacy_export_engine_and_other_proje
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert_eq!(String::from_utf8(output.stderr).unwrap(), format!("Project directory {:?}\nParent stores and personal memory are excluded.\nRemove personal memory separately with `kuru memory --personal purge --yes`.\n", env.project.canonicalize().unwrap()));
+        assert_eq!(String::from_utf8(output.stderr).unwrap(), format!("Project directory {:?}\nParent stores and personal memory are excluded.\nRemove personal memory separately with `kuru --profile default memory --personal purge --yes --data-dir` followed by the same data directory.\n", env.project.canonicalize().unwrap()));
         let result: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(result["project"], scope);
         assert_eq!(result["legacy_import_suppressed"], true);

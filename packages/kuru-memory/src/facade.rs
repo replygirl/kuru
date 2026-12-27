@@ -2513,6 +2513,63 @@ impl MemoryStore {
         })
     }
 
+    /// Read exactly one selected, visible project note through the owner's
+    /// current grant. The ordinary owner inspection remains unrestricted.
+    pub async fn shareable_note(
+        &self,
+        grant: &kuru_core::visibility::NamespaceGrant,
+        sequence: i64,
+        revision: &str,
+    ) -> Result<Option<String>> {
+        let request = grant.request();
+        ensure!(
+            request.view == "main"
+                && self.selected_view_name() == request.view
+                && grant.notes()
+                && !grant.personal_notes(),
+            crate::MessageRefusal::Scope
+        );
+        let scope = MessageScope {
+            namespace: crate::MessageNamespace {
+                history_scope: request.scope.into(),
+                stream: crate::MessageStream::Notes {
+                    mode: grant.storage_mode(),
+                    owner: request.actor.into(),
+                },
+            },
+            session_id: None,
+        };
+        let mut page = self
+            .read_messages(
+                &scope,
+                MessageRead::SharedNote {
+                    sequence,
+                    revision: revision.into(),
+                    substitute: grant.digests().is_some_and(|policy| policy.substitute),
+                },
+            )
+            .await?;
+        ensure!(
+            page.snapshot.view == request.view
+                && page.snapshot.revision == revision
+                && page.next.is_none()
+                && page.rows.len() <= 1,
+            "selected note does not match this revision"
+        );
+        let Some(row) = page.rows.pop() else {
+            return Ok(None);
+        };
+        ensure!(
+            row.id.namespace == scope.namespace
+                && row.id.sequence == sequence
+                && matches!(row.message.role.as_str(), "note" | "dream")
+                && row.origin.is_none()
+                && row.derived.is_none(),
+            "selected record is not a shareable note"
+        );
+        Ok(row.message.plain_text().map(str::to_owned))
+    }
+
     /// Traverse one stream, starting with the selected row or continuing
     /// beyond the cursor. An earlier revision is for human inspection only.
     pub async fn message_page(
@@ -5070,7 +5127,8 @@ mod tests {
                     "assistant",
                     format!("managed answer {index:04}"),
                 )],
-                record_format: store::PUBLIC_TURN_RECORD_FORMAT.into(),
+                admitted_at_unix_ms: None,
+                record_format: store::PublicTurnFormat::Original,
             };
             predecessor = Some(turn.node_id.clone());
             turns.push(turn);
@@ -6327,6 +6385,7 @@ mod tests {
                         ensure!(memory.reconcile().await? == Some(true));
                         let pending = sibling.public_transcript_page("managed-turn", None, 0).await?.pending.context("addition lost pending turn")?;
                         ensure!(pending.additions().len() == 1 && pending.additions()[0].text == "correction");
+                        let admitted_at = pending.admitted_at_unix_ms.context("undated pending turn")?;
                         ensure!(sibling.composer_history("managed-turn").await?.prompts.len() == 1);
                         let _ = memory.revision().await?;
                         let settlement_barrier = crate::test_support::ReplyBarrier::default();
@@ -6390,7 +6449,7 @@ mod tests {
                             .await?;
                         ensure!(
                             page.pending.is_none()
-                                && matches!(page.records.as_slice(), [store::PublicTranscriptEntry::Turn { record }] if record.turn_id == "turn-1" && record.settlement == store::PublicTurnSettlement::Completed),
+                                && matches!(page.records.as_slice(), [store::PublicTranscriptEntry::Turn { record }] if record.turn_id == "turn-1" && record.admitted_at_unix_ms == Some(admitted_at) && record.settlement == store::PublicTurnSettlement::Completed),
                             "managed public turn did not settle exactly once"
                         );
                         ensure!(

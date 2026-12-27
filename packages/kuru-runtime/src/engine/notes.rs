@@ -202,3 +202,144 @@ impl Harness {
         forget_note_with_profile(&self.memory, &self.cwd, &self.profile, identity, sequence).await
     }
 }
+
+/// Human-only note access for a document. Keep the retained owner roster and
+/// disclosure rules pinned to the transcript cut, and fetch one exact note at
+/// a time without holding any mutable view or paging through private history.
+pub struct ShareableNotes {
+    memory: MemoryStore,
+    scope: String,
+    revision: String,
+    profile: ModeProfile,
+    session: Session,
+    roster: Topology,
+    stages: kuru_core::development::Stages,
+}
+
+impl ShareableNotes {
+    /// Public names at the selected revision. A transcript without notes does
+    /// not need to load any current mode or activate its workspace authority.
+    pub async fn names(
+        memory: &MemoryStore,
+        cut: &kuru_memory::StateReadCut,
+        catalog: &SessionCatalogRecord,
+        reader: Option<&Self>,
+    ) -> Result<BTreeMap<String, String>> {
+        let members;
+        let (parts, relationships) = if let Some(reader) = reader {
+            (&reader.roster.parts, &reader.roster.relationships)
+        } else {
+            let scope = memory.history_scope(&cut.provenance().project_scope)?;
+            let keys = StateKeys::for_mode(scope, catalog.mode);
+            let Some(row) = cut.get_versioned(&keys.membership).await? else {
+                return Ok(BTreeMap::new());
+            };
+            members = MembershipRecord::decode(row.value, false)?;
+            (&members.parts, &members.relationships)
+        };
+        let mut names = BTreeMap::new();
+        for (id, name) in parts
+            .iter()
+            .map(|p| (&p.id, p.name.clone()))
+            .chain(relationships.iter().map(|r| (&r.id, r.kind.to_string())))
+        {
+            ensure!(
+                names.insert(id.clone(), name).is_none(),
+                "ambiguous retained identity"
+            );
+        }
+        Ok(names)
+    }
+
+    pub async fn at(
+        memory: &MemoryStore,
+        cut: &kuru_memory::StateReadCut,
+        catalog: &SessionCatalogRecord,
+        config: &Config,
+        project: &Project,
+    ) -> Result<Box<Self>> {
+        let source = cut.provenance();
+        ensure!(
+            source.branch == "main"
+                && memory.selected_view_name() == "main"
+                && cut
+                    .session_catalog_record(&catalog.session_id)
+                    .await?
+                    .as_ref()
+                    == Some(catalog),
+            "selected session does not match the committed project"
+        );
+        ensure!(
+            !matches!(catalog.mode, Mode::Authored(_))
+                || memory.session_in_workspace(project, catalog)?,
+            "select notes from an authored mode in the session's original workspace"
+        );
+        let scope = memory.history_scope(&source.project_scope)?;
+        let mut profile = config.mode_profile(catalog.mode)?;
+        let keys = checked_state_keys(scope, &profile)?;
+        let roster = topology_state::retained_at(cut, &keys, &profile).await?;
+        if profile.has_existing_members() {
+            bind_retained(&mut profile, &roster)?;
+        }
+        let session = match cut
+            .get_versioned(&format!("{scope}/session/{}", catalog.session_id))
+            .await?
+        {
+            Some(row) => serde_json::from_value(row.value).context("invalid retained session")?,
+            None => session_from_cut(cut, catalog.clone()).await?,
+        };
+        ensure!(
+            session.id == catalog.session_id && session.mode == profile.mode,
+            "retained session and mode differ"
+        );
+        let mut stages = Default::default();
+        if !profile.memory.development().is_empty()
+            && let Some(row) = cut
+                .get_versioned(&crate::development::key(scope, profile.mode))
+                .await?
+        {
+            let record: crate::development::Record = serde_json::from_value(row.value)?;
+            record.check(scope, &profile)?;
+            stages = record.stages;
+        }
+        Ok(Box::new(Self {
+            memory: memory.clone(),
+            scope: scope.into(),
+            revision: source.revision.clone(),
+            profile,
+            session,
+            roster,
+            stages,
+        }))
+    }
+
+    /// Only a stable retained ID may identify the author of a shared note.
+    pub async fn read(&self, owner: &str, sequence: i64) -> Result<(bool, String)> {
+        let relationship = self
+            .roster
+            .relationships
+            .iter()
+            .any(|link| link.id == owner);
+        ensure!(
+            relationship || self.roster.parts.iter().any(|part| part.id == owner),
+            "select a retained part or relationship ID"
+        );
+        let request = kuru_core::visibility::Request {
+            scope: &self.scope,
+            session: &self.session.id,
+            actor: owner,
+            view: "main",
+            completed_turns: self.session.turns,
+            phase: ActorPhase::Speak,
+        };
+        let grant =
+            self.profile
+                .grant_current(request, &self.stages, None, Some(&self.roster.parts))?;
+        let text = self
+            .memory
+            .shareable_note(&grant, sequence, &self.revision)
+            .await?
+            .context("selected note is absent or unavailable for sharing")?;
+        Ok((relationship, text))
+    }
+}

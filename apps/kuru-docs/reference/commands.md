@@ -502,6 +502,8 @@ Provider time adds each send attempt, including retries, and excludes queueing, 
 | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `kuru run ["PROMPT"]`                                          | Run one turn without the TUI; accept piped UTF-8 input and add `--json` for final structured output                                                                                                                                                                                                                     |
 | `kuru run "PROMPT" --turn-id ID`                               | Use a bounded explicit turn ID for exact retry in the resumed session                                                                                                                                                                                                                                                   |
+| `kuru profiles`                                                | Show the [local user](../concepts/data-privacy#local-user-profiles) and directories for this launch                                                                                                                                                                                                                     |
+| `kuru profiles use NAME`                                       | Remember a local user for future launches. Use `default` to return to the original data and settings.                                                                                                                                                                                                                   |
 | `kuru login`                                                   | Start browser sign-in for ChatGPT subscription access                                                                                                                                                                                                                                                                   |
 | `kuru login --no-browser`                                      | Print the browser sign-in URL for you to open                                                                                                                                                                                                                                                                           |
 | `kuru login --device`                                          | Use device authorization                                                                                                                                                                                                                                                                                                |
@@ -525,6 +527,7 @@ Provider time adds each send attempt, including retries, and excludes queueing, 
 | `kuru sessions restore ID`                                     | Restore one removed session with its identity and transcript                                                                                                                                                                                                                                                            |
 | `kuru sessions fork ID SETTLED_NODE_ID [--label NAME]`         | Fork the public prefix and share current project memory. Without a name, the label identifies the source                                                                                                                                                                                                                |
 | `kuru sessions export ID --format jsonl --output PATH`         | Export one public transcript as chronological JSONL; Markdown is also supported                                                                                                                                                                                                                                         |
+| `kuru sessions share ID --output PATH`                         | Preview a [printable selection](../concepts/sessions#share-a-selection-with-a-person) and get the command to save it as a new HTML file                                                                                                                                                                                 |
 | `kuru sessions workers ID`                                     | List worker identities and outcomes as JSON Lines, including for a removed session                                                                                                                                                                                                                                      |
 | `kuru sessions worker-export ID WORKER_ID --output PATH`       | Save one [private worker transcript](../concepts/sessions#inspect-private-worker-transcripts) to a new JSON file                                                                                                                                                                                                        |
 | `kuru memory inventory`                                        | List bounded legacy SQLite project scopes and import status without opening Dolt                                                                                                                                                                                                                                        |
@@ -585,6 +588,11 @@ alone. Forks and both export formats retain the label's two fields in
 `record.channel_source` as `channel` and `conversation`. Local messages omit
 this field. Check the conversation ID before sharing an export. It can
 identify the sender in a private chat.
+
+New requests and shell entries include `admitted_at_unix_ms`, the local
+memory service's admission time in UTC milliseconds since the Unix epoch.
+Retries and forks keep the original request time. Older entries without a
+recorded time stay undated.
 
 ```sh
 kuru --provider demo run hello
@@ -962,7 +970,8 @@ interrupted.
 | `-C`, `--directory PATH`  | Select the project directory                                                                     |
 | `--config PATH`           | Add a final configuration-file layer                                                             |
 | `-c KEY=VALUE`            | Override a dotted setting with a TOML value, such as `-c max_rounds=4`. Repeat to set more keys. |
-| `--data-dir PATH`         | Choose a separate private storage directory                                                      |
+| `--data-dir PATH`         | Choose a private storage base for all local users                                                |
+| `--profile NAME`          | Choose a [local user](../concepts/data-privacy#local-user-profiles) for this launch              |
 | `--plain`                 | [Read interactive chat in terminal scrollback](#accessibility)                                   |
 | `--debug`                 | Add bounded local operational detail for runtime-owning commands                                 |
 | `--provider NAME`         | Choose `codex`, `responses`, or `demo`                                                           |
