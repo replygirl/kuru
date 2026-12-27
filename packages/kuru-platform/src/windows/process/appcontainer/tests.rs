@@ -106,9 +106,9 @@ async fn job_membership_and_a_live_pid_do_not_prove_isolation() -> io::Result<()
 #[tokio::test]
 async fn package_and_enabled_capabilities_must_match_the_launch() -> io::Result<()> {
     let mut storage = None;
-    let (identity, _) = Identity::create(true, &mut storage)?;
+    let (identity, profile) = Identity::create(true, &mut storage)?;
     let sid = identity.sid.clone();
-    let child = start(Some((identity, &storage))).await?;
+    let child = start(Some((identity, profile))).await?;
     {
         let check = |expected: &Launch| expected.verify(&child.process, child.job.as_ref());
         check(&expected(&sid, true)?)?;
