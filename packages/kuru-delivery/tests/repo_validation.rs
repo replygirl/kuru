@@ -3230,4 +3230,38 @@ fn unrelated() { snapshot(); }
         select_for(&before, &after, task, "ok", 0).await,
         [format!("run {task} -- -- anchor direct via_helpers")]
     );
+
+    // An edited type reaches a method and a bare helper. The next file
+    // changes too, but its same-named helpers never read that type.
+    let settings = "struct Settings {\n    limit: u16,\n}\n";
+    let probe = "packages/kuru-platform/src/probe.rs";
+    let other = "packages/kuru-platform/src/other.rs";
+    let fixture = r#"impl Fixture {
+    fn run(&self) { check(Settings::default()); }
+}
+fn observe() { fixture.run(); }
+#[test]
+fn through_probe() { observe(); }
+#[test]
+fn qualified_other() { other::observe(); }
+"#;
+    let sibling = fixture
+        .replace("Settings", "Other")
+        .replace("through_probe", "through_other")
+        .replace("qualified_other", "qualified_sibling");
+    repo.write(support, settings);
+    repo.write(probe, fixture);
+    repo.write(other, &sibling);
+    let before = tree().await;
+    repo.write(support, &settings.replace("u16", "u32"));
+    repo.write(probe, &format!("// Updated probe\n{fixture}"));
+    assert_eq!(
+        select_for(&before, &tree().await, task, "ok", 0).await,
+        [format!("run {task}")]
+    );
+    repo.write(other, &format!("{sibling}#[test]\nfn added_case() {{}}\n"));
+    assert_eq!(
+        select_for(&before, &tree().await, task, "ok", 0).await,
+        [format!("run {task} -- -- added_case through_probe")]
+    );
 }
