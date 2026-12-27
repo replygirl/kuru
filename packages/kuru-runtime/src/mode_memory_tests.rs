@@ -559,7 +559,7 @@ fn builtin_memory_namespaces_and_consolidation_plans_remain_exact() {
         let plan = profile.consolidation_plan(&active);
         assert_eq!(plan.participants, active);
         match mode {
-            Mode::Transactional => {
+            Mode::Polyvagal | Mode::Transactional => {
                 assert_eq!(plan.max_proposals_per_part, 0);
                 assert_eq!(plan.phase, "dream: consolidate your own memory");
                 assert!(

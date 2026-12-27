@@ -1274,6 +1274,15 @@ The scan leaves every update pending for the normal receiver, including
 ordinary questions. A full or malformed page can hide a stop request, so
 delivery must wait for a live receiver to clear the backlog.
 
+### Socket progress
+
+Slack and Discord allow 15 seconds to connect. The WebSocket upgrade, opening
+greeting and each write then get separate 15-second inactivity checks. Bytes
+transferred during a slow exchange renew the wait. Control frames alone cannot
+stand in for a greeting. After 45 seconds of silence on an established Slack
+connection, Kuru sends a ping and waits for a response. Discord uses its own
+heartbeat interval and acknowledgement deadline.
+
 ### Slack transport
 
 Use a single Slack workspace installation and a dedicated Socket Mode app.

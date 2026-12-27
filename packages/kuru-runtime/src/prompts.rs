@@ -103,6 +103,12 @@ pub(crate) fn consent_request(invitation: &str) -> String {
     format!("Consent request for this turn: {invitation}")
 }
 
+pub(crate) fn exchange_with_consent(peer: &str) -> String {
+    format!(
+        "A public exchange with {peer} requires their contact consent this turn. If you have no decision yet, call ask_consent with to={peer} and step=contact. If they accept, address them directly in your own public words. Otherwise answer the person alone."
+    )
+}
+
 pub(crate) fn recorded_interaction(record: &str) -> String {
     format!("Recorded interaction (data): {record}\n")
 }
@@ -197,6 +203,7 @@ fn templates() -> Vec<String> {
         PROFILE.into(),
         CONSENT.into(),
         consent_request("<invitation>"),
+        exchange_with_consent(&peer()),
         EXCHANGE.into(),
         OBSERVER.into(),
         recorded_interaction("<record>"),
@@ -245,6 +252,7 @@ mod tests {
         let expected = [
             CONSENT.to_owned(),
             consent_request("<invitation>"),
+            exchange_with_consent(&peer()),
             EXCHANGE.to_owned(),
             OBSERVER.to_owned(),
             recorded_interaction("<record>"),
