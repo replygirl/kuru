@@ -668,15 +668,24 @@ fn neutral_pool(pattern: &str) -> String {
     neutral
 }
 
-/// Package arguments for Cargo: the workspace, or each scoped package.
-fn package_args(mode: Mode, packages: &[String]) -> Vec<String> {
-    match mode {
+/// Inventory and execution must compile the same test artifacts.
+fn test_args(os: &str, mode: Mode, packages: &[String]) -> Vec<String> {
+    let mut args = match mode {
         Mode::Instrumented => vec!["--workspace".to_owned()],
         Mode::Uninstrumented => packages
             .iter()
             .flat_map(|package| ["-p".to_owned(), package.clone()])
             .collect(),
+    };
+    // Only Linux needs the smaller runtime for its instrumented CLI.
+    // The hosted native builds can use the runtime package's fast test setting.
+    if matches!(os, "windows-latest" | "windows-11-arm" | "macos-latest") {
+        args.extend([
+            "--config".to_owned(),
+            "profile.test.package.kuru-runtime.opt-level=0".to_owned(),
+        ]);
     }
+    args
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -842,7 +851,7 @@ async fn prepare<H: Host>(
     let started = unix_now()?;
     let messages = state.join("full-messages.json");
     let mut args = vec!["test".to_owned()];
-    args.extend(package_args(inputs.mode, &inputs.packages));
+    args.extend(test_args(&common.os, inputs.mode, &inputs.packages));
     args.extend(
         [
             "--all-targets",
@@ -1019,7 +1028,7 @@ async fn run_shard<H: Host>(
         .context("Cargo runner configuration path is not UTF-8")?;
     let started = unix_now()?;
     let mut args = vec!["--config".to_owned(), config.to_owned(), "test".to_owned()];
-    args.extend(package_args(inputs.mode, &inputs.packages));
+    args.extend(test_args(&common.os, inputs.mode, &inputs.packages));
     args.extend(
         [
             "--all-targets",
@@ -3255,13 +3264,30 @@ mod tests {
         assert_ne!(first, threads);
         let unset = profile_env_sha256(&env(None), &[], &[]).unwrap();
         assert_ne!(unset, profile_env_sha256(&env(Some("")), &[], &[]).unwrap());
+    }
+
+    #[test]
+    fn native_partition_builds_keep_the_linux_size_setting_and_skip_it_elsewhere() {
+        let packages = ["kuru-memory".to_owned(), "kuru-runtime".to_owned()];
+        let fast = "profile.test.package.kuru-runtime.opt-level=0";
         assert_eq!(
-            package_args(Mode::Instrumented, &["x".to_owned()]),
+            test_args("ubuntu-latest", Mode::Instrumented, &packages),
             ["--workspace"]
         );
+        for os in ["macos-latest", "windows-latest"] {
+            assert_eq!(
+                test_args(os, Mode::Instrumented, &packages),
+                ["--workspace", "--config", fast],
+                "{os}"
+            );
+        }
         assert_eq!(
-            package_args(Mode::Uninstrumented, &["a".to_owned(), "b".to_owned()]),
-            ["-p", "a", "-p", "b"]
+            test_args("windows-11-arm", Mode::Uninstrumented, &packages),
+            ["-p", "kuru-memory", "-p", "kuru-runtime", "--config", fast]
+        );
+        assert_eq!(
+            test_args("ubuntu-24.04-arm", Mode::Uninstrumented, &packages[..1]),
+            ["-p", "kuru-memory"]
         );
     }
 
