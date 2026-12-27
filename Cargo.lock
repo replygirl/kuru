@@ -2585,6 +2585,7 @@ dependencies = [
  "flate2",
  "futures",
  "jsonschema",
+ "kuru-archive",
  "kuru-connectors",
  "kuru-core",
  "kuru-delivery",
