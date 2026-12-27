@@ -1026,6 +1026,13 @@ An authorized photo uses the same checked image path as a local attachment.
 Choose an image-capable subscription model, or use text on the API-key and
 demo routes. An unsupported photo never submits its caption as a text turn.
 
+A scheduled check-in uses the same sender and visibility rules. Only a
+recorded opt-in for that exact destination can authorize it. The
+`checkin` permission selector can veto it. The purpose is text only and
+an action needing a new approval is refused. The session records the
+scheduled origin separately from the purpose. Its turn ID is distinct
+from a received message with the same platform identifiers.
+
 If the bound session is already open, the receiver asks its idle terminal
 or `kuru control host` to run just that delivery. The local connection
 checks the receiver, binding, project and current workspace permissions.
@@ -1091,6 +1098,62 @@ accept its authenticated `url_private` when `url_private_download` is absent.
 A different file kind must produce an unsupported outcome. A response can acknowledge a send only
 for the expected room and thread. An explicit rate limit can carry a retry interval.
 Treat an ambiguous send as uncertain and report it instead of repeating it.
+
+### Scheduled senders
+
+A running gateway checks for due plans at minute intervals on its existing
+platform connections. With `--token-stdin`, check-ins for every other
+account wait until that receiver releases the profile. On Telegram the
+receiver first waits for the inbox to clear so a held stop request can
+take effect. Kuru saves authorized stops before attempting the first
+audience notice. Confirmation and ordinary conversation still require
+successful disclosure. Ordinary messages keep their own review path.
+A scheduled turn never asks a reviewer for approval.
+
+A single local dispatch lease covers reservation, generation and sending.
+The session driver checks the current sender, workspace, session, purpose,
+attempt and lease again before admitting work. An open terminal can keep
+its session and draft during the handoff. A failed handoff leaves the
+attempt blocked. A schedule cannot start a second driver in its place.
+
+Only one complete, new public text message is eligible. An answer that
+requires permission, uses a denied tool, is truncated or needs several
+platform messages stays local. Immediately before sending, the dispatcher
+rechecks consent, destination and limits and records a charge. A lost
+confirmation remains uncertain and counts toward the cap. Neither a
+reconnect nor a rate limit retries that attempt.
+
+[Enrollment](usage.md#scheduling-a-check-in) is specific to one disclosed
+binding, its paired sender, project and session. A user's first confirmation
+installs a wake-up with the selected profile and data directory. It passes
+an opaque registration key, without the purpose, room, session or secrets.
+The private record retains the selected personal and managed settings paths.
+A stale key cannot start work. Removing the last plan disables delivery
+before removing the OS job. If cleanup fails, repeat the off command.
+
+The scheduler starts the installed executable by path. For
+[Homebrew](https://docs.brew.sh/Formula-Cookbook) or
+[mise](https://mise.jdx.dev/ide-integration.html), Kuru accepts a stable
+alias only if it resolves to the same executable at enrollment. A pinned
+version without such an alias keeps its explicit path.
+
+A short-lived sender holds the same receiver lease as the live gateway and
+checks the account against the saved destination. Telegram uses
+[`getMe`](https://core.telegram.org/bots/api#getme), Slack uses
+[`auth.test`](https://docs.slack.dev/reference/methods/auth.test/), and
+Discord checks the bot through [Get Current User](https://docs.discord.com/developers/resources/user#get-current-user).
+The sender never starts Socket Mode or the Discord Gateway. A new sender
+cannot recover missed replies through those streams. Keep the live gateway
+running for replies, or stop a schedule locally with `kuru gateway checkins off`
+and its binding ID.
+
+Before generation and again before sending, the Telegram sender asks
+for up to 100 pending updates from
+[offset zero](https://core.telegram.org/bots/api#getupdates) with no long
+poll. It passes only addressed stop requests to the authorization check.
+The scan leaves every update pending for the normal receiver, including
+ordinary questions. A full or malformed page can hide a stop request, so
+delivery must wait for a live receiver to clear the backlog.
 
 ### Slack transport
 

@@ -7,7 +7,7 @@ use super::{
     store::State,
 };
 use anyhow::{Result, ensure};
-use kuru_gateway::{Address, Approver, Body, Poll};
+use kuru_gateway::{Address, Approver, Body, Incoming, Poll};
 use kuru_runtime::control::{
     channel::Reply,
     review::{Decision, Question, ReviewEvent, Scope},
@@ -31,14 +31,20 @@ pub(super) struct Live<'a, 'b> {
 #[derive(Debug, PartialEq)]
 enum Command {
     Status,
+    Checkins,
     Answer(Uuid, Decision),
     Invalid,
 }
+
+pub(super) use kuru_gateway::checkins::withdrawal as off;
 
 fn parse(body: &Body) -> Option<Command> {
     let Body::Text(text) = body else { return None };
     if text == "kuru status" {
         return Some(Command::Status);
+    }
+    if text == "kuru checkins" || text.starts_with("kuru checkins ") {
+        return Some(Command::Checkins);
     }
     let suffix = text.strip_prefix("kuru ")?;
     let (verb, argument) = suffix.split_once(' ').unwrap_or((suffix, ""));
@@ -112,16 +118,17 @@ impl Runner<'_> {
 
     pub(super) async fn command(
         &self,
-        body: &Body,
+        event: &Incoming,
         sender: &Target,
         informed: bool,
         id: Uuid,
         live: Option<Live<'_, '_>>,
     ) -> Result<bool> {
-        let Some(command) = parse(body) else {
+        let Some(command) = parse(&event.body) else {
             return Ok(false);
         };
         let message = match command {
+            Command::Checkins => "Change check-in settings locally in Kuru. Send off here to stop check-ins in this conversation.".into(),
             Command::Status if informed => return Ok(true),
             Command::Status => self.service.notice(&sender.address),
             Command::Answer(request, action) => {
@@ -183,13 +190,13 @@ impl Runner<'_> {
             }
             Poll::Update(row) => {
                 let kuru_gateway::Delivery { receipt, message } = *row;
+                let stopping = matches!(&message, Ok(Some(event)) if off(&event.body).is_some());
                 let outcome = async {
                     if let Ok(Some(event)) = message {
                         let id = delivery(&event.address, &event.id)?.turn()?;
-                        if let Some((sender, informed)) =
-                            self.route(&event.address, id, event.sent).await?
+                        if let Some((sender, informed)) = self.route(&event, id).await?
                             && !self
-                                .command(&event.body, &sender, informed, id, Some(live))
+                                .command(&event, &sender, informed, id, Some(live))
                                 .await?
                         {
                             self.send(
@@ -203,6 +210,11 @@ impl Runner<'_> {
                     Ok::<_, anyhow::Error>(())
                 }
                 .await;
+                // Preserve an unconfirmed stop across receiver recovery,
+                // just as the main inbox does outside a permission review.
+                if stopping && outcome.is_err() {
+                    return outcome;
+                }
                 inbox.source.settle(receipt)?;
                 outcome?;
             }
@@ -215,8 +227,24 @@ impl Runner<'_> {
         mut reviewer: Drive<'_>,
         approver: Option<&Approver>,
         target: &Target,
-        inbox: &mut Inbox,
+        inbox: Option<&mut Inbox>,
     ) -> Result<Reply> {
+        let Some(inbox) = inbox else {
+            // The live inbox still handles incoming messages independently.
+            // Unattended work cannot receive a permission answer from it.
+            ensure!(approver.is_none(), "unexpected scheduled reviewer");
+            return tokio::select! {
+                biased;
+                () = self.service.stop.cancelled() => reviewer.stop().await,
+                answer = reviewer.next() => match answer? {
+                    Update::Answer(reply) => Ok(reply),
+                    Update::Review(_) => {
+                        let _=reviewer.stop().await;
+                        anyhow::bail!("unexpected scheduled review")
+                    }
+                }
+            };
+        };
         let mut pending = None;
         let mut next_poll = None;
         let mut recheck = tokio::time::interval(Duration::from_secs(2));

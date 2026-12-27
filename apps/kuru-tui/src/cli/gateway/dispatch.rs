@@ -23,9 +23,16 @@ impl Runner<'_> {
         mut ready: Box<Ready>,
         target: &mut Target,
         work: Work<'_>,
-        inbox: &mut Inbox,
+        inbox: Option<&mut Inbox>,
     ) -> Result<Reply> {
         let outcome = async {
+            let scheduled = work.delivery.source.scheduled;
+            ensure!(
+                scheduled == inbox.is_none()
+                    && (!scheduled
+                        || (target.session.is_some() && ready.input.images.items().is_empty())),
+                "invalid check-in input"
+            );
             let receiver = &self.service.receiver;
             let session = ready.harness.session.id.clone();
             let root = ready.root.clone();
@@ -54,8 +61,11 @@ impl Runner<'_> {
             );
             let id = work.delivery.turn()?;
             let selected = target.clone();
+            let purpose = scheduled.then(|| work.prompt.clone());
             let approver = receiver
-                .access(move |store| store.reserve(&selected, id, work.sent, work.fresh))
+                .access(move |store| {
+                    store.reserve(&selected, id, work.sent, work.fresh, purpose.as_deref())
+                })
                 .await?;
             ensure!(!self.service.stop.is_cancelled(), "gateway stopped");
             let (turn, reviewer) = prepare(

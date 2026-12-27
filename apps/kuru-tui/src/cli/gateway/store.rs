@@ -12,6 +12,9 @@ use std::{
     io::{ErrorKind, Read},
 };
 
+mod decisions;
+pub(super) use decisions::{Removal, Scheduled};
+
 const SERVICE: &str = "service.lock";
 const RECEIVER: &str = "receiver.lock";
 fn status_name(channel: Channel) -> &'static str {
@@ -43,6 +46,11 @@ impl Store {
         check_state_path(path, root, Some(exclusion))?;
         let data = Arc::new(Directory::ensure_private(path)?);
         check_state_directory(&data, root, Some(exclusion))?;
+        Self::selected(data)
+    }
+
+    pub(super) fn selected(data: Arc<Directory>) -> Result<Self> {
+        data.revalidate()?;
         let directory = private_child(&data, OsStr::new("gateway"))?;
         Ok(Self { data, directory })
     }
@@ -244,9 +252,14 @@ impl Store {
         id: Uuid,
         sent: u64,
         fresh: bool,
+        purpose: Option<&str>,
     ) -> Result<Option<kuru_gateway::Approver>> {
         let guard = self.operation()?;
         let book = self.book()?;
+        if let Some(purpose) = purpose {
+            ensure!(fresh, "cannot recover scheduled work");
+            self.check_reservation(&book, target, id, sent, purpose)?;
+        }
         let mut window = self.window()?;
         ensure!(
             window.reserve(&book, target, id, sent, now()?)? == fresh,
@@ -256,7 +269,11 @@ impl Store {
         if fresh {
             self.write(WINDOW, &window.encode()?)?;
         }
-        Ok(book.approver(target))
+        Ok(if purpose.is_some() {
+            None
+        } else {
+            book.approver(target)
+        })
     }
 
     // Read access and delivery evidence under one lock. Contention means
@@ -288,6 +305,7 @@ impl Store {
 #[serde(rename_all = "snake_case")]
 pub(super) enum State {
     Starting,
+    Scheduled,
     Connected,
     Working,
     Reviewing,
@@ -309,6 +327,7 @@ impl State {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Starting => "starting",
+            Self::Scheduled => "scheduled check-in · not receiving replies",
             Self::Connected => "connected",
             Self::Working => "connected · turn in progress",
             Self::Reviewing => "connected · awaiting a tool decision",
@@ -334,21 +353,56 @@ pub(super) struct Receiver {
     live: FileLock,
     exclusive: FileLock,
     operation: std::sync::Mutex<()>,
+    pub(super) dispatch: tokio::sync::Mutex<()>,
     pub store: Store,
 }
 
 impl Receiver {
     pub(super) fn open(store: Store) -> Result<Self> {
         let exclusive = store.service()?;
+        Self::acquire(store, exclusive, State::Starting)
+    }
+
+    /// Ordinary presence, another wake-up or a credential change wins.
+    pub(super) fn idle(
+        store: Store,
+        key: Uuid,
+        profile: &str,
+    ) -> Result<Option<(Self, decisions::Due)>> {
+        // A live receiver may be publishing a receipt under the access
+        // lock. Defer to that owner without competing for its records.
+        let exclusive = match store.service() {
+            Ok(file) => file,
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<std::fs::TryLockError>(),
+                    Some(std::fs::TryLockError::WouldBlock)
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        let Some(due) = store.ready(key, profile)? else {
+            return Ok(None);
+        };
+        Ok(Some((
+            Self::acquire(store, exclusive, State::Scheduled)?,
+            due,
+        )))
+    }
+
+    fn acquire(store: Store, exclusive: FileLock, initial: State) -> Result<Self> {
         store.check_deliveries()?;
         for &channel in Gateway::ENABLED {
-            store.write(status_name(channel), &serde_json::to_vec(&State::Starting)?)?;
+            store.write(status_name(channel), &serde_json::to_vec(&initial)?)?;
         }
         let live = lock(&store.directory, OsStr::new(RECEIVER))?;
         let receiver = Self {
             live,
             exclusive,
             operation: std::sync::Mutex::new(()),
+            dispatch: tokio::sync::Mutex::new(()),
             store,
         };
         receiver.check()?;

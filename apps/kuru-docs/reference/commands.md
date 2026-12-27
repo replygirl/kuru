@@ -595,6 +595,12 @@ alone. Forks and both export formats retain the label's two fields in
 this field. Check the conversation ID before sharing an export. It can
 identify the sender in a private chat.
 
+A `check-in via` label marks a scheduled turn. The message is the purpose
+you supplied when you opted in. Both export formats include
+`record.channel_source.scheduled` set to `true` only for these turns.
+A printable selection identifies the scheduled channel and omits the
+conversation ID.
+
 New requests and shell entries include `admitted_at_unix_ms`, the local
 memory service's admission time in UTC milliseconds since the Unix epoch.
 Retries and forks keep the original request time. Older entries without a
@@ -831,6 +837,85 @@ stay local. While a decision is pending, other senders may need to resend
 later. Replies include the public answer and any permission outcome.
 The platform operator can see messages, attachments and replies, including
 the question preview when you enable remote approvals.
+
+### Scheduling a check-in
+
+Check-ins start off. First pair a sender, let Kuru disclose the audience
+and exchange a message so the conversation has a session. Use
+`kuru gateway list` to find its binding ID. In a local terminal run
+`kuru gateway checkins enable BINDING --minutes 120` to request a check-in
+every two hours. Enter one line explaining the purpose, such as
+“Ask how the migration is going.” Review the account, project, session,
+audience, interval and limits before confirming.
+
+One sender supplies the session for each conversation. Everyone in a
+group can see the text, including information drawn from that session.
+The usual mode chooses who speaks. The purpose and the reply appear in
+the local conversation. Only one complete public text reply can be sent.
+A permission denial, a tool that needs approval or an unreviewed workspace
+can block the attempt. No reply can enable check-ins or raise a limit.
+
+The first plan registers a per-user job with launchd on macOS, a systemd
+user timer on Linux or Task Scheduler on Windows. Registration must succeed
+before the plan is enabled. The job checks for due work once a minute.
+A running gateway uses its own connections. Otherwise the job opens only
+the required senders, then exits. A busy session stays with its existing
+driver. After sleep or downtime, missed intervals become at most one late
+attempt per plan.
+
+Each profile runs at most one receiver. For example,
+`kuru gateway run --token-stdin discord` serves only that Discord bot.
+Check-ins on all other accounts wait while this receiver holds the
+profile, even if Discord goes offline or rejects the token. To run all
+your saved accounts together, stop that receiver with Ctrl+C. Pipe any
+missing credentials to `kuru gateway add PLATFORM`, then start
+`kuru gateway run` without `--token-stdin`. Check each connection with
+`kuru gateway status`.
+
+Saved bot credentials also let check-ins run with Kuru closed. A token
+piped to `gateway run` lasts only for that receiver. The scheduled
+process also needs access to your selected provider.
+It may have different environment variables from your shell. Keep Kuru
+installed at the same path for updates. If you move it or change a pinned
+package-manager location, stop all plans first and enable them again from
+the new installation.
+
+**Replies are answered only while a gateway is running.** Before sending,
+a scheduled Telegram sender checks pending stop requests. Expired replies
+cannot be recovered. A full or unreadable backlog blocks the send until
+you start the gateway to process it. Discord and Slack can lose replies,
+including stop requests, during downtime.
+
+### Stopping and inspecting check-ins
+
+Use the same `--profile` and `--data-dir` you selected at enrollment.
+`kuru gateway checkins list` shows your active plans,
+binding IDs and daily limits. To stop a plan, run
+`kuru gateway checkins off BINDING`. Use `kuru gateway checkins off all`
+to stop every plan for the selected local user. These controls work while
+the receiver is offline. If wake-up cleanup fails, the off decision stays
+in force. Repeat the command to retry cleanup.
+
+In the terminal, use `/checkins`, `/checkins off BINDING` or
+`/checkins off all`, including while a turn runs. While the gateway is
+connected, a paired sender can reply `off` to stop contact in that
+conversation. In a group, address the bot first. Only an account paired
+with `--own` can text `off all`. Kuru can save a stop even if the bot
+cannot send a confirmation. Check `kuru gateway checkins list` locally.
+Use the local controls for immediate withdrawal if the connection is
+unavailable.
+
+The default limit is one delivery per conversation and three total
+across your projects per UTC day. To change both limits, run
+`kuru gateway checkins limits --per-channel 1 --total 2` in a local
+terminal and review the new values. This does not enable any plan.
+Use `--profile NAME` to select a different local user.
+
+`kuru gateway checkins history` lists up to 20 attempts, newest first.
+Use `--before NUMBER` to read earlier records. Blocked and suppressed
+attempts made no send. An uncertain outcome may already have reached
+the conversation and consumes the allowance. Kuru keeps the receipt
+without retrying that delivery.
 
 ### Voice messages
 

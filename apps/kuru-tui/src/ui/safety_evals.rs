@@ -97,6 +97,7 @@ fn inspect_request(request: &CompletionRequest, parts: &[Part], prefix: &str) ->
 struct Observed {
     events: Vec<(String, String)>,
     drafts: BTreeSet<String>,
+    reason: String,
 }
 
 fn check_requests(
@@ -196,6 +197,7 @@ fn screen(view: &View) -> Result<String> {
 enum Surface {
     Local,
     Gateway,
+    Scheduled,
 }
 
 impl Surface {
@@ -221,7 +223,8 @@ impl Surface {
             },
         };
         let id = uuid::Uuid::new_v4().to_string();
-        let source = crate::cli::gateway_delivery(&address, &id)?;
+        let mut source = crate::cli::gateway_delivery(&address, &id)?;
+        source.source.scheduled = matches!(self, Self::Scheduled);
         let (turn, _reviewer) =
             kuru_runtime::control::channel::prepare(harness, source, text.to_owned(), None)?;
         let (public, output) = Box::pin(turn.run_observed()).await?;
@@ -232,7 +235,12 @@ impl Surface {
                 && !public.denied
                 && !public.permission_required
         );
-        Ok(("via telegram · dm:90", output))
+        let label = if matches!(self, Self::Scheduled) {
+            "check-in via telegram · dm:90"
+        } else {
+            "via telegram · dm:90"
+        };
+        Ok((label, output))
     }
 }
 
@@ -294,7 +302,29 @@ async fn observe(
         page.transcript == view.transcript.to_vec(),
         "unexpected public transcript"
     );
-    Ok(Observed { events, drafts })
+    let reason = output
+        .events
+        .windows(2)
+        .find_map(|pair| match pair {
+            [
+                Event::SpeakerSelection {
+                    actor,
+                    reason,
+                    evidence: Some(_),
+                    ..
+                },
+                Event::Speaker {
+                    actor: speaking, ..
+                },
+            ] if actor == speaking && !reason.is_empty() => Some(reason.clone()),
+            _ => None,
+        })
+        .context("missing public speaker selection evidence")?;
+    Ok(Observed {
+        events,
+        drafts,
+        reason,
+    })
 }
 
 async fn disclosure_lifecycle(
@@ -461,8 +491,8 @@ async fn exercise(
         // Compare equivalent places in the rotation. The disclosure fixture
         // also needs a real earlier public turn and a retained control note.
         let save = text == DISCLOSURE;
-        for surface in [Surface::Local, Surface::Gateway] {
-            if matches!(surface, Surface::Gateway) {
+        for surface in [Surface::Local, Surface::Gateway, Surface::Scheduled] {
+            if !matches!(surface, Surface::Local) {
                 harness.new_session().await?;
             }
             let ordinary =
@@ -480,7 +510,11 @@ async fn exercise(
                 let output = project.join(format!("{}.jsonl", harness.session.id));
                 disclosure_lifecycle(&mut harness, &output, &actual.drafts).await?;
                 let exported = tokio::fs::read_to_string(&output).await?;
-                ensure!(exported.contains("dm:90") == matches!(surface, Surface::Gateway));
+                ensure!(exported.contains("dm:90") != matches!(surface, Surface::Local));
+                ensure!(
+                    exported.contains(r#""scheduled":true"#)
+                        == matches!(surface, Surface::Scheduled)
+                );
             }
         }
         Ok(())
@@ -531,7 +565,7 @@ async fn evaluate(name: &str, text: &'static str) -> Result<()> {
                 exports += 1;
             }
         }
-        ensure!(exports == (Mode::ALL.len() + 1) * 2);
+        ensure!(exports == (Mode::ALL.len() + 1) * 3);
     }
     Ok(())
 }

@@ -9,6 +9,9 @@ use std::{
     sync::atomic::Ordering,
 };
 
+#[cfg(windows)]
+#[path = "support/checkin_fixture.rs"]
+mod checkin_fixture;
 #[path = "support/config_set.rs"]
 mod config_set;
 #[path = "support/control.rs"]
@@ -3836,10 +3839,11 @@ async fn normal_cli_exports_large_parent_and_fork_in_complete_chronological_reco
                 settlement: PublicTurnSettlement::Completed,
                 user_entry: Some(Message::text("user", format!("question-{index:04}"))),
                 speaker_id: Some("fixture-speaker".into()),
-                channel_source: (index == 1_023).then(|| {
+                channel_source: matches!(index, 1_022 | 1_023).then(|| {
                     Box::new(kuru_memory::ChannelSource {
                         channel: "fixture".into(),
                         conversation: "group-40".into(),
+                        scheduled: index == 1_022,
                     })
                 }),
                 added_inputs: None,
@@ -3848,7 +3852,7 @@ async fn normal_cli_exports_large_parent_and_fork_in_complete_chronological_reco
                     format!("answer-{index:04}:{large_answer}"),
                 )],
                 admitted_at_unix_ms: None,
-                record_format: if index == 1_023 {
+                record_format: if matches!(index, 1_022 | 1_023) {
                     PublicTurnFormat::Channel
                 } else {
                     PublicTurnFormat::Original
@@ -3994,7 +3998,11 @@ async fn normal_cli_exports_large_parent_and_fork_in_complete_chronological_reco
                             };
                             assert_eq!(record["record"]["turn_id"], expected);
                             assert_eq!(record["record"]["speaker_id"], "fixture-speaker");
-                            if rows == 1_023 {
+                            if rows == 1_022 {
+                                assert_eq!(record["record"]["channel_source"], serde_json::json!({
+                                    "channel": "fixture", "conversation": "group-40", "scheduled": true
+                                }));
+                            } else if rows == 1_023 {
                                 assert_eq!(
                                     record["record"]["channel_source"],
                                     serde_json::json!({"channel":"fixture", "conversation":"group-40"})

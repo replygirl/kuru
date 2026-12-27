@@ -15,6 +15,7 @@ pub(super) enum Admission {
     Driver(Box<Ready>),
     Hosted(Box<(PermissionBinding, Attachments)>),
     UnsupportedImage,
+    Denied,
 }
 
 impl Service {
@@ -53,10 +54,17 @@ impl Service {
     ) -> Result<Admission> {
         let project = self.project(input.target).await?;
         let root = project.workspace_root();
-        let snapshot = self
-            .sources
-            .capture(&self.cli, &root, &self.exclusion)
-            .await?;
+        let scheduled;
+        let sources = if input.delivery.source.scheduled {
+            let job = self.receiver.access(|store| store.registered()).await?;
+            scheduled = self
+                .sources
+                .scheduled(&job.profile, job.config, job.managed)?;
+            &scheduled
+        } else {
+            &self.sources
+        };
+        let snapshot = sources.capture(&self.cli, &root, &self.exclusion).await?;
         project.revalidate_async().await?;
         let state = self.receiver.clone();
         let data = tokio::task::spawn_blocking(move || state.data()).await??;
@@ -98,6 +106,9 @@ impl Service {
             };
             let preferences = Harness::load_preferences(&memory, project.workspace()).await?;
             let config = snapshot.finalize(&preferences)?;
+            if input.delivery.source.scheduled && config.check_scheduled_delivery().is_err() {
+                return Ok(Admission::Denied);
+            }
             // Only the subscription provider accepts typed images. Leave an
             // existing delivery to the journal, even after a route change.
             if input.fresh && !images.items().is_empty() && config.provider != "codex" {

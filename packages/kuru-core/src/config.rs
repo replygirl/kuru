@@ -2598,6 +2598,17 @@ impl Config {
         )
     }
 
+    /// Check for a veto on a separately authorized check-in. The mandatory
+    /// opt-in for this exact destination supplies the decision for Ask.
+    pub fn check_scheduled_delivery(&self) -> Result<()> {
+        ensure!(
+            self.permission_decision(&PermissionSelector::Checkin {}, None)
+                != PermissionAction::Deny,
+            "scheduled check-ins denied by permission rules"
+        );
+        Ok(())
+    }
+
     /// Merge user, outer-to-inner project, then explicit local TOML.
     ///
     /// Missing ancestor files are normal. An explicitly provided user or local
@@ -2666,7 +2677,9 @@ impl Config {
                         "permission A2A alias is not configured"
                     );
                 }
-                PermissionSelector::Native { .. } | PermissionSelector::McpServer { .. } => {}
+                PermissionSelector::Native { .. }
+                | PermissionSelector::McpServer { .. }
+                | PermissionSelector::Checkin {} => {}
             }
         }
         Ok(())

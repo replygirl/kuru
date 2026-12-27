@@ -14,6 +14,8 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(super) mod checkins;
+pub use checkins::Command as CheckinCommand;
 mod credentials;
 mod dispatch;
 mod exchange;
@@ -21,6 +23,7 @@ pub(crate) use exchange::serve_delivery;
 mod launch;
 mod review;
 mod runner;
+mod scheduled;
 mod speech;
 mod store;
 pub(super) use self::runner::run;
@@ -71,6 +74,13 @@ pub enum GatewayCommand {
         /// Transcribe recordings locally, optionally reading replies aloud. Off by default.
         #[arg(long, value_enum)]
         voice: Option<VoiceMode>,
+        #[arg(long, hide = true, conflicts_with_all = ["voice", "token_stdin"])]
+        scheduled: Option<Uuid>,
+    },
+    /// Enable or inspect scheduled check-ins, change personal limits or stop contact.
+    Checkins {
+        #[command(subcommand)]
+        command: CheckinCommand,
     },
     /// Inspect receiver status without contacting any messaging service.
     Status,
@@ -156,11 +166,21 @@ pub(crate) fn delivery<'a>(
         source: kuru_memory::ChannelSource {
             channel: address.installation.channel.name().to_owned(),
             conversation: address.conversation.id()?,
+            scheduled: false,
         },
         installation: &address.installation.id,
         sender: &address.sender,
         event,
     })
+}
+
+fn scheduled_delivery<'a>(
+    address: &'a Address,
+    event: &'a str,
+) -> Result<kuru_runtime::control::channel::Delivery<'a>> {
+    let mut request = delivery(address, event)?;
+    request.source.scheduled = true;
+    Ok(request)
 }
 
 fn now() -> Result<u64> {
@@ -248,6 +268,7 @@ pub(super) async fn local(
                 })?;
                 "Group settings saved.\n".to_owned()
             }
+            GatewayCommand::Checkins { .. } => bail!("use the local check-in route"),
             GatewayCommand::Bind { .. } => bail!("session selection requires project memory"),
         };
         super::write_stdout_ignoring_broken_pipe(response.as_bytes())

@@ -5,6 +5,8 @@
 mod attached;
 #[path = "gateway_session/discord.rs"]
 mod discord;
+#[path = "gateway_session/scheduled.rs"]
+mod scheduled;
 #[path = "gateway_session/slack.rs"]
 mod slack;
 
@@ -38,6 +40,9 @@ const LONG_POLL: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct Script {
+    identities: usize,
+    immediate_idle: bool,
+    scheduled_reads: Option<usize>,
     queue: Vec<Value>,
     polls: Vec<u64>,
     sent: Vec<Value>,
@@ -71,6 +76,7 @@ fn ok(data: Value) -> Response {
 
 async fn identify(State(state): State<Arc<Mutex<Script>>>) -> Response {
     let mut script = state.lock().unwrap();
+    script.identities += 1;
     if script.token_rejected {
         return (StatusCode::UNAUTHORIZED, "SECRET_UPSTREAM").into_response();
     }
@@ -82,11 +88,24 @@ async fn identify(State(state): State<Arc<Mutex<Script>>>) -> Response {
 
 async fn updates(State(state): State<Arc<Mutex<Script>>>, Json(request): Json<Value>) -> Response {
     let offset = request["offset"].as_u64().unwrap();
+    if request["timeout"] == 0 {
+        let mut script = state.lock().unwrap();
+        *script
+            .scheduled_reads
+            .as_mut()
+            .expect("foreground short poll") += 1;
+        assert_eq!(offset, 0);
+        assert_eq!(request["limit"], 100);
+        return ok(json!(script.queue.iter().take(100).collect::<Vec<_>>()));
+    }
     // A receiver that asks for short polls would spin on an idle chat.
     assert!(request["timeout"].as_u64().unwrap() > 0);
     let arrived = {
         let mut script = state.lock().unwrap();
         script.polls.push(offset);
+        if std::mem::take(&mut script.immediate_idle) && script.queue.is_empty() {
+            return ok(json!([]));
+        }
         script.arrived.clone()
     };
     // Any unconfirmed update answers at once, including one already returned.
@@ -318,11 +337,13 @@ async fn process(
     #[cfg(unix)]
     {
         let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_kuru"));
-        cmd.arg("-C")
-            .arg(&env.project)
-            .arg("--data-dir")
-            .arg(&env.data)
-            .args(call)
+        if !call.contains(&"--data-dir") {
+            cmd.arg("-C")
+                .arg(&env.project)
+                .arg("--data-dir")
+                .arg(&env.data);
+        }
+        cmd.args(call)
             .env("XDG_CONFIG_HOME", env.root.path().join("config"))
             .env("KURU_GATEWAY_FIXTURE", endpoint)
             .env(
@@ -412,6 +433,36 @@ async fn during_service<T>(
             .all(|line| line.ends_with("receiver not running"))
     );
     verdict
+}
+
+async fn seed(env: &Sandbox) -> Result<String> {
+    use kuru_memory::{MemoryStore, project::Project};
+    let project = Project::from_cwd(&env.project).await?;
+    let options =
+        kuru_memory::test_support::warmed_open_options(env.data.clone(), project.scope()).await?;
+    let store = MemoryStore::open(options).await?;
+    let mut harness = kuru_runtime::Harness::new(
+        kuru_core::Config {
+            provider: "demo".into(),
+            model: "demo".into(),
+            mode: kuru_core::Mode::Freudian,
+            dream_on_exit: false,
+            dream_every: 0,
+            max_rounds: 1,
+            ..Default::default()
+        },
+        &env.project,
+        store.clone(),
+        Arc::new(kuru_connectors::DemoProvider),
+        None,
+    )
+    .await?;
+    let selected = harness.session.id.clone();
+    harness.run("locally seeded").await?;
+    harness.shutdown(false).await?;
+    drop(harness);
+    store.close().await?;
+    Ok(selected)
 }
 
 async fn fixture(permission: &str) -> Result<Fixture> {
@@ -1323,6 +1374,52 @@ async fn gateway_uses_only_the_selected_local_user() -> Result<()> {
         let other = [&["--profile", "default"][..], &export[..]].concat();
         let refused = f.invoke(&other, b"", 1).await?;
         ensure!(!String::from_utf8([refused.stdout, refused.stderr].concat())?.contains("dm:90"));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gateway_checkin_off_needs_a_current_sender_and_no_model_turn() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let f = fixture("ask").await?;
+        let env = &f.sandbox;
+        super::super::checkin_fixture::seed(&env.data, &env.project).await?;
+        let bot = Bot::start().await?;
+        during(env, &bot, async {
+            bot.expect(message(1, 91, 91, "off"), 91, "Pairing code:")
+                .await?;
+            bot.expect(message(2, 90, 90, "off all"), 90, "Only the paired owner")
+                .await?;
+            ensure!(
+                super::super::checkin_fixture::policy(&env.data)?
+                    .plans()
+                    .len()
+                    == 1
+            );
+            bot.expect(message(3, 90, 90, " OFF "), 90, "off in this conversation")
+                .await?;
+            ensure!(
+                super::super::checkin_fixture::policy(&env.data)?
+                    .plans()
+                    .is_empty()
+            );
+            bot.expect(
+                message(4, 90, 90, "kuru checkins limits --total 5"),
+                90,
+                "settings locally",
+            )
+            .await?;
+            bot.expect(
+                message(5, 90, 90, "kuru checkins off"),
+                90,
+                "No check-ins matched",
+            )
+            .await?;
+            Ok(())
+        })
+        .await?;
+        ensure!(contacts(&f) == (0, 0));
         Ok(())
     })
     .await
