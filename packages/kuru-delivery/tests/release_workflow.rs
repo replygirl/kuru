@@ -2691,7 +2691,11 @@ fn native_workflow_installs_and_accepts_the_previous_release_update_on_every_os(
     assert!(pr.contains("batch: ${{ fromJSON(needs.plan.outputs.batches) }}"));
     assert!(pr.contains("include: ${{ steps.plan.outputs.include }}"));
     assert!(pr.contains("include: ${{ fromJSON(needs.plan.outputs.include || '[]') }}"));
-    assert!(pr.contains("matrix.os == 'windows-11-arm' && 'rust'"));
+    assert!(pr.contains(
+        "matrix.os == 'windows-11-arm' && !contains(matrix.batch.tests, '//packages/kuru-delivery:test') && 'rust'"
+    ));
+    assert!(pr.contains("'rust github:aligned-team/cospec'"));
+    assert!(pr.contains("mise run //packages/kuru-delivery:setup:test-tools"));
     assert!(pr.contains("test \"$(rustc --print host-tuple)\" = aarch64-pc-windows-msvc"));
     assert!(pr.contains("TESTS: ${{ matrix.batch.tests }}"));
     assert!(pr.contains(

@@ -78,7 +78,7 @@ jobs:
           experimental: true
           version: 2026.9.18
           install_args: >-
-            ${{ matrix.os == 'windows-11-arm' && 'rust' ||
+            ${{ matrix.os == 'windows-11-arm' && !contains(matrix.batch.tests, '//packages/kuru-delivery:test') && 'rust' ||
                 runner.os == 'Linux' && matrix.batch.id == 1 && needs.plan.outputs.tools ||
                 'rust github:aligned-team/cospec' }}
         env:
