@@ -1281,7 +1281,13 @@ fn draw_sidebar(frame: &mut Frame<'_>, view: &View, area: Rect) {
         .style(bg(theme, style(theme, TEXT), INK));
     let mut inner = inset(block.inner(area), 2, 0);
     frame.render_widget(block, area);
-    let numbered = inner.height >= 26 && !view.parts.is_empty();
+    // Size the portrait independently of incoming events. Keep the roster,
+    // one relationship and at least an Activity heading and entry visible.
+    let relationship_rows = if view.relationships.is_empty() { 0 } else { 4 };
+    let roster = 2 + view.parts.len() + relationship_rows;
+    let numbered = inner.height >= 26
+        && !view.parts.is_empty()
+        && usize::from(inner.height) >= 11 + roster + 2;
     if numbered {
         scene::draw(frame, view, Rect::new(inner.x, inner.y, inner.width, 10));
         inner = Rect::new(inner.x, inner.y + 11, inner.width, inner.height - 11);
@@ -1293,10 +1299,21 @@ fn draw_sidebar(frame: &mut Frame<'_>, view: &View, area: Rect) {
         )),
         Line::default(),
     ];
-    let reserve = if !view.relationships.is_empty() { 5 } else { 3 };
-    let detailed = usize::from(inner.height) >= view.parts.len() * 2 + usize::from(reserve) + 2;
-    let limit =
-        (usize::from(inner.height.saturating_sub(reserve)) / if detailed { 2 } else { 1 }).max(1);
+    let height = usize::from(inner.height);
+    let recent = view.activity.len().min(5);
+    let activity_rows = if recent == 0 { 0 } else { 2 + recent };
+    let before_activity = if numbered {
+        (height - activity_rows).max(roster)
+    } else {
+        height - activity_rows
+    };
+    let roster_rows = before_activity.saturating_sub(lines.len() + relationship_rows);
+    let detailed = roster_rows >= view.parts.len() * 2;
+    let limit = if view.parts.len() > roster_rows {
+        roster_rows.saturating_sub(1) // leave a row for /parts
+    } else {
+        view.parts.len()
+    };
     for (index, (id, label)) in view.parts.iter().take(limit).enumerate() {
         let phase = view.part_activity.get(id).map_or("idle", String::as_str);
         let (glyph, state, state_color) = if id == &view.speaker_id && view.busy {
@@ -1349,7 +1366,7 @@ fn draw_sidebar(frame: &mut Frame<'_>, view: &View, area: Rect) {
             bold(theme, LILAC),
         )));
         for relationship in &view.relationships {
-            if lines.len() + 2 > usize::from(inner.height) {
+            if lines.len() + 2 > before_activity {
                 break;
             }
             let speaking = view.busy && view.speaker_id == relationship.id;
@@ -1382,18 +1399,21 @@ fn draw_sidebar(frame: &mut Frame<'_>, view: &View, area: Rect) {
             )));
         }
     }
-    if !view.routes.is_empty() && lines.len() + 3 <= usize::from(inner.height) {
+    if !view.routes.is_empty() && lines.len() + 3 <= before_activity {
         lines.push(Line::default());
         lines.push(Line::from(Span::styled("Peer exchange", bold(theme, BLUE))));
-        for (from, to) in view.routes.iter().rev().take(2) {
+        let available = before_activity - lines.len();
+        for (from, to) in view.routes.iter().rev().take(available.min(2)) {
             lines.push(Line::from(Span::styled(
                 format!("{} → {}", short_name(view, from), short_name(view, to)),
                 style(theme, MUTED),
             )));
         }
     }
-    if lines.len() + 3 <= usize::from(inner.height) {
-        lines.push(Line::default());
+    if lines.len() + 2 <= height {
+        if lines.len() + 3 <= height {
+            lines.push(Line::default());
+        }
         lines.push(Line::from(Span::styled("Activity", bold(theme, AMBER))));
         let available = usize::from(inner.height).saturating_sub(lines.len());
         if view.activity.is_empty() {
