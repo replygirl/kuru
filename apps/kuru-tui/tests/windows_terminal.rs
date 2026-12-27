@@ -1,3 +1,8 @@
+#![cfg(test)]
+#![allow(
+    clippy::unreachable,
+    reason = "unexpected fixture variants must fail the test"
+)]
 #![cfg(all(windows, feature = "test-support"))]
 #![forbid(unsafe_code)]
 

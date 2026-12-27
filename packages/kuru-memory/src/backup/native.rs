@@ -249,7 +249,7 @@ impl ImageStage {
                                     &source.sql_origin_instance, &source.sql_origin_scope,source.values.descriptor().cloned(),
                                 )?;
                             }
-                            server = Some(
+                            let opened = server.insert(
                                 crate::server::Server::open_authorized(crate::server::ServerOptions {
                                     expected_instance: None,
                                     binary: stage.binary.clone(),
@@ -267,7 +267,7 @@ impl ImageStage {
                             );
                             progress::advanced();
                             let inspection = crate::pool::within(BACKUP_IDLE, async {
-                                let server = server.as_ref().expect("private stage server opened");
+                                let server = &*opened;
                                 if let Some(input) = preparation {
                                     crate::store::backup_restore::prepare(server, stage.directory.path(), input).await?;
                                     Ok(None)

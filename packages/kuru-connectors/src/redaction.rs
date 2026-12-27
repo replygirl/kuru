@@ -285,23 +285,20 @@ impl ProjectionSink for Vec<u8> {
 
 /// Bounded output retained while a scanner continues through the complete input.
 pub(crate) struct StreamingProjection {
-    scanner: Option<Scanner>,
+    scanner: Scanner,
     output: HeadTail,
 }
 
 impl StreamingProjection {
     pub(crate) fn new(limit: usize) -> Self {
         Self {
-            scanner: Some(Scanner::new()),
+            scanner: Scanner::new(),
             output: HeadTail::new(limit),
         }
     }
 
     pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<(), ProjectionError> {
-        self.scanner
-            .as_mut()
-            .expect("streaming projection was already finished")
-            .push(bytes, &mut self.output)
+        self.scanner.push(bytes, &mut self.output)
     }
 
     /// Only bytes already released by the scanner. Its unresolved suffix is
@@ -310,26 +307,27 @@ impl StreamingProjection {
         (self.output.preview_text(), self.output.overflowed)
     }
 
-    fn finalize(&mut self) -> Result<(), ProjectionError> {
-        self.scanner
-            .take()
-            .expect("streaming projection was already finished")
-            .finish(&mut self.output)
-    }
-
     pub(crate) fn finish(mut self) -> Result<String, ProjectionError> {
-        self.finalize()?;
+        self.scanner.finish(&mut self.output)?;
         Ok(self.output.into_text())
     }
 
+    pub(crate) fn recent(&mut self) -> Recent {
+        self.output.recent(false)
+    }
+
+    pub(crate) fn finish_recent(mut self) -> Result<Recent, ProjectionError> {
+        self.scanner.finish(&mut self.output)?;
+        Ok(self.output.recent(true))
+    }
+}
+
+impl HeadTail {
     /// The ring already trims across redaction markers atomically. Keep
     /// byte positions in projected output so cursors never refer to secrets.
-    pub(crate) fn recent(&mut self, eof: bool) -> Result<Recent, ProjectionError> {
-        if eof {
-            self.finalize()?;
-        }
-        let tail = self.output.tail.make_contiguous();
-        let mut start = self.output.written - tail.len();
+    fn recent(&mut self, eof: bool) -> Recent {
+        let tail = self.tail.make_contiguous();
+        let mut start = self.written - tail.len();
         let mut bytes = &tail[..];
         if start != 0 {
             while bytes.first().is_some_and(|b| b & 0xc0 == 0x80) {
@@ -343,10 +341,10 @@ impl StreamingProjection {
         {
             bytes = &bytes[..last];
         }
-        Ok(Recent {
+        Recent {
             start,
             bytes: bytes.to_vec(),
-        })
+        }
     }
 }
 
@@ -468,24 +466,10 @@ impl HeadTail {
     }
 
     fn append_lossy(output: &mut String, bytes: &[u8]) {
-        let mut bytes = bytes;
-        while !bytes.is_empty() {
-            match std::str::from_utf8(bytes) {
-                Ok(valid) => {
-                    output.push_str(valid);
-                    break;
-                }
-                Err(error) => {
-                    let valid = error.valid_up_to();
-                    if valid > 0 {
-                        output.push_str(
-                            std::str::from_utf8(&bytes[..valid]).expect("valid UTF-8 prefix"),
-                        );
-                    }
-                    let invalid = error.error_len().unwrap_or(bytes.len() - valid).max(1);
-                    output.push('?');
-                    bytes = &bytes[(valid + invalid).min(bytes.len())..];
-                }
+        for chunk in bytes.utf8_chunks() {
+            output.push_str(chunk.valid());
+            if !chunk.invalid().is_empty() {
+                output.push('?');
             }
         }
     }
@@ -542,6 +526,13 @@ impl ProjectionSink for HeadTail {
         _limit: usize,
         atomic: bool,
     ) -> Result<Option<usize>, ProjectionError> {
+        self.retain(bytes, written, atomic);
+        Ok(None)
+    }
+}
+
+impl HeadTail {
+    fn retain(&mut self, bytes: &[u8], written: usize, atomic: bool) {
         let start = self.written;
         self.written = written;
         if atomic {
@@ -580,7 +571,6 @@ impl ProjectionSink for HeadTail {
             self.freeze_prefix();
         }
         self.trim_tail();
-        Ok(None)
     }
 }
 
@@ -1901,20 +1891,14 @@ pub fn truncate_tool_output(text: &str, max_bytes: usize) -> String {
     for (index, marker) in text.match_indices(MARKER) {
         let prefix = &text.as_bytes()[start..index];
         written += prefix.len();
-        output
-            .append(prefix, written, 0, usize::MAX, false)
-            .expect("fixed head/tail sink accepts bounded text");
+        output.retain(prefix, written, false);
         written += marker.len();
-        output
-            .append(marker.as_bytes(), written, 0, usize::MAX, true)
-            .expect("fixed head/tail sink accepts bounded text");
+        output.retain(marker.as_bytes(), written, true);
         start = index + marker.len();
     }
     let suffix = &text.as_bytes()[start..];
     written += suffix.len();
-    output
-        .append(suffix, written, 0, usize::MAX, false)
-        .expect("fixed head/tail sink accepts bounded text");
+    output.retain(suffix, written, false);
     output.into_text()
 }
 

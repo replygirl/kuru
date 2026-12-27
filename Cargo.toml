@@ -197,5 +197,16 @@ opt-level = 1
 [profile.test.package.kuru-core]
 opt-level = 1
 
+[profile.test.package.kuru-runtime]
+opt-level = "s"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"

@@ -242,6 +242,11 @@ fn x11(selection: &str, limit: usize, wait: &Wait<'_>) -> Result<Image, Error> {
 }
 
 #[cfg(feature = "test-support")]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "the private clipboard fixture asserts X11 handshakes and Wayland pipe setup"
+)]
 mod fixture;
 #[cfg(feature = "test-support")]
 pub use fixture::check_private_image;

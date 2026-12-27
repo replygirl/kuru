@@ -1493,6 +1493,10 @@ fn show_env_line(line: &str) -> Result<(&str, String)> {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unreachable,
+    reason = "unexpected fixture branches must fail the test"
+)]
 mod tests {
     use super::super::{
         DispatchOptions, Inventory, digest_json, dispatch_with, fixture, read_json,

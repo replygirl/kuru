@@ -374,7 +374,11 @@ impl ApprovalSender {
         }
     }
 
-    async fn ask(&self, mut display: PermissionDisplay, scope: GrantScope) -> PermissionOutcome {
+    async fn ask(
+        &self,
+        mut display: PermissionDisplay,
+        scope: GrantScope,
+    ) -> Option<ApprovalAnswer> {
         if let Some(worker) = &self.worker {
             display.label = format!("{worker} · {}", display.label);
         }
@@ -388,15 +392,9 @@ impl ApprovalSender {
             })
             .is_err()
         {
-            return PermissionOutcome::PermissionRequired;
+            return None;
         }
-        match receive.await {
-            Ok(ApprovalAnswer::Once) => PermissionOutcome::OnceAuthorized,
-            Ok(ApprovalAnswer::Session) => PermissionOutcome::SessionAuthorized,
-            Ok(ApprovalAnswer::Always) => PermissionOutcome::PersistentAuthorized,
-            Ok(ApprovalAnswer::Deny) => PermissionOutcome::Denied,
-            Err(_) => PermissionOutcome::PermissionRequired,
-        }
+        receive.await.ok()
     }
 }
 
@@ -743,7 +741,7 @@ impl PermissionService {
         let scope = GrantScope::for_invocation(invocation)?;
         let answer = approval.ask(display, scope).await;
         self.check_shell(expected)?;
-        Ok(answer == PermissionOutcome::OnceAuthorized)
+        Ok(matches!(answer, Some(ApprovalAnswer::Once)))
     }
 
     pub(crate) async fn authorize_dispatch(
@@ -809,13 +807,11 @@ impl PermissionService {
         match outcome {
             // The request-bound oneshot corresponds to this immutable
             // invocation; there is no transferable approval token or retry.
-            PermissionOutcome::OnceAuthorized => Ok(outcome),
-            PermissionOutcome::SessionAuthorized | PermissionOutcome::PersistentAuthorized
-                if self.guest =>
-            {
+            Some(ApprovalAnswer::Once) => Ok(PermissionOutcome::OnceAuthorized),
+            Some(ApprovalAnswer::Session | ApprovalAnswer::Always) if self.guest => {
                 Ok(PermissionOutcome::PermissionRequired)
             }
-            PermissionOutcome::SessionAuthorized => {
+            Some(ApprovalAnswer::Session) => {
                 if !display.rememberable {
                     return Ok(PermissionOutcome::PermissionRequired);
                 }
@@ -828,9 +824,9 @@ impl PermissionService {
                     "permission session grant limit reached"
                 );
                 session.insert(scope);
-                Ok(outcome)
+                Ok(PermissionOutcome::SessionAuthorized)
             }
-            PermissionOutcome::PersistentAuthorized => {
+            Some(ApprovalAnswer::Always) => {
                 if !display.rememberable {
                     return Ok(PermissionOutcome::PermissionRequired);
                 }
@@ -840,10 +836,10 @@ impl PermissionService {
                 };
                 let store = self.store.clone();
                 self.workers.run_blocking(move || store.add(&grant)).await?;
-                Ok(outcome)
+                Ok(PermissionOutcome::PersistentAuthorized)
             }
-            PermissionOutcome::Denied | PermissionOutcome::PermissionRequired => Ok(outcome),
-            _ => unreachable!("approval channel only yields approval outcomes"),
+            Some(ApprovalAnswer::Deny) => Ok(PermissionOutcome::Denied),
+            None => Ok(PermissionOutcome::PermissionRequired),
         }
     }
 

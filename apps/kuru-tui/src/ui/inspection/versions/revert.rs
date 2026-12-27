@@ -113,10 +113,11 @@ impl Review {
             }
         } else if code == KeyCode::Char(' ') {
             let record = self.plan.records.get(selected)?;
+            let row = rows.get_mut(selected)?;
             if !self.toggled.insert(record.sequence) {
                 self.toggled.remove(&record.sequence);
             }
-            rows[selected] = self.row(record);
+            *row = self.row(record);
             *notice = Self::warning().into();
         } else if code == KeyCode::Enter {
             let choices = self.choices();

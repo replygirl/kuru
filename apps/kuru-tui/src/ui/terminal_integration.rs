@@ -248,12 +248,15 @@ impl<'a> Signals<'a> {
     pub(super) fn suspend(&mut self) -> anyhow::Result<()> {
         self.session
             .as_deref_mut()
-            .expect("interactive terminal")
+            .ok_or_else(|| anyhow::anyhow!("interactive terminal unavailable"))?
             .restore()
     }
 
     pub(super) fn resume(&mut self, mouse_released: bool) -> anyhow::Result<()> {
-        let session = self.session.as_deref_mut().expect("interactive terminal");
+        let session = self
+            .session
+            .as_deref_mut()
+            .ok_or_else(|| anyhow::anyhow!("interactive terminal unavailable"))?;
         session.activate(&mut io::stdout())?;
         if mouse_released {
             session.set_mouse_capture(&mut io::stdout(), false)?;
@@ -305,6 +308,10 @@ fn supports_hyperlinks(
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unreachable,
+    reason = "unexpected fixture branches must fail the test"
+)]
 mod tests {
     use super::*;
     #[test]

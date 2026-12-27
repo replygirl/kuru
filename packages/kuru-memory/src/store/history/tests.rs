@@ -140,6 +140,42 @@ async fn bundled_read_only_role_compares_only_checked_main_and_still_open_candid
     reader.close().await
 }
 
+#[tokio::test]
+async fn a_mode_like_message_without_membership_remains_opaque() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let store = MemoryStore::temporary().await?;
+        let from = main(&store).await?;
+        // A pre-catalog store could already contain this namespace. Its
+        // spelling does not prove any member, layout, or note visibility.
+        let name = format!("{}/@removed/identity/one/notes", store.history_scope());
+        store.append(&name, "note", "no layout evidence").await?;
+        let to = main(&store).await?;
+        let diff = store
+            .compare_revisions(from.clone(), to.clone(), None, 10)
+            .await?;
+        assert_eq!((diff.total, diff.omitted, diff.groups.len()), (1, 0, 1));
+        let group = &diff.groups[0];
+        assert!(group.mode.is_none() && group.owner.is_none());
+        let row = &group.changes[0];
+        assert!(matches!(row.record, RecordKey::Message { .. }));
+        assert!(row.before.is_none() && row.after.is_none());
+        let owner = HistoryOwner {
+            mode: "@removed".parse()?,
+            identity: "one".into(),
+        };
+        let filtered = store
+            .compare_revisions(to.clone(), from, Some(owner), 10)
+            .await?;
+        assert_eq!(
+            (filtered.total, filtered.omitted, filtered.groups.len()),
+            (0, 0, 0)
+        );
+        assert_eq!(main(&store).await?, to);
+        store.close().await
+    })
+    .await
+}
+
 async fn main(memory: &MemoryStore) -> Result<RevisionTarget> {
     Ok(RevisionTarget::main(memory.revision().await?))
 }

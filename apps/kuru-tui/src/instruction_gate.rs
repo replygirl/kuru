@@ -272,7 +272,7 @@ impl InstructionActivation for ProposedActivation {
                     &self.source_paths,
                     self.reviewed
                         .as_ref()
-                        .expect("persistent review carries an approval generation"),
+                        .context("workspace approval is unavailable for persistent review")?,
                     ApprovalMethod::InteractiveTui,
                 )?;
         }

@@ -474,15 +474,19 @@ fn xterm_rgb(index: u8) -> [u8; 3] {
 }
 
 fn nearest_256(rgb: [u8; 3]) -> u8 {
-    (16..=255u8)
-        .min_by_key(|&index| {
-            xterm_rgb(index)
-                .into_iter()
-                .zip(rgb)
-                .map(|(a, b)| u32::from(a.abs_diff(b)).pow(2))
-                .sum::<u32>()
-        })
-        .expect("fixed nonempty xterm palette")
+    let nearest = (16..=255u8).min_by_key(|&index| {
+        xterm_rgb(index)
+            .into_iter()
+            .zip(rgb)
+            .map(|(a, b)| u32::from(a.abs_diff(b)).pow(2))
+            .sum::<u32>()
+    });
+    #[expect(
+        clippy::expect_used,
+        reason = "The literal xterm range contains every index from 16 to 255 inclusive"
+    )]
+    let index = nearest.expect("fixed nonempty xterm palette");
+    index
 }
 
 fn nearest_16(rgb: [u8; 3]) -> Color {
@@ -504,18 +508,20 @@ fn nearest_16(rgb: [u8; 3]) -> Color {
         ([0, 255, 255], Color::LightCyan),
         ([255, 255, 255], Color::White),
     ];
-    CANDIDATES
-        .into_iter()
-        .min_by_key(|(candidate, _)| {
-            candidate
-                .iter()
-                .copied()
-                .zip(rgb)
-                .map(|(a, b)| u32::from(a.abs_diff(b)).pow(2))
-                .sum::<u32>()
-        })
-        .expect("fixed nonempty ANSI palette")
-        .1
+    let nearest = CANDIDATES.into_iter().min_by_key(|(candidate, _)| {
+        candidate
+            .iter()
+            .copied()
+            .zip(rgb)
+            .map(|(a, b)| u32::from(a.abs_diff(b)).pow(2))
+            .sum::<u32>()
+    });
+    #[expect(
+        clippy::expect_used,
+        reason = "The ANSI palette has a compile-time length of sixteen entries"
+    )]
+    let (_, color) = nearest.expect("fixed nonempty ANSI palette");
+    color
 }
 
 #[cfg(test)]

@@ -109,7 +109,7 @@ impl Selection {
             .directory()
             .path()
             .join(self.output.file_name().context("missing output name")?);
-        let mut document = Document::new(staged.file_mut(), self, &path, names, cli.local_user())?;
+        let mut document = Document::new(staged.file_mut()?, self, &path, names, cli.local_user())?;
         document.conversation(&mut spool, self, &mut omitted)?;
         drop(spool);
         if let Some(reader) = reader {
@@ -127,7 +127,7 @@ impl Selection {
             );
             staged = staged.stage_confirmed(target.directory())?;
         } else {
-            self.instructions(staged.file_mut(), cli, &digest)?;
+            self.instructions(staged.file_mut()?, cli, &digest)?;
         }
         staged.complete()?;
         ensure!(

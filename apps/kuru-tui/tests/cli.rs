@@ -1,3 +1,9 @@
+#![cfg(test)]
+#![allow(
+    clippy::unreachable,
+    reason = "unexpected fixture variants must fail the test"
+)]
+
 use kuru_delivery::command::BlockingCommand as Command;
 use serde_json::Value;
 #[cfg(unix)]

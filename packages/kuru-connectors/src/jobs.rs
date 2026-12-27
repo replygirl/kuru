@@ -176,10 +176,9 @@ impl Job {
 
     fn read(&self, actor: Option<&str>) -> Result<JobOutput> {
         let job = self.info();
-        let mut positions = self
-            .positions
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut positions = self.positions.lock().map_err(|_| {
+            anyhow::anyhow!("Shell output position is uncertain. Use /jobs to check its status.")
+        })?;
         let key = actor.map(str::to_owned);
         ensure!(
             positions.contains_key(&key)
@@ -320,6 +319,9 @@ impl Drop for Jobs {
 }
 
 impl Jobs {
+    // Each change is a single stop-admission flag, removal of a terminal
+    // job, or publication of a fully initialized job. Never discard live
+    // owners on the cleanup path.
     fn table(&self) -> std::sync::MutexGuard<'_, Table> {
         self.0
             .lock()
