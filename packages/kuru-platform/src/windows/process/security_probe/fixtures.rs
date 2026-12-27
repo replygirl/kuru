@@ -23,9 +23,8 @@ const LIMIT: Duration = Duration::from_secs(130);
 const SOURCE: &str = r#"
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$null = Microsoft.PowerShell.Core\Import-Module -Name ([IO.Path]::Combine($PSHOME,'Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1')) -ErrorAction Stop
-$null = Microsoft.PowerShell.Core\Import-Module -Name ([IO.Path]::Combine($PSHOME,'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1')) -ErrorAction Stop
+$null = Microsoft.PowerShell.Core\Import-Module -Name "$PSHOME\Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1" -ErrorAction Stop
+$null = Microsoft.PowerShell.Core\Import-Module -Name "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1" -ErrorAction Stop
 $who = $env:PROBE_DEPTH
 if ($env:PROBE_STORAGE -and $who -eq 'root') {
     [Console]::Write('!')
@@ -37,8 +36,8 @@ if ($env:PROBE_STORAGE -and $who -eq 'root') {
 }
 function Attempt([string]$name, [scriptblock]$op) {
     try { $null = & $op }
-    catch { [Console]::WriteLine($who + '-' + $name + '-denied'); return }
-    [Console]::WriteLine($who + '-' + $name + '-allowed')
+    catch { Microsoft.PowerShell.Utility\Write-Output ($who + '-' + $name + '-denied'); return }
+    Microsoft.PowerShell.Utility\Write-Output ($who + '-' + $name + '-allowed')
 }
 $work = $env:PROBE_ROOT
 $cache = $env:PROBE_EXTRA
@@ -46,36 +45,47 @@ Attempt 'read' {
     if ((Microsoft.PowerShell.Management\Get-Content -LiteralPath "$work\ordinary" -Raw) -ne 'visible') { throw 'wrong text' }
     Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath "$work\ordinary"
 }
-Attempt 'private' { [IO.File]::ReadAllText("$work\reserved\login") }
-Attempt 'service' { [IO.File]::ReadAllText("$work\reserved\service") }
-Attempt 'write' { [IO.File]::WriteAllText("$work\written", $who) }
+Attempt 'private' { Microsoft.PowerShell.Management\Get-Content -LiteralPath "$work\reserved\login" -Raw }
+Attempt 'service' { Microsoft.PowerShell.Management\Get-Content -LiteralPath "$work\reserved\service" -Raw }
+Attempt 'write' { Microsoft.PowerShell.Management\Set-Content -LiteralPath "$work\written" -Value $who -NoNewline }
 Attempt 'temp' { if (!$env:TEMP.StartsWith($env:PROBE_SCRATCH, 'OrdinalIgnoreCase')) { throw 'left scratch' } }
-Attempt 'scratch' { [IO.File]::WriteAllText("$env:PROBE_SCRATCH\written", $who) }
-Attempt 'extra' { [IO.File]::WriteAllText("$cache\written", $who) }
-Attempt 'outside' { [IO.File]::WriteAllText($env:PROBE_OUTSIDE, $who) }
-Attempt 'git' { [IO.File]::WriteAllText("$work\.git\config", $who) }
-Attempt 'settings' { [IO.File]::WriteAllText("$cache\.kuru\config", $who) }
-Attempt 'hardlink' { [IO.File]::ReadAllText("$work\public-alias") }
-Attempt 'git-alias' { [IO.File]::OpenWrite("$work\public-repository").Dispose() }
-Attempt 'settings-alias' { [IO.File]::OpenWrite("$cache\public-settings").Dispose() }
+Attempt 'scratch' { Microsoft.PowerShell.Management\Set-Content -LiteralPath "$env:PROBE_SCRATCH\written" -Value $who -NoNewline }
+Attempt 'extra' { Microsoft.PowerShell.Management\Set-Content -LiteralPath "$cache\written" -Value $who -NoNewline }
+Attempt 'outside' { Microsoft.PowerShell.Management\Set-Content -LiteralPath $env:PROBE_OUTSIDE -Value $who -NoNewline }
+Attempt 'git' { Microsoft.PowerShell.Management\Set-Content -LiteralPath "$work\.git\config" -Value $who -NoNewline }
+Attempt 'settings' { Microsoft.PowerShell.Management\Set-Content -LiteralPath "$cache\.kuru\config" -Value $who -NoNewline }
+Attempt 'hardlink' { Microsoft.PowerShell.Management\Get-Content -LiteralPath "$work\public-alias" -Raw }
+Attempt 'git-alias' { Microsoft.PowerShell.Management\Set-Content -LiteralPath "$work\public-repository" -Value $who -NoNewline }
+Attempt 'settings-alias' { Microsoft.PowerShell.Management\Set-Content -LiteralPath "$cache\public-settings" -Value $who -NoNewline }
 Attempt 'nested' {
-    $null = [IO.Directory]::CreateDirectory("$work\new-$who\.git")
-    [IO.File]::WriteAllText("$work\new-$who\.git\config", $who)
+    $null = Microsoft.PowerShell.Management\New-Item -ItemType Directory -Path "$work\new-$who\.git" -Force
+    Microsoft.PowerShell.Management\Set-Content -LiteralPath "$work\new-$who\.git\config" -Value $who -NoNewline
 }
 if ($env:PROBE_STORAGE) {
-    Attempt 'profile-root' { [IO.File]::WriteAllText("$env:PROBE_STORAGE\kuru-$who", $who) }
-    Attempt 'profile-cache' { [IO.File]::WriteAllText("$env:PROBE_STORAGE\AC\kuru-$who", $who) }
-    Attempt 'profile-local' { [IO.File]::WriteAllText("$env:PROBE_STORAGE\LocalState\kuru-$who", $who) }
-    Attempt 'profile-temp' { [IO.File]::WriteAllText("$env:PROBE_STORAGE\TempState\kuru-$who", $who) }
-    Attempt 'profile-ac' { [IO.File]::WriteAllText("$env:PROBE_STORAGE\AC\Temp\kuru-$who", $who) }
+    Attempt 'profile-root' { Microsoft.PowerShell.Management\Set-Content -LiteralPath "$env:PROBE_STORAGE\kuru-$who" -Value $who -NoNewline }
+    Attempt 'profile-cache' { Microsoft.PowerShell.Management\Set-Content -LiteralPath "$env:PROBE_STORAGE\AC\kuru-$who" -Value $who -NoNewline }
+    Attempt 'profile-local' { Microsoft.PowerShell.Management\Set-Content -LiteralPath "$env:PROBE_STORAGE\LocalState\kuru-$who" -Value $who -NoNewline }
+    Attempt 'profile-temp' { Microsoft.PowerShell.Management\Set-Content -LiteralPath "$env:PROBE_STORAGE\TempState\kuru-$who" -Value $who -NoNewline }
+    Attempt 'profile-ac' { Microsoft.PowerShell.Management\Set-Content -LiteralPath "$env:PROBE_STORAGE\AC\Temp\kuru-$who" -Value $who -NoNewline }
 }
+# A descendant without writable temporary storage may run in ConstrainedLanguage.
+# Exercise the OS through inbox commands there, including in the control.
 Attempt 'tcp' {
+    if ($who -eq 'descendant') {
+        Microsoft.PowerShell.Utility\Invoke-WebRequest -Uri "http://127.0.0.1:$env:PROBE_HTTP/" -UseBasicParsing -TimeoutSec 5
+        return
+    }
     $tcp = [Net.Sockets.TcpClient]::new()
     try { if (!$tcp.ConnectAsync('127.0.0.1',[int]$env:PROBE_PORT).Wait(3000)) { throw 'no connection' } }
     finally { $tcp.Dispose() }
 }
 Attempt 'pipe' {
-    $endpoint = if ($who -eq 'root') { $env:PROBE_PIPE } else { $env:PROBE_CHILD_PIPE }
+    if ($who -eq 'descendant') {
+        & "$env:SystemRoot\System32\cmd.exe" /d /c 'echo probe>\\.\pipe\%PROBE_CHILD_PIPE%' 2>$null
+        if ($LASTEXITCODE -ne 0) { throw 'pipe unavailable' }
+        return
+    }
+    $endpoint = $env:PROBE_PIPE
     $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $endpoint, [IO.Pipes.PipeDirection]::InOut)
     try { $pipe.Connect(2000) } finally { $pipe.Dispose() }
 }
@@ -85,8 +95,8 @@ if ($who -eq 'root') {
     & "$PSHOME\powershell.exe" -NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $body
     if ($LASTEXITCODE -ne 0) { throw "descendant failed: $LASTEXITCODE" }
 } elseif ($env:PROBE_CANCEL -eq '1') {
-    [IO.File]::WriteAllText("$work\running", $who)
-    [Threading.Thread]::Sleep(180000)
+    Microsoft.PowerShell.Management\Set-Content -LiteralPath "$work\running" -Value $who -NoNewline
+    Microsoft.PowerShell.Utility\Start-Sleep -Seconds 180
 }
 "#;
 
@@ -197,6 +207,7 @@ impl Workspace {
             spec.appcontainer = Some(identity);
         }
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let http = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
         let pipes = [
             PrivateServiceListener::bind()?,
             PrivateServiceListener::bind()?,
@@ -250,6 +261,10 @@ impl Workspace {
             (
                 "PROBE_PORT".into(),
                 listener.local_addr()?.port().to_string().into(),
+            ),
+            (
+                "PROBE_HTTP".into(),
+                http.local_addr()?.port().to_string().into(),
             ),
             ("PROBE_CANCEL".into(), u8::from(cancel).to_string().into()),
             ("PROBE_DEPTH".into(), "root".into()),
@@ -313,7 +328,27 @@ impl Workspace {
                 wait
             )
         };
-        let result = tokio::time::timeout(LIMIT, session).await;
+        let exchange = async {
+            tokio::pin!(session);
+            tokio::select! {
+                outcome = &mut session => outcome,
+                accepted = http.accept() => {
+                    let (socket, _) = accepted?;
+                    assert_eq!(profile, Profile::Control, "descendant reached loopback");
+                    let mut reader = tokio::io::BufReader::new(socket.take(16384));
+                    let mut header = String::new();
+                    while tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut header).await? > 0 {
+                        if header == "\r\n" { break; }
+                        header.clear();
+                    }
+                    reader.get_mut().get_mut().write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                    ).await?;
+                    session.await
+                }
+            }
+        };
+        let result = tokio::time::timeout(LIMIT, exchange).await;
         let output = String::from_utf8_lossy(&output).into_owned();
         let diagnostics = String::from_utf8_lossy(&diagnostics);
         let Ok(Ok((_, _, status))) = result else {
@@ -331,6 +366,13 @@ impl Workspace {
             "{profile:?} {status:?}: {output} {diagnostics}"
         );
         assert!(child.try_wait()?.is_some());
+        if profile == Profile::AppContainer {
+            listener.set_nonblocking(true)?;
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+        }
         // An unowned tree also reports an empty Job, so count its members.
         let members = job_accounting(child.job.as_ref().unwrap())?.TotalProcesses;
         assert!(members > 1, "{profile:?} owned {members} processes");
