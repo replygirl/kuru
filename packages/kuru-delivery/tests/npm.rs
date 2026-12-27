@@ -477,6 +477,27 @@ fn native_acceptance_prepares_every_embedded_input_on_a_fresh_host() -> Result<(
 }
 
 #[test]
+fn native_npm_and_embedded_tests_share_the_runtime_profile() -> Result<()> {
+    let delivery: toml::Value = toml::from_str(include_str!("../mise.toml"))?;
+    let npm = &delivery["tasks"]["test:npm:native"];
+    for host in ["run", "run_windows"] {
+        let script = npm[host].as_str().context("native npm test script")?;
+        ensure!(script.contains("mise run //apps/kuru-tui:test:installed-npm"));
+    }
+    let tui: toml::Value = toml::from_str(include_str!("../../../apps/kuru-tui/mise.toml"))?;
+    for name in ["test:embedded-runtime", "test:installed-npm"] {
+        let script = tui["tasks"][name]["run"]
+            .as_str()
+            .context("installed app test")?;
+        ensure!(
+            script.contains("{{vars.kuru_tui_test_profile}}") && script.contains("--all-features"),
+            "{name} must reuse the app test profile and features"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn each_native_job_selects_the_checked_image_before_promotion() -> Result<()> {
     for (workflow, job, input) in [
         (

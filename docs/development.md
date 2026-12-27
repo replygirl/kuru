@@ -90,10 +90,20 @@ A PR never saves to those caches. Each runner prepares its own private Dolt
 bundle directory.
 
 Package test tasks can speed up rebuilds by turning off optimization for
-the package under test. The TUI test and embedded-runtime tasks also
-build `kuru-runtime` without optimization on macOS and Windows. Linux
-keeps the workspace settings for the instrumented CLI. These choices
-apply to the test commands only.
+the package under test. The TUI tests, embedded-runtime checks and
+installed npm terminal case share a test profile. They build `kuru-runtime`
+without optimization on macOS and Windows. Linux keeps the workspace
+settings for the instrumented CLI. The release executable stays optimized.
+Delivery's `test:npm:native` prepares the pinned client and forwards to the
+TUI task. Switching back to a different profile for that step triggered
+another runtime and app build that took
+[177 seconds on macOS](https://github.com/replygirl/kuru/actions/runs/52122602789/job/161171891071)
+and [166 seconds on Windows](https://github.com/replygirl/kuru/actions/runs/52122602789/job/161171891251).
+
+The macOS CI installation job also ran 722 seconds of workspace lint and
+reached its 45-minute limit during Homebrew upgrade. It now allows 60 minutes
+for the same checks, including cleanup. Installation jobs without that lint
+pass retain 45 minutes.
 
 A [complete Windows app run](https://github.com/replygirl/kuru/actions/runs/52038706446/job/160903813849)
 reached an hour with eight terminal cases remaining. Windows PR batches

@@ -2743,7 +2743,10 @@ fn native_workflow_installs_and_accepts_the_previous_release_update_on_every_os(
     assert_eq!(workflow.matches("mise run lint:rust").count(), 1);
     let header = install.split("    steps:\n").next().unwrap();
     assert!(header.starts_with("    needs: dolt-windows-arm64\n    if: ${{ inputs.install && "));
-    for required in ["runs-on: ${{ inputs.os }}", "timeout-minutes: 45"] {
+    for required in [
+        "runs-on: ${{ inputs.os }}",
+        "timeout-minutes: ${{ startsWith(inputs.os, 'macos-') && inputs.artifact-prefix == 'ci' && 60 || 45 }}",
+    ] {
         assert!(header.contains(required), "install job lost {required}");
     }
     assert!(install.contains("shared-key: native-install-${{ inputs.os }}"));

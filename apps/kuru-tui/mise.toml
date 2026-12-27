@@ -82,6 +82,10 @@ description = "Verify packaged installation and update with fresh offline memory
 depends = ["//packages/kuru-connectors:speech:prepare", "//packages/kuru-memory:bundle:prepare"]
 run = "cargo test -p kuru {{vars.kuru_tui_test_profile}} --test embedded_runtime --all-features --locked -- --nocapture"
 
+[tasks."test:installed-npm"]
+description = "Run the installed npm terminal case with the tools supplied by delivery's test:npm:native"
+run = "cargo test -p kuru {{vars.kuru_tui_test_profile}} --all-features --locked --test {% if os() == 'windows' %}windows_terminal{% else %}terminal{% endif %} -- --ignored --exact npm_install::installed_npm_launcher_works_offline --nocapture --test-threads=1"
+
 [tasks."verify:windows-imports"]
 description = "Inspect the shipping Windows executable and its embedded Dolt for external DLL requirements"
 env.PSModulePath = false
