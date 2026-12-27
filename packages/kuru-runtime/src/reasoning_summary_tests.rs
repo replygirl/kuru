@@ -292,7 +292,9 @@ async fn harness(memory: MemoryStore, provider: Arc<dyn Provider>) -> (tempfile:
     (project, harness)
 }
 
-async fn exported_private_records(memory: &MemoryStore) -> Vec<(String, serde_json::Value)> {
+pub(super) async fn exported_private_records(
+    memory: &MemoryStore,
+) -> Vec<(String, serde_json::Value)> {
     let export = memory.begin_active_export().await.unwrap();
     let messages = export.page(None).await.unwrap();
     let state = export.page(messages.next).await.unwrap();
@@ -412,10 +414,13 @@ async fn repeated_reasoning_sidecars_deduplicate_or_fail_without_private_persist
                     let actor = &breakdown.actors[&target];
                     assert_eq!(actor.provider_attempts, 1);
                     assert!(actor.provider_time_complete);
-                    let attempts = Some(vec![actor.known_provider_us.unwrap()]);
+                    let attempts = Some(vec![kuru_core::ProviderAttempt::Measured(
+                        actor.known_provider_us.unwrap(),
+                        kuru_core::AttemptOutcome::Unconfirmed,
+                    )]);
                     assert!(
                         ledger
-                            .settle_with_timing(
+                            .settle_attempts(
                                 &invocation,
                                 InvocationOutcome::Succeeded,
                                 attempts.clone()
@@ -425,7 +430,7 @@ async fn repeated_reasoning_sidecars_deduplicate_or_fail_without_private_persist
                         "failed sidecar invocation had no durable failed outcome"
                     );
                     ledger
-                        .settle_with_timing(&invocation, InvocationOutcome::Failed, attempts)
+                        .settle_attempts(&invocation, InvocationOutcome::Failed, attempts)
                         .await
                         .unwrap();
                 }

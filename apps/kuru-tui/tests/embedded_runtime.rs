@@ -865,6 +865,7 @@ mod launch_mode_tests {
     }
 }
 
+#[derive(Clone)]
 struct Installation {
     label: String,
     mode: LaunchMode,
@@ -1197,6 +1198,55 @@ impl Installation {
             &settings,
             toml::to_string(&std::collections::BTreeMap::from([("api_base", &base)]))?,
         )?;
+        // The demo conversation already populated this project. A headless
+        // command cannot share it with an unrelated API destination.
+        let fresh;
+        let client = if self.memory.seal_new {
+            // The protected fixture starts with the API call. The other writer
+            // must attach to this same store during the request.
+            self
+        } else {
+            let refusal = execute(
+                self.command()
+                    .env("OPENAI_API_KEY", "synthetic-installed-api-key")
+                    .arg("--config")
+                    .arg(&settings)
+                    .args([
+                        "--provider",
+                        "responses",
+                        "--model",
+                        "fixture-openai-model",
+                        "run",
+                        "Do not disclose the offline conversation.",
+                        "--json",
+                    ]),
+            )
+            .await
+            .context("step: installed project disclosure refusal")?;
+            let diagnostic = std::str::from_utf8(&refusal.stderr)?;
+            let status: Value = serde_json::from_str(
+                diagnostic
+                    .lines()
+                    .next_back()
+                    .context("missing disclosure refusal")?,
+            )?;
+            ensure!(
+                refusal.status.code() == Some(3)
+                    && refusal.stdout.is_empty()
+                    && status["error"] == "provider_destination_unconfirmed"
+                    && !diagnostic.contains("synthetic-installed-api-key")
+                    && state.lock().await.completions == 0,
+                "expected a local refusal before sending a completion"
+            );
+            fresh = Self {
+                project: self
+                    .project
+                    .with_file_name(format!("{} API project", self.label)),
+                ..self.clone()
+            };
+            fs::create_dir(&fresh.project)?;
+            &fresh
+        };
         for args in [
             vec!["models"],
             vec![
@@ -1207,7 +1257,7 @@ impl Installation {
                 "--json",
             ],
         ] {
-            let mut command = self.command();
+            let mut command = client.command();
             command
                 .env("OPENAI_API_KEY", "synthetic-installed-api-key")
                 .arg("--config")
@@ -1215,7 +1265,7 @@ impl Installation {
                 .args(["--provider", "responses"])
                 .args(&args);
             let output = if let Some(hold) = hold.as_ref().filter(|_| args[0] != "models") {
-                hold.concurrent(self, &mut command).await
+                hold.concurrent(client, &mut command).await
             } else {
                 execute(&mut command).await
             }
@@ -1246,7 +1296,8 @@ impl Installation {
         }
         state.lock().await.reject = true;
         let rejected = execute(
-            self.command()
+            client
+                .command()
                 .env("OPENAI_API_KEY", "synthetic-installed-api-key")
                 .arg("--config")
                 .arg(&settings)
@@ -1276,6 +1327,9 @@ impl Installation {
             !diagnostic.contains("synthetic-installed-api-key"),
             "native CLI echoed the rejected credential"
         );
+        if !self.memory.seal_new {
+            client.retire_memory().await?;
+        }
         let observed = state.lock().await;
         ensure!(
             observed.valid && observed.models >= 1 && observed.completions >= 1,

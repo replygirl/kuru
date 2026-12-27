@@ -10,7 +10,15 @@
     },
     "api_key_env": {
       "properties": {
-        "providers": { "properties": { "responses": { "not": { "required": ["api_key_env"] } } } }
+        "providers": {
+          "properties": {
+            "responses": {
+              "not": {
+                "anyOf": [{ "required": ["api_key_env"] }, { "required": ["api_key_pool"] }]
+              }
+            }
+          }
+        }
       }
     }
   },
@@ -20,12 +28,11 @@
     "mode": { "$ref": "#/$defs/mode" },
     "provider": {
       "description": "Choose codex, responses, anthropic, demo or a configured name. Selection is checked after merging the layers.",
-      "type": "string",
-      "pattern": "^[A-Za-z0-9_-]{1,64}$",
+      "$ref": "#/$defs/providerName",
       "default": "codex"
     },
     "providers": {
-      "description": "Named connections. Layers may set individual fields. A merged connection needs protocol and api_base. The key variable is optional for chat-completions and required for named responses and messages connections. Built-in responses and anthropic have defaults and fixed protocols. Only responses shares its connection fields with the top-level spelling.",
+      "description": "Named connections. Layers may set individual fields. A merged connection needs protocol and api_base. A key variable or ordered pool is optional for chat-completions and required for named responses and messages connections. Built-in responses and anthropic have defaults and fixed protocols. Only responses shares its connection fields with the top-level spelling.",
       "type": "object",
       "maxProperties": 64,
       "propertyNames": {
@@ -72,6 +79,28 @@
           "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$"
         },
         "additionalProperties": { "$ref": "#/$defs/codexSelection" }
+      },
+      "default": {}
+    },
+    "provider_chain": {
+      "description": "Ordered provider and model choices for actors matching the first entry. OpenAI API connections cannot be chained with Codex.",
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 3,
+      "items": { "$ref": "#/$defs/providerSelection" }
+    },
+    "part_models": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/mode" },
+      "additionalProperties": {
+        "type": "object",
+        "maxProperties": 1024,
+        "propertyNames": {
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$"
+        },
+        "additionalProperties": { "$ref": "#/$defs/providerSelection" }
       },
       "default": {}
     },
@@ -319,6 +348,7 @@
     "provider": {
       "type": "object",
       "additionalProperties": false,
+      "not": { "required": ["api_key_env", "api_key_pool"] },
       "properties": {
         "protocol": { "enum": ["responses", "chat-completions", "messages"] },
         "api_base": {
@@ -330,6 +360,14 @@
           ]
         },
         "api_key_env": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,255}$" },
+        "api_key_pool": {
+          "type": "array",
+          "description": "Try these credential variable names in order only after an eligible provider rejection.",
+          "minItems": 2,
+          "maxItems": 3,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,255}$" }
+        },
         "models": {
           "type": "object",
           "maxProperties": 256,
@@ -410,6 +448,20 @@
         }
       ],
       "default": "ifs"
+    },
+    "providerName": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "providerSelection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "model"],
+      "properties": {
+        "provider": { "$ref": "#/$defs/providerName" },
+        "model": { "$ref": "#/$defs/codexSelection/properties/model" },
+        "effort": { "$ref": "#/$defs/codexSelection/properties/effort" }
+      }
     },
     "codexSelection": {
       "type": "object",

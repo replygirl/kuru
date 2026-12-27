@@ -29,7 +29,7 @@ struct Record {
 }
 
 #[derive(Clone)]
-pub(super) struct Destinations {
+pub(crate) struct Destinations {
     data: Arc<Directory>,
     project: String,
 }
@@ -81,17 +81,35 @@ async fn disclosed(
     action: kuru_runtime::DestinationDecision,
 ) -> Result<bool> {
     let store = Destinations::new(data, scope, instance);
-    let key = destination
-        .approval_key(&store.project)
-        .context("no external recipient")?;
     let decision = match action {
         kuru_runtime::DestinationDecision::Check => Decision::Open { empty: false },
         kuru_runtime::DestinationDecision::Approve => Decision::Confirm,
     };
-    Ok(store.check_key(Some(key), decision).await?.known)
+    store.recognizes(destination, decision).await
 }
 
 impl Destinations {
+    pub(crate) fn project(data: Arc<Directory>, scope: &str, memory: &MemoryStore) -> Result<Self> {
+        Ok(Self::new(data, scope, memory.store_instance(scope)?))
+    }
+
+    /// An unattended worker may only reuse a decision for this exact store.
+    pub(crate) async fn approved(&self, recipient: &ContextDestination) -> Result<bool> {
+        self.recognizes(recipient, Decision::Open { empty: false })
+            .await
+    }
+
+    pub(super) async fn recognizes(
+        &self,
+        recipient: &ContextDestination,
+        decision: Decision,
+    ) -> Result<bool> {
+        let key = recipient
+            .approval_key(&self.project)
+            .context("no external recipient")?;
+        Ok(self.check_key(Some(key), decision).await?.known)
+    }
+
     pub(super) fn new(data: Arc<Directory>, scope: &str, instance: &str) -> Self {
         Self {
             data,
@@ -245,6 +263,44 @@ mod tests {
             assert_eq!(record.approved.len(), 1);
             publish(&directory, OsStr::new(&file), b"truncated")?;
             assert!(history.check(initial, cold).await.is_err());
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn exact_api_recipient_and_store_are_required_for_reuse() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            use kuru_connectors::{Provider, ResponsesProvider};
+            let root = tempfile::tempdir()?;
+            let data = Arc::new(Directory::ensure_private(&root.path().join("data"))?);
+            let record = |scope, instance| Destinations::new(data.clone(), scope, instance);
+            let route = |base, key| {
+                ResponsesProvider::new(base, key)?
+                    .destination()
+                    .context("recipient")
+            };
+            let first = route("https://example.test/first", "FIRST")?;
+            let other = route("https://example.test/other", "FIRST")?;
+            let history = record("project", "store");
+            assert!(!history.approved(&first).await?);
+            assert!(
+                history
+                    .recognizes(&first, Decision::Open { empty: true })
+                    .await?
+            );
+            assert!(
+                history
+                    .approved(&route("https://example.test/first/", "SECOND")?)
+                    .await?
+            );
+            assert!(!history.approved(&other).await?);
+            assert!(history.recognizes(&other, Decision::Confirm).await?);
+            for recipient in [&first, &other] {
+                assert!(record("project", "store").approved(recipient).await?);
+                assert!(!record("project", "replacement").approved(recipient).await?);
+                assert!(!record("other", "store").approved(recipient).await?);
+            }
             Ok(())
         })
         .await

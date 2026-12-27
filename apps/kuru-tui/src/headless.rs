@@ -182,16 +182,42 @@ pub(crate) async fn capture_images(
 }
 
 #[derive(Debug)]
-pub(crate) struct DestinationRefusal;
+pub(crate) enum DestinationRefusal {
+    Account,
+    Provider,
+}
 
 impl std::fmt::Display for DestinationRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("The ChatGPT account changed or this project has no record of sharing with it.")
+        f.write_str(match self {
+            Self::Account => {
+                "The ChatGPT account changed or this project has no record of sharing with it."
+            }
+            Self::Provider => {
+                "This project has no record of sharing with the selected provider destination."
+            }
+        })
     }
 }
 
-pub(crate) fn destination_refusal() -> anyhow::Error {
-    anyhow::Error::new(RunExit(3)).context(DestinationRefusal)
+impl DestinationRefusal {
+    pub(crate) fn error(self) -> anyhow::Error {
+        anyhow::Error::new(RunExit(3)).context(self)
+    }
+
+    pub(crate) fn report(&self) -> serde_json::Value {
+        let (error, action) = match self {
+            Self::Account => (
+                "chatgpt_destination_unconfirmed",
+                "Open kuru in this project and use /auth to review sharing.",
+            ),
+            Self::Provider => (
+                "provider_destination_unconfirmed",
+                "Open kuru in this project with the same provider and settings to review sharing.",
+            ),
+        };
+        serde_json::json!({ "error": error, "message": self.to_string(), "action": action })
+    }
 }
 
 impl std::fmt::Display for RunExit {
@@ -470,10 +496,20 @@ impl Encoder {
     }
 
     fn event(&mut self, event: Event) {
-        let Some(detail) = public_status(&event) else {
-            return;
+        let detail = match &event {
+            Event::ProviderMoved { actor, detail } => json!({"phase":"provider-moved",
+                "actor":public_text(actor,256).0,"detail":public_text(detail,1024).0}),
+            _ => {
+                let Some(status) = public_status(&event) else {
+                    return;
+                };
+                status
+            }
         };
-        if matches!(event, Event::ActorLifecycle { .. }) {
+        if matches!(
+            event,
+            Event::ActorLifecycle { .. } | Event::ProviderMoved { .. }
+        ) {
             // A crash and its replacement often arrive together. Retain
             // both through a pending write, up to the live channel depth.
             if self.status.take().is_some() {
@@ -751,7 +787,7 @@ fn classify(error: &anyhow::Error) -> (&'static str, &'static str, i32) {
         ("cancelled", "no-new-admission", 130)
     } else if error.is::<TurnInputMismatch>() {
         ("rejected", "no-new-admission", 2)
-    } else if is_permission_denied(error) {
+    } else if error.is::<DestinationRefusal>() || is_permission_denied(error) {
         ("denied", "unresolved", 3)
     } else {
         ("failed", "unresolved", 1)
@@ -966,6 +1002,7 @@ impl Delivery {
         }
         match self.result {
             Ok(_) => Ok(()),
+            Err(error) if error.is::<DestinationRefusal>() => Err(error),
             Err(error) => {
                 let (_, _, code) = classify(&error);
                 Err(anyhow::Error::new(RunExit(code)).context(error))

@@ -25,6 +25,15 @@ impl Provider for Companion {
         assert!(speaking(&request), "a direct question has no other phase");
         let call = self.call.lock().unwrap().take();
         let text = if call.is_some() {
+            sink.emit(ProviderEvent::SettledReasoningSummaries(vec![
+                kuru_connectors::ProviderReasoningSummary {
+                    item_id: None,
+                    output_index: None,
+                    summary_index: 0,
+                    text: "Summary beside the note".into(),
+                },
+            ]))
+            .await?;
             BESIDE
         } else {
             let asked = request.messages.last().is_some_and(|message| {
@@ -132,6 +141,12 @@ async fn exercise(data: &Arc<Directory>, project: &Path, options: OpenOptions) -
             BESIDE,
         )
         .await?;
+    // The same summary accompanied every call. Only the part whose note
+    // could go to the project alone may retain it.
+    let saved = crate::reasoning_summary_tests::exported_private_records(&memory).await;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].1["actor_id"], peer.as_str());
+    assert_eq!(saved[0].1["text"], "Summary beside the note");
     harness.shutdown(false).await?;
     memory.close().await
 }

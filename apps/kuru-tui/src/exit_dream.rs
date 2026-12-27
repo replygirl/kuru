@@ -104,6 +104,7 @@ impl Request {
     async fn admit(
         self,
         memory: MemoryStore,
+        scope: &str,
         root: Arc<Directory>,
         state: &Arc<Directory>,
         exclusion: Arc<DirectoryExclusion>,
@@ -111,27 +112,42 @@ impl Request {
         let mut plan = self.plan;
         plan.config.modes = Catalog::receive(plan.modes, plan.config.mode, plan.config.max_parts)?;
         let admission =
-            Harness::admit_session(memory, root.path(), Some(&plan.session.session_id)).await?;
+            Harness::admit_session(memory.clone(), root.path(), Some(&plan.session.session_id))
+                .await?;
         let setup = async {
             ensure!(
                 admission.matches_session(&plan.session),
                 "exit dream session changed"
             );
             let root = root.clone();
-            let state = state.clone();
+            let protected_state = state.clone();
             let config = plan.config.clone();
             let protected = exclusion.clone();
             let tools = tokio::task::spawn_blocking(move || {
                 root.revalidate()?;
-                state.revalidate()?;
+                protected_state.revalidate()?;
                 ToolHost::with_retained_root(root, &config)?.with_directory_exclusion(protected)
             })
             .await??;
-            let provider = provider_for_private_state(&plan.config, exclusion).await?;
+            let provider = provider_for_private_state(&plan.config, exclusion.clone()).await?;
             ensure!(
                 provider.login_binding() == self.login,
                 "exit dream login changed"
             );
+            let recipient = provider
+                .destination()
+                .context("exit dream destination unavailable")?;
+            if !recipient.is_local() {
+                let decisions = crate::authentication::destinations::Destinations::project(
+                    state.clone(),
+                    scope,
+                    &memory,
+                )?;
+                ensure!(
+                    decisions.approved(&recipient).await?,
+                    "exit dream recipient unconfirmed"
+                );
+            }
             Ok::<_, anyhow::Error>((provider, tools))
         }
         .await;
@@ -148,6 +164,7 @@ impl Request {
             tools,
         )
         .await?;
+        crate::authentication::routes::bind(&mut harness, state.clone(), exclusion)?;
         crate::parents::bind(&mut harness, state.clone(), false)?;
         Ok(harness)
     }
@@ -205,6 +222,7 @@ pub async fn worker(data: Option<OsString>) -> Result<()> {
             Ok((request, root, Arc::new(state), exclusion, lease, options))
         })
         .await??;
+    let scope = options.project_scope.clone();
     let memory = MemoryStore::attach_for_handoff(
         options,
         root.path().to_owned(),
@@ -217,7 +235,9 @@ pub async fn worker(data: Option<OsString>) -> Result<()> {
     let result = async {
         let id = Uuid::new_v4();
         let mut listener = control::Listener::bind(id)?;
-        let admitted = request.admit(memory.clone(), root, &state, exclusion).await;
+        let admitted = request
+            .admit(memory.clone(), &scope, root, &state, exclusion)
+            .await;
         let Some(mut harness) = still_owed(admitted, &mut tokio::io::stdout()).await? else {
             return Ok(());
         };
@@ -351,9 +371,16 @@ mod tests {
                     .is_err()
             );
 
+            let scope = kuru_runtime::project_scope(root.path())?;
             let admit = async |request: Request| {
                 request
-                    .admit(memory.clone(), root.clone(), &state, exclusion.clone())
+                    .admit(
+                        memory.clone(),
+                        &scope,
+                        root.clone(),
+                        &state,
+                        exclusion.clone(),
+                    )
                     .await
             };
             let mut changed: serde_json::Value = serde_json::from_slice(&encoded)?;
@@ -378,6 +405,18 @@ mod tests {
                 .err()
                 .context("replacement login accepted")?;
             ensure!(login.to_string().contains("login changed"));
+            let mut unconfirmed = request();
+            unconfirmed.plan.config.provider = "responses".into();
+            unconfirmed.plan.config.api_key_env = "KURU_MISSING_EXIT_KEY".into();
+            unconfirmed.plan.config.api_base = "http://127.0.0.1:9/v1".into();
+            let error = admit(unconfirmed)
+                .await
+                .err()
+                .context("unknown destination accepted")?;
+            ensure!(
+                error.to_string().contains("recipient unconfirmed"),
+                "{error:#}"
+            );
             memory
                 .rename_session(
                     &answer.session,
@@ -481,7 +520,13 @@ mod tests {
                 let mut bytes = vec![0; request_in.read_u32().await? as usize];
                 request_in.read_exact(&mut bytes).await?;
                 let admitted = request
-                    .admit(memory.clone(), root.clone(), &state, exclusion)
+                    .admit(
+                        memory.clone(),
+                        &kuru_runtime::project_scope(root.path())?,
+                        root.clone(),
+                        &state,
+                        exclusion,
+                    )
                     .await;
                 still_owed(admitted, &mut to_foreground).await
             };

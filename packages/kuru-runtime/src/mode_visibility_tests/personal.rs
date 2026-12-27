@@ -315,6 +315,22 @@ fn withheld(requests: &[CompletionRequest]) {
     }
 }
 
+struct Assigned(Arc<Recorder>);
+
+impl crate::ProviderRoutes for Assigned {
+    fn open<'a>(
+        &'a self,
+        _: &'a Config,
+        name: &'a str,
+        _: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<Arc<dyn Provider>>> {
+        Box::pin(async move {
+            assert_eq!(name, "responses");
+            Ok(self.0.clone() as Arc<dyn Provider>)
+        })
+    }
+}
+
 #[tokio::test]
 async fn two_projects_require_independent_personal_choices_and_a_live_recipient() -> Result<()> {
     kuru_memory::test_support::closing(async {
@@ -370,6 +386,31 @@ async fn two_projects_require_independent_personal_choices_and_a_live_recipient(
                         .total_rows,
                     0
                 );
+                // Project approval for a second recipient cannot carry the
+                // original recipient's personal notes or its old tool inputs.
+                let other = Arc::new(Recorder::new()?);
+                other.replace.store(true, Ordering::Release);
+                active.config.part_models = [(
+                    Mode::Ifs,
+                    [(
+                        owner.clone(),
+                        kuru_core::ProviderSelection {
+                            provider: "responses".into(),
+                            choice: kuru_core::ModelPreference {
+                                model: "other".into(),
+                                effort: None,
+                            },
+                        },
+                    )]
+                    .into(),
+                )]
+                .into();
+                active.use_provider_routes(Arc::new(Assigned(other.clone())));
+                let reassigned = asks(&mut active, &other, owner, "assigned elsewhere").await?;
+                withheld(&reassigned);
+                active.config.part_models.clear();
+                provider.take();
+
                 // Withdrawing access in the writing session must also hide
                 // prior tool arguments in the assistant's own conversation.
                 tree.set_personal(Some(on.clone()), PersonalChoice::Off)

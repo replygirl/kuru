@@ -7,6 +7,7 @@ use kuru_core::{ModelOrigin, UsageBreakdown};
 pub struct PartModel {
     pub id: String,
     pub name: String,
+    pub provider: String,
     pub choice: ModelPreference,
     pub origin: ModelOrigin,
     pub remembered: bool,
@@ -26,7 +27,7 @@ impl PartModel {
 
 /// An ID is never reinterpreted as another actor's display name. Ambiguous
 /// names also remain inactive until the person chooses an exact identity.
-fn active_name<'a>(topology: &'a Topology, id: &str) -> Option<&'a str> {
+pub(super) fn active_name<'a>(topology: &'a Topology, id: &str) -> Option<&'a str> {
     let name = &topology
         .parts
         .iter()
@@ -102,30 +103,31 @@ pub(super) fn resolve_for_phase(
     let mode = profile.mode;
     let name = active_name(topology, id);
     let codex = config.provider == "codex";
-    let personal = codex
-        .then(|| config.personal_model(mode, id, name))
-        .flatten();
+    let personal = config.part_selection(mode, id, name);
     let declared = codex.then(|| profile.codex_parts.get(id)).flatten();
     let tier = config
         .deliberation_tier()
         .filter(|_| phase == ActorPhase::Deliberate);
-    let (choice, origin) = match personal
-        .or_else(|| declared.map(|pair| (pair, ModelOrigin::Mode)))
-        .or_else(|| tier.map(|pair| (pair, ModelOrigin::Deliberation)))
-    {
-        Some((choice, origin)) => (choice.clone(), origin),
-        None => (
-            ModelPreference {
-                model: config.model.clone(),
-                effort: config.effort.clone(),
-            },
-            ModelOrigin::Project,
-        ),
-    };
-    if codex {
+    let (provider, mut choice, origin) = personal
+        .or_else(|| declared.map(|pair| ("codex", pair.clone(), ModelOrigin::Mode)))
+        .or_else(|| tier.map(|pair| ("codex", pair.clone(), ModelOrigin::Deliberation)))
+        .unwrap_or_else(|| {
+            (
+                config.provider.as_str(),
+                ModelPreference {
+                    model: config.model.clone(),
+                    effort: config.effort.clone(),
+                },
+                ModelOrigin::Project,
+            )
+        });
+    if codex && provider == "codex" && choice.model == "auto" {
+        choice.model.clone_from(&config.model);
+    }
+    if codex || !config.part_models.is_empty() {
         config
             .model_settings
-            .check_part(mode, id, name, &choice)
+            .check_assignment(mode, id, name, provider, &choice)
             .with_context(|| {
                 format!(
                     "{} model selection conflicts with managed settings",
@@ -136,6 +138,7 @@ pub(super) fn resolve_for_phase(
     Ok(PartModel {
         id: id.to_owned(),
         name: name.unwrap_or(id).to_owned(),
+        provider: provider.to_owned(),
         choice,
         origin,
         remembered: codex && config.model_settings.remembered(mode, id).is_some(),
@@ -143,7 +146,9 @@ pub(super) fn resolve_for_phase(
 }
 
 pub(super) fn validate(config: &Config, profile: &ModeProfile, topology: &Topology) -> Result<()> {
-    if config.provider == "codex" && config.model_settings.constrained() {
+    if (config.provider == "codex" || !config.part_models.is_empty())
+        && config.model_settings.constrained()
+    {
         for id in active_ids(topology, profile) {
             let ordinary = resolve(config, profile, topology, id)?;
             if ordinary.origin == ModelOrigin::Project && config.deliberation_tier().is_some() {
@@ -171,7 +176,9 @@ impl HarnessAdmission {
             wording::apply_file(&mut topology, &chosen, &profile)?;
             return validate_topology_with_profile(&topology, &chosen, &profile);
         }
-        if config.provider != "codex" || !config.model_settings.constrained() {
+        if (config.provider != "codex" && config.part_models.is_empty())
+            || !config.model_settings.constrained()
+        {
             return Ok(());
         }
         let topology =
@@ -209,14 +216,25 @@ impl Harness {
                 "Deliberation tier · {error}. Edit codex_deliberation."
             ));
         }
-        if self.config.provider != "codex"
-            || (self.profile.codex_parts.is_empty()
-                && !self.config.codex_parts.contains_key(&mode)
-                && !self.config.model_settings.has_remembered(mode))
+        if !self.config.part_models.contains_key(&mode)
+            && (self.config.provider != "codex"
+                || (self.profile.codex_parts.is_empty()
+                    && !self.config.codex_parts.contains_key(&mode)
+                    && !self.config.model_settings.has_remembered(mode)))
         {
             return Ok(notices);
         }
         let parts = self.part_models()?;
+        if let Some(assigned) = self.config.part_models.get(&mode) {
+            for selector in assigned.keys() {
+                if target(&self.topology, &self.profile, selector).is_err() {
+                    notices.push(format!("No active {mode} part matches {selector}. Its part_models setting is inactive."));
+                }
+            }
+        }
+        if self.config.provider != "codex" {
+            return Ok(notices);
+        }
         if let Some(configured) = self.config.codex_parts.get(&mode) {
             for selector in configured.keys() {
                 if !parts.iter().any(|part| {
@@ -230,7 +248,8 @@ impl Harness {
             }
         }
         for part in &parts {
-            if part.origin != ModelOrigin::Project
+            if part.provider == self.config.provider
+                && part.origin != ModelOrigin::Project
                 && let Err(error) = part.choice.validate_effort(models)
             {
                 notices.push(format!(
@@ -288,7 +307,15 @@ impl Harness {
             "that part is no longer active"
         );
         let mode = self.profile.mode;
-        if let Some(pair) = &choice {
+        let mut choice = choice;
+        if let Some(pair) = &mut choice {
+            if pair.model == "auto" {
+                ensure!(
+                    self.config.model != "auto",
+                    "choose a project model before using auto for a part"
+                );
+                pair.model.clone_from(&self.config.model);
+            }
             pair.validate()?;
             self.config.model_settings.check_part(
                 mode,

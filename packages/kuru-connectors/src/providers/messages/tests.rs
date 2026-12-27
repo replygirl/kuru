@@ -3,7 +3,7 @@
 use super::*;
 use crate::test_support::{HttpFixture, Reply, request};
 use axum::http::StatusCode;
-use kuru_core::{Completion, Message, Usage};
+use kuru_core::{AttemptOutcome, Completion, Config, Message, Usage};
 use serde_json::json;
 use std::{future::Future, pin::Pin};
 
@@ -15,6 +15,7 @@ fn provider(server: &HttpFixture) -> MessagesProvider {
         &format!("{}/v1", server.url),
         "CARGO_PKG_VERSION",
         ProviderModels::default(),
+        Arc::default(),
     )
     .unwrap()
 }
@@ -132,11 +133,19 @@ struct Captured {
     events: Vec<ProviderEvent>,
     scope: Option<(&'static str, &'static str)>,
     sends: usize,
+    limit: Option<usize>,
+    outcomes: Vec<AttemptOutcome>,
     interrupt: bool,
 }
 impl ProviderSink for Captured {
     fn request_scope(&self) -> Option<(&str, &str)> {
         self.scope
+    }
+    fn send_limit_reached(&self) -> bool {
+        self.limit.is_some_and(|limit| self.sends >= limit)
+    }
+    fn attempt_result(&mut self, outcome: AttemptOutcome) {
+        self.outcomes.push(outcome);
     }
     fn attempt_started(&mut self) -> Result<()> {
         self.sends += 1;
@@ -161,6 +170,95 @@ impl Captured {
         };
         last
     }
+}
+
+#[tokio::test]
+async fn advertised_answer_format_keeps_effort_and_never_downgrades_a_refusal() -> Result<()> {
+    let mut refused = Reply::json(
+        json!({"type":"error","error":{"type":"invalid_request_error","message":"PRIVATE_SCHEMA"}}),
+    );
+    refused.status = StatusCode::BAD_REQUEST;
+    let server = HttpFixture::new(vec![
+        catalog(),
+        stream(text()),
+        stream(text()),
+        stream(text()),
+        stream(text()),
+        refused,
+    ])
+    .await;
+    let provider = provider(&server);
+    provider.models().await?;
+    let schema = json!({"type":"object","properties":{"count":{"type":"integer"}},
+        "required":["count"],"additionalProperties":false});
+    let mut req = input();
+    req.response_schema = Some(Box::new(schema.clone()));
+    let estimate = provider.estimate_context(&req).await?;
+    provider.complete(req.clone()).await?;
+    req.effort = None;
+    provider.complete(req.clone()).await?;
+    provider.complete(input()).await?;
+    let mut incompatible = req.clone();
+    incompatible.response_schema = Some(Box::new(json!({"type":"string"})));
+    provider.complete(incompatible).await?;
+    let error = provider.complete(req).await.unwrap_err();
+    assert!(!format!("{error:#}").contains("PRIVATE_SCHEMA"));
+    let records = server.requests.lock().await;
+    assert_eq!(records.len(), 6);
+    assert_eq!(
+        estimate.final_body_bytes,
+        serde_json::to_vec(&records[1].body)?.len() as u64
+    );
+    for index in [1, 2, 5] {
+        let body = &records[index].body;
+        assert_eq!(
+            body["output_config"]["format"],
+            json!({"type":"json_schema","schema":schema})
+        );
+        assert_eq!(body["system"].as_array().unwrap().len(), 2);
+        assert_eq!(body["tools"][0]["strict"], true);
+    }
+    assert_eq!(records[1].body["output_config"]["effort"], "future-effort");
+    assert!(records[2].body["output_config"].get("effort").is_none());
+    for index in [3, 4] {
+        assert!(records[index].body["output_config"].get("format").is_none());
+    }
+    assert_eq!(records[3].body["system"].as_array().unwrap().len(), 2);
+    assert!(
+        records[4].body["system"][2]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Return the final answer")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn advertised_answer_support_does_not_follow_strict_tools_or_another_model() -> Result<()> {
+    let server = HttpFixture::new(vec![
+        Reply::json(json!({"data":[
+            {"id":"future-model","capabilities":{"strict_tools":{"supported":true}}},
+            {"id":"other","capabilities":{"structured_outputs":{"supported":true}}}
+        ],"has_more":false})),
+        stream(text()),
+    ])
+    .await;
+    let provider = provider(&server);
+    provider.models().await?;
+    let mut req = input();
+    req.response_schema = Some(Box::new(req.tools[0].parameters.clone()));
+    provider.complete(req).await?;
+    let records = server.requests.lock().await;
+    let body = &records[1].body;
+    assert!(body["output_config"].get("format").is_none());
+    assert_eq!(body["tools"][0]["strict"], true);
+    assert!(
+        body["system"][2]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Return the final answer")
+    );
+    Ok(())
 }
 
 #[tokio::test]
@@ -322,6 +420,11 @@ async fn rates_and_overload_have_a_bounded_retry_but_spending_and_ambiguity_do_n
         reject(429, "enforced_spend_limit_reached"),
         reject(400, "bad"),
         reject(401, "auth"),
+        Reply {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            ..Reply::json(json!({"error":{"type":"timeout_error", "message":"REMOTE_PRIVATE"}}))
+        },
+        reject(504, "timeout"),
         stream(interrupted),
         stream([
             start(),
@@ -329,16 +432,26 @@ async fn rates_and_overload_have_a_bounded_retry_but_spending_and_ambiguity_do_n
         ]),
     ])
     .await;
-    let provider = provider(&server);
+    let provider = pooled(&server).await?;
     let mut events = Captured::default();
     provider.stream(input(), &mut events).await?;
     assert_eq!(events.sends, 3);
-    for error in [
-        "spending",
-        "rejected",
-        "authentication",
-        "closed",
-        "stream failed",
+    assert_eq!(
+        events.outcomes,
+        [
+            AttemptOutcome::RateLimited,
+            AttemptOutcome::Unavailable,
+            AttemptOutcome::Accepted
+        ]
+    );
+    for (error, outcome) in [
+        ("spending", AttemptOutcome::Rejected),
+        ("rejected", AttemptOutcome::Rejected),
+        ("authentication", AttemptOutcome::Rejected),
+        ("timed out", AttemptOutcome::Unconfirmed),
+        ("timed out", AttemptOutcome::Unconfirmed),
+        ("closed", AttemptOutcome::Unconfirmed),
+        ("stream failed", AttemptOutcome::Failed),
     ] {
         let mut observed = Captured::default();
         let failed = provider.stream(input(), &mut observed).await.unwrap_err();
@@ -348,6 +461,7 @@ async fn rates_and_overload_have_a_bounded_retry_but_spending_and_ambiguity_do_n
             "{message}"
         );
         assert_eq!(observed.sends, 1);
+        assert_eq!(observed.outcomes, [outcome]);
         assert!(
             !observed
                 .events
@@ -355,14 +469,107 @@ async fn rates_and_overload_have_a_bounded_retry_but_spending_and_ambiguity_do_n
                 .any(|e| matches!(e, ProviderEvent::Completed(_)))
         );
     }
-    assert_eq!(server.requests.lock().await.len(), 8);
+    assert_eq!(server.requests.lock().await.len(), 10);
+    Ok(())
+}
+
+async fn pooled(server: &HttpFixture) -> Result<Arc<dyn Provider>> {
+    let config = Config {
+        provider: "anthropic".into(),
+        providers: serde_json::from_value(json!({
+            "anthropic": {
+                "api_base": format!("{}/v1", server.url),
+                "api_key_pool": ["CARGO_PKG_VERSION", "CARGO_PKG_NAME", "CARGO_PKG_VERSION_MAJOR"]
+            }
+        }))?,
+        ..Config::default()
+    };
+    crate::providers::provider_with_auth(&config, || anyhow::bail!("unexpected subscription")).await
+}
+
+fn overloaded() -> Reply {
+    let mut reply = Reply::json(json!({"error":{"type":"overloaded_error"}}));
+    reply.status = StatusCode::from_u16(529).unwrap();
+    reply
+}
+
+#[tokio::test]
+async fn a_pool_preserves_model_features_and_pins_the_signed_tool_receipts() -> Result<()> {
+    let server = HttpFixture::new(vec![
+        catalog(),
+        overloaded(),
+        overloaded(),
+        overloaded(),
+        stream(tools()),
+        overloaded(),
+        overloaded(),
+        overloaded(),
+    ])
+    .await;
+    let provider = pooled(&server).await?;
+    provider.models().await?;
+    let mut seen = Captured {
+        scope: Some(("session", "turn")),
+        ..Default::default()
+    };
+    provider.stream(input(), &mut seen).await?;
+    assert_eq!(seen.result().calls().len(), 2);
+    let result = provider.stream(receipts(), &mut seen).await.unwrap_err();
+    assert!(!result.is::<crate::ProviderRejection>());
+    assert_eq!(seen.sends, 7);
+    let requests = server.requests.lock().await;
+    assert_eq!(requests.len(), 8);
+    for (index, call) in requests.iter().enumerate() {
+        assert_eq!(
+            call.headers["x-api-key"],
+            if index < 4 {
+                env!("CARGO_PKG_VERSION")
+            } else {
+                env!("CARGO_PKG_NAME")
+            }
+        );
+        assert_eq!(call.body.to_string().contains(SIGNATURE), index >= 5);
+        if index > 0 {
+            assert_eq!(call.body["tools"][0]["strict"], true);
+            assert_eq!(call.body["thinking"]["display"], "summarized");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pool_obeys_the_remaining_send_budget_and_never_moves_a_partial_reply() -> Result<()> {
+    let server = HttpFixture::new(vec![overloaded(), overloaded(), stream([start()])]).await;
+    let provider = pooled(&server).await?;
+    let mut budget = Captured {
+        limit: Some(2),
+        ..Default::default()
+    };
+    let exhausted = provider.stream(input(), &mut budget).await.unwrap_err();
+    assert_eq!(
+        exhausted
+            .downcast_ref::<crate::ProviderRejection>()
+            .unwrap()
+            .attempts(),
+        2
+    );
+    let mut partial = Captured::default();
+    let failed = provider.stream(input(), &mut partial).await.unwrap_err();
+    assert!(!failed.is::<crate::ProviderRejection>());
+    assert_eq!(partial.outcomes, [AttemptOutcome::Unconfirmed]);
+    let sent = server.requests.lock().await;
+    assert_eq!(sent.len(), 3);
+    assert!(
+        sent.iter()
+            .all(|r| r.headers["x-api-key"] == env!("CARGO_PKG_VERSION"))
+    );
     Ok(())
 }
 
 #[tokio::test]
 async fn a_cancelled_consumer_cannot_resume_a_partial_exchange() -> Result<()> {
     let server = HttpFixture::new(vec![stream(tools())]).await;
-    let provider = provider(&server);
+    let provider = pooled(&server).await?;
     let mut capture = Captured {
         interrupt: true,
         ..Default::default()
@@ -473,6 +680,7 @@ async fn pagination_preserves_query_and_absent_usage_and_refuses_cycles() -> Res
         &format!("{}/edge/v1?tag=safe", server.url),
         "CARGO_PKG_VERSION",
         ProviderModels::default(),
+        Arc::default(),
     )?;
     let models = p.models().await?;
     assert_eq!(models.len(), 2);
@@ -528,6 +736,7 @@ async fn live_messages_smoke() -> Result<()> {
         "https://api.anthropic.com/v1",
         "ANTHROPIC_API_KEY",
         ProviderModels::default(),
+        Arc::default(),
     )?;
     let mut r = request();
     r.model = std::env::var("KURU_TEST_MESSAGES_MODEL")

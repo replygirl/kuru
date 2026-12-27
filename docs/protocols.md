@@ -26,6 +26,21 @@ A continuation belongs to the request's `actor` key. Consultations and
 compactions use separate keys, so neither one disturbs a part that is still
 waiting for its own tool results.
 
+## Per-part providers
+
+Kuru resolves [a part's assignment](configuration.md#assign-a-provider-to-a-part)
+before constructing its request. Actors share a connection and model catalog
+per configured provider and keep independent histories. Each additional recipient must
+already have project approval or receive it from the local terminal before
+discovery or inference. Remote submissions and unattended dreams cannot
+grant access.
+
+The effective connection supplies context limits, tools and prices. It
+also handles the receipt following a tool call, delegated worker requests
+and any offered subscription search. Each invocation in the ledger records
+the provider and model that served it. A failed assignment is reported for
+that part and cannot silently select the session default.
+
 ## Saved reasoning
 
 The subscription and API-key Responses routes request
@@ -315,17 +330,47 @@ completion may separately retain the provider's settled summary for the
 producing actor.
 
 For ordinary retries Kuru resends an unchanged request only after an
-explicit HTTP 429, 500 or 503 rejection. The separate
+explicit HTTP 429, 500 or 503 rejection, or HTTP 529 on
+[Anthropic Messages](#anthropic-messages). The separate
 [saved reasoning recovery](#saved-reasoning) can change the request once
 when the provider refuses those items before output. Both use the
-same budget, with at most three provider sends and
-two delays. One operation makes at most four application HTTP sends in total,
+same per-credential budget, with at most three provider sends and
+two delays. One credential makes at most four application HTTP sends in total,
 including at most one subscription credential rotation. Fallback delays use
 equal jitter in the ranges 250–500 milliseconds and then 500–1000 milliseconds. One
 `Retry-After` delta-seconds or canonical IMF-fixdate value can raise that
 delay. Kuru honors the minimum and remains cancellable. If the clock cannot
 represent the retry and following silence window, Kuru stops. API quota and
 billing responses remain terminal.
+
+An explicit [API key pool](configuration.md#ordered-api-keys) permits a move
+to the next configured credential on the same endpoint after those retries
+are exhausted. The last rejection must still qualify. Its `Retry-After`
+minimum applies to the move. The full request has a nine-send ceiling
+including retries across keys. Smaller worker budgets still apply.
+A part keeps a replacement during that turn and starts the next one with
+the primary key. Catalog requests use the same order independently. Tool
+results can retry only with the issuing key. The adapter prepares optional
+native reasoning again for each exact recipient.
+
+An actor can follow a [configured chain](configuration.md#choose-a-fallback-provider)
+only when its first selection matches. One ceiling of nine inference sends
+covers the entire request across providers, credentials, ordinary retries,
+authorization replays and historical recovery. Catalog lookup is a separate
+operation and cannot authorize a move. The actor starts a new provider
+invocation only after settling an explicit eligible rejection on the prior
+entry and checking the replacement's permissions. The runtime rebuilds the
+request from the actor's own context using the new model's limits and prices.
+A replacement cannot inherit another provider's native continuation,
+personal or parent memory grants, or a pending tool result. Named providers
+keep separate native reasoning even when they use the same endpoint and key.
+
+A 429 with a quota code counts as a rate limit for the subscription.
+On an OpenAI API-key connection an exhausted quota or billing rejection
+is terminal. A second subscription 401 after rotation is also terminal.
+Never combine Codex and an OpenAI API destination in a chain, even under
+different aliases. A reviewed reference to that destination blocks the
+chain before the first entry starts.
 
 For provider failures, Kuru reads at most 8 KiB of a failed HTTP body and
 stops after two seconds without new bytes. Known API
@@ -370,7 +415,14 @@ keeps unrecognized models and advertised effort levels.
 
 Kuru sends text, tools, and typed tool results. It requests strict input
 only for supported simple object schemas on models advertising support.
-Output schema instructions still go through local answer validation.
+For `--output-schema`, a model that advertises `structured_outputs` can
+receive a [native answer format](https://platform.claude.com/docs/en/build-with-claude/structured-outputs)
+in `output_config.format`, alongside any selected effort. Kuru uses it for
+flat objects with `additionalProperties: false` and string, number, integer
+or boolean fields. It allows titles, descriptions and a list of required
+fields. Other schemas and models receive a JSON instruction. Kuru checks
+the answer locally in either case.
+
 When a model advertises adaptive thinking, Kuru requests a summary. The
 summary belongs to that part. Opaque signatures and redacted blocks stay
 in the actor's pending exchange, outside transcripts, memory and diagnostics.
@@ -384,11 +436,20 @@ Input totals add uncached input, cache reads and cache creation. The
 latter two remain visible as subsets. Missing usage stays unknown.
 No OpenAI model prices or tokenizer assumptions apply to this route.
 
-Before streaming, a rate limit, server error or overload can consume a
-bounded same-route retry unless the service forbids it. Spending limits,
-authentication failures, refusals, truncated output and broken streams do
-not trigger automatic replay. A tool call becomes actionable only after
-the entire reply completes.
+Before streaming, a rate limit, service rejection or overload (HTTP 529)
+can consume a same-key retry unless the service forbids it. An explicit
+[key pool](configuration.md#ordered-api-keys) or
+[fallback chain](configuration.md#choose-a-fallback-provider) shares the
+nine-send limit. A receipt stays on the key and model that requested
+the tool.
+
+A [processing timeout](https://platform.claude.com/docs/en/api/errors)
+can arrive as `timeout_error` even with HTTP 500. Only an explicit
+`api_error` can make HTTP 500 eligible for retry. A timeout or an
+unrecognized HTTP 500 leaves the attempt unconfirmed and stops replay.
+Spending limits, authentication failures, refusals, truncated output
+and broken streams also stop the request.
+A tool call becomes actionable only after the entire reply completes.
 
 ## Chat Completions
 
@@ -418,9 +479,15 @@ messages, function schemas and any live tool continuation with its conservative
 byte estimate. It sends the reserved answer allowance as `max_tokens`, a
 selected effort as `reasoning_effort` and requests streamed usage. The model
 must support the fields used and, for a tool round, automatic function selection.
-Use a model declaration with `tools = false` for a text-only model. Answer
-schemas use instruction guidance plus Kuru's local final-answer check.
+Use a model declaration with `tools = false` for a text-only model.
 This route does not accept images or explicit cache boundaries.
+
+For `--output-schema`, Kuru sets `response_format.json_schema` only when
+that exact model advertises `capabilities.structured_outputs = true` and
+the schema fits the [strict JSON subset](https://developers.openai.com/api/docs/guides/structured-outputs).
+Without both conditions Kuru sends a JSON instruction. The separate
+`strict_tools` flag affects only functions. Kuru validates answers locally
+and never retries an invalid-schema refusal with a weaker request.
 
 The server must stream one choice with index zero in server-sent events.
 The connector joins argument fragments by tool index. A matching finish

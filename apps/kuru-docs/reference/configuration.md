@@ -91,14 +91,14 @@ When upgrading, check any command that already passes
 opening characters. Quote inline settings to protect them from your
 shell, for example `-c 'model="${KURU_EXAMPLE_MODEL:-auto}"'`.
 
-| Setting                                                                          | Receiver and visibility                                                                                                                                                                     |
-| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `model`, `effort`, and those fields under `codex_parts` and `codex_deliberation` | The provider, status, history and usage records can see the effective choices. Use nonsecret values.                                                                                        |
-| `api_base` for an API connection, MCP `url`, `external_agents.NAME`              | The corresponding HTTP client sends requests to that address. The provider approval identifies the effective origin and a digest. Use a public origin and keep credentials out of URLs.     |
-| `memory.dolt_binary`, `memory.cache_dir`                                         | Use nonsecret absolute paths. The private service and operating system see them. Recovery instructions and private cleanup diagnostics can identify retained files inside the engine cache. |
-| `command` and `args` in hooks, MCP and language servers                          | The selected child receives the executable and argument vector. Process listings and the child's own output may reveal them.                                                                |
-| `mcp.NAME.env.KEY`                                                               | That child receives the value in its environment. Existing inspection redaction still applies.                                                                                              |
-| MCP OAuth `client_id` or `client_metadata_url`                                   | The authorization service receives this public client identity. Use `client_secret_env` for a secret.                                                                                       |
+| Setting                                                                                                    | Receiver and visibility                                                                                                                                                                     |
+| ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model` and `effort`, including in `provider_chain`, `part_models`, `codex_parts` and `codex_deliberation` | The provider, status, history and usage records can see the effective choices. Use nonsecret values.                                                                                        |
+| `api_base` for an API connection, MCP `url`, `external_agents.NAME`                                        | The corresponding HTTP client sends requests to that address. The provider approval identifies the effective origin and a digest. Use a public origin and keep credentials out of URLs.     |
+| `memory.dolt_binary`, `memory.cache_dir`                                                                   | Use nonsecret absolute paths. The private service and operating system see them. Recovery instructions and private cleanup diagnostics can identify retained files inside the engine cache. |
+| `command` and `args` in hooks, MCP and language servers                                                    | The selected child receives the executable and argument vector. Process listings and the child's own output may reveal them.                                                                |
+| `mcp.NAME.env.KEY`                                                                                         | That child receives the value in its environment. Existing inspection redaction still applies.                                                                                              |
+| MCP OAuth `client_id` or `client_metadata_url`                                                             | The authorization service receives this public client identity. Use `client_secret_env` for a secret.                                                                                       |
 
 Managed defaults, personal and explicitly selected configuration,
 untracked project-local settings, typed `-c` values and dedicated model
@@ -307,7 +307,9 @@ effort = "medium"
 
 Use an exact ID from `/parts` or a unique active name within this mode. Quote TOML keys with spaces or punctuation. An inactive selector has no effect. Names follow their active holder. Saved choices follow the stable ID through retirement and restoration. Relationships have their own IDs.
 
-The normal layer order applies to these pairs. An exact ID wins a tie with a name. A [saved pair](./commands#codex-part-settings) overrides a shared project file. A local or explicit override takes priority over a saved pair. Managed locks apply to the final choice for each part.
+The normal layer order applies to these pairs. An exact ID wins a tie with a name. A [saved pair](./commands#codex-part-settings) overrides a shared project file. A local or explicit override takes priority over a saved pair. Overriding only the effort keeps the saved model. Managed locks apply to the final choice for each part.
+
+Setting `model = "auto"` for a Codex part in a file follows the resolved project model. Typing `/model @Reality auto` saves the current project model ID. If the project has no resolved model yet, choose one first.
 
 Your pair takes precedence over a mode declaration. The six built-in modes declare no pairs. Otherwise the project choice applies, with one optional exception for drafts. These settings apply only to `codex`.
 
@@ -385,8 +387,14 @@ requests. The `responses` provider and named Responses connections use API
 keys. Setting an API key does not change the selected
 provider, and ChatGPT credentials are never sent to the configurable API base.
 
+Kuru checks [project sharing](../guide/authentication#review-a-destination)
+separately from workspace trust. The approval covers the project, its
+physical store and the exact API endpoint and protocol. A new path, protocol
+or host requires review. Aliases, models and keys at the same destination
+share the decision.
+
 Catalog requests allow 60 seconds to receive headers and 60 seconds between
-body chunks. Both provider routes allow up to 600 seconds for response
+body chunks. Remote providers allow up to 600 seconds for response
 headers on each completion attempt. A progressing stream or catalog read
 has no total time limit. A stream fails after 300 seconds without a wire
 chunk. Turn and compaction calls also stop after 300 seconds without provider
@@ -398,12 +406,18 @@ not show remote error messages, unknown codes, raw parser input, or configured
 endpoint queries. Kuru reads at most 8 KiB from a rejected response and
 stops reading after two seconds without new bytes.
 
-Ordinary provider retries require an explicit HTTP 429, 500 or 503 rejection
-before Kuru accepts a response. If the provider explicitly declines
+Ordinary retries require an explicit rejection before Kuru accepts a
+response. HTTP 429, 500 and 503 can qualify. Messages also accepts
+HTTP 529 for overload and requires an error object for every retry.
+For HTTP 500 it requires `api_error`. A processing timeout or a
+`false` value for `x-should-retry` stops a Messages request.
+
+If the provider explicitly declines
 [saved reasoning](../concepts/memory.md#saved-reasoning) before producing
 output, Kuru can send the request once without those items. Both paths
-share a limit of three provider sends, two delays and four total
-application sends when a subscription credential rotation is included. Missing
+share a per-credential limit of three provider sends and two delays.
+Subscription credential rotation can bring the total to four application
+sends. Missing
 or invalid `Retry-After` values use equal jitter in the ranges 250–500
 milliseconds and then 500–1000 milliseconds. A valid delay in seconds or a
 canonical HTTP date can set a longer minimum. You can cancel that wait.
@@ -469,15 +483,20 @@ one layer.
 
 The built-in `anthropic` connection uses `protocol = "messages"`,
 `https://api.anthropic.com/v1` and `ANTHROPIC_API_KEY`. You can set a
-different `api_base` or `api_key_env` under `[providers.anthropic]`. The
-protocol is fixed. Top-level Responses fields never supply this connection.
+different `api_base` under `[providers.anthropic]`. Set `api_key_env` for
+one key or `api_key_pool` for an ordered list. Either setting replaces the
+built-in key source. The protocol is fixed. Top-level Responses fields never
+supply this connection.
 Choose a model explicitly from `kuru --provider anthropic models`. A saved
-choice for that provider also works.
+choice for that provider also works. Give a concrete model ID for each
+Messages part assignment or fallback entry. Kuru rejects `auto` there
+before contacting the provider.
 
 A new name requires `protocol` and `api_base` after layering. Named
-Responses and Messages connections also need `api_key_env`. For Chat Completions, omit
-`api_key_env` when the server needs no key. Kuru then sends no authorization
-header. A configured key must be available before a request can start.
+Responses and Messages connections also need `api_key_env` or `api_key_pool`.
+For Chat Completions omit both when the server needs no key. Kuru then sends
+no authorization header. A configured key must be available before a request
+can start.
 
 Use `kuru --provider local --model MODEL_ID run hello` with a running
 server and a model it already serves. The base URL is the prefix before
@@ -487,9 +506,9 @@ Use HTTPS for a remote service. Choose only a service you trust to receive
 the conversation and authorized tool results. See [Chat Completions](/guide/authentication#use-a-chat-completions-server)
 for tested protocol differences and limits.
 
-Keep the model and effort at the top level. Store only a variable name
-in `api_key_env`. Kuru checks all sections, including the syntax of
-references in unused endpoints, but uses only the selected connection. Unused keys are never read.
+The top-level model and effort are the session defaults. Use a variable
+name in `api_key_env`. Kuru validates every section and reads credentials
+only for selected connections.
 `kuru --provider NAME auth` and `kuru --provider NAME doctor` check that
 selection and report other configured providers as unchecked.
 
@@ -499,6 +518,96 @@ endpoints must be literal. A managed constraint such as
 `constraints.providers.studio.api_key_env = "STUDIO_KEY"` applies after
 overrides. `kuru config` and `/config` redact sensitive query values. Keep
 secrets out of URLs.
+
+### Assign a provider to a part
+
+To send Reality's work to `studio` in Freudian mode, add this table to
+the example above. Replace the model and optional effort with values for
+that provider.
+
+```toml
+[part_models.freudian.Reality]
+provider = "studio"
+model = "review-model"
+effort = "medium"
+```
+
+Use a stable ID from `/parts` or a unique active name. An ID follows the
+same part through retirement and restoration. A name follows its active
+holder, including a part created by a dream. Use the exact ID for a
+relationship. Unmatched settings stay inactive.
+
+The usual file and override order applies. On a Codex session, a saved
+Codex pair outranks user and shared project files. Local overrides,
+`--config` and then `-c` take precedence over that saved pair. Within one
+layer an exact ID wins over a name. For the same selector, `part_models`
+wins over `codex_parts`. Mode declarations cannot assign providers.
+Managed constraints still apply.
+
+Review assignments in `/model @`. An assigned part uses that service for
+drafts, consultations, replies, dreams and compaction. Other parts keep
+their existing choices. A project-supplied assignment or connection
+requires workspace review. Before a new recipient gets any work, the
+local terminal asks whether to share this project's conversations and
+memory. A decline stops the request. A headless invocation without
+approval exits with status 3. The decision carries across sessions in
+this project. Parent and personal memory retain separate approvals.
+
+### Choose a fallback provider
+
+If you want `lab` to answer when `studio` exhausts its retries, add this
+at the top of the example, before the first table.
+
+```toml
+provider_chain = [
+  { provider = "studio", model = "team-model" },
+  { provider = "lab", model = "backup-model", effort = "medium" },
+]
+```
+
+Use two or three entries in priority order. The first must match the
+part's current provider and model. Include an effort in that entry to
+require the same effort too. A part using another choice stays on that
+choice. A higher-priority list replaces the entire chain.
+
+A rate limit or a service rejection before acceptance can advance the
+chain after the current service exhausts its retries and any reserve
+keys. Kuru honors server delays and sends one inference request at most
+nine times across all entries and keys. An interrupted stream, ambiguous
+failure, terminal rejection or cancellation stops it. Tool results stay
+with the issuing provider and key.
+
+Review project changes to the chain under workspace trust. Confirm each
+new destination in the terminal before sharing project information.
+Declining ends the chain. The actor keeps a replacement for that turn,
+then starts its next turn from the original choice. Check `/cost` for
+the actual providers used. A chain cannot combine Codex and an OpenAI
+API endpoint, including through another name or variable.
+
+### Ordered API keys
+
+To let one service try another key, replace its `api_key_env` with an ordered
+list of two or three distinct variable names. For example, use this in the
+`[providers.studio]` section above.
+
+```toml
+api_key_pool = ["STUDIO_PRIMARY", "STUDIO_RESERVE"]
+```
+
+A higher-priority list replaces the complete list. Remove any explicit
+`api_key_env` for that connection from other layers too, including the
+top-level setting for `responses`. The built-in `codex` login takes no pool.
+An automatic project contribution requires review of the complete order
+before Kuru accesses a key. Local readiness checks use the first name.
+
+After the current key exhausts its retries on a qualifying rate limit or a
+service rejection, Kuru can try the next key at the same destination.
+One request can make up to three sends per key and nine across the pool.
+A valid server delay still applies before switching. An actor keeps its
+replacement for the turn. A tool result returns only to
+the issuing key. A missing key, authentication failure, API quota or
+billing limit, interrupted response or cancellation stops the request.
+Only put keys in a pool when you authorize charges to each one.
 
 Use [`kuru doctor`](/guide/troubleshooting) for a bounded local view of
 configuration, workspace trust, separate authentication routes, project

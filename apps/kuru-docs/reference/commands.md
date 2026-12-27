@@ -480,9 +480,11 @@ Custom prompt commands use `.kuru/commands/NAME.md` in the project or `commands/
 
 ## Codex part settings
 
+With [provider assignments](./configuration#assign-a-provider-to-a-part), `/model @` shows each part's provider and source. Edit `part_models` to change an assignment. The picker and per-part commands save Codex choices only. Use `/cost` for the services that handled earlier calls.
+
 Type `/model @` or `/effort @` to see each part's effective pair and source. In Freudian mode, open the picker for one part with `/model @Reality`. Follow with `/effort @Reality`. You can also supply the model ID or effort directly after the name. Use `@"New Planner"` around names with spaces, or the stable ID from `/parts`. Leave off `@PART` for the project setting.
 
-Choose **Clear saved choice** or type `/model @Reality clear` to remove a saved pair. `/effort @Reality default` clears only the explicit effort. Prefix a reserved literal value with `=`, such as `=clear`. An overriding file can still determine the [effective choice](./configuration#codex-choices-by-part).
+Choose **Clear saved choice** or type `/model @Reality clear` or `/effort @Reality clear` to remove the saved pair. `clear` requires a part. Use `/effort default` for the project or `/effort @Reality default` for just that part to clear the explicit effort. Prefix a literal model ID such as `clear` or `@example` with `=`, as in `/model =clear`. An overriding file can still determine the [effective choice](./configuration#codex-choices-by-part).
 
 Kuru accepts a new effort unless the selected model advertises a nonempty list without it. Contradictions at startup trigger a notice. A provider refusal identifies the part and choice. Kuru keeps the requested pair and lets other parts continue when possible.
 
@@ -497,6 +499,8 @@ writes. An unavailable cache-write rate makes the price incomplete.
 `/cost` lists the optional [draft tier](./configuration#codex-deliberation-tier) separately from current part choices. It applies only to project choices during deliberation. A change in model or effort also changes the cache key. Compare cached input and the total estimate together.
 
 `/cost` shows session totals first. Page down for each part and relationship, including archived IDs. The model and effort shown are current. Token counts and estimates come from actual invocation records, including reported usage from compaction and interrupted work. Subscription prices are comparisons to API pricing. They do not indicate a bill or quota.
+
+Each part's timing shows the configured provider. If the part used several providers or a request was rejected or left unconfirmed, the rows separate answered calls, attempts and rejections by provider. Each send through a [key pool](./configuration#ordered-api-keys) counts as an attempt. An incomplete count means the historical record lacks some attempt details.
 
 For configured providers, rates advertised by the server and
 [model assumptions](./configuration#model-assumptions) have separate
@@ -969,9 +973,12 @@ Kuru reads a regular file of up to 64 KiB relative to the launch directory
 and compiles it before opening configuration or memory. Use local references
 such as `#/$defs/item`. Kuru rejects external references, nesting over 32
 levels and patterns outside the bounded Rust regex engine. The answering
-provider receives the schema, so keep secrets out of it. The Responses
-connector requests a strict JSON result when the schema fits the supported
-subset and gives an explicit JSON instruction otherwise.
+provider receives the schema, so keep secrets out of it. Responses requests
+a strict JSON result for supported schemas. Messages and Chat Completions
+also request native formatting when the selected model advertises structured
+outputs and the schema fits the connector's supported subset. Other requests
+use a JSON instruction. Strict tool support alone does not enable answer
+formatting.
 
 Kuru checks the entire answer locally before stream redaction or truncation.
 The same speaker can correct an invalid answer twice within the remaining
@@ -1066,7 +1073,7 @@ owned cleanup.
 | ----- | -------------------------------------------------------------------------------------- |
 | `0`   | Completed turn and acknowledged final output; nonfatal denied tools can still complete |
 | `2`   | Invalid input/CLI or exact turn ID reused with different input                         |
-| `3`   | Overall permission, workspace trust or ChatGPT destination refusal                     |
+| `3`   | Overall permission, workspace trust or provider destination refusal                    |
 | `4`   | Settled answer failed schema validation, was invalid JSON or was missing               |
 | `130` | Controlled cancellation or interruption of held output                                 |
 | `141` | Broken stdout after awaited owned cleanup                                              |
@@ -1130,9 +1137,10 @@ leaves stdout empty and exits with status 3. The final JSON line on
 stderr includes `tool`, `message` and `error`. An unresolved ask reports
 `permission_required`. An explicit denial reports `permission_denied`.
 
-For an unconfirmed ChatGPT destination, memory startup notices may appear
-first. The final stderr line is a JSON object with
-`error` set to `chatgpt_destination_unconfirmed`, a message and an action.
+For an unconfirmed destination, memory startup notices may appear first.
+The final stderr line is a JSON object with a message, an action and
+`error` set to `chatgpt_destination_unconfirmed` for ChatGPT or
+`provider_destination_unconfirmed` for an API connection.
 [Review the destination](/guide/authentication#review-a-destination) in
 the terminal before retrying.
 

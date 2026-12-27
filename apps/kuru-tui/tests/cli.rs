@@ -2758,7 +2758,7 @@ async fn busy_resume_and_continue_refuse_before_cli_provider_catalog() -> anyhow
         });
         // A completed positive control proves that this actual CLI route
         // contacts the counting catalog, rather than relying on a sleep.
-        let override_base = format!("api_base={}", toml::Value::String(base));
+        let override_base = format!("api_base={}", toml::Value::String(base.clone()));
         let models = tokio::task::block_in_place(|| {
             env.command_for("responses")
                 .env("OPENAI_API_KEY", "fake-fixture-key")
@@ -2773,7 +2773,7 @@ async fn busy_resume_and_continue_refuse_before_cli_provider_catalog() -> anyhow
         anyhow::ensure!(calls.load(Ordering::SeqCst) == 1);
         let scope = kuru_runtime::project_scope(&env.project)?;
         let options =
-            kuru_memory::test_support::warmed_open_options(env.data.clone(), scope).await?;
+            kuru_memory::test_support::warmed_open_options(env.data.clone(), scope.clone()).await?;
         let memory = MemoryStore::open_managed_observed(
             options,
             env.project.canonicalize()?,
@@ -2781,6 +2781,7 @@ async fn busy_resume_and_continue_refuse_before_cli_provider_catalog() -> anyhow
         )
         .1
         .await?;
+        memory::confirmed_responses(&env.data, &scope, &memory, &[&base])?;
         memory
             .create_session("held-session", kuru_core::Mode::Ifs, "held")
             .await?;

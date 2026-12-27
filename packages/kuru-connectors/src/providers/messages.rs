@@ -44,14 +44,8 @@ pub(super) struct MessagesProvider {
     variable: String,
     client: reqwest::Client,
     models: ProviderModels,
-    features: Mutex<BTreeMap<String, Features>>,
+    features: Arc<catalog::Advertisements>,
     actors: Mutex<BTreeMap<String, Arc<Mutex<Option<Pending>>>>>,
-}
-
-#[derive(Clone, Copy, Default)]
-struct Features {
-    adaptive: bool,
-    strict: bool,
 }
 
 struct Pending {
@@ -117,14 +111,19 @@ fn enrich(mut info: ModelInfo, row: &Value) -> ModelInfo {
 }
 
 impl MessagesProvider {
-    pub(super) fn new(base: &str, variable: &str, models: ProviderModels) -> Result<Self> {
+    pub(super) fn new(
+        base: &str,
+        variable: &str,
+        models: ProviderModels,
+        features: Arc<catalog::Advertisements>,
+    ) -> Result<Self> {
         catalog::api_url(base, &["messages"])?;
         Ok(Self {
             base: base.into(),
             variable: variable.into(),
             client: provider_client()?,
             models,
-            features: Mutex::default(),
+            features,
             actors: Mutex::default(),
         })
     }
@@ -198,15 +197,6 @@ impl MessagesProvider {
         }
         anyhow::bail!("Messages model catalog exceeded the page limit")
     }
-
-    async fn features(&self, id: &str) -> Features {
-        self.features
-            .lock()
-            .await
-            .get(id)
-            .copied()
-            .unwrap_or_default()
-    }
 }
 
 #[async_trait]
@@ -230,36 +220,19 @@ impl Provider for MessagesProvider {
 
     async fn models(&self) -> Result<Vec<ModelInfo>> {
         let models = self.catalog().await?;
-        *self.features.lock().await = models
-            .iter()
-            .map(|info| {
-                let has = |key: &str| {
-                    info.metadata
-                        .capabilities
-                        .get(key)
-                        .is_some_and(|fact| fact.value)
-                };
-                (
-                    info.id.clone(),
-                    Features {
-                        adaptive: has("adaptive_thinking"),
-                        strict: has("structured_outputs") || has("strict_tools"),
-                    },
-                )
-            })
-            .collect();
+        self.features.update(&models).await;
         Ok(models)
     }
 
     async fn estimate_context(&self, request: &CompletionRequest) -> Result<ContextEstimate> {
-        let features = self.features(&request.model).await;
+        let features = self.features.get(&request.model).await;
         let actor = self.actor(&request.actor).await?;
         let slot = actor.lock().await;
         Ok(request::prepare(request, slot.as_ref(), features)?.context)
     }
 
     async fn stream(&self, request: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()> {
-        let features = self.features(&request.model).await;
+        let features = self.features.get(&request.model).await;
         let actor = self.actor(&request.actor).await?;
         let mut slot = actor.lock().await;
         let pending = slot.take();
@@ -306,7 +279,7 @@ impl Provider for MessagesProvider {
             features.adaptive,
         )
         .await;
-        sink.attempt_finished();
+        sink.attempt_result(diagnostics::stream_outcome(&result));
         let stream::Reply {
             completion,
             assistant,

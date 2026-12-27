@@ -1380,6 +1380,34 @@ fn codex_part_choices_follow_personal_layers_and_keep_closed_schema() {
                 .is_none()
         );
     }
+
+    for selector in ["id", "Builder"] {
+        let local = format!("[codex_parts.ifs.{selector}]\neffort='custom'");
+        let snapshot = ConfigSnapshot::parse_with_layers(
+            Some(&user),
+            &project,
+            Some((&discovered, &local)),
+            None,
+            None,
+            InvocationOverrides::default(),
+        )
+        .unwrap();
+        let config = snapshot.finalize(&prefs).unwrap();
+        let (choice, source) = config
+            .personal_model(Mode::Ifs, "id", Some("Builder"))
+            .unwrap();
+        assert_eq!(choice.model, "remembered");
+        assert_eq!(choice.effort.as_deref(), Some("custom"));
+        assert_eq!(source, ModelOrigin::Configured);
+        let other = snapshot.finalize(&ProjectPreferences::default()).unwrap();
+        let (original, _) = other
+            .personal_model(Mode::Ifs, "id", Some("Builder"))
+            .unwrap();
+        assert_eq!(
+            original.model,
+            if selector == "id" { "user" } else { "project" }
+        );
+    }
 }
 
 #[test]
@@ -1754,7 +1782,37 @@ fn provider_sections_match_layer_schema_and_require_independent_final_connection
         assert_eq!(parse_config(text).is_ok(), valid, "parser: {text}");
     };
     check(&pair, true);
-    for key in ["", "\napi_key_env='LOCAL_KEY'"] {
+    let pool = "api_key_pool=['ONE_KEY','SPARE']";
+    check(&pair.replace("api_key_env='ONE_KEY'", pool), true);
+    check(
+        &format!("provider='responses'\n[providers.responses]\n{pool}"),
+        true,
+    );
+    check(
+        &format!("api_key_env='ONE'\n[providers.responses]\n{pool}"),
+        false,
+    );
+    check(
+        &format!("[providers.other]\napi_key_env='ONE'\n{pool}"),
+        false,
+    );
+    check(&format!("[providers.codex]\n{pool}"), false);
+    for invalid in [
+        "[]",
+        "['ONE']",
+        "['ONE','ONE']",
+        "['ONE','TWO','THREE','FOUR']",
+        "['ONE',3]",
+        "['ONE','bad-var']",
+        "['ONE','${CREDENTIAL}']",
+    ] {
+        check(&format!("providers.other.api_key_pool={invalid}"), false);
+    }
+    for key in [
+        "",
+        "\napi_key_env='LOCAL_KEY'",
+        "\napi_key_pool=['ONE','TWO','THREE']",
+    ] {
         let chat = format!(
             "provider='studio'\n[providers.studio]\nprotocol='chat-completions'\napi_base='http://127.0.0.1:9080/v1'{key}"
         );
@@ -1780,6 +1838,10 @@ fn provider_sections_match_layer_schema_and_require_independent_final_connection
         true,
     );
     check("provider='anthropic'\n[providers.anthropic]", true);
+    check(
+        "provider='anthropic'\nproviders.anthropic.api_key_pool=['A','B']",
+        true,
+    );
     check(
         "[providers.anthropic]\nprotocol='messages'\napi_key_env='PRIVATE_ACCESS'",
         true,
@@ -1903,4 +1965,148 @@ fn provider_model_assumptions_are_literal_bounded_layered_values() -> anyhow::Re
     assert_eq!(entry["prices"]["input_per_million_usd"], "0.40");
     assert_eq!(entry["prices"]["output_per_million_usd"], "1.71");
     Ok(())
+}
+
+#[test]
+fn part_models_bind_one_route_by_layer_then_identity() {
+    use kuru_core::{Mode, ModelOrigin, ModelPreference, ProjectPreferences};
+    let validator = schema();
+    for (source, valid) in [
+        ("[part_models.ifs.X]\nprovider='demo'\nmodel='m'", true),
+        (
+            "[part_models.ifs.X]\nprovider='codex'\nmodel='m'\neffort='deep'",
+            true,
+        ),
+        ("[part_models.ifs]\nX=['demo','m']", false),
+        ("[part_models.ifs.X]\nmodel='m'", false),
+        ("[part_models.ifs.X]\nprovider='demo'", false),
+        (
+            "[part_models.ifs.X]\nprovider='demo'\nmodel='m'\nroute='r'",
+            false,
+        ),
+        (
+            "[part_models.ifs.X]\nprovider='demo'\nmodel='m'\neffort=' '",
+            false,
+        ),
+        (
+            "[part_models.ifs.X]\nprovider='${PROFILE}'\nmodel='m'",
+            false,
+        ),
+        ("[part_models.ifs.' ']\nprovider='demo'\nmodel='m'", false),
+    ] {
+        assert_eq!(
+            validator.is_valid(&json_from_toml(source)),
+            valid,
+            "schema: {source}"
+        );
+        assert_eq!(parse_config(source).is_ok(), valid, "native: {source}");
+    }
+    assert!(parse_config("[part_models.ifs.X]\nprovider='unknown'\nmodel='m'").is_err());
+    let dir = TempDir::new().unwrap();
+    let project = dir.path().join("project");
+    let user = dir.path().join("user.toml");
+    let local = project.join(".kuru/config.local.toml");
+    let managed = dir.path().join("managed.toml");
+    write(&managed, "[constraints]\nprovider='codex'");
+    write(&user, "[part_models.ifs.id]\nprovider='demo'\nmodel='u'");
+    write(
+        project.join(".kuru/config.toml"),
+        "[part_models.ifs.Reader]\nprovider='responses'\nmodel='r'",
+    );
+    let mut preferences = ProjectPreferences::default();
+    preferences
+        .codex_parts
+        .entry(Mode::Ifs)
+        .or_default()
+        .insert(
+            "id".into(),
+            ModelPreference {
+                model: "saved".into(),
+                effort: None,
+            },
+        );
+    let empty = ProjectPreferences::default();
+    for (saved, local_file, expected) in [
+        (false, "", ("responses", "r", ModelOrigin::Assigned)),
+        (true, "", ("codex", "saved", ModelOrigin::Saved)),
+        (
+            true,
+            "[part_models.ifs.Reader]\nprovider='demo'\nmodel='d'",
+            ("demo", "d", ModelOrigin::Assigned),
+        ),
+        (
+            true,
+            "[part_models.ifs.Reader]\nprovider='demo'\nmodel='d'\n[codex_parts.ifs.id]\nmodel='exact'",
+            ("codex", "exact", ModelOrigin::Configured),
+        ),
+        (
+            true,
+            "[part_models.ifs.id]\nprovider='demo'\nmodel='d'\n[codex_parts.ifs.id]\nmodel='legacy'",
+            ("demo", "d", ModelOrigin::Assigned),
+        ),
+    ] {
+        let capture = |locked: bool| {
+            ConfigSnapshot::parse_with_layers(
+                Some(&user),
+                &project,
+                Some((&local, local_file)),
+                None,
+                locked.then_some(managed.as_path()),
+                Default::default(),
+            )
+            .unwrap()
+            .finalize(if saved { &preferences } else { &empty })
+            .unwrap()
+        };
+        let config = capture(false);
+        let (provider, choice, origin) = config
+            .part_selection(Mode::Ifs, "id", Some("reader"))
+            .unwrap();
+        assert_eq!((provider, choice.model.as_str(), origin), expected);
+        assert!(
+            config
+                .part_selection(Mode::Jungian, "id", Some("Reader"))
+                .is_none()
+        );
+        assert_eq!(
+            capture(true)
+                .model_settings
+                .check_assignment(Mode::Ifs, "id", Some("Reader"), provider, &choice)
+                .is_ok(),
+            provider == "codex"
+        );
+    }
+}
+
+#[test]
+fn provider_chain_shape_agrees_with_the_published_schema() {
+    let validator = schema();
+    let entry = "{provider='codex',model='base'}";
+    let next = "{provider='demo',model='demo',effort='high'}";
+    for (tail, valid) in [
+        (format!("{entry},{next}"), true),
+        (format!("{entry},{next},{entry}"), true),
+        (format!("{entry},{{provider='anthropic',model='m'}}"), true),
+        (String::new(), false),
+        (entry.to_string(), false),
+        (format!("{entry},{next},{entry},{next}"), false),
+        (format!("{entry},{{provider='demo'}}"), false),
+        (format!("{entry},{{model='m'}}"), false),
+        (
+            format!("{entry},{{provider='demo',model=' ',effort='hi'}}"),
+            false,
+        ),
+        (
+            format!("{entry},{{provider='demo',model='m',endpoint='other'}}"),
+            false,
+        ),
+    ] {
+        let source = format!("provider_chain=[{tail}]");
+        assert_eq!(
+            validator.is_valid(&json_from_toml(&source)),
+            valid,
+            "schema: {source}"
+        );
+        assert_eq!(parse_config(&source).is_ok(), valid, "native: {source}");
+    }
 }

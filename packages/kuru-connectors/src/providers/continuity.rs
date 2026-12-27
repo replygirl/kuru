@@ -188,7 +188,12 @@ fn digest(value: &impl Serialize) -> Option<Binding> {
 impl ResponsesProvider {
     pub(super) fn recipient(&self, key: Option<&str>) -> Option<Binding> {
         // The same login can rotate its bearer. A different login, key or
-        // exact endpoint must never inherit this context.
+        // exact endpoint must never inherit this context. Keep the legacy
+        // binding for built-ins, but isolate named providers even when
+        // they share both an endpoint and a key.
+        if let Some(alias) = &self.alias {
+            return digest(&("kuru-named-responses-v1", alias, &self.base, key));
+        }
         digest(&(
             &self.base,
             self.is_subscription(),

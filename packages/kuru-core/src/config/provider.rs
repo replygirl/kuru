@@ -60,6 +60,7 @@ pub struct ProviderSection {
     protocol: Option<ProviderProtocol>,
     api_base: Option<String>,
     api_key_env: Option<String>,
+    api_key_pool: Option<Vec<String>>,
     #[serde(skip_serializing_if = "ProviderModels::is_empty")]
     models: ProviderModels,
 }
@@ -106,6 +107,15 @@ impl<'a> ProviderRoute<'a> {
         }
     }
 
+    /// Check a selection before any provider-specific catalog request.
+    pub fn check_model_before_discovery(self, provider: &str, model: &str) -> Result<()> {
+        ensure!(
+            model != "auto" || !matches!(self, Self::Messages { .. }),
+            "Messages needs an explicit model. Select --model MODEL_ID from kuru --provider {provider} models"
+        );
+        Ok(())
+    }
+
     pub fn model_route(self) -> ModelRoute {
         match self {
             Self::Codex => ModelRoute::CodexSubscription,
@@ -144,7 +154,10 @@ pub(super) fn connection_leaf(path: &[String], selected: &str) -> bool {
         [section, name, key] => {
             section == "providers"
                 && name == selected
-                && matches!(key.as_str(), "protocol" | "api_base" | "api_key_env")
+                && matches!(
+                    key.as_str(),
+                    "protocol" | "api_base" | "api_key_env" | "api_key_pool"
+                )
         }
         _ => false,
     }
@@ -179,9 +192,35 @@ impl ProviderSection {
         if let Some(variable) = &self.api_key_env {
             environment_name(&format!("providers.{name}.api_key_env"), variable)?;
         }
+        if let Some(pool) = &self.api_key_pool {
+            ensure!(
+                self.api_key_env.is_none(),
+                "providers.{name} cannot set both api_key_env and api_key_pool"
+            );
+            ensure!(
+                (2..=3).contains(&pool.len()),
+                "providers.{name}.api_key_pool requires two or three variables"
+            );
+            let label = format!("providers.{name}.api_key_pool");
+            for (index, name) in pool.iter().enumerate() {
+                environment_name(&label, name)?;
+                ensure!(
+                    !pool[..index].iter().any(|earlier| {
+                        earlier == name || (cfg!(windows) && earlier.eq_ignore_ascii_case(name))
+                    }),
+                    "{label} requires distinct variable names"
+                );
+            }
+        }
         self.models
             .check(merged)
             .with_context(|| format!("invalid providers.{name}.models"))
+    }
+
+    fn first_key(&self) -> Option<&str> {
+        self.api_key_env
+            .as_deref()
+            .or_else(|| self.api_key_pool.as_ref()?.first().map(String::as_str))
     }
 
     fn route<'a>(&'a self, name: &str) -> Result<ProviderRoute<'a>> {
@@ -191,7 +230,7 @@ impl ProviderSection {
             .api_base
             .as_deref()
             .ok_or_else(|| missing("api_base"))?;
-        let api_key_env = self.api_key_env.as_deref();
+        let api_key_env = self.first_key();
         match protocol {
             ProviderProtocol::Responses => Ok(ProviderRoute::Responses {
                 api_base,
@@ -304,15 +343,66 @@ pub(super) fn fill_protocol(values: &mut toml::Value) -> Result<()> {
     Ok(())
 }
 
+/// The built-in Responses spelling shares its first-key field with the
+/// legacy top level. Its default must not mask a managed lock or appear
+/// beside a pool in effective configuration.
+pub(super) fn omit_legacy_default(values: &mut toml::Value, explicit: bool) -> Result<()> {
+    if values
+        .get("providers")
+        .and_then(|p| p.get("responses"))
+        .and_then(|s| s.get("api_key_pool"))
+        .is_some()
+    {
+        ensure!(
+            !explicit,
+            "api_key_env and providers.responses.api_key_pool cannot both be set"
+        );
+        values
+            .as_table_mut()
+            .context("expected configuration table")?
+            .remove("api_key_env");
+    }
+    Ok(())
+}
+
 impl Config {
-    pub fn provider_models(&self) -> &ProviderModels {
+    pub fn has_provider_routes(&self) -> bool {
+        self.provider_chain.is_some() || !self.part_models.is_empty()
+    }
+
+    pub fn assigned_providers(&self) -> BTreeSet<&str> {
+        self.part_models
+            .values()
+            .flat_map(|parts| parts.values())
+            .chain(self.provider_chain.iter().flatten())
+            .map(|entry| entry.provider.as_str())
+            .collect()
+    }
+
+    /// Ordered environment names only. Lookup belongs to the selected adapter.
+    pub fn provider_key_pool(&self) -> &[String] {
         self.providers
             .get(&self.provider)
+            .and_then(|section| section.api_key_pool.as_deref())
+            .unwrap_or_default()
+    }
+
+    pub fn provider_models(&self) -> &ProviderModels {
+        self.provider_models_for(&self.provider)
+    }
+
+    pub fn provider_models_for(&self, provider: &str) -> &ProviderModels {
+        self.providers
+            .get(provider)
             .map_or(ProviderModels::empty(), |section| &section.models)
     }
 
     pub fn provider_route(&self) -> Result<ProviderRoute<'_>> {
-        match self.provider.as_str() {
+        self.provider_route_for(&self.provider)
+    }
+
+    pub fn provider_route_for(&self, provider: &str) -> Result<ProviderRoute<'_>> {
+        match provider {
             "codex" => Ok(ProviderRoute::Codex),
             "demo" => Ok(ProviderRoute::Demo),
             "anthropic" => {
@@ -322,13 +412,17 @@ impl Config {
                         .and_then(|s| s.api_base.as_deref())
                         .unwrap_or("https://api.anthropic.com/v1"),
                     api_key_env: section
-                        .and_then(|s| s.api_key_env.as_deref())
+                        .and_then(ProviderSection::first_key)
                         .unwrap_or("ANTHROPIC_API_KEY"),
                 })
             }
             "responses" => Ok(ProviderRoute::Responses {
                 api_base: &self.api_base,
-                api_key_env: &self.api_key_env,
+                api_key_env: self
+                    .providers
+                    .get("responses")
+                    .and_then(ProviderSection::first_key)
+                    .unwrap_or(&self.api_key_env),
             }),
             name => {
                 section_name(name)?;
@@ -337,6 +431,47 @@ impl Config {
                     .route(name)
             }
         }
+    }
+
+    /// Called for the written settings and again after the applicable
+    /// workspace review. A template can become an OpenAI endpoint then.
+    pub(super) fn check_chain(&self) -> Result<()> {
+        let Some(chain) = &self.provider_chain else {
+            return Ok(());
+        };
+        ensure!(
+            (2..=3).contains(&chain.len()),
+            "provider_chain needs two or three entries"
+        );
+        let subscription = chain.iter().any(|entry| entry.provider == "codex");
+        for (index, entry) in chain.iter().enumerate() {
+            let position = index + 1;
+            let name = &entry.provider;
+            alias("provider", name)
+                .with_context(|| format!("invalid provider_chain entry {position}"))?;
+            entry
+                .choice
+                .validate()
+                .with_context(|| format!("invalid provider_chain entry {position} ({name})"))?;
+            let route = self
+                .provider_route_for(name)
+                .with_context(|| format!("unknown provider_chain entry {position} ({name})"))?;
+            route
+                .check_model_before_discovery(name, &entry.choice.model)
+                .with_context(|| format!("invalid provider_chain entry {position} ({name})"))?;
+            if subscription
+                && let Some((_, base)) = route.api()
+                && let Ok(url) = Url::parse(base)
+                && let Some(host) = url.host_str()
+            {
+                let host = host.trim_end_matches('.');
+                ensure!(
+                    host != "api.openai.com" && !host.ends_with(".api.openai.com"),
+                    "provider_chain entry {position} ({name}) cannot combine the OpenAI API and Codex subscription"
+                );
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn check_providers(&self) -> Result<()> {
@@ -352,6 +487,17 @@ impl Config {
             section.check_literals(name, true)?;
         }
         self.provider_route()?;
+        self.check_chain()?;
+        for parts in self.part_models.values() {
+            ensure!(parts.len() <= 1024, "too many part model selections");
+            for (selector, assignment) in parts {
+                super::selection::validate_selector(selector)?;
+                assignment.choice.validate()?;
+                self.provider_route_for(&assignment.provider)
+                    .context("invalid part_models provider")?
+                    .check_model_before_discovery(&assignment.provider, &assignment.choice.model)?;
+            }
+        }
         Ok(())
     }
 }

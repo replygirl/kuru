@@ -108,6 +108,9 @@ impl View {
             return Ok(false);
         }
         let mut part = harness.part_model(name)?;
+        if part.origin == kuru_core::ModelOrigin::Assigned {
+            return Ok(false);
+        }
         if self
             .relationships
             .iter()
@@ -148,6 +151,14 @@ pub(super) fn opened(
     Ok(notice)
 }
 
+fn binding(harness: &Harness, part: &PartModel) -> String {
+    let mut text = part.description();
+    if !harness.config.part_models.is_empty() {
+        text.push_str(&format!(" · provider {}", part.provider));
+    }
+    text
+}
+
 pub(super) async fn change(
     harness: &mut Harness,
     models: &[ModelInfo],
@@ -155,9 +166,22 @@ pub(super) async fn change(
     args: &str,
 ) -> Result<DispatchOutcome> {
     if args == "@" {
-        let mut lines = vec!["Codex choices · part · model / effort (source)".to_owned()];
-        lines.extend(display_parts(harness)?.iter().map(PartModel::description));
-        lines.push("Choose with /model @Name or /effort @Name. Use /parts for IDs.".into());
+        let mixed = !harness.config.part_models.is_empty();
+        let mut lines = vec![if mixed {
+            "Current choices · part · model / effort (source) · provider".to_owned()
+        } else {
+            "Codex choices · part · model / effort (source)".to_owned()
+        }];
+        lines.extend(
+            display_parts(harness)?
+                .iter()
+                .map(|part| binding(harness, part)),
+        );
+        lines.push(if mixed {
+            "Edit part_models in configuration. Per-part commands save Codex choices only. Use /parts for IDs.".into()
+        } else {
+            "Choose with /model @Name or /effort @Name. Use /parts for IDs.".into()
+        });
         return Ok(DispatchOutcome::Report {
             text: lines.join("\n"),
             usage: None,
@@ -165,6 +189,18 @@ pub(super) async fn change(
     }
     let (identity, value) = parse(args)?;
     let part = harness.part_model(identity)?;
+    if harness.config.provider != "codex"
+        || part.origin == kuru_core::ModelOrigin::Assigned && value != "clear"
+    {
+        let description = binding(harness, &part);
+        ensure!(
+            value.is_empty(),
+            "{description}. Per-part commands save Codex choices only. Edit part_models in configuration."
+        );
+        return Ok(DispatchOutcome::Command(format!(
+            "{description}. Edit part_models in configuration."
+        )));
+    }
     let selection = if value == "clear" {
         None
     } else {
@@ -196,7 +232,7 @@ pub(super) async fn change(
     let effective = harness.set_part_model(&part.id, selection).await?;
     Ok(DispatchOutcome::Command(format!(
         "{action} · {}",
-        effective.description()
+        binding(harness, &effective)
     )))
 }
 
@@ -239,7 +275,31 @@ fn row(lines: &mut Vec<String>, name: &str, usage: Option<&ActorUsage>) {
             counted(usage.provider_attempts, "attempt")
         ));
     }
-    lines.push(timing);
+    if let Some((route, details)) = usage.providers.first_key_value()
+        && usage.providers.len() == 1
+        && details.rejections == 0
+        && details.unconfirmed == 0
+    {
+        timing.push_str(&format!(" · {route}"));
+        lines.push(timing);
+    } else {
+        lines.push(timing);
+        for (route, details) in &usage.providers {
+            let mut summary = format!(
+                "{route} · {} answered · {} · {}",
+                details.answered,
+                counted(details.attempts, "attempt"),
+                counted(details.rejections, "rejection"),
+            );
+            if details.unconfirmed > 0 {
+                summary.push_str(&format!(" · {} unconfirmed", details.unconfirmed));
+            }
+            if details.incomplete {
+                summary.push_str(" · incomplete");
+            }
+            lines.push(summary);
+        }
+    }
     let known = &totals.known_usage;
     let complete = totals.component_complete;
     lines.push(format!(
@@ -294,7 +354,7 @@ pub(super) async fn report(harness: &Harness) -> Result<DispatchOutcome> {
     for part in display_parts(harness)? {
         row(
             &mut lines,
-            &part.description(),
+            &binding(harness, &part),
             usage.actors.remove(&part.id).as_ref(),
         );
     }

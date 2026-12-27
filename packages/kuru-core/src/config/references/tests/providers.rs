@@ -487,6 +487,283 @@ fn managed_chat_connection_retains_its_explicit_target_and_protocol() -> Result<
 }
 
 #[test]
+fn a_key_pool_has_one_source_and_every_member_stays_literal() -> Result<()> {
+    let legacy = "provider='responses'\nproviders.responses.api_key_pool=['PRIMARY','SPARE']";
+    let capture = snapshot(legacy, "", "", Default::default())?;
+    assert!(!capture.snapshot_toml()?.contains("api_key_env"));
+    let config = capture.finalize_using(&ProjectPreferences::default(), &|_| {
+        panic!("credential lookup")
+    })?;
+    assert_eq!(config.provider_route()?.api_key_env(), Some("PRIMARY"));
+    assert_eq!(config.provider_key_pool(), ["PRIMARY", "SPARE"]);
+    for locked in [
+        "constraints.api_key_env='OPENAI_API_KEY'",
+        "constraints.providers.responses.api_key_pool=['PRIMARY','OTHER']",
+    ] {
+        assert!(snapshot(legacy, "", locked, Default::default()).is_err());
+    }
+    let updated = "providers.responses.api_key_pool=['NEW','OLD']";
+    let changed = snapshot(legacy, "", "", assignments(&[updated]))?;
+    let route = changed.api_route()?.unwrap();
+    assert_eq!(route.api_key_env(), Some("NEW"));
+    assert_eq!(
+        changed
+            .finalize(&ProjectPreferences::default())?
+            .provider_key_pool(),
+        ["NEW", "OLD"]
+    );
+    assert!(snapshot(legacy, "api_key_env='OTHER'", "", Default::default()).is_err());
+    assert!(snapshot(legacy, "model='${SPARE}'", "", Default::default()).is_err());
+    let named = TWO.replace("api_key_env=\"EAST_KEY\"", "api_key_pool=['P','R']");
+    assert!(
+        snapshot(
+            &named,
+            "providers.east.api_key_env='ALSO'",
+            "",
+            Default::default()
+        )
+        .is_err()
+    );
+    assert!(snapshot(&named, "model='${R}'", "", Default::default()).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_pool_reviews_every_ordered_member_while_dormant_keys_stay_unused() -> Result<()> {
+    let personal = TWO.replace("api_key_env=\"EAST_KEY\"", "");
+    let claim = |keys: &str| -> Result<_> {
+        let written = snapshot(
+            &personal,
+            &format!("providers.east.api_key_pool={keys}"),
+            "",
+            Default::default(),
+        )?;
+        let _ = written
+            .references
+            .selected("EAST", &|_| Ok("https://service.example/v1".into()))?;
+        let bound = written.bind_workspace_targets()?;
+        assert!(bound.references.values[&key("WEST")].get().is_none());
+        Ok(bound
+            .manifest()
+            .claims()
+            .iter()
+            .find(|claim| claim.category() == AuthorityClaimCategory::ResponsesRoute)
+            .unwrap()
+            .digest())
+    };
+    let approved = claim("['P','R','S']")?;
+    assert_ne!(approved, claim("['P','R','Q']")?);
+    assert_ne!(approved, claim("['P','S','R']")?);
+    Ok(())
+}
+
+#[test]
+fn part_models_keep_managed_constraints_from_both_sections() -> Result<()> {
+    let config = snapshot(
+        "[codex_parts.ifs.id]\nmodel='locked'\n[part_models.ifs.id]\nprovider='demo'\nmodel='other'",
+        "",
+        "constraints.codex_parts.ifs.id.model='locked'\n[constraints.part_models.ifs.id]\nprovider='demo'\nmodel='other'",
+        Default::default(),
+    )?
+    .finalize(&Default::default())?;
+    for model in ["other", "locked"] {
+        let choice = crate::ModelPreference {
+            model: model.into(),
+            effort: None,
+        };
+        assert!(
+            config
+                .model_settings
+                .check_assignment(Mode::Ifs, "id", None, "demo", &choice)
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn part_models_bind_only_authorized_secondary_endpoints() -> Result<()> {
+    use AuthorityClaimCategory as Claim;
+    let capture = |base: &str| -> Result<ConfigSnapshot> {
+        let written = snapshot(
+            TWO,
+            "[part_models.ifs.Reader]\nprovider='west'\nmodel='${READ_MODEL}'",
+            "",
+            Default::default(),
+        )?;
+        let _ = written.references.selected("WEST", &|_| Ok(base.into()))?;
+        let bound = written.bind_workspace_targets()?;
+        assert!(bound.references.values[&key("READ_MODEL")].get().is_none());
+        assert!(bound.references.values[&key("EAST")].get().is_none());
+        Ok(bound)
+    };
+    let first = capture("https://one.example")?;
+    assert_ne!(
+        first.manifest().full_digest(),
+        capture("https://two.example")?.manifest().full_digest()
+    );
+    assert!(
+        first
+            .manifest()
+            .claims()
+            .iter()
+            .any(|c| c.category() == Claim::ProviderRouting)
+    );
+    let inactive = first
+        .clone()
+        .for_command([Claim::ResponsesRoute].into())
+        .finalize_using(&Default::default(), &|name| {
+            assert_eq!(name, "EAST");
+            Ok("https://east.example".into())
+        })?;
+    assert_eq!(inactive.providers.len(), 1);
+    assert!(inactive.part_models.is_empty());
+    let selected = first
+        .for_command(
+            [
+                Claim::ResponsesRoute,
+                Claim::ModelEnvironment,
+                Claim::ProviderRouting,
+            ]
+            .into(),
+        )
+        .finalize_using(&Default::default(), &|name| {
+            assert_eq!(name, "READ_MODEL");
+            Ok("r".into())
+        })?;
+    assert_eq!(selected.providers.len(), 2);
+    assert_eq!(
+        selected.provider_route_for("west")?.api(),
+        Some((ProviderProtocol::Responses, "https://one.example"))
+    );
+    assert_eq!(selected.part_models[&Mode::Ifs]["Reader"].choice.model, "r");
+    Ok(())
+}
+
+#[test]
+fn provider_chain_identifies_openai_by_destination_and_names_bad_entries() -> Result<()> {
+    let pair = "provider_chain=[{provider='codex',model='a'},{provider='mirror',model='b'}]";
+    let unknown = user(pair).err().unwrap().to_string();
+    assert!(unknown.contains("entry 2 (mirror)"), "{unknown}");
+    assert!(user(&pair.replace("mirror", "responses")).is_err());
+    for protocol in ["responses", "chat-completions"] {
+        let section = |host: &str| {
+            format!(
+                "{pair}\n[providers.mirror]\nprotocol='{protocol}'\napi_key_env='MIRROR_KEY'\napi_base='https://{host}/v1/private_path'"
+            )
+        };
+        for host in [
+            "api.openai.com",
+            "API.OpenAI.com.:443",
+            "eu.api.openai.com",
+            "api%2Eopenai.com",
+        ] {
+            let error = user(&section(host)).err().unwrap().to_string();
+            assert!(
+                error.contains("entry 2 (mirror)")
+                    && error.contains("OpenAI")
+                    && !error.contains("private_path"),
+                "{error}"
+            );
+        }
+        user(&section("api.openai.com.example"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn provider_chain_checks_expanded_targets_after_authority_and_binds_order() -> Result<()> {
+    use AuthorityClaimCategory as Claim;
+    let chain = "provider_chain=[{provider='codex',model='a'},{provider='west',model='${CHOICE}'}]";
+    let capture = |choices: &str, target: &str| -> Result<ConfigSnapshot> {
+        let snapshot = snapshot(TWO, choices, "", Default::default())?;
+        assert!(snapshot.references.values[&key("WEST")].get().is_none());
+        let _ = snapshot
+            .references
+            .selected("WEST", &|_| Ok(target.into()))?;
+        let bound = snapshot.bind_workspace_targets()?;
+        assert!(bound.references.values[&key("CHOICE")].get().is_none());
+        assert!(
+            bound
+                .manifest()
+                .claims()
+                .iter()
+                .any(|c| c.category() == Claim::ModelEnvironment)
+        );
+        assert!(
+            bound
+                .manifest()
+                .claims()
+                .iter()
+                .any(|c| c.category() == Claim::ProviderRouting)
+        );
+        Ok(bound)
+    };
+    // A non-actor command cannot expand an inactive endpoint or
+    // accidentally interpret its absence as the default OpenAI API.
+    let unselected = snapshot(
+        "api_base='${CUSTOM}'",
+        "provider_chain=[{provider='codex',model='a'},{provider='responses',model='b'}]",
+        "",
+        Default::default(),
+    )?
+    .for_command(BTreeSet::new())
+    .finalize_using(&Default::default(), &|_| panic!("read on inspection"))?;
+    assert!(unselected.provider_chain.is_none());
+    let target = "https://api.openai.com/private-expanded";
+    let first = capture(chain, target)?;
+    let alternative = capture(chain, "https://ok.example/v1")?;
+    let swapped = capture(
+        "provider_chain=[{provider='west',model='${CHOICE}'},{provider='codex',model='a'}]",
+        target,
+    )?;
+    assert_ne!(
+        first.manifest().full_digest(),
+        swapped.manifest().full_digest()
+    );
+    assert_ne!(
+        first.manifest().full_digest(),
+        alternative.manifest().full_digest()
+    );
+    let inactive = first
+        .clone()
+        .for_command([Claim::ResponsesRoute].into())
+        .finalize_using(&Default::default(), &|name| {
+            assert_eq!(name, "EAST");
+            Ok("https://east.example".into())
+        })?;
+    assert!(inactive.provider_chain.is_none());
+    let resolve = |written: ConfigSnapshot| {
+        written
+            .for_command(
+                [
+                    Claim::ProviderRouting,
+                    Claim::ResponsesRoute,
+                    Claim::ModelEnvironment,
+                ]
+                .into(),
+            )
+            .finalize_using(&Default::default(), &|name| match name {
+                "CHOICE" => Ok("alternate".into()),
+                "EAST" => Ok("https://east.example".into()),
+                name => panic!("unexpected reference to {name}"),
+            })
+    };
+    let error = resolve(first).unwrap_err().to_string();
+    assert!(
+        error.contains("entry 2 (west)") && !error.contains("private-expanded"),
+        "{error}"
+    );
+    let config = resolve(alternative)?;
+    assert_eq!(
+        config.assigned_providers(),
+        BTreeSet::from(["codex", "west"])
+    );
+    assert_eq!(config.provider_chain.unwrap()[1].choice.model, "alternate");
+    Ok(())
+}
+
+#[test]
 fn messages_routes_bind_the_selected_endpoint_key_and_model() -> Result<()> {
     use AuthorityClaimCategory as Claim;
     let defaults = snapshot(

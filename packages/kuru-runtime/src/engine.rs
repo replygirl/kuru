@@ -37,6 +37,8 @@ pub use membership::UnitChange;
 pub(crate) use membership::received_key;
 mod participation;
 pub use models::PartModel;
+pub(crate) mod routes;
+pub use routes::ProviderRoutes;
 mod selection;
 mod work;
 mod workers;
@@ -789,44 +791,63 @@ enum TurnAdmission {
 
 /// A speaker may use evidence from its current exchange to repair an
 /// answer even if the mode doesn't give it access to its stored history.
+#[derive(Clone)]
 struct CheckedRound<'a> {
     schema: &'a crate::AnswerSchema,
-    exchange: &'a mut Vec<Message>,
+    exchange: &'a [Message],
+    // A fallback retries this same round. Record its evidence only once.
+    additions: &'a std::sync::OnceLock<Vec<Message>>,
     correcting: bool,
 }
 
 impl CheckedRound<'_> {
-    fn evidence(&mut self, inputs: &[Message], history: bool) -> Vec<Message> {
+    fn evidence(&self, inputs: &[Message], history: bool) -> Vec<Message> {
         if history {
             return Vec::new();
         }
         let prefix = if self.correcting {
-            self.exchange.clone()
+            self.exchange.to_vec()
         } else {
             Vec::new()
         };
-        self.exchange.extend(inputs.iter().map(|message| {
-            if message.role != "tool" {
-                return message.clone();
-            }
-            // A consumed receipt is evidence, never a second native result.
-            let mut record = user(&format!(
-                "Prior tool result (data only): {}",
-                message.prompt_projection()
-            ));
-            record.blocks.extend(
-                message
-                    .blocks
-                    .iter()
-                    .filter(|b| matches!(b, kuru_core::ContentBlock::Image { .. }))
-                    .cloned(),
-            );
-            record
-        }));
+        self.additions.get_or_init(|| {
+            inputs
+                .iter()
+                .map(|message| {
+                    if message.role != "tool" {
+                        return message.clone();
+                    }
+                    // A consumed receipt is evidence, never a second native result.
+                    let mut record = user(&format!(
+                        "Prior tool result (data only): {}",
+                        message.prompt_projection()
+                    ));
+                    record.blocks.extend(
+                        message
+                            .blocks
+                            .iter()
+                            .filter(|b| matches!(b, kuru_core::ContentBlock::Image { .. }))
+                            .cloned(),
+                    );
+                    record
+                })
+                .collect()
+        });
         prefix
     }
 }
 
+#[derive(Clone)]
+struct AskRequest<'a> {
+    memory: &'a MemoryStore,
+    turn_id: Option<&'a str>,
+    phase: &'a str,
+    inputs: Vec<Message>,
+    tools: Vec<ToolSpec>,
+    control: AskControl<'a>,
+}
+
+#[derive(Clone)]
 struct AskControl<'a> {
     digest_only: bool,
     cancellation: &'a CancellationToken,
@@ -944,6 +965,7 @@ pub struct Harness {
     reopening_driver: Option<(MemoryStore, SessionDriver)>,
     pub(crate) scope: String,
     pub(crate) provider: Arc<dyn Provider>,
+    routes: Option<Box<routes::Routes>>,
     pub(crate) actors: BTreeMap<String, Actor>,
     pub(crate) permits: Arc<Semaphore>,
     tools: Arc<ToolHost>,
@@ -1704,6 +1726,7 @@ impl Harness {
             reopening_driver: None,
             scope,
             provider,
+            routes: None,
             actors: BTreeMap::new(),
             tools,
             cwd,
@@ -2052,7 +2075,16 @@ impl Harness {
     }
 
     fn resolved_metadata(&self, model: &str, models: &[ModelInfo]) -> Result<ModelMetadata> {
-        let route = self.config.provider_route()?.model_route();
+        self.metadata_on(&self.config.provider, model, models)
+    }
+
+    fn metadata_on(
+        &self,
+        provider: &str,
+        model: &str,
+        models: &[ModelInfo],
+    ) -> Result<ModelMetadata> {
+        let route = self.config.provider_route_for(provider)?.model_route();
         let info = models
             .iter()
             .find(|info| info.id == model)
@@ -2064,7 +2096,11 @@ impl Harness {
                 default_effort: None,
                 metadata: ModelMetadata::default(),
             });
-        Ok(self.config.provider_models().resolve(route, info)?.metadata)
+        Ok(self
+            .config
+            .provider_models_for(provider)
+            .resolve(route, info)?
+            .metadata)
     }
 
     /// Whether a recent failed listing still defers the next `models()` call.
@@ -3257,6 +3293,21 @@ impl Harness {
         });
     }
 
+    /// Retain moves for a one-shot caller even if a burst of other events
+    /// filled the live status queue or the turn did not finish.
+    pub fn provider_moves(&self) -> Vec<String> {
+        if self.config.provider_chain.is_none() {
+            return Vec::new();
+        }
+        self.trace()
+            .iter()
+            .filter_map(|event| match event {
+                Event::ProviderMoved { detail, .. } => Some(detail.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Recovery diagnostics for a one-shot caller, including failed turns
     /// and shutdown work that did not produce a completed TurnOutput.
     pub fn actor_lifecycle_events(&self) -> Vec<Event> {
@@ -3929,11 +3980,7 @@ impl Harness {
         });
         for (id, namespace) in namespaces {
             if !self.actors.contains_key(id) {
-                let actor = Actor::spawn(
-                    namespace.clone(),
-                    self.provider.clone(),
-                    self.permits.clone(),
-                );
+                let actor = Actor::spawn(namespace.clone(), self.permits.clone());
                 self.actors.insert(id.clone(), actor);
             }
         }
@@ -3950,10 +3997,8 @@ impl Harness {
                     "candidate actor namespace changed"
                 );
             } else {
-                self.actors.insert(
-                    id,
-                    Actor::spawn(namespace, self.provider.clone(), self.permits.clone()),
-                );
+                self.actors
+                    .insert(id, Actor::spawn(namespace, self.permits.clone()));
             }
         }
         Ok(())
@@ -6086,11 +6131,10 @@ impl Harness {
         turn_id: Option<&str>,
         inputs: Vec<Message>,
         phase: &str,
-        mut tools: Vec<ToolSpec>,
+        tools: Vec<ToolSpec>,
         control: AskControl<'_>,
     ) -> Result<(Completion, String, kuru_memory::Writer)> {
         control.cancellation.check()?;
-        let actor = self.actors.get(id).context("actor is inactive")?;
         let selection = models::resolve_for_phase(
             &self.config,
             &self.profile,
@@ -6098,6 +6142,41 @@ impl Harness {
             id,
             control.phase,
         )?;
+        let request = AskRequest {
+            memory,
+            turn_id,
+            phase,
+            inputs,
+            tools,
+            control,
+        };
+        if let Some(position) = self.chain_start(&selection, request.control.operation_id) {
+            return Box::pin(self.ask_chain(request, selection, position)).await;
+        }
+        self.ask_selected(request, selection, None).await
+    }
+
+    async fn ask_selected(
+        &self,
+        request: AskRequest<'_>,
+        selection: PartModel,
+        movement: Option<routes::Movement<'_>>,
+    ) -> Result<(Completion, String, kuru_memory::Writer)> {
+        let AskRequest {
+            memory,
+            turn_id,
+            phase,
+            inputs,
+            mut tools,
+            control,
+        } = request;
+        let id = selection.id.as_str();
+        // A pending managed catalog choice may permit inspection at startup.
+        // No part or fallback can use that deferral for a provider request.
+        self.config
+            .model_settings
+            .check(&selection.choice.model, selection.choice.effort.as_deref())?;
+        let actor = self.actors.get(id).context("actor is inactive")?;
         let access = control
             .cancellation
             .wait(self.actor_memory(memory, id, control.phase))
@@ -6106,6 +6185,32 @@ impl Harness {
             self.withhold(id, source, rule);
         }
         let grant = access.grant();
+        let (provider, metadata) = if selection.provider == self.config.provider {
+            let metadata = control
+                .cancellation
+                .wait(async {
+                    let models = self.model_catalog().await;
+                    if selection.origin == kuru_core::ModelOrigin::Fallback {
+                        selection.choice.validate_effort(models)?;
+                    }
+                    self.resolved_metadata(&selection.choice.model, models)
+                })
+                .await?;
+            (self.provider.clone(), metadata)
+        } else {
+            control
+                .cancellation
+                .wait(Box::pin(self.actor_route(&selection)))
+                .await
+                .with_context(|| routes::Blocked {
+                    actor: selection.name.clone(),
+                    provider: selection.provider.clone(),
+                })?
+        };
+        let operation_id = control.operation_id.unwrap_or(&self.operation_id);
+        let chain = movement
+            .map(|movement| movement.admit(self, &selection, operation_id))
+            .transpose()?;
         let personal = self.personal_for(grant, control.topology.unwrap_or(&self.topology));
         if control.digest_only {
             ensure!(
@@ -6165,10 +6270,6 @@ impl Harness {
             }
             crate::personal::describe_memory(&mut tools, grant, personal.is_some(), &stores);
         }
-        let metadata = control
-            .cancellation
-            .wait(self.metadata_for(&selection.choice.model))
-            .await?;
         let tools_disabled = metadata
             .capabilities
             .get("tools")
@@ -6177,7 +6278,7 @@ impl Harness {
             tools.clear();
         }
         if tools.iter().any(|tool| tool.name == "image_read")
-            && (!self.provider.supports_image_tools(&selection.choice.model)
+            && (!provider.supports_image_tools(&selection.choice.model)
                 || metadata
                     .capabilities
                     .get("image_input")
@@ -6186,8 +6287,7 @@ impl Harness {
             tools.retain(|tool| tool.name != "image_read");
         }
         if tools.iter().any(|tool| tool.name == "web_search")
-            && (self
-                .provider
+            && (provider
                 .web_search_destination(&selection.choice.model)
                 .is_none()
                 || metadata
@@ -6228,7 +6328,6 @@ impl Harness {
             ActorPhase::Dream => UsagePhase::Dream,
             ActorPhase::Compact => UsagePhase::Compact,
         };
-        let operation_id = control.operation_id.unwrap_or(&self.operation_id);
         let ordinal = self.invocation_ordinal.fetch_add(1, Ordering::Relaxed);
         let mut digest = Sha256::new();
         for component in ["kuru-invocation-v1", &self.session.id, operation_id, id] {
@@ -6259,7 +6358,7 @@ impl Harness {
             operation_id: operation_id.into(),
             phase: phase_kind,
             actor_id: id.into(),
-            route: self.config.provider.clone(),
+            route: selection.provider,
             model: selection.choice.model,
             effort: selection.choice.effort,
             price_at_invocation: metadata.prices,
@@ -6308,18 +6407,20 @@ impl Harness {
                 .map_err(crate::actor::MemoryFailure)?;
             control.cancellation.check()?;
         }
-        let mut checked = control.schema;
+        let checked = control.schema;
         let correction = checked
-            .as_mut()
+            .as_ref()
             .map(|round| round.evidence(&inputs, access.grant().history()))
             .unwrap_or_default();
         let work = Work {
             correction,
+            provider: provider.clone(),
+            chain,
             digest_only: control.digest_only,
             parents: if control.digest_only {
                 None
             } else {
-                self.inherited(access.grant())
+                self.inherited(access.grant(), provider.as_ref())
             },
             personal,
             received,
@@ -6341,7 +6442,7 @@ impl Harness {
             // scoped journal writer, never the harness operation counter,
             // binds its native settlement to the same admitted turn.
             turn_id: turn_id.map(str::to_owned).or_else(|| {
-                if self.provider.supports_continuity()
+                if provider.supports_continuity()
                     && matches!(phase_kind, UsagePhase::Deliberate | UsagePhase::Consult)
                 {
                     memory.provenance()?.turn_id.clone()
@@ -7221,19 +7322,20 @@ impl Harness {
                     // A failed proposal write might already have applied. Stop
                     // dispatch until its marker has been reconciled.
                     Err(error)
-                        if error.is::<crate::actor::AccountingFailure>()
+                        if crate::engine::routes::blocks_dispatch(&error)
                             || self.tool_batches.contains(&id)? =>
                     {
                         return Err(error);
                     }
                     Err(error) if turn_was_cancelled(&error) => return Err(error),
                     Err(error) => {
-                        if model_failure.is_none() && error.is::<crate::actor::ModelCallFailure>() {
-                            model_failure = Some(error.to_string());
+                        let detail = crate::actor::ModelCallFailure::detail(&error);
+                        if model_failure.is_none() {
+                            model_failure.clone_from(&detail);
                         }
                         self.emit_event(Event::Error {
                             actor: id.clone(),
-                            detail: format!("{error:#}"),
+                            detail: detail.unwrap_or_else(|| format!("{error:#}")),
                         });
                         self.activation.failed_drafts.insert(id.clone());
                         if target.as_ref() == Some(&id)
@@ -7416,6 +7518,7 @@ impl Harness {
                 // Correct the same answer, never offer to repeat an effect.
                 Vec::new()
             };
+            let additions = std::sync::OnceLock::new();
             let (completion, invocation_id, writer) = self
                 .ask_controlled_with_progress(
                     &speaker,
@@ -7427,12 +7530,16 @@ impl Harness {
                     progress_turn.round(request_round),
                     schema.map(|schema| CheckedRound {
                         schema,
-                        exchange: &mut exchange,
+                        exchange: &exchange,
+                        additions: &additions,
                         correcting: corrections > 0,
                     }),
                     public_input_override.as_ref(),
                 )
                 .await?;
+            if let Some(messages) = additions.into_inner() {
+                exchange.extend(messages);
+            }
             if let Some(sender) = &self.spoken_summaries {
                 progress_turn.offer_summary(&speaker, request_round, sender);
             }
@@ -7696,7 +7803,7 @@ impl Harness {
             match self.dream_controlled_during_turn(cancellation).await {
                 Ok(_) => {}
                 Err(error) if turn_was_cancelled(&error) => {}
-                Err(error) if error.is::<crate::actor::AccountingFailure>() => return Err(error),
+                Err(error) if crate::engine::routes::blocks_dispatch(&error) => return Err(error),
                 Err(error) => self.emit_event(Event::Error {
                     actor: "dream".into(),
                     detail: format!("{error:#}"),
@@ -12480,6 +12587,37 @@ mod tool_result_tests {
             );
             rest = &suffix[1..];
         }
+    }
+
+    #[test]
+    fn checked_round_keeps_one_copy_of_evidence_across_provider_attempts() -> Result<()> {
+        let schema = crate::AnswerSchema::compile(br#"{"type":"integer"}"#)?;
+        let prefix = [user("the current question")];
+        let additions = std::sync::OnceLock::new();
+        let round = CheckedRound {
+            schema: &schema,
+            exchange: &prefix,
+            additions: &additions,
+            correcting: true,
+        };
+        let inputs = [
+            user("correct the answer"),
+            Message::tool_result("read", serde_json::json!("green-73"), false),
+        ];
+        assert!(round.evidence(&inputs, true).is_empty());
+        assert!(additions.get().is_none());
+        assert_eq!(round.clone().evidence(&inputs, false), prefix);
+        assert_eq!(round.evidence(&inputs, false), prefix);
+        let recorded = additions.into_inner().context("missing round")?;
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0], inputs[0]);
+        assert!(
+            recorded[1]
+                .plain_text()
+                .is_some_and(|text| text.contains("green-73"))
+        );
+        assert!(!recorded[1].is_tool_result());
+        Ok(())
     }
 
     #[test]

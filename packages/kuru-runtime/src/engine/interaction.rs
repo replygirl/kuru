@@ -276,7 +276,7 @@ impl Harness {
                 }
                 Err(error)
                     if turn_was_cancelled(&error)
-                        || error.is::<crate::actor::AccountingFailure>() =>
+                        || crate::engine::routes::blocks_dispatch(&error) =>
                 {
                     return Err(error);
                 }
