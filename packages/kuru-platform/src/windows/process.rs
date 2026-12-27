@@ -263,7 +263,9 @@ impl NativeSpawnSpec {
     }
 
     pub async fn spawn(self) -> io::Result<NativeChild> {
-        let (mut child, verified) = self.spawn_retained().await?;
+        // Keep pipe setup and native creation state off the caller's future.
+        // This allocation runs only when we actually start a process.
+        let (mut child, verified) = Box::pin(self.spawn_retained()).await?;
         // Only the internal platform fixture can set a package identity on
         // this path. Product calls use spawn_isolated and retain the owner.
         if let Err(error) = verified {
