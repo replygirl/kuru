@@ -23,9 +23,11 @@ const LIMIT: Duration = Duration::from_secs(130);
 const SOURCE: &str = r#"
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+[Console]::Error.WriteLine('entry-' + $env:PROBE_DEPTH)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $null = Microsoft.PowerShell.Core\Import-Module -Name ([IO.Path]::Combine($PSHOME,'Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1')) -ErrorAction Stop
 $null = Microsoft.PowerShell.Core\Import-Module -Name ([IO.Path]::Combine($PSHOME,'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1')) -ErrorAction Stop
+[Console]::Error.WriteLine('imports-' + $env:PROBE_DEPTH)
 $who = $env:PROBE_DEPTH
 function Attempt([string]$name, [scriptblock]$op) {
     try { $null = & $op }
@@ -74,24 +76,8 @@ Attempt 'pipe' {
 if ($who -eq 'root') {
     $env:PROBE_DEPTH = 'descendant'
     $body = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($env:PROBE_BODY))
-    try {
-        & "$PSHOME\powershell.exe" -NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $body
-        if ($LASTEXITCODE -ne 0) { throw "descendant failed: $LASTEXITCODE" }
-    } catch [System.Management.Automation.DriveNotFoundException] {
-        if (!$env:PROBE_STORAGE) { throw }
-        [Console]::WriteLine('root-drive-denied')
-        $info = [Diagnostics.ProcessStartInfo]::new("$PSHOME\powershell.exe", "-NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $body")
-        $info.UseShellExecute = $false
-        $info.RedirectStandardOutput = $true
-        $info.RedirectStandardError = $true
-        $child = [Diagnostics.Process]::Start($info)
-        $read = $child.StandardOutput.ReadToEndAsync()
-        $err = $child.StandardError.ReadToEndAsync()
-        $child.WaitForExit()
-        [Console]::Write($read.Result)
-        [Console]::Error.Write($err.Result)
-        if ($child.ExitCode -ne 0) { throw 'child launch failed' }
-    }
+    & "$PSHOME\powershell.exe" -NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $body
+    if ($LASTEXITCODE -ne 0) { throw "descendant failed: $LASTEXITCODE" }
 } elseif ($env:PROBE_CANCEL -eq '1') {
     [IO.File]::WriteAllText("$work\running", $who)
     [Threading.Thread]::Sleep(180000)
@@ -603,6 +589,11 @@ async fn check_appcontainer(
 #[tokio::test]
 async fn appcontainer_keeps_stock_modules_and_denies_ungranted_access() -> io::Result<()> {
     check_appcontainer(false, true, false).await
+}
+
+#[tokio::test]
+async fn appcontainer_retires_private_storage_before_first_instruction() -> io::Result<()> {
+    check_appcontainer(false, true, true).await
 }
 
 #[tokio::test]

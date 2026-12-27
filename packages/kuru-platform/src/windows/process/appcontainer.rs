@@ -276,6 +276,7 @@ impl Identity {
             vec![
                 capability("registryRead")?,
                 capability("lpacInstrumentation")?,
+                capability("lpacCom")?,
             ]
         } else {
             vec![]
