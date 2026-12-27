@@ -19,6 +19,7 @@ pub(super) struct Dispatch<'a> {
     pub(super) images: kuru_connectors::images::Attachments,
     pub(super) used: usize,
     pub(super) jobs: Vec<work::Assignment>,
+    pub(super) handoffs: workers::Counts,
     pub(super) speaker_results: Vec<work::Reply>,
     pub(super) input_tokens: u64,
     pub(super) output_tokens: u64,
@@ -446,6 +447,18 @@ impl Harness {
                 });
                 if instructions_refreshed {
                     Ok("New path-specific instructions were activated. Replan this call before executing it; the original call made no change.".to_owned())
+                } else if call.name == "delegate" {
+                    self.reconcile().await?;
+                    cancellation.check()?;
+                    let response = Box::pin(self.delegate(turn, actor, &call)).await;
+                    if let Err(error) = &response
+                        && (error.is::<crate::actor::AccountingFailure>()
+                            || error.is::<crate::actor::MemoryFailure>())
+                    {
+                        return Err(response.unwrap_err());
+                    }
+                    trace_settled_admission(&call, &response, admitted);
+                    response
                 } else if call.name == "web_search" {
                     let response = Box::pin(self.web_search(turn, actor, &call)).await;
                     if let Err(error) = &response

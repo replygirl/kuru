@@ -1,6 +1,6 @@
 //! Work declarations are data. Only the runtime can admit an action,
 //! issue a request or change a workspace.
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -47,6 +47,25 @@ pub enum Handoffs {
     },
 }
 
+impl Handoffs {
+    /// Maximum admitted handoffs to (parts, workers). Both still draw from
+    /// the one turn allowance. With a single slot either route can use it.
+    pub fn ceilings(self, tool_cap: usize) -> (usize, usize) {
+        match self {
+            Self::None => (0, 0),
+            Self::Parts => (tool_cap, 0),
+            Self::Workers => (0, tool_cap),
+            Self::Mixed { parts, workers } if parts > 0 && workers > 0 => {
+                let total = u128::from(parts) + u128::from(workers);
+                let share =
+                    |weight: u16| (tool_cap as u128 * u128::from(weight)).div_ceil(total) as usize;
+                (share(parts), share(workers))
+            }
+            Self::Mixed { .. } => (0, 0),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkResults {
@@ -77,17 +96,13 @@ pub enum BackgroundAccess {
 
 impl WorkPolicy {
     pub fn validate(self) -> Result<()> {
-        match self.handoffs {
-            Handoffs::None | Handoffs::Parts => return Ok(()),
-            Handoffs::Workers => {}
-            Handoffs::Mixed { parts, workers } => {
-                ensure!(
-                    parts > 0 && workers > 0,
-                    "work.handoffs.mixed requires positive weights"
-                );
-            }
+        if let Handoffs::Mixed { parts, workers } = self.handoffs {
+            ensure!(
+                parts > 0 && workers > 0,
+                "work.handoffs.mixed requires positive weights"
+            );
         }
-        bail!("work.handoffs requests unavailable workers")
+        Ok(())
     }
 }
 
@@ -137,7 +152,7 @@ mod tests {
     }
 
     #[test]
-    fn retained_worker_preference_is_refused_before_activation() {
+    fn handoff_weights_bound_each_destination_and_admit_a_single_slot() {
         let mut profile = ModeProfile::builtin(Mode::Ifs);
         for preference in [json!("workers"), json!({"mixed":{"parts":1,"workers":7}})] {
             profile.work.handoffs = serde_json::from_value(preference.clone()).unwrap();
@@ -145,9 +160,14 @@ mod tests {
                 serde_json::to_value(profile.work.handoffs).unwrap(),
                 preference
             );
-            let error = profile.validate(128).unwrap_err().to_string();
-            assert!(error.contains("work.handoffs") && error.contains("unavailable workers"));
+            profile.validate(128).unwrap();
         }
+        assert_eq!(Handoffs::None.ceilings(8), (0, 0));
+        assert_eq!(Handoffs::Parts.ceilings(8), (8, 0));
+        assert_eq!(Handoffs::Workers.ceilings(8), (0, 8));
+        assert_eq!(profile.work.handoffs.ceilings(1), (1, 1));
+        assert_eq!(profile.work.handoffs.ceilings(8), (1, 7));
+        assert_eq!(profile.work.handoffs.ceilings(9), (2, 8));
         profile.work.handoffs = Handoffs::Mixed {
             parts: 0,
             workers: 1,

@@ -876,6 +876,25 @@ impl ToolHost {
         }
     }
 
+    /// Return exactly the admitted task. The runtime owns worker accounting,
+    /// permission checks for subsequent tools and the lifetime of the turn.
+    pub async fn prepare_worker<'a>(
+        &self,
+        arguments: &'a Value,
+        approval: Option<&ApprovalSender>,
+    ) -> Result<&'a str> {
+        let brief = crate::permissions::worker_brief(arguments).context(
+            "delegate needs a single brief up to 4096 bytes, without secrets or terminal controls",
+        )?;
+        self.authorize_outbound(
+            PermissionSelector::native(NativeTool::Delegate),
+            arguments,
+            approval,
+        )
+        .await?;
+        Ok(brief)
+    }
+
     /// The runtime can submit a separate, accounted provider request only
     /// with this move-only proof of permission for its exact query.
     pub async fn prepare_web_search(
@@ -1801,6 +1820,7 @@ impl ToolHost {
             "shell_kill" => (native(NativeTool::ShellKill), None),
             "web_fetch" => (native(NativeTool::WebFetch), None),
             "web_search" => (native(NativeTool::WebSearch), None),
+            "delegate" => (native(NativeTool::Delegate), None),
             "ask_user" => (native(NativeTool::AskUser), None),
             _ => (
                 self.mcp
@@ -2046,6 +2066,9 @@ impl ToolHost {
             }
             "web_search" => Err(ToolFailure::built_in(anyhow::anyhow!(
                 "web search needs an active ChatGPT subscription turn. Use kuru run."
+            ))),
+            "delegate" => Err(ToolFailure::built_in(anyhow::anyhow!(
+                "delegation requires an active turn in a mode that permits workers"
             ))),
             "web_fetch" => {
                 let execution = async {

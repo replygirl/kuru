@@ -15,6 +15,9 @@ pub enum ResponseOutcome {
 pub enum TurnLimitReason {
     ToolCalls,
     PeerRounds,
+    HandoffShare,
+    WorkerFanOut,
+    WorkerRequests,
     LegacyUnspecified,
 }
 

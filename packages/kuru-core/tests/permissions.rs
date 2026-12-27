@@ -148,6 +148,7 @@ fn overlapping_rules_ignore_array_order_and_legacy_flags_are_only_fallbacks() {
         NativeTool::Shell,
         NativeTool::WebFetch,
         NativeTool::WebSearch,
+        NativeTool::Delegate,
     ] {
         assert_eq!(
             config.permission_decision(&PermissionSelector::native(name), None),

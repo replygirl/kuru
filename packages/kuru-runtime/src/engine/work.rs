@@ -5,7 +5,7 @@ use super::{
     dispatch::{Dispatch, Mail},
     *,
 };
-use kuru_core::{Handoffs, WorkResults};
+use kuru_core::WorkResults;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -85,10 +85,16 @@ impl Harness {
         sender: &str,
         call: &ToolCall,
     ) -> Result<String> {
-        ensure!(
-            self.profile.work.handoffs == Handoffs::Parts,
-            "mode denied peer work"
-        );
+        let (slots, _) = self
+            .profile
+            .work
+            .handoffs
+            .ceilings(self.config.max_tool_calls);
+        ensure!(slots > 0, "mode denied peer work");
+        if turn.handoffs.parts >= slots {
+            self.handoff_limit(turn, TurnLimitReason::HandoffShare);
+            bail!("peer handoff share reached")
+        }
         let request = serde_json::from_value::<Request>(call.arguments.clone())
             .map_err(|_| anyhow::anyhow!("peer_work needs a recipient and task"))?;
         ensure!(
@@ -118,6 +124,7 @@ impl Harness {
         turn.participation
             .join(self, &actor, crate::JoinCause::Work)?;
         self.activation.charge_exchange(charges);
+        turn.handoffs.parts += 1;
         let index = turn.used;
         turn.jobs.push(Assignment {
             sender: sender.into(),

@@ -181,7 +181,7 @@ The reader SHALL support the same shared stores, visibility rules, consolidation
 
 ### Requirement: Declarative equal-peer work
 
-Each flow SHALL expose independent, closed, serializable choices for order, symmetric workspace tool participation, handoff destinations and relative use, result routing, speaker contributions and background command result and takeover access. Defaults SHALL permit every built-in part to act under runtime permissions and use peers only. Validation MUST reject standing tool privilege, supervision and unavailable worker destinations by statement before activation.
+Each flow SHALL expose independent, closed, serializable choices for order, symmetric workspace tool participation, handoff destinations and relative use, result routing, speaker contributions and background command result and takeover access. Defaults SHALL permit every built-in part to act under runtime permissions and use peers only. Validation MUST reject standing tool privilege, supervision and invalid handoff weights by statement before activation.
 
 #### Scenario: Peer work by default
 - **WHEN** a built-in mode uses the default declarations
@@ -189,7 +189,8 @@ Each flow SHALL expose independent, closed, serializable choices for order, symm
 
 #### Scenario: Explicit worker preference
 - **WHEN** a mode describes workers only or mixes workers and peers with declared weights
-- **THEN** round-trip serialization preserves the choice and validation identifies the unavailable worker statement before any provider or worker request.
+- **THEN** round-trip serialization preserves the choice and the runtime offers only those selected destinations.
+- **AND** the handoff ceilings round each positive share up and both destinations draw from the same tool cap, including a cap of one.
 
 #### Scenario: Invalid privilege or routing
 - **WHEN** a declaration attempts a standing exclusive tool role, invalid weights, supervisory authority or an unknown field

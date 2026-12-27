@@ -182,6 +182,10 @@ pub trait Provider: Send + Sync {
         false
     }
 
+    /// A completed worker has no later turn. Discard any provider-local
+    /// continuation under its unique transport identity.
+    async fn release_worker(&self, _actor: &str) {}
+
     async fn models(&self) -> Result<Vec<ModelInfo>>;
     /// Bind a private handoff to this login, without transferring credentials.
     /// Environment and demo routes have no persistent login session.
@@ -420,8 +424,11 @@ pub trait ProviderSink: Send {
     /// silence on the next attempt. Never conveys generated output.
     fn request_progress(&mut self, _retry_wait: Duration) {}
 
-    /// Timing boundaries do not signal stream progress or expose request data.
-    fn attempt_started(&mut self) {}
+    /// Reserve and time one transport attempt immediately before sending it.
+    /// A refusal stops the dispatch, including an auth replay or retry.
+    fn attempt_started(&mut self) -> Result<()> {
+        Ok(())
+    }
     fn attempt_finished(&mut self) {}
 
     fn emit<'a>(
@@ -501,10 +508,11 @@ impl ProviderSink for CompletionCollector<'_> {
         }
     }
 
-    fn attempt_started(&mut self) {
+    fn attempt_started(&mut self) -> Result<()> {
         if let Some(observer) = &mut self.observer {
-            observer.attempt_started();
+            observer.attempt_started()?;
         }
+        Ok(())
     }
 
     fn attempt_finished(&mut self) {
@@ -907,7 +915,7 @@ impl ResponsesProvider {
                     self.check_local_identity().await?;
                 }
                 observer.request_progress(Duration::ZERO);
-                observer.attempt_started();
+                observer.attempt_started()?;
             }
             let response = {
                 let retry = sink
@@ -1593,6 +1601,10 @@ impl Provider for ResponsesProvider {
 
     fn reports_attempts(&self) -> bool {
         true
+    }
+
+    async fn release_worker(&self, actor: &str) {
+        self.actors.lock().await.remove(actor);
     }
 
     fn login_binding(&self) -> Option<[u8; 32]> {
@@ -2322,8 +2334,9 @@ mod tests {
         fn retry(&mut self, _: ProviderRetryOutcome, _: Duration) {
             self.1.fetch_add(1, Ordering::SeqCst);
         }
-        fn attempt_started(&mut self) {
+        fn attempt_started(&mut self) -> Result<()> {
             self.2.push(true);
+            Ok(())
         }
         fn attempt_finished(&mut self) {
             self.2.push(false);
@@ -3860,9 +3873,10 @@ mod tests {
                 }))
             }
 
-            fn attempt_started(&mut self) {
+            fn attempt_started(&mut self) -> Result<()> {
                 self.allowed = false;
                 self.attempts += 1;
+                Ok(())
             }
 
             fn emit<'a>(

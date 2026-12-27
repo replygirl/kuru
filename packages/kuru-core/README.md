@@ -272,7 +272,7 @@ The label accompanies the two digests even if the author reuses a label.
 | `models.codex_parts` | Map stable IDs to a Codex `model` and optional `effort`. Personal selections take priority over the mode, then the optional draft tier, then project settings | Inherit the phase's ordinary choice |
 | `work.order` | `deliberate_then_speak` by default or `direct` to admit recipients without requesting drafts | Required |
 | `work.workspace` | `every_part` by default, or `none` | No workspace tools |
-| `work.handoffs` | `parts` by default, or `none`. Worker declarations require an available worker pool | No handoffs |
+| `work.handoffs` | `parts` by default, `none`, `workers` or `{"mixed":{"parts":1,"workers":1}}` with positive weights | No handoffs |
 | `work.results` | `requester` by default, or `speaker` | Required |
 | `work.speaker_inputs` | `own_or_members` by default, `none`, or `all_contributions` when the flow allows sharing | Omit contributions |
 | `work.background_results`, `work.background_takeover` | `initiator_only` by default, or `active_peers` | Initiator only |

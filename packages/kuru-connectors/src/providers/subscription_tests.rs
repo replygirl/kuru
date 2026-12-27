@@ -1150,6 +1150,57 @@ async fn rejected_subscription_rotates_once_without_changing_account_or_route() 
 }
 
 #[tokio::test]
+async fn worker_attempt_refusal_stops_a_retry_after_credential_rotation() {
+    struct Gate(u8);
+    impl ProviderSink for Gate {
+        fn attempt_started(&mut self) -> Result<()> {
+            self.0 = self.0.checked_sub(1).context("worker allowance reached")?;
+            Ok(())
+        }
+
+        fn emit<'a>(
+            &'a mut self,
+            _: ProviderEvent,
+        ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let mut unavailable = Reply::json(json!({"error":{}}));
+    unavailable.status = StatusCode::SERVICE_UNAVAILABLE;
+    let peer = Peer::new(vec![
+        unauthorized(),
+        Reply::json(json!({
+            "access_token":crate::auth::test_future_jwt("account-one"),
+            "refresh_token":"rotated-refresh",
+            "expires_in":3600
+        })),
+        unavailable,
+        message("must never be sent"),
+    ])
+    .await;
+    let (provider, _manager, _directory) = subscription(&peer).await;
+    let mut sink = Gate(2);
+    let mut req = request();
+    req.actor = "workers/private".into();
+    let error = collect_completion(&provider, req, Some(&mut sink))
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("worker allowance reached"));
+    let paths: Vec<String> = peer
+        .requests
+        .lock()
+        .await
+        .iter()
+        .map(|r| r.uri.path().to_owned())
+        .collect();
+    assert_eq!(paths, ["/responses", "/oauth/token", "/responses"]);
+    assert!(provider.actors.lock().await.contains_key("workers/private"));
+    provider.release_worker("workers/private").await;
+    assert!(!provider.actors.lock().await.contains_key("workers/private"));
+}
+
+#[tokio::test]
 async fn rejected_503_then_401_shares_one_finite_rotation_budget() {
     let mut unavailable = Reply::json(json!({"error":{"message":"subscription-transient-secret"}}));
     unavailable.status = StatusCode::SERVICE_UNAVAILABLE;

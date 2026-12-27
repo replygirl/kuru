@@ -913,6 +913,21 @@ terminal. Direct `kuru tool` calls lack a session owner and cannot start,
 read or stop a job. An unresolved permission ask or denial exits with
 status 3, empty stdout and a JSON error on stderr.
 
+When a [mode allows delegation](configuration.md#worker-handoffs), review
+the entire brief before allowing a temporary worker to start. The worker
+sees that text and applicable user and project instructions. Remove secrets before
+sharing a task. Its answer goes back to the initiating part. Activity
+shows the worker number, state and request count. The private transcript
+stays out of the public conversation, session exports and forks.
+
+A worker that reaches its [limits](architecture.md#temporary-workers)
+returns a limited result. An otherwise successful `run --json` can still
+contain `"limited": true`. Check `limit_reasons` for `worker-requests`,
+`worker-fan-out`, `handoff-share` or the shared tool limit. In headless use,
+a missing approval yields a `permission_required` worker event without
+starting that worker. Streamed terminal records include `worker_refusals`
+counts for missing permission and denial when either occurred.
+
 For a [hosted search](protocols.md#hosted-web-search), ask a part to
 look something up on the public web using the ChatGPT subscription route.
 Review the entire query before choosing **1 once**. Any text you approve

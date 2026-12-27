@@ -17,6 +17,28 @@ fn ending(value: Ending) -> &'static str {
 impl View {
     pub(super) fn interaction_label(&self, notice: &InteractionNotice) -> (String, String) {
         match notice {
+            InteractionNotice::Worker {
+                ordinal,
+                state,
+                requests,
+            } => {
+                use kuru_runtime::WorkerState;
+                let label = match state {
+                    WorkerState::Started => "started",
+                    WorkerState::Returned => "returned",
+                    WorkerState::Limited => "limited",
+                    WorkerState::Failed => "failed",
+                    WorkerState::Cancelled => "cancelled",
+                    WorkerState::PermissionRequired => "permission required",
+                    WorkerState::Denied => "denied",
+                };
+                let detail = match requests {
+                    0 => label.to_owned(),
+                    1 => format!("{label} · 1 request"),
+                    _ => format!("{label} · {requests} requests"),
+                };
+                (format!("worker {ordinal}"), detail)
+            }
             InteractionNotice::Member {
                 kind,
                 member,
