@@ -408,6 +408,11 @@ counts once there, so it reads higher than the gate metric. Because each
 partition exports its own coverage, merging on Ubuntu needs no macOS or Windows
 runner and no instrumented objects.
 
+Keep both `--config` options after `cargo test` when the partition uses a
+test profile override. With Cargo 1.99, placing the runner file before
+`test` and the profile setting after it dropped the runner. Each partition
+then ran the entire suite without its per-test deadline or ledger.
+
 Native workspace partitions allow 55 minutes on Ubuntu and 70 on macOS
 and Windows. The separate Linux arm64 memory partitions allow 45 minutes.
 Each limit includes setup, compilation and a 10-minute evidence reserve.
