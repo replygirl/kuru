@@ -175,6 +175,50 @@ fn markdown_wrap_uses_terminal_graphemes_preserves_spaces_and_keeps_hanging_item
 }
 
 #[test]
+fn single_run_wrap_matches_styled_graphemes_and_source_rows() {
+    let view = fixture();
+    for text in [
+        "",
+        " a  b  longword  end ",
+        "a b c def   ghi",
+        "a\tb\u{7}cd",
+        "word e\u{301} 猫 👩‍💻",
+    ] {
+        for width in 1..=text.len() + 1 {
+            let render = |multiple, capture| {
+                let mut spans = vec![Span::styled(text, bold(&view.theme, LILAC))];
+                if multiple {
+                    // Force the general wrapper without changing any cells.
+                    spans.push(Span::raw(""));
+                }
+                let mut flow = Flow::new(&view, width, capture);
+                flow.literal(Line::from(spans));
+                let lines = flow
+                    .rows
+                    .into_iter()
+                    .map(|row| row.line)
+                    .collect::<Vec<_>>();
+                (lines, flow.found)
+            };
+            let window = || Capture::Window { start: 0, take: 64 };
+            assert_eq!(
+                render(false, window()),
+                render(true, window()),
+                "{width} {text:?}"
+            );
+            for byte in text.as_bytes() {
+                let find = || Capture::Find(std::ptr::from_ref(byte) as usize);
+                assert_eq!(
+                    render(false, find()),
+                    render(true, find()),
+                    "{width} {text:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn markdown_link_destinations_are_bounded_sanitized_and_only_trusted_runs_are_clickable() {
     let body = "[Guide](https://example.org/doc) [https://ok.org](https://ok.org)\n[https://liar.org](https://other.org)\n[untrusted](javascript:alert)\n[hidden](https://foo:secret@other.org)\n[encoded](https://example.org/%1Bmessage)\n[bad](https://ex.org/\x1b]52;injected\x07)\n[label](https://incomplete";
     let mut view = conversation("user", body);

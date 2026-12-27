@@ -223,12 +223,37 @@ fn contains(text: &str, address: usize) -> bool {
     address.wrapping_sub(text.as_ptr() as usize) < text.len()
 }
 
+// Keep the first two columns with the word when a break would leave
+// just a short marker or indentation behind.
+fn break_at<T>(cells: &[T], space: impl FnMut(&T) -> bool) -> usize {
+    cells
+        .iter()
+        .rposition(space)
+        .filter(|index| *index >= 2)
+        .map_or(cells.len(), |index| index + 1)
+}
+
 /// Split at the last space that fits. A single source line can be much
 /// larger than the viewport, so carry at most a wrap's worth of spill.
 pub(super) fn wrap<'a>(
     runs: impl Iterator<Item = Run<'a>>,
     width: usize,
 ) -> impl Iterator<Item = Vec<Run<'a>>> {
+    // A single printable ASCII run has one column per byte. Keep each
+    // row as a source slice instead of splitting it and immediately
+    // rejoining it in Row::push. Bound the lookahead even on huge lines.
+    let mut runs = runs.peekable();
+    let mut plain = if width > 0
+        && runs.size_hint() == (1, Some(1))
+        && runs.peek().is_some_and(|run| {
+            !run.text.is_empty()
+                && run.text.len() <= MAX_LINE
+                && run.text.bytes().all(|b| matches!(b, b' '..=b'~'))
+        }) {
+        runs.next()
+    } else {
+        None
+    };
     let mut characters = runs.flat_map(|run| {
         run.text
             .graphemes(true)
@@ -239,8 +264,17 @@ pub(super) fn wrap<'a>(
             })
     });
     let mut spill = VecDeque::new();
-    let mut first = true;
+    let mut first = plain.is_none();
     std::iter::from_fn(move || {
+        if let Some(mut run) = plain.take() {
+            if run.text.len() > width {
+                let end = break_at(&run.text.as_bytes()[..width], |byte| *byte == b' ');
+                let (head, tail) = run.text.split_at(end);
+                plain = Some(Run { text: tail, ..run });
+                run.text = head;
+            }
+            return Some(vec![run]);
+        }
         let mut cells = Vec::new();
         let mut used = 0;
         while let Some(run) = spill.pop_front().or_else(|| characters.next()) {
@@ -251,13 +285,9 @@ pub(super) fn wrap<'a>(
             }
             cells.push(run);
         }
-        if !spill.is_empty()
-            && let Some(boundary) = cells
-                .iter()
-                .rposition(|run| run.text.chars().all(char::is_whitespace))
-            && boundary + 1 > 2
-        {
-            for cell in cells.drain(boundary + 1..).rev() {
+        if !spill.is_empty() {
+            let end = break_at(&cells, |run| run.text.chars().all(char::is_whitespace));
+            for cell in cells.drain(end..).rev() {
                 spill.push_front(cell);
             }
         }
