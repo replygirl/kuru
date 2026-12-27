@@ -2322,8 +2322,9 @@ tests.
 Older updaters accept at most 128 MiB of expanded archive contents, including
 the executable, documentation and tar padding. A smaller download alone cannot
 solve an expanded size failure. The Cargo release profile optimizes for size
-and keeps speed optimizations for SHA-256, DEFLATE and Whisper. When changing
-these dependencies, check the package overrides against `Cargo.lock`.
+and keeps speed optimizations for SHA-256, DEFLATE, Whisper and Ratatui's
+cell and widget rendering. When changing these dependencies, check the package
+overrides against `Cargo.lock`.
 
 Use `mise run build:release` and select the resulting executable by absolute
 path with `KURU_EMBEDDED_TEST_BINARY` for

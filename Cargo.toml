@@ -160,6 +160,13 @@ lto = "thin"
 strip = true
 codegen-units = 1
 
+# Drawing and diffing terminal cells run on every frame.
+[profile.release.package.ratatui-core]
+opt-level = 3
+
+[profile.release.package.ratatui-widgets]
+opt-level = 3
+
 # Keep verification, engine extraction and local dictation fast.
 [profile.release.package."sha2:0.11.0"]
 opt-level = 3
