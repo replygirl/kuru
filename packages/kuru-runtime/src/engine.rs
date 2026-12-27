@@ -5096,8 +5096,7 @@ impl Harness {
             ensure!(
                 members
                     .iter()
-                    .all(|id| self.profile.units.reachable(sender, id)
-                        && self.arrangement_allows(sender, id)),
+                    .all(|id| self.reaches(sender, id) && self.arrangement_allows(sender, id)),
                 "mode denied relationship across an inner boundary"
             );
             for holder in members.iter().filter(|member| *member != sender) {
@@ -6610,31 +6609,43 @@ impl Harness {
         let mut model_failure = None;
         for round in 0..self.config.max_rounds {
             let selected = if round == 0 {
-                pending.keys().cloned().collect::<Vec<_>>()
+                pending.keys().map(|id| (id.clone(), None)).collect()
             } else if drafts.is_empty()
                 && pending.is_empty()
                 && self.activation.opportunity.is_some()
             {
                 self.fallback_group(&mut actions.participation)?
+                    .into_iter()
+                    .map(|(id, cause)| (id, Some(cause)))
+                    .collect()
             } else {
-                actions.participation.later(self, &pending)?
+                actions
+                    .participation
+                    .later(self, &pending)?
+                    .into_iter()
+                    .map(|(id, cause)| (id, Some(cause)))
+                    .collect::<Vec<_>>()
             };
             if selected.is_empty() {
                 break;
             }
             let mut batch = selected
                 .into_iter()
-                .map(|id| {
-                    // A new relationship invitation or fallback tier may
-                    // join without mail. Keep the initial rewrite provenance.
+                .map(|(id, cause)| {
+                    // A new relationship invitation or fallback tier has not
+                    // seen the request, with or without mail of its own. Keep
+                    // the initial rewrite provenance.
                     let notice = self.withdrawal_notice(&id);
-                    let mut inputs = pending.remove(&id).unwrap_or_else(|| {
-                        if notice.is_some() {
-                            vec![]
-                        } else {
-                            current_request(&effective_prompt)
+                    let mail = pending.remove(&id);
+                    let mut inputs = match mail {
+                        None if notice.is_some() => Vec::new(),
+                        Some(mail) if cause != Some(crate::JoinCause::Relationship) => mail,
+                        mail => {
+                            let mut inputs = current_request(&effective_prompt);
+                            inputs.extend(mail.into_iter().flatten());
+                            inputs
                         }
-                    });
+                    };
                     inputs.extend(notice);
                     (id, inputs)
                 })

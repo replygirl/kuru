@@ -66,13 +66,20 @@ impl Harness {
         })
     }
 
+    /// A relationship has no place of its own among the units. It reaches
+    /// what every one of its members reaches, and nothing beyond that.
+    pub(super) fn reaches(&self, sender: &str, recipient: &str) -> bool {
+        self.endpoints(sender)
+            .all(|from| self.profile.units.reachable(from, recipient))
+    }
+
     pub(super) fn allows_route(
         &self,
         sender: &str,
         recipient: &str,
         live: &BTreeSet<String>,
     ) -> bool {
-        if !self.profile.units.reachable(sender, recipient)
+        if !self.reaches(sender, recipient)
             || !self.profile.peering.allows_direct(sender, recipient, live)
             || !self.arrangement_allows(sender, recipient)
         {

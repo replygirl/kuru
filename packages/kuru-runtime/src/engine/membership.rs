@@ -129,8 +129,10 @@ fn offer_key(
     ))
 }
 
-fn received_key(namespace: &str) -> String {
-    format!("unit-received/{}", fingerprint(namespace.as_bytes()))
+/// Named by the unit itself, because a new memory layout moves its history.
+fn received_key(scope: &str, mode: Mode, actor: &str) -> Result<String> {
+    let owner = serde_json::to_vec(&(scope, mode, actor))?;
+    Ok(format!("unit-received/{}", fingerprint(&owner)))
 }
 
 fn contribution(text: &str) -> Result<()> {
@@ -207,7 +209,11 @@ impl Harness {
             return Ok(vec![]);
         }
         let value = memory
-            .get(&received_key(grant.namespace()))
+            .get(&received_key(
+                &self.scope,
+                self.profile.mode,
+                grant.request().actor,
+            )?)
             .await?
             .context("missing selected unit contributions")?;
         let texts: Vec<String> = serde_json::from_value(value)?;
@@ -449,8 +455,7 @@ impl Edits {
             });
             self.affected.insert(id.clone());
             if !change.origins().is_empty() {
-                let namespace = harness.checked_namespace(&id)?;
-                let key = received_key(&namespace);
+                let key = received_key(&harness.scope, profile.mode, &id)?;
                 self.expected.push((key.clone(), StateExpectation::Absent));
                 self.updates.push((key, json!(selected)));
                 self.stand(next, &id, Standing::Active)?;

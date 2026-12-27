@@ -288,6 +288,8 @@ pub enum WorkMovement {
     Result(usize),
     Advice(usize),
     Contribution,
+    /// A selected draft was left out because the shared input was full.
+    Omitted,
 }
 
 fn valid_identity(id: &str) -> bool {
@@ -309,7 +311,7 @@ impl WorkRoute {
                     (1..=1024).contains(&index) && actor != self.recipient
                 }
                 WorkMovement::Result(index) => (1..=1024).contains(&index),
-                WorkMovement::Contribution => true,
+                WorkMovement::Contribution | WorkMovement::Omitted => true,
             }
     }
 }
@@ -1539,6 +1541,7 @@ mod tests {
             WorkMovement::Result(1024),
             WorkMovement::Advice(2),
             WorkMovement::Contribution,
+            WorkMovement::Omitted,
         ] {
             let route = WorkRoute {
                 recipient: "b".into(),
