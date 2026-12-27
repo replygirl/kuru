@@ -747,9 +747,10 @@ stop metadata separately. Text displayed by the current CLI and TUI is a
 projection of that content, not a second mutable copy. The final `TurnOutput`
 remains authoritative, including when a completed turn is retried.
 
-Reasoning-summary, image and cache-boundary types establish a shared data
-contract. They do not enable image input, visible token streaming, new reasoning
-history capture or prompt-cache optimization. Native encrypted reasoning used
+Reasoning-summary and cache-boundary types establish a shared data contract.
+They do not enable visible token streaming, new reasoning history capture or
+prompt-cache optimization. Image blocks reach a model only through the
+[subscription connector](protocols.md#subscription-image-input). Native encrypted reasoning used
 to continue a tool round remains transient and scoped to its actor. It is not
 written into conversation memory or exposed by inspection.
 

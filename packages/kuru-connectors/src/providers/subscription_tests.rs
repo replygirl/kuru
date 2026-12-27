@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{future::Future, pin::Pin};
 use tokio::sync::{mpsc, oneshot};
 
+mod vision_input;
+
 #[derive(Default)]
 struct DiscardSink(usize);
 impl ProviderSink for DiscardSink {
