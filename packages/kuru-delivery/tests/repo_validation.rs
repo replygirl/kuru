@@ -3364,4 +3364,51 @@ fn qualified_other() { other::observe(); }
         select_for(&before, &tree().await, task, "ok", 0).await,
         [format!("run {task} -- -- added_case through_probe")]
     );
+
+    // Integration modules share a helper name. Only the explicit import
+    // of the edited module can start a trace through the caller's file.
+    let sender = "packages/kuru-platform/tests/support/sender.rs";
+    let helper = "pub(super) async fn transmit() { check(1); }\n";
+    repo.write(sender, helper);
+    repo.write("packages/kuru-platform/tests/support/other.rs", helper);
+    repo.write(
+        "packages/kuru-platform/tests/support/client.rs",
+        r#"use super::super::sender::transmit;
+fn relay() { transmit(); }
+#[test]
+fn imported() { relay(); }
+#[test]
+fn elsewhere() { peer.transmit(); other::transmit(); }
+"#,
+    );
+    repo.write(
+        "packages/kuru-platform/tests/support/another.rs",
+        "use super::other::transmit;\n#[test]\nfn wrong_module() { transmit(); }\n",
+    );
+    repo.write(
+        "packages/kuru-platform/tests/support/local.rs",
+        r#"#[cfg(not(test))]
+use super::sender::transmit;
+fn transmit() {}
+#[test]
+fn shadowed() { transmit(); }
+"#,
+    );
+    let before = tree().await;
+    let revised = helper.replace("check(1)", "check(2)");
+    repo.write(sender, &revised);
+    assert_eq!(
+        select_for(&before, &tree().await, task, "ok", 0).await,
+        [format!("run {task}")]
+    );
+    repo.write(sender, &format!("{revised}#[test]\nfn pivot() {{}}\n"));
+    assert_eq!(
+        select_for(&before, &tree().await, task, "ok", 0).await,
+        [format!("run {task} -- -- imported pivot")]
+    );
+    repo.write("packages/kuru-platform/tests/nested/sender/mod.rs", helper);
+    assert_eq!(
+        select_for(&before, &tree().await, task, "ok", 0).await,
+        [format!("run {task} -- -- pivot")]
+    );
 }
