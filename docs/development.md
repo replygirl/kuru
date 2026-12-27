@@ -155,6 +155,14 @@ across files still rely on the package trace. The file pass can only add
 matches to an existing filter. When the package trace has no matches,
 the full-package fallback still applies.
 
+For unchanged integration files, the selector follows bare calls to affected
+public functions through helpers in the same file. For example, a test can
+call `render()`, which calls the library's `draw()` from a terminal callback.
+Other files may define their own `render` or `draw`. A local definition of
+`draw` and a receiver call such as `terminal.draw()` do not start this trace.
+This uses function names, so aliases and calls across module boundaries can
+still escape detection.
+
 Within a package's integration tests the trace also follows explicit
 calls such as `Peer::start()` through a simple `impl Peer` block, even
 when another fixture has a `start` method. For Cargo `[[bin]]` targets

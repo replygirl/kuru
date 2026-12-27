@@ -49,6 +49,12 @@ function reference(id, form,    symbol) {
     if (fixture && form == ".") return
     symbol = owner SUBSEP id
     edge(symbol, name, form)
+    # A bare call can reach a public function through helpers that have
+    # namesakes in other integration files. Keep this path file-local.
+    if (test_unit && unit && form == "!" && id ~ /^[a-z_]/) {
+        edge(unit SUBSEP symbol, (name in tests) ? name : unit SUBSEP name, "")
+        if (symbol in public_fn) entry[unit, symbol] = symbol
+    }
     if (arm) edge(symbol, arm, form)
     if (qualified && symbol != name) edge(symbol, qualified, form)
     if (fixture && !arm) edge(symbol, fixture, form)
@@ -240,6 +246,10 @@ function scan(line, edited,    id, token, rest, before, form, on_self, callee) {
             else if (line ~ /[(] *$/) wrapped = name
             else check_receiver(name, substr(line, index(line, "(") + 1))
             if (line ~ /^ *pub +/) exported[name] = 1
+            if (unit && !indent) {
+                if (test_unit) defined_here[unit, name] = 1
+                else if (line ~ /^pub +/) public_fn[name] = 1
+            }
         }
         if (annotated) {
             tests[name] = 1
@@ -469,6 +479,8 @@ END {
     if (filtered || workspace) {
         first = tail + 1
         for (key in local_symbol) if (local_symbol[key] in ambiguous) mark(key)
+        # A file's own definition shadows an identically named entry point.
+        for (key in entry) if (!(key in defined_here) && entry[key] in affected) mark(key)
         for (child in member) if (child in affected) mark("~" child)
         walk(first)
     }

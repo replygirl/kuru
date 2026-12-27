@@ -3083,4 +3083,49 @@ fn changed() { check(1); }
         select_for(&before, &after, task, "ok", 0).await,
         [format!("run {task} -- -- changed second")]
     );
+
+    // An unchanged integration target calls the public entry point through
+    // its own helpers. Other targets reuse both the entry and helper names.
+    let library = "pub fn draw() { panel(); }\nfn panel() { check(1); }\n";
+    repo.write(support, library);
+    repo.write(
+        "packages/kuru-platform/src/inner.rs",
+        "pub(super) fn draw() {}\n",
+    );
+    repo.write(
+        "packages/kuru-platform/tests/visual.rs",
+        r#"use kuru_platform::draw;
+fn render() { terminal.draw(|_| draw()); }
+fn snapshot() { render(); }
+#[test]
+fn via_helpers() { snapshot(); }
+#[test]
+fn direct() { draw(); }
+#[test]
+fn receiver_only() { terminal.draw(); }
+"#,
+    );
+    repo.write(
+        "packages/kuru-platform/tests/plain.rs",
+        r#"fn draw() {}
+fn render() { draw(); }
+fn snapshot() { render(); }
+#[test]
+fn unrelated() { snapshot(); }
+"#,
+    );
+    let before = tree().await;
+    let revised = library.replace("check(1)", "check(2)");
+    repo.write(support, &revised);
+    let full_owner = tree().await;
+    assert_eq!(
+        select_for(&before, &full_owner, task, "ok", 0).await,
+        [format!("run {task}")]
+    );
+    repo.write(support, &format!("{revised}#[test]\nfn anchor() {{}}\n"));
+    let after = tree().await;
+    assert_eq!(
+        select_for(&before, &after, task, "ok", 0).await,
+        [format!("run {task} -- -- anchor direct via_helpers")]
+    );
 }
