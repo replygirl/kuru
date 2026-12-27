@@ -535,10 +535,7 @@ async fn capture_configuration(
         .await
         .map_err(|_| ConfigurationFailure::Unreadable)?;
     let managed = std::env::var_os("KURU_MANAGED_CONFIG").map(std::path::PathBuf::from);
-    let user_prompt_root = std::env::var_os("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(cli::native_config_directory)
-        .map(|path| path.join("kuru"));
+    let user_prompt_root = cli::user_config_directory();
     let snapshot = ConfigSnapshot::parse_with_sources_excluding(
         user,
         user_prompt_root.as_deref(),
@@ -552,8 +549,11 @@ async fn capture_configuration(
         cli::invocation_overrides(cli),
         exclusion,
     )
+    .and_then(ConfigSnapshot::bind_workspace_targets)
     .map_err(classify_configuration_error)?;
     let config = snapshot
+        .clone()
+        .for_command(Default::default())
         .finalize(&ProjectPreferences::default())
         .map_err(classify_configuration_error)?;
     Ok((snapshot, config.provider == "codex"))
@@ -655,6 +655,21 @@ fn responses_route(
 ) -> (Finding, Option<kuru_core::ResponsesRouteConfig>) {
     let local =
         |state, condition, action| Finding::new(CheckId::ResponsesRoute, state, condition, action);
+    let requires_review = snapshot
+        .manifest()
+        .claims()
+        .iter()
+        .any(|claim| claim.category() == AuthorityClaimCategory::ResponsesRoute);
+    if requires_review && !authorized {
+        return (
+            local(
+                State::Unverified,
+                Condition::RouteUnverified,
+                Action::ReviewWorkspaceTrust,
+            ),
+            None,
+        );
+    }
     let route = match snapshot.responses_route() {
         Ok(Some(route)) => route,
         Ok(None) => {
@@ -678,21 +693,6 @@ fn responses_route(
             );
         }
     };
-    let requires_review = snapshot
-        .manifest()
-        .claims()
-        .iter()
-        .any(|claim| claim.category() == AuthorityClaimCategory::ResponsesRoute);
-    if requires_review && !authorized {
-        return (
-            local(
-                State::Unverified,
-                Condition::RouteUnverified,
-                Action::ReviewWorkspaceTrust,
-            ),
-            None,
-        );
-    }
     if std::env::var_os(route.api_key_env()).is_some_and(|value| !value.is_empty()) {
         (
             local(

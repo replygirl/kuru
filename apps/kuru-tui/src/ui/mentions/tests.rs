@@ -237,7 +237,13 @@ async fn mention_scanner_discards_cancelled_work_and_follows_latest_query() -> a
 
 #[test]
 fn mention_picker_leaves_model_and_effort_targets_to_the_setting() {
-    for request in ["/model @Reality", "/effort @Reality"] {
+    for request in [
+        "/model @Reality",
+        "/effort @Reality",
+        "/mode @workshop",
+        "/config set mode @workshop",
+        "/config set model @literal",
+    ] {
         let mut view = fixture();
         type_text(&mut view, request);
         assert!(view.mentions.is_none());

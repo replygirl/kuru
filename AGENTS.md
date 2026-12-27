@@ -59,8 +59,17 @@ Capture all invocation overrides in one immutable configuration snapshot with
 final-leaf provenance; retain the reviewed directory through configured launches.
 Persistent approval binds the complete authority manifest, while a one-invocation
 grant covers only that command's applicable claims. Keep pure inspection and
-fixed account operations independent of unrelated authority. See
+fixed account operations independent of unrelated authority. Keep configured
+targets fixed through launch. Repository environment references are restricted
+to reviewed model and effort choices. Bind
+caller-supplied variables in checkout-sensitive targets to the approval
+by digest. Never print their values in review or resolve credential names
+as configuration references. See
 [workspace trust](docs/configuration.md#workspace-trust).
+Capture the user configuration directory’s `AGENTS.md` once per invocation,
+ahead of repository instructions and outside workspace approval. Verify the
+origin of user prompts independently of the project and private state.
+Protect overlapping user configuration against built-in file-tool writes.
 Project skill metadata, custom prompt commands and conversation profiles
 join that base manifest. Selected skill bodies and references use the same
 path-qualified supplemental review as nested instructions. Skill text never

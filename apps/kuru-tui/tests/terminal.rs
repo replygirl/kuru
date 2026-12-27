@@ -292,6 +292,101 @@ async fn real_pty_theme_depth_and_no_color_preserve_the_completed_composer() -> 
     .await
 }
 
+#[test]
+fn real_pty_config_set_reports_file_live_choice_and_picker_precedence() -> Result<()> {
+    let sandbox = Sandbox::new()?;
+    let local = sandbox.project.join(".kuru/config.local.toml");
+    let project = sandbox.project.join(".kuru/config.toml");
+    let launch = || -> Result<Terminal> {
+        let mut command = sandbox.command("demo");
+        command.env("KURU_REDUCED_MOTION", "1");
+        let mut terminal = Terminal::spawn(command, 36, 118)?;
+        terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
+        Ok(terminal)
+    };
+    let mut terminal = launch()?;
+    terminal.submit("/config set mode ifs")?;
+    terminal.wait_composer_frame(
+        &[
+            "Saved mode to .kuru/config.local.toml.",
+            "Live session · Mode: ifs",
+        ],
+        READY_TIMEOUT,
+    )?;
+    std::fs::write(&local, "mode = 'ifs' # changed externally\n")?;
+    terminal.submit("/config set effort --default")?;
+    terminal.wait_composer_frame(&["Live session · Effort: default"], READY_TIMEOUT)?;
+    let bytes = std::fs::read_to_string(&local)?;
+    ensure!(
+        bytes.contains("# changed externally") && bytes.contains("effort = false"),
+        "{bytes}"
+    );
+
+    terminal.submit("/config set mode jungian --project")?;
+    terminal.wait_composer_frame(
+        &[
+            "Saved mode to .kuru/config.toml.",
+            // The absolute path changes where the notice wraps on the grid.
+            "config.local.toml",
+            "takes",
+            "precedence.",
+            "Live session · Mode: jungian",
+        ],
+        READY_TIMEOUT,
+    )?;
+    ensure!(std::fs::read_to_string(&project)?.contains("jungian"));
+    terminal.command("/mode", Some("Modes"))?;
+    terminal.close_picker(b"\x1b[A\r")?;
+    terminal.wait_composer_frame(
+        &[
+            "Next launch uses mode from",
+            "config.local.toml",
+            "saved for this project",
+        ],
+        READY_TIMEOUT,
+    )?;
+    ensure!(std::fs::read_to_string(&local)? == bytes);
+    terminal.send(b"/quit\r")?;
+    terminal.wait_exit(EXIT_TIMEOUT)?;
+    terminal.assert_restored()?;
+
+    let mut terminal = launch()?;
+    terminal.submit("/config")?;
+    terminal.wait_composer_frame(
+        &["Current live runtime selection", "mode = ifs"],
+        READY_TIMEOUT,
+    )?;
+    terminal.submit("/config set provider sentinel")?;
+    terminal.wait_composer_frame(&["Usage: /config set"], READY_TIMEOUT)?;
+    ensure!(std::fs::read_to_string(&local)? == bytes);
+    // A valid user mode installed after launch can be selected for the next
+    // launch. Its definition is absent from the reviewed running session.
+    let modes = sandbox.root.path().join("config/kuru/modes");
+    std::fs::create_dir_all(&modes)?;
+    std::fs::write(
+        modes.join("workshop.toml"),
+        include_str!("../../kuru-docs/public/workshop.toml"),
+    )?;
+    terminal.submit("/config set mode @workshop")?;
+    terminal.wait_composer_frame(
+        &[
+            "Saved mode to .kuru/config.local.toml.",
+            "Live switch failed",
+        ],
+        READY_TIMEOUT,
+    )?;
+    ensure!(std::fs::read_to_string(&local)?.contains("@workshop"));
+    terminal.submit("/config")?;
+    terminal.wait_composer_frame(
+        &["Current live runtime selection", "mode = ifs"],
+        READY_TIMEOUT,
+    )?;
+    terminal.send(b"/quit\r")?;
+    terminal.wait_exit(EXIT_TIMEOUT)?;
+    terminal.assert_restored()?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn headless_tty_argument_never_reads_stdin_at_120_and_80() -> Result<()> {
     kuru_memory::test_support::closing(async {

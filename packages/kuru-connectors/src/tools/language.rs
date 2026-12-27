@@ -207,9 +207,14 @@ impl Server {
     }
 
     fn unavailable(&self) -> String {
-        let name = redaction::text(&self.config.command)
+        let written = self
+            .config
+            .command_source
+            .as_deref()
+            .unwrap_or(&self.config.command);
+        let name = redaction::text(written)
             .ok()
-            .filter(|name| *name == self.config.command)
+            .filter(|name| name == written)
             .unwrap_or_else(|| "[withheld]".into());
         format!(
             "language server command unavailable: {}",

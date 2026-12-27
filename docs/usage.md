@@ -9,6 +9,13 @@ set `OPENAI_API_KEY` and select `--provider responses --model MODEL_ID`.
 The selected model and effort are visible in the
 composer beside their shortcuts; `kuru models` prints the provider's current catalog.
 
+Use `kuru config set model MODEL_ID` to pin a model in the untracked local
+configuration. To share a mode with the project, use
+`kuru config set mode ifs --project`. See [saving choices in a file](configuration.md#saving-choices-in-a-file)
+for precedence and resetting effort. Inside the terminal, `/config` inspects
+the launch settings. `/config set model MODEL_ID` saves and switches the
+current model while idle.
+
 ## Terminal controls
 
 | Control | Action |
@@ -242,7 +249,7 @@ While a message is waiting, take it back to edit before your draft or discard
 it. Take back a command only into an empty draft. The queue and draft share
 128 KiB. Wait for any review prompt to clear before submitting text.
 
-`/help`, `/auth`, `/clients`, `/jobs`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
+`/help`, `/auth`, `/clients`, `/jobs`, `/status`, plain `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
 Session changes, `/login`, `/logout`, `/parents`, `/personal` and pickers including `/relationships`,
 `/dreams` and `/undo-dream` require idle submission. Other commands join the queue.
 Each result, even a limited answer, starts the next entry with its

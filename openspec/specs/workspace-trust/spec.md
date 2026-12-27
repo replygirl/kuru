@@ -401,3 +401,36 @@ Kuru SHALL include each effective language server command authority in applicabl
 
 - **WHEN** a language command comes from user configuration, a local override, a managed setting or an explicit flag
 - **THEN** the effective command, arguments and extension ownership require review for this exact workspace before use by a catalog, direct tool, turn or automatic edit observation
+
+### Requirement: Repository references require review before lookup
+
+The workspace manifest MUST distinguish a repository model or effort reference from legacy literal configuration. Parsing and pure configuration inspection MUST perform no configured variable lookup. Review MUST NOT resolve a repository variable. Kuru MUST reject repository interpolation in authority-bearing targets and preserve the separate late binding of credential names.
+
+#### Scenario: A repository selects a model from a variable
+- **WHEN** a project layer introduces or changes the spelling of a model or effort reference
+- **THEN** earlier approval does not authorize lookup and review identifies the source and written reference
+
+#### Scenario: An environment change could redirect execution
+- **WHEN** a repository executable, argument, path, OAuth setting, MCP environment value or endpoint contains a reference
+- **THEN** Kuru refuses that value without looking up the variable or starting the configured operation
+
+#### Scenario: A personally configured server also needs checkout approval
+- **WHEN** a caller-supplied variable contributes to a language server or another target covered by a workspace claim
+- **THEN** a separate step binds the selected value to the reviewed claim by digest and keeps the written reference for display
+- **AND** changing the target invalidates the previous approval while supplemental views reuse the captured value
+
+#### Scenario: A credential rotates
+- **WHEN** the value of a named credential variable changes without any change to the configured name
+- **THEN** the existing authority claim still identifies that name and contains no credential value
+
+### Requirement: Independent user prompt origin
+
+User standing instructions, skills and custom commands MUST come from a configuration root selected independently of project inputs. Kuru SHALL withhold user authority from unresolved, workspace-controlled or private-state sources after path resolution and provide visible omission notices. Independent user instructions MUST NOT participate in project claims, source deduplication or project capture budgets. They MUST NOT grant permissions or select policy.
+
+#### Scenario: Standing guidance changes
+- **WHEN** a person changes only independently established user guidance
+- **THEN** the workspace manifest and saved grant remain valid, and subsequent project changes still require review.
+
+#### Scenario: Overlapping source
+- **WHEN** the configuration directory lies within the workspace or a user instruction targets the workspace or private Kuru state
+- **THEN** ambiguous content is omitted visibly from user authority, and any independently discovered repository material still goes through project review.

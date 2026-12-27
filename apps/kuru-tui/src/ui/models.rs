@@ -177,7 +177,7 @@ pub(super) async fn change(
                 effort: models
                     .iter()
                     .find(|m| m.id == value)
-                    .and_then(|m| m.default_effort.clone()),
+                    .and_then(|m| harness.config.model_settings.catalog_effort(m)),
             }
         } else {
             ModelPreference {

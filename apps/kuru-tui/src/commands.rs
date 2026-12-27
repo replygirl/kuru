@@ -117,8 +117,8 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::Config,
         name: "/config",
-        usage: "/config",
-        summary: "Inspect captured effective configuration and provenance",
+        usage: "/config [set mode|model|effort VALUE [--local|--project]]",
+        summary: "Inspect captured settings or save and switch a choice",
     },
     CommandSpec {
         id: CommandId::Copy,
@@ -498,7 +498,10 @@ impl CommandRequest<'_> {
             Search => BusyAction::Refuse(
                 "Wait for current work to finish before searching retained words",
             ),
-            Help | Config | Copy | Status | Parts | Cost | Quit => {
+            Config => {
+                BusyAction::Refuse("Wait for this operation to finish before saving configuration")
+            }
+            Help | Copy | Status | Parts | Cost | Quit => {
                 BusyAction::Refuse("This command takes no arguments")
             }
             Drivers | Face | Observe => BusyAction::Refuse(

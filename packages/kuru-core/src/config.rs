@@ -1,4 +1,11 @@
+mod edit;
+pub use edit::{ChoiceEdit, ChoiceTarget, ConfigChoice};
+mod user;
+pub use user::{UserPrompts, instruction_heading};
+mod references;
 pub(crate) mod selection;
+use references::References;
+pub use references::UnavailableAliases;
 pub use selection::{CodexPartModels, ModelOrigin, ModelSettings, PartModels};
 
 use std::{
@@ -209,7 +216,11 @@ impl LifecycleHooks {
 
     // Printed by workspace preflight. Only mention known field names,
     // event labels, entry numbers and fixed limits in these diagnostics.
-    fn validate(&self, mcp: &BTreeMap<String, McpConfig>) -> Result<()> {
+    fn validate(
+        &self,
+        mcp: &BTreeMap<String, McpConfig>,
+        unavailable: &UnavailableAliases,
+    ) -> Result<()> {
         ensure!(
             (1..=MAX_HOOK_INVOCATIONS).contains(&self.max_invocations),
             "hooks.max_invocations must be between 1 and {MAX_HOOK_INVOCATIONS}"
@@ -246,7 +257,9 @@ impl LifecycleHooks {
                     );
                     if let Some(server) = &matcher.alias {
                         ensure!(
-                            alias("MCP server", server).is_ok() && mcp.contains_key(server),
+                            alias("MCP server", server).is_ok()
+                                && (mcp.contains_key(server)
+                                    || unavailable.mcp.contains_key(server)),
                             "hooks.{} entry {entry} matcher.alias must name a configured MCP server",
                             event.label()
                         );
@@ -286,6 +299,9 @@ impl LifecycleHooks {
 #[serde(default, deny_unknown_fields)]
 pub struct LanguageServerConfig {
     pub command: String,
+    /// Written spelling for diagnostics when the command is derived.
+    #[serde(skip)]
+    pub command_source: Option<String>,
     pub args: Vec<String>,
     pub extensions: Vec<String>,
 }
@@ -471,6 +487,7 @@ pub enum AuthorityClaimCategory {
     ProjectProfiles,
     ProjectModes,
     LanguageServer,
+    ModelEnvironment,
 }
 
 impl AuthorityClaimCategory {
@@ -493,6 +510,7 @@ impl AuthorityClaimCategory {
             Self::ProjectProfiles => "project conversation profiles",
             Self::ProjectModes => "project mode definitions",
             Self::LifecycleHooks => "lifecycle hooks",
+            Self::ModelEnvironment => "model environment",
         }
     }
 }
@@ -623,6 +641,7 @@ impl ResponsesRouteConfig {
 pub struct AuthorityClaim {
     category: AuthorityClaimCategory,
     digest: ClaimDigest,
+    target_variables: BTreeSet<String>,
     source: SafeSource,
     sources: Vec<SafeSource>,
     source_digests: Vec<[u8; 32]>,
@@ -831,11 +850,14 @@ pub struct UpdateConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    #[serde(skip)]
+    pub unavailable: UnavailableAliases,
     pub mode: Mode,
     #[serde(skip)]
     pub modes: crate::authored::Catalog,
     pub provider: String,
     pub model: String,
+    #[serde(default, deserialize_with = "edit::effort")]
     pub effort: Option<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub codex_parts: CodexPartModels,
@@ -888,6 +910,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             mode: Mode::Ifs,
+            unavailable: UnavailableAliases::default(),
             modes: Default::default(),
             provider: "codex".into(),
             model: "auto".into(),
@@ -927,10 +950,17 @@ impl Default for Config {
 /// Its fields are private so callers cannot add authority after review.
 #[derive(Debug, Clone)]
 pub struct ConfigSnapshot {
+    references: References,
+    // Most commands can reuse the checked paths without rebuilding
+    // the entire layered configuration before opening project memory.
+    literal_memory: Option<MemoryConfig>,
+    lsp_commands: BTreeMap<String, String>,
+    scope: Option<BTreeSet<AuthorityClaimCategory>>,
     workspace: PathBuf,
     merged: toml::Value,
     origins: BTreeMap<String, LayerOrigin>,
     captured_config_sources: Vec<SafeSource>,
+    edit_inputs: edit::Inputs,
     local: Option<toml::Value>,
     local_origins: BTreeMap<String, LayerOrigin>,
     discovered_local: Option<toml::Value>,
@@ -939,7 +969,6 @@ pub struct ConfigSnapshot {
     model_settings: ModelSettings,
     overrides: InvocationOverrides,
     manifest: AuthorityManifest,
-    memory: MemoryConfig,
     instructions: String,
     instruction_notices: Vec<String>,
     instruction_sources: Vec<InstructionSource>,
@@ -949,6 +978,7 @@ pub struct ConfigSnapshot {
     instruction_directory_identities: BTreeMap<PathBuf, [u8; 24]>,
     base_instruction_paths: BTreeSet<PathBuf>,
     instruction_body: String,
+    guidance: user::Guidance,
     prompt_catalog: PromptCatalog,
     themes: ThemeCatalog,
     selected_material: Vec<PromptMaterial>,
@@ -1190,7 +1220,7 @@ impl ConfigSnapshot {
         workspace: &Path,
         managed: Option<&Path>,
     ) -> Result<MemoryConfig> {
-        Ok(Self::parse_with_sources_inner(
+        Self::parse_with_sources_inner(
             user,
             None,
             workspace,
@@ -1201,7 +1231,7 @@ impl ConfigSnapshot {
             InvocationOverrides::default(),
             WorkspaceSources::UserMemoryOnly,
         )?
-        .memory)
+        .memory_config()
     }
 
     pub fn parse(
@@ -1251,7 +1281,7 @@ impl ConfigSnapshot {
     ) -> Result<Self> {
         Self::parse_with_sources_inner(
             user,
-            user_prompt_root,
+            user_prompt_root.map(UserPrompts::new).as_ref(),
             workspace,
             discovered_local,
             local,
@@ -1278,6 +1308,32 @@ impl ConfigSnapshot {
         overrides: InvocationOverrides,
         exclusion: Arc<DirectoryExclusion>,
     ) -> Result<Self> {
+        Self::parse_for_launch(
+            user,
+            user_prompt_root.map(UserPrompts::new).as_ref(),
+            workspace,
+            discovered_local,
+            local,
+            managed,
+            built_in_commands,
+            overrides,
+            exclusion,
+        )
+    }
+
+    /// Reuse the invocation's captured standing guidance across workspace handoffs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn parse_for_launch(
+        user: Option<&Path>,
+        user_prompt_root: Option<&UserPrompts>,
+        workspace: &Path,
+        discovered_local: Option<(&Path, &str)>,
+        local: Option<&Path>,
+        managed: Option<&Path>,
+        built_in_commands: &[&str],
+        overrides: InvocationOverrides,
+        exclusion: Arc<DirectoryExclusion>,
+    ) -> Result<Self> {
         Self::parse_with_sources_inner(
             user,
             user_prompt_root,
@@ -1294,7 +1350,7 @@ impl ConfigSnapshot {
     #[allow(clippy::too_many_arguments)]
     fn parse_with_sources_inner(
         user: Option<&Path>,
-        user_prompt_root: Option<&Path>,
+        prompts: Option<&UserPrompts>,
         workspace: &Path,
         discovered_local: Option<(&Path, &str)>,
         local: Option<&Path>,
@@ -1309,6 +1365,8 @@ impl ConfigSnapshot {
         if !workspace.is_dir() {
             return Err(config_error("read", &workspace));
         }
+        let user_prompt_root = prompts.map(|p| p.path.as_path());
+        let mut guidance = user::Guidance::default();
         let mut instruction_cache = BTreeMap::new();
         let (capture, prompt_catalog, ancestors, directory_exclusion) = match sources {
             WorkspaceSources::UserMemoryOnly => (
@@ -1317,27 +1375,34 @@ impl ConfigSnapshot {
                 Vec::new(),
                 None,
             ),
-            WorkspaceSources::Discover(exclusion) => (
-                capture_instruction_sources(
-                    &workspace,
-                    &[],
-                    &mut instruction_cache,
-                    exclusion.as_deref(),
-                )?,
-                PromptCatalog::discover(
-                    &workspace,
-                    user_prompt_root,
-                    built_in_commands,
-                    exclusion.as_deref(),
-                )?,
-                ancestor_directories(&workspace).map_err(|_| config_error("read", &workspace))?,
-                exclusion,
-            ),
+            WorkspaceSources::Discover(exclusion) => {
+                let (prompt_root, captured) = prompts
+                    .map(|p| p.checked(&workspace, exclusion.as_deref()))
+                    .unwrap_or_default();
+                guidance = captured;
+                (
+                    capture_instruction_sources(
+                        &workspace,
+                        &[],
+                        &mut instruction_cache,
+                        exclusion.as_deref(),
+                    )?,
+                    PromptCatalog::discover(
+                        &workspace,
+                        prompt_root.as_deref(),
+                        built_in_commands,
+                        exclusion.as_deref(),
+                    )?,
+                    ancestor_directories(&workspace)
+                        .map_err(|_| config_error("read", &workspace))?,
+                    exclusion,
+                )
+            }
         };
         let InstructionCapture {
             sources: instruction_sources,
             rendered: instructions,
-            notices: instruction_notices,
+            notices: mut instruction_notices,
             ..
         } = capture;
         let base_instruction_paths = instruction_sources
@@ -1345,11 +1410,14 @@ impl ConfigSnapshot {
             .map(|source| source.path.clone())
             .collect();
         let base_instruction_cache_paths = instruction_cache.keys().cloned().collect();
+        let instructions = guidance.prepend(instructions, &mut instruction_notices);
         let rendered_instructions = render_prompt_instructions(&instructions, &prompt_catalog, &[]);
         let mut merged =
             toml::Value::try_from(Config::default()).expect("default config serializes");
         let mut origins = BTreeMap::new();
         let mut captured_config_sources = Vec::new();
+        let mut project_digest = None;
+        let mut references = References::default();
         let mut model_settings = ModelSettings::default();
         let mut total_bytes: usize = 0;
         let mut layers = Vec::new();
@@ -1370,6 +1438,7 @@ impl ConfigSnapshot {
             let policy: ManagedDocument = toml::from_str(&source)
                 .map_err(|error| config_parse_error(&canonical, &source, &error))?;
             let defaults = policy.defaults.unwrap_or_else(empty_table);
+            references.capture(&defaults, &safe_source(&canonical), false, false)?;
             validate_patch(&defaults, &canonical)?;
             merge_with_origins(
                 &mut merged,
@@ -1378,10 +1447,11 @@ impl ConfigSnapshot {
                 layer_origin(&canonical, false),
             );
             let constraints = policy.constraints.unwrap_or_else(empty_table);
+            references.capture(&constraints, &safe_source(&canonical), false, true)?;
             let typed = validate_patch(&constraints, &canonical)?;
             let mut locks = Vec::new();
             collect_constraints(&constraints, &[], &mut locks);
-            let normalized = toml::Value::try_from(typed)?;
+            let normalized = edit::constraint_values(&typed)?;
             for (path, expected) in &mut locks {
                 *expected = lookup_path(&normalized, path)
                     .ok_or_else(|| config_error("type", &canonical))?
@@ -1416,6 +1486,9 @@ impl ConfigSnapshot {
             let Some(source) = source else {
                 continue;
             };
+            if automatic && path == workspace.join(".kuru/config.toml") {
+                project_digest = Some(source_digest(source.as_bytes()));
+            }
             captured_config_sources.push(safe_source(&path));
             total_bytes = total_bytes
                 .checked_add(source.len())
@@ -1426,6 +1499,7 @@ impl ConfigSnapshot {
             let patch: toml::Value = toml::from_str(&source)
                 .map_err(|error| config_parse_error(&path, &source, &error))?;
             reject_removed_settings(&patch).map_err(|_| config_error("validation", &path))?;
+            references.capture(&patch, &safe_source(&path), automatic, false)?;
             ensure!(
                 !automatic
                     || patch.get("update").and_then(|value| value.get("notice"))
@@ -1450,6 +1524,7 @@ impl ConfigSnapshot {
         if let Some((path, _)) = discovered_local {
             captured_config_sources.push(safe_source(path));
         }
+        let local_digest = discovered_local.map(|(_, text)| source_digest(text.as_bytes()));
         let (discovered_local, discovered_local_origins) =
             parse_captured_patch(discovered_local, &merged, &mut total_bytes)?;
         let (local, local_origins) = if let Some(path) = local {
@@ -1465,6 +1540,7 @@ impl ConfigSnapshot {
             let patch: toml::Value = toml::from_str(&source)
                 .map_err(|error| config_parse_error(path, &source, &error))?;
             reject_removed_settings(&patch).map_err(|_| config_error("validation", path))?;
+            references.capture(&patch, &safe_source(path), false, false)?;
             let mut checked = merged.clone();
             merge(&mut checked, patch.clone());
             let _: Config = checked
@@ -1480,22 +1556,42 @@ impl ConfigSnapshot {
             ThemeCatalog::capture(user_prompt_root, &workspace, directory_exclusion.as_deref());
         themes.locked = constraints.iter().any(|(key, _)| key == &["ui", "theme"]);
         if let Some(patch) = &discovered_local {
+            references.capture(
+                patch,
+                &SafeSource("project-local configuration".into()),
+                false,
+                false,
+            )?;
             model_settings.capture(patch, selection::Layer::Local);
         }
         if let Some(patch) = &local {
             model_settings.capture(patch, selection::Layer::Explicit);
         }
         for assignment in &overrides.typed_config {
-            model_settings.capture(&typed_assignment(assignment)?, selection::Layer::Invocation);
+            let patch = typed_assignment(assignment)?;
+            references.capture(&patch, &command_line_origin().source, false, false)?;
+            model_settings.capture(&patch, selection::Layer::Invocation);
         }
+        let mut flags = empty_table();
+        apply_overrides(&mut flags, &mut BTreeMap::new(), &overrides);
+        references.capture(&flags, &command_line_origin().source, false, false)?;
+        references.check_credentials()?;
         model_settings.lock(&constraints)?;
         let provisional = Self {
+            references,
+            literal_memory: None,
+            scope: None,
             themes,
             workspace,
             model_settings,
             merged,
             origins,
             captured_config_sources,
+            edit_inputs: edit::Inputs {
+                total_bytes,
+                project_digest,
+                local_digest,
+            },
             local,
             local_origins,
             discovered_local,
@@ -1503,8 +1599,8 @@ impl ConfigSnapshot {
             constraints,
             overrides,
             manifest: empty_manifest(),
-            memory: MemoryConfig::default(),
             instructions: rendered_instructions,
+            lsp_commands: BTreeMap::new(),
             instruction_notices,
             instruction_sources: instruction_sources.clone(),
             instruction_cache,
@@ -1513,6 +1609,7 @@ impl ConfigSnapshot {
             instruction_directory_identities: BTreeMap::new(),
             base_instruction_paths,
             instruction_body: instructions,
+            guidance,
             prompt_catalog,
             selected_material: Vec::new(),
             user_prompt_root: user_prompt_root.map(Path::to_path_buf),
@@ -1526,19 +1623,20 @@ impl ConfigSnapshot {
             .map_err(|error| config_type_error(provisional.workspace(), &value, &error))?;
         config.ui.themes = provisional.themes.clone();
         config.ui.validate_theme()?;
-        config
-            .memory
-            .validate()
+        references::validate_written_memory(&config.memory)
             .map_err(|_| config_error("validation", provisional.workspace()))?;
         permissions::validate_rules(&config.permissions)
             .map_err(|_| config_error("validation", provisional.workspace()))?;
-        config.hooks.validate(&config.mcp).map_err(|error| {
-            anyhow::anyhow!(
-                "{}: {error}",
-                config_error("validation", provisional.workspace())
-            )
-        })?;
-        provisional.check_constraints(&config, false)?;
+        config
+            .hooks
+            .validate(&config.mcp, &config.unavailable)
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "{}: {error}",
+                    config_error("validation", provisional.workspace())
+                )
+            })?;
+        provisional.check_constraints(&config, false, &[])?;
         let manifest = derive_manifest(
             &config,
             &value_origins,
@@ -1547,17 +1645,23 @@ impl ConfigSnapshot {
             &provisional.selected_material,
         )?;
         Ok(Self {
-            memory: config.memory.clone(),
             manifest,
+            literal_memory: value
+                .get("memory")
+                .filter(|memory| !references::contains(memory))
+                .map(|_| config.memory),
+            lsp_commands: config
+                .lsp
+                .into_iter()
+                .filter(|(_, server)| server.command.contains("${"))
+                .map(|(name, server)| (name, server.command))
+                .collect(),
             ..provisional
         })
     }
 
     pub fn workspace(&self) -> &Path {
         &self.workspace
-    }
-    pub fn memory_config(&self) -> &MemoryConfig {
-        &self.memory
     }
     pub fn manifest(&self) -> &AuthorityManifest {
         &self.manifest
@@ -1576,6 +1680,12 @@ impl ConfigSnapshot {
     /// Bounded, escaped notices for instruction sources omitted during capture.
     pub fn instruction_notices(&self) -> &[String] {
         &self.instruction_notices
+    }
+
+    /// Reserve this location against file-tool writes even when its sources
+    /// were omitted from the user prompt.
+    pub fn user_config_directory(&self) -> Option<&Path> {
+        self.user_prompt_root.as_deref()
     }
 
     /// Derive a new immutable prompt-authority snapshot for checked,
@@ -1738,16 +1848,18 @@ impl ConfigSnapshot {
             &self.prompt_catalog,
             &self.selected_material,
         )?;
+        let manifest = self.references.rebind(manifest)?;
         let new_authority = manifest.full_digest() != self.manifest.full_digest();
         let mut extended = self.clone();
         extended.manifest = manifest;
-        extended.instruction_body = capture.rendered;
+        let mut notices = capture.notices;
+        extended.instruction_body = self.guidance.prepend(capture.rendered, &mut notices);
         extended.instructions = render_prompt_instructions(
             &extended.instruction_body,
             &self.prompt_catalog,
             &self.selected_material,
         );
-        extended.instruction_notices = capture.notices;
+        extended.instruction_notices = notices;
         extended.instruction_sources = capture.sources;
         extended.instruction_cache = cache;
         extended.instruction_directories = active_directories;
@@ -1874,6 +1986,7 @@ impl ConfigSnapshot {
             &self.prompt_catalog,
             &selected,
         )?;
+        let manifest = self.references.rebind(manifest)?;
         let changed = manifest.full_digest() != self.manifest.full_digest()
             || selected.len() != self.selected_material.len();
         let mut extended = self.clone();
@@ -1898,7 +2011,8 @@ impl ConfigSnapshot {
 
     /// Return an active Responses route without loading saved preferences or memory.
     pub fn responses_route(&self) -> Result<Option<ResponsesRouteConfig>> {
-        let (value, _) = self.value_with_preferences(&ProjectPreferences::default())?;
+        let (mut value, origins) = self.value_with_preferences(&ProjectPreferences::default())?;
+        self.resolve_route(&mut value, &origins)?;
         let config: Config = value
             .try_into()
             .map_err(|_| config_error("type", self.workspace()))?;
@@ -2057,15 +2171,33 @@ impl ConfigSnapshot {
     }
 
     pub fn finalize(&self, preferences: &ProjectPreferences) -> Result<Config> {
-        let (value, _) = self.value_with_preferences(preferences)?;
+        self.finalize_using(preferences, &|name| std::env::var(name))
+    }
+
+    fn finalize_using(
+        &self,
+        preferences: &ProjectPreferences,
+        lookup: references::Lookup<'_>,
+    ) -> Result<Config> {
+        let lookup_model = self
+            .scope
+            .as_ref()
+            .is_none_or(|claims| claims.contains(&AuthorityClaimCategory::ModelEnvironment));
+        let (mut value, origins) =
+            self.layered_values(preferences, lookup_model.then_some(lookup))?;
+        let (unavailable, inactive) = self.activate(&mut value, &origins, lookup)?;
         let mut config: Config = value
             .try_into()
             .map_err(|_| config_error("type", self.workspace()))?;
+        config.unavailable = unavailable;
+        for (alias, server) in &mut config.lsp {
+            server.command_source = self.lsp_commands.get(alias).cloned();
+        }
         config.ui.themes = self.themes.clone();
         config
             .validate()
             .map_err(|_| config_error("validation", self.workspace()))?;
-        self.check_constraints(&config, true)?;
+        self.check_constraints(&config, true, &inactive)?;
         self.model_settings.check_tier(&config)?;
         config.model_settings.clone_from(&self.model_settings);
         config.model_settings.load_remembered(preferences)?;
@@ -2075,9 +2207,25 @@ impl ConfigSnapshot {
         Ok(config)
     }
 
-    fn check_constraints(&self, config: &Config, include_saved_choices: bool) -> Result<()> {
-        let final_value = toml::Value::try_from(config)?;
+    fn check_constraints(
+        &self,
+        config: &Config,
+        include_saved_choices: bool,
+        inactive: &[&str],
+    ) -> Result<()> {
+        if self.constraints.is_empty() {
+            return Ok(());
+        }
+        let final_value = edit::constraint_values(config)?;
         for (path, expected) in &self.constraints {
+            // An omitted section has no consumer on this invocation. Do
+            // not compare a placeholder default with the managed value.
+            if path
+                .first()
+                .is_some_and(|section| inactive.contains(&section.as_str()))
+            {
+                continue;
+            }
             if !include_saved_choices
                 && path.len() == 1
                 && matches!(path[0].as_str(), "mode" | "model" | "effort")
@@ -2085,11 +2233,19 @@ impl ConfigSnapshot {
                 continue;
             }
             let actual = lookup_path(&final_value, path);
-            ensure!(
-                actual == Some(expected),
-                "managed constraint conflicts with final configuration at {}",
-                safe_text(&path.join("."), 128)
-            );
+            if !include_saved_choices && actual.is_some_and(references::contains) {
+                continue;
+            }
+            if let [section, alias, ..] = path.as_slice()
+                && ((section == "mcp" && config.unavailable.mcp.contains_key(alias))
+                    || (matches!(
+                        section.as_str(),
+                        "external_agents" | "external_agent_headers"
+                    ) && config.unavailable.agents.contains_key(alias)))
+            {
+                continue;
+            }
+            references::require_lock(path, expected, actual)?;
         }
         Ok(())
     }
@@ -2097,6 +2253,14 @@ impl ConfigSnapshot {
     fn value_with_preferences(
         &self,
         preferences: &ProjectPreferences,
+    ) -> Result<(toml::Value, BTreeMap<String, LayerOrigin>)> {
+        self.layered_values(preferences, None)
+    }
+
+    fn layered_values(
+        &self,
+        preferences: &ProjectPreferences,
+        lookup: Option<references::Lookup<'_>>,
     ) -> Result<(toml::Value, BTreeMap<String, LayerOrigin>)> {
         let mut value = self.merged.clone();
         let mut origins = self.origins.clone();
@@ -2114,16 +2278,41 @@ impl ConfigSnapshot {
             .or_else(|| value.get("provider")?.as_str())
             .ok_or_else(|| config_error("type", self.workspace()))?
             .to_owned();
-        let explicit_model = self
+        // An explicit model keeps a saved effort only when it selects the
+        // same model. Compare the effective text at activation. Inspection
+        // has no saved preferences and cannot read the environment.
+        let cli = command_line_origin();
+        let from_patch = |patch: &toml::Value, origins: &BTreeMap<String, LayerOrigin>| {
+            Some((
+                patch.get("model")?.as_str()?.to_owned(),
+                origins.get("model")?.source.clone(),
+            ))
+        };
+        let mut explicit_model = self
             .overrides
             .model
             .as_deref()
             .or_else(|| typed.get("model")?.as_str())
-            .or_else(|| self.local.as_ref()?.get("model")?.as_str())
-            .or_else(|| self.discovered_local.as_ref()?.get("model")?.as_str())
-            .map(str::to_owned);
+            .map(|model| (model.to_owned(), cli.source))
+            .or_else(|| from_patch(self.local.as_ref()?, &self.local_origins))
+            .or_else(|| {
+                from_patch(
+                    self.discovered_local.as_ref()?,
+                    &self.discovered_local_origins,
+                )
+            });
+        if let (Some(lookup), Some((model, source))) = (lookup, &mut explicit_model)
+            && preferences.providers.contains_key(&provider)
+            && model.contains("${")
+        {
+            *model = self.references.expand(model, source, lookup)?;
+        }
         let preference_paths = preferences
-            .overlay(&mut value, &provider, explicit_model.as_deref())
+            .overlay(
+                &mut value,
+                &provider,
+                explicit_model.as_ref().map(|(model, _)| model.as_str()),
+            )
             .map_err(|_| config_error("validation", self.workspace()))?;
         let preference_origin = LayerOrigin {
             source: SafeSource("saved project preferences".into()),
@@ -2231,10 +2420,23 @@ impl Config {
         project: &Path,
         local: Option<&Path>,
     ) -> Result<MemoryConfig> {
-        Ok(
-            ConfigSnapshot::parse(user, project, local, InvocationOverrides::default())?
-                .memory_config()
-                .clone(),
+        ConfigSnapshot::parse(user, project, local, InvocationOverrides::default())?.memory_config()
+    }
+
+    fn validate_choices(&self) -> Result<()> {
+        nonempty("model", &self.model, 256)?;
+        if let Some(effort) = &self.effort {
+            nonempty("effort", effort, 128)?;
+        }
+        bounded(
+            "max_parts",
+            self.max_parts,
+            if matches!(self.mode, Mode::Authored(_)) {
+                1
+            } else {
+                Framework::builtin(self.mode).parts.len()
+            },
+            128,
         )
     }
 
@@ -2242,20 +2444,21 @@ impl Config {
         self.memory.validate()?;
         self.ui.validate()?;
         permissions::validate_rules(&self.permissions)?;
-        self.hooks.validate(&self.mcp)?;
+        self.hooks.validate(&self.mcp, &self.unavailable)?;
         for rule in &self.permissions {
             match &rule.selector {
                 PermissionSelector::Mcp { alias, .. }
                 | PermissionSelector::McpResource { alias, .. }
                 | PermissionSelector::McpPrompt { alias, .. } => {
                     ensure!(
-                        self.mcp.contains_key(alias),
+                        self.mcp.contains_key(alias) || self.unavailable.mcp.contains_key(alias),
                         "permission MCP alias is not configured"
                     );
                 }
                 PermissionSelector::A2a { alias } => {
                     ensure!(
-                        self.external_agents.contains_key(alias),
+                        self.external_agents.contains_key(alias)
+                            || self.unavailable.agents.contains_key(alias),
                         "permission A2A alias is not configured"
                     );
                 }
@@ -2275,10 +2478,7 @@ impl Config {
         for choices in self.codex_parts.values() {
             selection::validate_parts(choices)?;
         }
-        nonempty("model", &self.model, 256)?;
-        if let Some(effort) = &self.effort {
-            nonempty("effort", effort, 128)?;
-        }
+        self.validate_choices()?;
         if let Some(window) = self.assumed_context_window_tokens {
             ensure!(
                 (1..=2_000_000).contains(&window),
@@ -2303,16 +2503,6 @@ impl Config {
         bounded("max_rounds", self.max_rounds, 1, 64)?;
         bounded("max_tool_calls", self.max_tool_calls, 1, 1024)?;
         bounded("max_parallel", self.max_parallel, 1, 64)?;
-        bounded(
-            "max_parts",
-            self.max_parts,
-            if matches!(self.mode, Mode::Authored(_)) {
-                1
-            } else {
-                Framework::builtin(self.mode).parts.len()
-            },
-            128,
-        )?;
         endpoint("api_base", &self.api_base)?;
         environment_name("api_key_env", &self.api_key_env)?;
         ensure!(
@@ -3018,6 +3208,13 @@ fn manifest_digest(schema_version: u16, claims: &[AuthorityClaim]) -> ManifestDi
 }
 
 fn claim_digest(category: AuthorityClaimCategory, value: impl Serialize) -> Result<ClaimDigest> {
+    encode_claim(category, value).map(|(digest, _)| digest)
+}
+
+fn encode_claim(
+    category: AuthorityClaimCategory,
+    value: impl Serialize,
+) -> Result<(ClaimDigest, BTreeSet<String>)> {
     // All claim values are concrete, serde-serializable configuration types.
     // JSON preserves BTreeMap order and represents root scalars and tuples.
     let encoded = serde_json::to_vec(&value)
@@ -3026,8 +3223,11 @@ fn claim_digest(category: AuthorityClaimCategory, value: impl Serialize) -> Resu
     hash.update(b"kuru.workspace-trust.claim\0");
     hash.update((category as u8).to_be_bytes());
     hash.update((encoded.len() as u64).to_be_bytes());
-    hash.update(encoded);
-    Ok(ClaimDigest(hash.finalize().into()))
+    hash.update(&encoded);
+    Ok((
+        ClaimDigest(hash.finalize().into()),
+        references::target_variables(category, &encoded)?,
+    ))
 }
 
 fn automatic_origins<'a>(
@@ -3066,9 +3266,11 @@ fn push_claim(
         .first()
         .expect("claim has an automatic source")
         .clone();
+    let (digest, target_variables) = encode_claim(category, value)?;
     claims.push(AuthorityClaim {
         category,
-        digest: claim_digest(category, value)?,
+        digest,
+        target_variables,
         source,
         sources,
         source_digests,
@@ -3085,6 +3287,7 @@ fn derive_manifest(
     selected_material: &[PromptMaterial],
 ) -> Result<AuthorityManifest> {
     let mut claims = Vec::new();
+    references::review_models(config, origins, &mut claims)?;
     let write_origins = automatic_origins(origins, "allow_write");
     if config.allow_write && !write_origins.is_empty() {
         push_claim(
@@ -3287,6 +3490,7 @@ fn derive_manifest(
         claims.push(AuthorityClaim {
             category: AuthorityClaimCategory::ProjectInstructions,
             digest: claim_digest(AuthorityClaimCategory::ProjectInstructions, &entries)?,
+            target_variables: BTreeSet::new(),
             source: sources
                 .first()
                 .expect("instruction claim has a source")
@@ -3445,6 +3649,7 @@ fn push_prompt_sources_claim<'a>(
     claims.push(AuthorityClaim {
         category,
         digest: claim_digest(category, entries)?,
+        target_variables: BTreeSet::new(),
         source: sources
             .first()
             .expect("nonempty project prompt source claim")
