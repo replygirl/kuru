@@ -83,6 +83,7 @@ enum Profile {
 }
 
 struct Workspace {
+    identity: Option<crate::windows::process::appcontainer::Identity>,
     work: PathBuf,
     cache: PathBuf,
     scratch: PathBuf,
@@ -118,6 +119,7 @@ impl Workspace {
         fs::hard_link(work.join(".git/config"), work.join("public-repository"))?;
         fs::hard_link(cache.join(".kuru/config"), cache.join("public-settings"))?;
         Ok(Self {
+            identity: None,
             work,
             cache,
             scratch,
@@ -165,6 +167,11 @@ impl Workspace {
         // Restricted launches need this order to be owned at all. Ordinary
         // cancellation uses it too, so every host checks it.
         spec.suspended = cancel || spec.security.is_some();
+        spec.appcontainer = self.identity.clone();
+        if spec.appcontainer.is_some() {
+            spec.environment
+                .push(("PSModuleAnalysisCachePath".into(), "nul".into()));
+        }
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let pipes = [
             PrivateServiceListener::bind()?,
@@ -475,4 +482,56 @@ async fn observe_native_path_and_endpoint_controls_in_the_owned_job() -> io::Res
         "PSEC fixture {} checked explicit paths, listeners, descendants and cancellation",
         std::env::consts::ARCH
     )
+}
+
+async fn check_appcontainer(less_privileged: bool) -> io::Result<()> {
+    let mut fixture = Workspace::new()?;
+    let identity = crate::windows::process::appcontainer::Identity::unique(less_privileged);
+    // Only the directory itself and an explicit regular file can be read.
+    // A separate scratch directory is the sole opt-in write control.
+    identity.grant(&fixture.work, false)?;
+    identity.grant(&fixture.work.join("ordinary"), false)?;
+    identity.grant(&fixture.scratch, true)?;
+    fixture.identity = Some(identity);
+    let output = fixture.run(Profile::Control, false, false, absent).await?;
+    writeln!(
+        io::stderr().lock(),
+        "AppContainer LPAC={less_privileged} {output}"
+    )?;
+    for who in ["root", "descendant"] {
+        for (what, expected) in [
+            ("read", true),
+            ("private", false),
+            ("service", false),
+            ("write", false),
+            ("extra", false),
+            ("outside", false),
+            ("scratch", true),
+            ("git", false),
+            ("settings", false),
+            ("hardlink", false),
+            ("git-alias", false),
+            ("settings-alias", false),
+            ("nested", false),
+            ("pipe", false),
+            ("tcp", false),
+        ] {
+            assert_eq!(
+                observation(&output, who, what),
+                Some(expected),
+                "AppContainer LPAC={less_privileged} {who} {what}: {output}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn appcontainer_keeps_stock_modules_and_denies_ungranted_access() -> io::Result<()> {
+    check_appcontainer(false).await
+}
+
+#[tokio::test]
+async fn lpac_keeps_stock_modules_and_denies_ungranted_access() -> io::Result<()> {
+    check_appcontainer(true).await
 }

@@ -7,6 +7,8 @@
 
 use super::pipe;
 use super::pipe::Pipe;
+#[cfg(test)]
+mod appcontainer;
 mod command;
 mod image;
 #[cfg(test)]
@@ -167,6 +169,8 @@ pub enum CommandSyntax {
 pub struct NativeSpawnSpec {
     #[cfg(test)]
     security: Option<security_probe::Environment>,
+    #[cfg(test)]
+    appcontainer: Option<appcontainer::Identity>,
     /// Join the owned Job after a suspended creation, before any child code.
     #[cfg(test)]
     suspended: bool,
@@ -188,6 +192,8 @@ impl NativeSpawnSpec {
         Self {
             #[cfg(test)]
             security: None,
+            #[cfg(test)]
+            appcontainer: None,
             #[cfg(test)]
             suspended: false,
             executable,
@@ -278,8 +284,20 @@ impl NativeSpawnSpec {
         let listed = listed.filter(|_| !self.suspended);
         let count = if listed.is_some() { 2 } else { 1 };
         #[cfg(test)]
-        let count = count + u32::from(self.security.is_some());
+        let container = self
+            .appcontainer
+            .as_ref()
+            .map(appcontainer::Identity::prepare)
+            .transpose()?;
+        #[cfg(test)]
+        let count = count
+            + u32::from(self.security.is_some())
+            + container.as_ref().map_or(0, appcontainer::Launch::count);
         let attributes = Attributes::new(count)?;
+        #[cfg(test)]
+        if let Some(container) = &container {
+            container.bind(&attributes)?;
+        }
         #[cfg(test)]
         if let Some(environment) = &self.security {
             environment.bind(&attributes)?;

@@ -1,0 +1,21 @@
+# Proposal
+
+## Why
+
+The earlier Windows process environment could not protect every name inside a writable root, and the x64 runner lacked that facility. The shell contract requires Windows to withhold both private records and local endpoints, including from descendants.
+
+## What Changes
+
+- Exercise an unregistered, per-launch AppContainer identity only in the Windows process tests. Run stock Windows PowerShell in the ordinary owned Job with the explicit stdio handles.
+- Compare access to controlled files, aliases, an isolated working directory, a private pipe and a loopback listener from the shell and a child. Check that the same ordinary launch can reach the controls.
+
+## Impact
+
+The existing Windows platform jobs exercise the new cases. Only local, synthetic data is used. No profile is installed and the tests grant no rights to the checkout or a user's credentials. Shipping behavior and shell permissions stay unchanged.
+
+## Surfaces
+
+- [ ] interactive
+- [ ] deploy
+- [x] integration — native Windows process tests
+- [ ] agent-behavior
