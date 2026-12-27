@@ -402,6 +402,32 @@ pub struct ToolSpec {
     pub mcp: Option<McpToolIdentity>,
 }
 
+impl ToolSpec {
+    /// Native optional fields use omission for a default. A required value,
+    /// arbitrary nested JSON and a server's own null have independent meanings.
+    pub fn optional_field(&self, key: &str) -> bool {
+        let field = &self.parameters["properties"][key];
+        // Actor requests deliberately strip display identities. Projected
+        // server names retain this reserved namespace even when the alias
+        // cannot safely be displayed or is withheld from the provider.
+        self.mcp.is_none()
+            && !self.name.starts_with("mcp_")
+            && field["type"].as_str().is_some_and(|kind| kind != "null")
+            && field.get("const").is_none()
+            && self.parameters["required"]
+                .as_array()
+                .is_some_and(|keys| !keys.iter().any(|name| name == key))
+    }
+
+    pub fn restore_omissions(&self, arguments: &mut Value) {
+        if self.mcp.is_none()
+            && let Some(fields) = arguments.as_object_mut()
+        {
+            fields.retain(|name, value| !value.is_null() || !self.optional_field(name));
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ToolCall {
     pub id: String,
@@ -534,6 +560,10 @@ pub enum CacheWriteTerms {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CompletionRequest {
+    /// Caller-supplied constraint for a request that may give the final
+    /// answer. It carries no tool or instruction authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_schema: Option<Box<Value>>,
     pub actor: String,
     pub instructions: String,
     /// Byte boundary after shared, stable instructions and before actor-local

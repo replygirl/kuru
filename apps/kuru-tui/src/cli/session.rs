@@ -372,13 +372,17 @@ impl Workspace {
             project.revalidate_async().await?;
             // Only explicit IDs in the selected session can have a prior
             // outcome. A refusal is just as final as a completed result.
+            let schema = match &cli.command {
+                Some(Command::Run { schema, .. }) => schema.clone(),
+                _ => None,
+            };
             let stored = match &cli.command {
                 Some(Command::Run {
                     prompt: Some(prompt),
                     turn_id: Some(id),
                     ..
                 }) if resume.is_some() => admission
-                    .stored_local_turn_with_images(prompt, id, &images)
+                    .stored_headless_turn(prompt, id, &images, schema.as_deref())
                     .await
                     .transpose(),
                 _ => None,
@@ -454,10 +458,20 @@ impl Workspace {
             let tools = permission_host(exclusion.clone(), root.clone(), &config, &snapshot, true)?
                 .with_instruction_gate(prompt_gate.clone())
                 .with_skill_gate(prompt_gate, has_skills);
-            Ok::<_, anyhow::Error>((provider, tools, stored, controls, models))
+            Ok::<_, anyhow::Error>((
+                provider,
+                tools,
+                RunInput {
+                    images,
+                    stored,
+                    schema,
+                },
+                controls,
+                models,
+            ))
         }
         .await;
-        let (provider, tools, stored, mut controls, models) = match setup {
+        let (provider, tools, input, mut controls, models) = match setup {
             Ok(setup) => setup,
             Err(error) => return finish(Err(error), admission.close().await, "session admission"),
         };
@@ -481,7 +495,7 @@ impl Workspace {
         harness.use_model_catalog(&models);
         if let Some(controls) = &mut controls {
             controls.models = models;
-        } else if stored.is_none() {
+        } else if input.stored.is_none() {
             for notice in harness.model_notices(&models)? {
                 human_stderr(&harness.config.ui, Role::Warning, &notice);
             }
@@ -492,7 +506,7 @@ impl Workspace {
             login_provider: provider,
             harness,
             controls,
-            input: RunInput { images, stored },
+            input,
         }))
     }
 }

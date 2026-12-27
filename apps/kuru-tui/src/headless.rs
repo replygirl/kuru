@@ -24,8 +24,8 @@ use kuru_runtime::control::public::{
     TEXT_LIMIT, public_interaction, public_selection, public_status, tool_status,
 };
 use kuru_runtime::{
-    CancellationToken, ControlledTurnOutput, Event, FacingProgress, Harness, TurnInputMismatch,
-    turn_was_cancelled,
+    AnswerSchema, AnswerVerdict, CancellationToken, ControlledTurnOutput, Event, FacingProgress,
+    Harness, TurnInputMismatch, turn_was_cancelled,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -49,7 +49,32 @@ pub(crate) struct RunExit(pub(crate) i32);
 
 pub(crate) struct RunInput {
     pub images: Attachments,
+    pub schema: Option<Arc<AnswerSchema>>,
     pub stored: Option<Result<ControlledTurnOutput>>,
+}
+
+pub(crate) async fn load_schema(path: std::path::PathBuf) -> Result<AnswerSchema> {
+    tokio::task::spawn_blocking(move || {
+        let mut options = std::fs::File::options();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(nix::libc::O_NONBLOCK);
+        }
+        let file = options.open(&path).context("cannot open output schema")?;
+        ensure!(
+            file.metadata()?.is_file(),
+            "output schema must be a regular file"
+        );
+        let mut bytes = Vec::new();
+        file.take((kuru_runtime::MAX_ANSWER_SCHEMA_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .context("cannot read output schema")?;
+        AnswerSchema::compile(&bytes)
+    })
+    .await?
+    .map_err(|error| anyhow::Error::new(RunExit(2)).context(error))
 }
 
 #[derive(Debug)]
@@ -526,6 +551,7 @@ impl Encoder {
 
 pub(crate) struct Delivery {
     pub(crate) result: Result<ControlledTurnOutput>,
+    validation: Option<AnswerVerdict>,
     writer: OutputWriter,
     encoder: Option<Encoder>,
     json: bool,
@@ -583,6 +609,7 @@ pub(crate) async fn drive(
         let signalled = result.is_ok();
         return Ok(Delivery {
             result: Err(RunExit(130).into()),
+            validation: None,
             writer,
             encoder,
             json,
@@ -606,7 +633,13 @@ pub(crate) async fn drive(
             return result;
         }
         harness
-            .run_local_with_images(prompt, None, turn_id, &input.images, &cancellation)
+            .run_headless(
+                prompt,
+                turn_id,
+                &input.images,
+                input.schema.as_deref(),
+                &cancellation,
+            )
             .await
     };
     tokio::pin!(operation);
@@ -671,7 +704,13 @@ pub(crate) async fn drive(
             }
         }
     };
+    let validation = input
+        .schema
+        .as_ref()
+        .zip(result.as_ref().ok())
+        .map(|(schema, turn)| schema.verdict(&turn.output));
     Ok(Delivery {
+        validation,
         result,
         writer,
         encoder,
@@ -776,6 +815,9 @@ impl Delivery {
                     "limit_reasons":result.output.limit_reasons,"response_outcome":result.output.response_outcome,
                     "selection":result.output.events.iter().rev().find(|event| matches!(event, Event::SpeakerSelection { .. })).and_then(public_selection),
                     "reused":result.reused});
+                if let Some(verdict) = self.validation {
+                    detail["validation"] = json!(verdict);
+                }
                 if let Some(label) = result.output.speaking_label() {
                     detail["presentation"] = json!(public_text(&label, 2048).0);
                 }
@@ -871,12 +913,28 @@ impl Delivery {
                 .map(|encoder| encoder.encode(terminal))
                 .transpose()?
         } else if let Ok(result) = &self.result {
-            let text = if self.json {
-                serde_json::to_string_pretty(&result.output)?
+            if self.json {
+                let text = match self.validation {
+                    Some(validation) => {
+                        #[derive(serde::Serialize)]
+                        struct Checked<'a> {
+                            #[serde(flatten)]
+                            output: &'a kuru_runtime::TurnOutput,
+                            validation: AnswerVerdict,
+                        }
+                        serde_json::to_string_pretty(&Checked {
+                            output: &result.output,
+                            validation,
+                        })?
+                    }
+                    None => serde_json::to_string_pretty(&result.output)?,
+                };
+                Some(format!("{text}\n").into_bytes())
+            } else if self.validation.and_then(AnswerVerdict::failure).is_some() {
+                None
             } else {
-                result.output.text.clone()
-            };
-            Some(format!("{text}\n").into_bytes())
+                Some(format!("{}\n", result.output.text).into_bytes())
+            }
         } else {
             None
         };
@@ -885,6 +943,9 @@ impl Delivery {
             self.wait_write().await?;
         }
         self.writer.join_finished()?;
+        if let Some(reason) = self.validation.and_then(AnswerVerdict::failure) {
+            return Err(anyhow::Error::new(RunExit(4)).context(reason));
+        }
         match self.result {
             Ok(_) => Ok(()),
             Err(error) => {
@@ -975,6 +1036,7 @@ mod tests {
                 }
                 Delivery {
                     result: Ok(result.clone()),
+                    validation: None,
                     writer: OutputWriter::with_output(file.as_file().try_clone()?)?,
                     encoder,
                     json,
@@ -1493,6 +1555,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn interrupted_or_broken_delivery_takes_precedence_over_output_mismatch() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            for (interrupted, expected) in [(true, 130), (false, 141)] {
+                let result = ControlledTurnOutput {
+                    reused: false,
+                    output: kuru_runtime::TurnOutput {
+                        session: "saved".into(),
+                        speaker: "north".into(),
+                        text: "false".into(),
+                        relationship: None,
+                        input_tokens: 2,
+                        output_tokens: 1,
+                        limited: false,
+                        limit_reasons: None,
+                        response_outcome: Some(kuru_runtime::ResponseOutcome::Text),
+                        events: vec![],
+                    },
+                };
+                let delivery = Delivery {
+                    validation: Some(AnswerSchema::compile(b"false")?.verdict(&result.output)),
+                    result: Ok(result),
+                    writer: OutputWriter::with_output(Closed(io::ErrorKind::BrokenPipe))?,
+                    encoder: None,
+                    json: true,
+                    output_error: None,
+                    signalled: interrupted,
+                    cancellation: CancellationToken::new(),
+                    signal: None,
+                };
+                let error = delivery.finish(Ok(())).await.unwrap_err();
+                assert_eq!(error.downcast_ref::<RunExit>().unwrap().0, expected);
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    struct Closed(io::ErrorKind);
+    impl Write for Closed {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(self.0.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
     async fn headless_stdout_ack_is_checked_and_blocking_is_outside_async_polling() {
         kuru_memory::test_support::closing(async {
             struct Blocked {
@@ -1555,15 +1665,6 @@ mod tests {
             assert!(writer.try_acknowledge().unwrap());
             writer.join_finished().unwrap();
 
-            struct Closed(io::ErrorKind);
-            impl Write for Closed {
-                fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-                    Err(self.0.into())
-                }
-                fn flush(&mut self) -> io::Result<()> {
-                    Ok(())
-                }
-            }
             let mut writer = OutputWriter::with_output(Closed(io::ErrorKind::BrokenPipe)).unwrap();
             writer.submit(b"record\n".to_vec()).unwrap();
             let error = writer.acknowledge().await.unwrap_err();

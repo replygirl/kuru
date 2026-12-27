@@ -183,6 +183,11 @@ pub enum Command {
         /// Stream public events as newline-delimited JSON.
         #[arg(long, value_enum, conflicts_with = "json")]
         output_format: Option<OutputFormat>,
+        /// Require a JSON answer matching a local JSON Schema (up to 64 KiB).
+        #[arg(long, value_name = "PATH")]
+        output_schema: Option<PathBuf>,
+        #[arg(skip)]
+        schema: Option<Arc<kuru_runtime::AnswerSchema>>,
         /// Use an explicit durable ID for exact retry in this session.
         #[arg(long, value_name = "ID")]
         turn_id: Option<String>,
@@ -1354,7 +1359,11 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
     // Input completes before paths, configuration/trust or any configured
     // provider, tool, memory or diagnostic authority can activate.
     if let Some(Command::Run {
-        prompt, turn_id, ..
+        prompt,
+        turn_id,
+        output_schema,
+        schema,
+        ..
     }) = &mut cli.command
     {
         if let Some(id) = turn_id {
@@ -1363,6 +1372,9 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         }
         let (input, signal) = crate::headless::read_input(prompt.take()).await?;
         *prompt = Some(input);
+        if let Some(path) = output_schema.take() {
+            *schema = Some(Arc::new(crate::headless::load_schema(path).await?));
+        }
         invocation_signal = Some(signal);
     }
     if let Some(Command::Memory {

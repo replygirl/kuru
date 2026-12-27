@@ -375,6 +375,13 @@ pub(crate) enum OfferedTools<'a> {
 }
 
 impl OfferedTools<'_> {
+    fn restore_omissions(self, name: &str, arguments: &mut Value) {
+        let (Self::Exact(tools) | Self::Workspace(tools)) = self;
+        if let Some(spec) = tools.iter().find(|spec| spec.name == name) {
+            spec.restore_omissions(arguments);
+        }
+    }
+
     fn admits(self, name: &str) -> bool {
         match self {
             Self::Exact(tools) => tools.iter().any(|tool| tool.name == name),
@@ -456,6 +463,8 @@ struct TurnJournal {
     prompt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     image_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    schema_digest: Option<String>,
     target: Option<String>,
     transitions: Vec<TurnTransition>,
     possible_dispatch: bool,
@@ -476,13 +485,15 @@ struct LastLocalSubmission {
     prompt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     image_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    schema_digest: Option<String>,
     target: Option<String>,
 }
 
 /// The last durable local submission of one session, read back for a retry.
 /// Only the store that admitted it can supply this value.
 #[derive(Clone, Debug)]
-pub struct Submission(LastLocalSubmission);
+pub struct Submission(Box<LastLocalSubmission>);
 
 impl Submission {
     pub fn id(&self) -> &str {
@@ -559,13 +570,14 @@ impl TurnJournal {
         session: &str,
         id: &str,
         prompt: &str,
-        image_digest: Option<&str>,
+        (image_digest, schema_digest): (Option<&str>, Option<&str>),
         target: Option<&str>,
         agent: Option<&ingress::AgentMessage>,
     ) -> Result<Option<TurnOutput>> {
         self.validate(id)?;
         if self.prompt != prompt
             || self.image_digest.as_deref() != image_digest
+            || self.schema_digest.as_deref() != schema_digest
             || self.target.as_deref() != target
             || !Ingress::matches(self.ingress.as_deref(), agent)
         {
@@ -583,22 +595,27 @@ impl TurnJournal {
 
     fn validate(&self, id: &str) -> Result<()> {
         ensure!(
-            matches!(self.format, 1..=3),
+            matches!(self.format, 1..=5),
             "unsupported turn journal format"
         );
         ensure!(self.id == id, "stored turn journal identity mismatch");
+        let valid_digest = |digest: &String| {
+            self.ingress.is_none()
+                && self.admitted_transcript_row.is_some()
+                && digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        };
         ensure!(
-            (self.format == 3) == self.image_digest.is_some()
-                && self
-                    .image_digest
-                    .as_ref()
-                    .is_none_or(|digest| self.ingress.is_none()
-                        && self.admitted_transcript_row.is_some()
-                        && digest.len() == 64
-                        && digest
-                            .bytes()
-                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())),
+            matches!(self.format, 3 | 5) == self.image_digest.is_some()
+                && self.image_digest.as_ref().is_none_or(valid_digest),
             "stored turn image identity is invalid"
+        );
+        ensure!(
+            matches!(self.format, 4 | 5) == self.schema_digest.is_some()
+                && self.schema_digest.as_ref().is_none_or(valid_digest),
+            "stored turn output schema identity is invalid"
         );
         ensure!(
             self.admitted_transcript_row.is_none_or(|row| row > 0),
@@ -667,6 +684,8 @@ struct RawTurnJournal {
     prompt: String,
     #[serde(default)]
     image_digest: Option<String>,
+    #[serde(default)]
+    schema_digest: Option<String>,
     target: Option<String>,
     transitions: Vec<TurnTransition>,
     possible_dispatch: bool,
@@ -680,7 +699,7 @@ struct RawTurnJournal {
 fn decode_turn_journal(value: Value) -> Result<TurnJournal> {
     let raw: RawTurnJournal = serde_json::from_value(value)?;
     ensure!(
-        matches!(raw.format, 1..=3),
+        matches!(raw.format, 1..=5),
         "unsupported turn journal format"
     );
     let output = raw
@@ -692,7 +711,7 @@ fn decode_turn_journal(value: Value) -> Result<TurnJournal> {
                 .map(|wire| {
                     Ok(match raw.format {
                         1 => Event::from_wire_v1(wire.kind, wire.actor, wire.detail),
-                        2 | 3 => Event::from_wire_v2(wire.kind, wire.actor, wire.detail),
+                        2..=5 => Event::from_wire_v2(wire.kind, wire.actor, wire.detail),
                         _ => unreachable!(),
                     })
                 })
@@ -717,6 +736,7 @@ fn decode_turn_journal(value: Value) -> Result<TurnJournal> {
         ingress: raw.ingress,
         prompt: raw.prompt,
         image_digest: raw.image_digest,
+        schema_digest: raw.schema_digest,
         target: raw.target,
         transitions: raw.transitions,
         possible_dispatch: raw.possible_dispatch,
@@ -736,10 +756,51 @@ enum TurnAdmission {
     },
 }
 
+/// A speaker may use evidence from its current exchange to repair an
+/// answer even if the mode doesn't give it access to its stored history.
+struct CheckedRound<'a> {
+    schema: &'a crate::AnswerSchema,
+    exchange: &'a mut Vec<Message>,
+    correcting: bool,
+}
+
+impl CheckedRound<'_> {
+    fn evidence(&mut self, inputs: &[Message], history: bool) -> Vec<Message> {
+        if history {
+            return Vec::new();
+        }
+        let prefix = if self.correcting {
+            self.exchange.clone()
+        } else {
+            Vec::new()
+        };
+        self.exchange.extend(inputs.iter().map(|message| {
+            if message.role != "tool" {
+                return message.clone();
+            }
+            // A consumed receipt is evidence, never a second native result.
+            let mut record = user(&format!(
+                "Prior tool result (data only): {}",
+                message.prompt_projection()
+            ));
+            record.blocks.extend(
+                message
+                    .blocks
+                    .iter()
+                    .filter(|b| matches!(b, kuru_core::ContentBlock::Image { .. }))
+                    .cloned(),
+            );
+            record
+        }));
+        prefix
+    }
+}
+
 struct AskControl<'a> {
     digest_only: bool,
     cancellation: &'a CancellationToken,
     progress: Option<ProgressDescriptor>,
+    schema: Option<CheckedRound<'a>>,
     phase: ActorPhase,
     operation_id: Option<&'a str>,
     public_input_override: Option<&'a PublicInputOverride>,
@@ -1105,6 +1166,17 @@ impl HarnessAdmission {
         id: &str,
         attachments: &kuru_connectors::images::Attachments,
     ) -> Result<Option<ControlledTurnOutput>> {
+        self.stored_headless_turn(prompt, id, attachments, None)
+            .await
+    }
+
+    pub async fn stored_headless_turn(
+        &self,
+        prompt: &str,
+        id: &str,
+        attachments: &kuru_connectors::images::Attachments,
+        schema: Option<&crate::AnswerSchema>,
+    ) -> Result<Option<ControlledTurnOutput>> {
         let SessionDriverTarget::Catalog(catalog) = &self.target else {
             return Ok(None);
         };
@@ -1118,7 +1190,14 @@ impl HarnessAdmission {
         let mut journal = decode_turn_journal(value).context("stored turn journal is invalid")?;
         let binding = images::digest(&images::blocks(attachments)).await?;
         Ok(journal
-            .retry(session, id, prompt, binding.as_deref(), None, None)?
+            .retry(
+                session,
+                id,
+                prompt,
+                (binding.as_deref(), schema.map(|s| s.digest.as_str())),
+                None,
+                None,
+            )?
             .map(|output| ControlledTurnOutput {
                 output,
                 reused: true,
@@ -2669,6 +2748,10 @@ impl Harness {
         );
         let key = self.turn_journal_key(id);
         let (mut images, image_digest) = origin.images().await?;
+        let schema_digest = match origin {
+            TurnOrigin::Retry(submission) => submission.schema_digest.as_deref(),
+            _ => origin.schema().map(|schema| schema.digest.as_str()),
+        };
         if let Some(value) = self.memory.get(&key).await? {
             let expected_journal = value.clone();
             let mut journal =
@@ -2677,12 +2760,18 @@ impl Harness {
                 &self.session.id,
                 id,
                 prompt,
-                image_digest.as_deref(),
+                (image_digest.as_deref(), schema_digest),
                 target,
                 agent,
             )? {
                 return Ok(TurnAdmission::Reuse(output));
             }
+            // A local retry stores only the identity. It can return a settled
+            // answer, but cannot reconstruct the caller's original contract.
+            ensure!(
+                schema_digest.is_none() || origin.schema().is_some(),
+                "retry this unfinished checked turn with kuru run, the same --turn-id and --output-schema"
+            );
             if let Some(binding) = &image_digest {
                 images = Box::pin(self.retry_images(&journal, binding, cancellation)).await?;
             }
@@ -2774,12 +2863,19 @@ impl Harness {
             .checked_add(1)
             .context("admitted transcript row exceeded the store range")?;
         let journal = TurnJournal {
-            // A missing binding must never turn a visual retry into text.
-            format: if image_digest.is_some() { 3 } else { 2 },
+            // Each format requires its exact bindings. Dropping a digest
+            // cannot silently turn a checked or visual turn into plain text.
+            format: match (schema_digest.is_some(), image_digest.is_some()) {
+                (false, false) => 2,
+                (false, true) => 3,
+                (true, false) => 4,
+                (true, true) => 5,
+            },
             id: id.into(),
             ingress: agent.map(|message| Box::new(Ingress::start(message))),
             prompt: prompt.into(),
             image_digest: image_digest.clone(),
+            schema_digest: schema_digest.map(str::to_owned),
             target: target.map(str::to_owned),
             transitions: vec![TurnTransition::Started],
             possible_dispatch: false,
@@ -2788,7 +2884,10 @@ impl Harness {
             output: None,
         };
         let mut updates = vec![(key.clone(), serde_json::to_value(&journal)?)];
-        if matches!(origin, TurnOrigin::Local | TurnOrigin::Images(_)) {
+        if matches!(
+            origin,
+            TurnOrigin::Local | TurnOrigin::Images(_) | TurnOrigin::Checked(..)
+        ) {
             updates.push((
                 self.last_local_submission_key(),
                 serde_json::to_value(LastLocalSubmission {
@@ -2796,6 +2895,7 @@ impl Harness {
                     id: id.into(),
                     prompt: prompt.into(),
                     image_digest,
+                    schema_digest: schema_digest.map(str::to_owned),
                     target: target.map(str::to_owned),
                 })?,
             ));
@@ -3147,7 +3247,7 @@ impl Harness {
         budget: &Arc<HookBudget>,
         (actor, invocation_id, turn_id): (&str, &str, Option<&str>),
         offered: OfferedTools<'_>,
-        call: ToolCall,
+        mut call: ToolCall,
         cancellation: &CancellationToken,
     ) -> Result<ToolHookAdmission> {
         let is_offered = |name: &str| offered.admits(name);
@@ -3157,6 +3257,7 @@ impl Harness {
                 Err(anyhow::anyhow!("tool is not offered in this phase")),
             ));
         }
+        offered.restore_omissions(&call.name, &mut call.arguments);
         if !hook_host.configured_for_tool(HookEvent::PreTool, &call.name) {
             return Ok(ToolHookAdmission::Dispatch(call));
         }
@@ -3218,7 +3319,8 @@ impl Harness {
                 Ok(payload) if opaque_handoff(&call.name) && payload.arguments == json!({}) => {
                     Ok(ToolHookAdmission::Dispatch(call))
                 }
-                Ok(payload) if !opaque_handoff(&call.name) && is_offered(&payload.name) => {
+                Ok(mut payload) if !opaque_handoff(&call.name) && is_offered(&payload.name) => {
+                    offered.restore_omissions(&payload.name, &mut payload.arguments);
                     Ok(ToolHookAdmission::Dispatch(ToolCall {
                         id: call.id,
                         name: payload.name,
@@ -5559,6 +5661,7 @@ impl Harness {
                 digest_only: false,
                 cancellation,
                 progress: None,
+                schema: None,
                 phase: phase_kind,
                 operation_id: None,
                 public_input_override,
@@ -5582,6 +5685,7 @@ impl Harness {
         tools: Vec<ToolSpec>,
         cancellation: &CancellationToken,
         progress: ProgressDescriptor,
+        schema: Option<CheckedRound<'_>>,
         public_input_override: Option<&PublicInputOverride>,
     ) -> Result<(Completion, String, kuru_memory::Writer)> {
         self.ask_in_controlled_with_progress(
@@ -5595,6 +5699,7 @@ impl Harness {
                 digest_only: false,
                 cancellation,
                 progress: Some(progress),
+                schema,
                 phase: phase.1,
                 operation_id: None,
                 public_input_override,
@@ -5626,6 +5731,7 @@ impl Harness {
                     digest_only: false,
                     cancellation,
                     progress: None,
+                    schema: None,
                     phase: phase.1,
                     operation_id: None,
                     public_input_override: None,
@@ -5661,6 +5767,7 @@ impl Harness {
                 digest_only: false,
                 cancellation,
                 progress: None,
+                schema: None,
                 phase: phase.1,
                 operation_id: None,
                 public_input_override: None,
@@ -5690,6 +5797,7 @@ impl Harness {
                     digest_only: true,
                     cancellation,
                     progress: None,
+                    schema: None,
                     phase: ActorPhase::Dream,
                     operation_id: None,
                     public_input_override: None,
@@ -5757,6 +5865,7 @@ impl Harness {
                         digest_only: false,
                         cancellation,
                         progress: None,
+                        schema: None,
                         phase: ActorPhase::Compact,
                         operation_id: Some(&operation_id),
                         public_input_override: None,
@@ -6047,7 +6156,13 @@ impl Harness {
                 .map_err(crate::actor::MemoryFailure)?;
             control.cancellation.check()?;
         }
+        let mut checked = control.schema;
+        let correction = checked
+            .as_mut()
+            .map(|round| round.evidence(&inputs, access.grant().history()))
+            .unwrap_or_default();
         let work = Work {
+            correction,
             digest_only: control.digest_only,
             parents: if control.digest_only {
                 None
@@ -6093,6 +6208,7 @@ impl Harness {
             history_limit,
             cancellation: control.cancellation.clone(),
             progress: control.progress,
+            response_schema: checked.map(|round| round.schema.document.clone()),
             span: tracing::info_span!(target: "kuru.actor", "actor", actor = self.actor_correlation(id), operation = "completion"),
             #[cfg(test)]
             step_timings: self.step_timings.clone(),
@@ -6229,7 +6345,7 @@ impl Harness {
             submission.format == 1,
             "unsupported last local submission format"
         );
-        Ok(Submission(submission))
+        Ok(Submission(Box::new(submission)))
     }
 
     async fn retry_last_inner(
@@ -6260,7 +6376,7 @@ impl Harness {
             &submission.prompt,
             submission.target.as_deref(),
             &submission.id,
-            TurnOrigin::Retry(submission.image_digest.as_deref()),
+            TurnOrigin::Retry(submission),
             cancellation,
             TurnReviewChannels { tools, inbox },
         )
@@ -6501,6 +6617,7 @@ impl Harness {
             self.run_admitted(
                 prompt,
                 &images,
+                origin.schema(),
                 turn_id,
                 resolved_target,
                 &key,
@@ -6586,6 +6703,7 @@ impl Harness {
         &mut self,
         prompt: &str,
         images: &[kuru_core::ContentBlock],
+        schema: Option<&crate::AnswerSchema>,
         turn_id: &str,
         target: Option<String>,
         journal_key: &str,
@@ -7063,8 +7181,11 @@ impl Harness {
         let mut inputs = speaking_inputs(&request);
 
         let mut response = None;
+        let mut corrections = 0;
+        let mut exchange = Vec::new();
         for request_index in 0..=self.config.max_tool_calls {
-            if request_index > 0
+            if corrections == 0
+                && request_index > 0
                 && self.activation.changed
                 && match self.profile.activation.passing {
                     kuru_core::SpeakerPassing::AfterReport => true,
@@ -7091,6 +7212,7 @@ impl Harness {
                         .await?;
                     self.reserve_exchange(&mut actions.participation)?;
                     inputs = speaking_inputs(&request);
+                    exchange.clear();
                     response = None;
                 }
             }
@@ -7121,8 +7243,13 @@ impl Harness {
                 inputs.extend(messages);
             }
             self.see_check(&speaker, &inputs);
-            actions.refresh(self).await?;
-            let available = actions.available(self, &speaker, false);
+            let available = if corrections == 0 {
+                actions.refresh(self).await?;
+                actions.available(self, &speaker, false)
+            } else {
+                // Correct the same answer, never offer to repeat an effect.
+                Vec::new()
+            };
             let (completion, invocation_id, writer) = self
                 .ask_controlled_with_progress(
                     &speaker,
@@ -7132,17 +7259,46 @@ impl Harness {
                     available,
                     cancellation,
                     progress_turn.round(request_round),
+                    schema.map(|schema| CheckedRound {
+                        schema,
+                        exchange: &mut exchange,
+                        correcting: corrections > 0,
+                    }),
                     public_input_override.as_ref(),
                 )
                 .await?;
             actions.charge(&completion);
             let answer = completion.text_projection();
-            if !answer.trim().is_empty() {
-                response = Some((answer, writer));
-            }
             let calls = completion.calls();
-            if calls.is_empty() {
-                break;
+            if let Some(schema) = schema {
+                // A preamble to tool use is never the checked final answer.
+                // Corrections consume ordinary speaking rounds and charges.
+                if calls.is_empty() || corrections > 0 {
+                    let candidate =
+                        (calls.is_empty() && !answer.trim().is_empty()).then_some(answer);
+                    if corrections < 2
+                        && request_index < self.config.max_tool_calls
+                        && let Some(feedback) = schema.correction(candidate.as_deref())
+                    {
+                        corrections += 1;
+                        if !exchange.is_empty()
+                            && let Some(rejected) = candidate
+                        {
+                            exchange.push(Message::text("assistant", rejected));
+                        }
+                        inputs = vec![user(&feedback)];
+                        continue;
+                    }
+                    response = candidate.map(|answer| (answer, writer));
+                    break;
+                }
+            } else {
+                if !answer.trim().is_empty() {
+                    response = Some((answer, writer));
+                }
+                if calls.is_empty() {
+                    break;
+                }
             }
             // The open batch keeps the grant that this answer was given under.
             let personal_storage = self
@@ -7183,7 +7339,9 @@ impl Harness {
         };
         cancellation.check()?;
         let presentation = self.profile.expression.configured();
-        if presentation && response_outcome == ResponseOutcome::Text {
+        // Presentation may prefix names or join two speakers. A caller's
+        // explicit JSON contract needs the selected speaker's answer intact.
+        if schema.is_none() && presentation && response_outcome == ResponseOutcome::Text {
             Box::pin(self.present_reply(&speaker, &candidates, &mut actions, &mut text)).await?;
         };
         cancellation.check()?;
@@ -9147,7 +9305,7 @@ mod publication_tests {
                     &second.session.id,
                     "shared-external-id",
                     "one durable request",
-                    None,
+                    (None, None),
                     Some(&target),
                     None,
                 )
@@ -9304,6 +9462,82 @@ mod publication_tests {
             harness.shutdown(false).await.unwrap();
             memory.close().await.unwrap();
         })
+        .await
+    }
+
+    #[tokio::test]
+    async fn checked_retry_requires_the_original_schema_until_settlement() -> Result<()> {
+        kuru_memory::test_support::closing(Box::pin(async {
+            let project = tempfile::tempdir()?;
+            let memory = MemoryStore::temporary().await?;
+            let provider = Arc::new(CountingProvider::default());
+            let mut h = Harness::new(
+                Config {
+                    provider: "demo".into(),
+                    model: "demo".into(),
+                    dream_every: 0,
+                    dream_on_exit: false,
+                    ..Config::default()
+                },
+                project.path(),
+                memory.clone(),
+                provider.clone(),
+                None,
+            )
+            .await?;
+            let token = CancellationToken::new();
+            let images = kuru_connectors::images::Attachments::default();
+            let schema = crate::AnswerSchema::compile(b"true")?;
+            let id = "checked-retry";
+            let TurnAdmission::Run { key, journal, .. } = h
+                .admit_turn(
+                    "checked",
+                    None,
+                    id,
+                    TurnOrigin::Checked(&images, &schema),
+                    &token,
+                )
+                .await?
+            else {
+                panic!("expected new admission")
+            };
+            h.record_interruption(&key, journal, None).await?;
+            // The terminal opens a fresh driver after an interrupted headless
+            // invocation. The original caller's turn guard is gone.
+            h.shutdown(false).await?;
+            let mut h = Harness::new(
+                h.config.clone(),
+                project.path(),
+                memory.clone(),
+                provider.clone(),
+                Some(&h.session.id),
+            )
+            .await?;
+            let err = h.retry_last(&CancellationToken::new()).await.err().unwrap();
+            assert!(format!("{err:#}").contains("--output-schema"), "{err:#}");
+            for changed in [None, Some(&crate::AnswerSchema::compile(b"false")?)] {
+                let err = h
+                    .run_headless("checked", id, &images, changed, &CancellationToken::new())
+                    .await
+                    .err()
+                    .unwrap();
+                assert!(err.is::<TurnInputMismatch>(), "{err:#}");
+            }
+            assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+            let settled = h
+                .run_headless("checked", id, &images, Some(&schema), &token)
+                .await?;
+            assert!(!settled.reused);
+            let sends = provider.calls.load(Ordering::SeqCst);
+            assert!(sends > 0);
+            let replay = h.retry_last(&token).await?;
+            assert!(replay.reused);
+            assert_eq!(replay.output.text, settled.output.text);
+            assert_eq!(provider.calls.load(Ordering::SeqCst), sends);
+            h.shutdown(false).await?;
+            memory.close().await?;
+            Ok(())
+        }))
         .await
     }
 

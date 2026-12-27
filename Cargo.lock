@@ -2774,6 +2774,7 @@ dependencies = [
  "async-trait",
  "axum",
  "futures",
+ "jsonschema",
  "kuru-connectors",
  "kuru-core",
  "kuru-memory",

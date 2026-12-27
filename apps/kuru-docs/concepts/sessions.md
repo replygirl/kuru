@@ -148,10 +148,13 @@ kuru --resume SESSION_ID run "Continue from our last turn." --turn-id TURN_ID
 ```
 
 The terminal command `/retry` uses the session's single durably retained last
-submission: its exact ID, prompt and target. If that turn already completed,
+submission. It binds the ID, prompt, target and any attachment or output
+schema fingerprints. If that turn already completed,
 Kuru reuses the stored result with no provider or tool call and adds no duplicate
 user/answer pair. A retry interrupted before possible dispatch may safely finish
-under the same ID. If external work may have been dispatched, Kuru refuses the
+under the same ID. For an unfinished checked answer, use `kuru run` with
+the same `--output-schema` and `--turn-id` so Kuru can check it.
+If external work may have been dispatched, Kuru refuses the
 retry; entering another prompt creates new work. There is no automatic retry or
 arbitrary journal browser.
 
