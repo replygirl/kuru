@@ -366,7 +366,14 @@ async fn part_models_confirm_on_first_use_only_and_report_the_active_source() ->
             terminal.wait_text_with_timeout(&prompt, &["WEST_FAKE_TOKEN", "/v1"], timeout)?;
             west.assert_idle();
             terminal.send(b"\x1b")?;
-            terminal.wait_composer_frame(&["sharing declined", "↵ send"], timeout)?;
+            terminal.wait_composer_frame(
+                &[
+                    "Reality cannot use assigned provider privateWest",
+                    "sharing declined",
+                    "↵ send",
+                ],
+                timeout,
+            )?;
             west.assert_idle();
             terminal.submit("now share")?;
             terminal.wait_text_with_timeout(&prompt, &[], timeout)?;
