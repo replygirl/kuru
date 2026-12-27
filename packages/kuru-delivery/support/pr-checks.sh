@@ -13,6 +13,7 @@ changed() {
 
 checks=()
 tests=()
+arm=()
 tools=(github:aligned-team/cospec)
 if changed '*.rs' '*.toml' .rustfmt.toml .taplo.toml; then
     checks+=(format:code)
@@ -86,6 +87,14 @@ for manifest in apps/*/Cargo.toml packages/*/Cargo.toml; do
         if grep -Fxq "$project" <<< "$consumers"; then tests+=("//$project:test"); fi
         if changed clippy.toml; then checks+=("//$project:lint"); fi
     fi
+    # Only main prepares the Windows Arm Dolt build for these three owners.
+    case $project in
+        apps/kuru-tui|packages/kuru-memory|packages/kuru-runtime) continue ;;
+    esac
+    # Match Windows modules and their embedded inputs, including removals.
+    if changed ":(glob)$project"/{src,tests}/'**/windows'{.rs,'_*.rs','/**'}; then
+        arm+=("//$project:test")
+    fi
 done
 if ((${#checks[@]})); then tools+=(rust); fi
 checks+=(cospec:validate cospec:managed:check)
@@ -97,11 +106,7 @@ if (( ${#tests[@]} )) && { "$shared" || [[ -n $dependency_owners ]] || changed '
         packages/kuru-delivery/support/install.sh packages/kuru-delivery/support/install.ps1; }; then
     native=true
 fi
-windows_platform=
-if changed packages/kuru-platform/src/windows; then
-    native=true
-    windows_platform=//packages/kuru-platform:test
-fi
+if (( ${#arm[@]} )); then native=true; fi
 hosts='["ubuntu-latest"]'
 if "$native"; then
     hosts='["ubuntu-latest","macos-latest","windows-latest"]'
@@ -111,17 +116,24 @@ printf 'hosts=%s\n' "$hosts"
 # forms, even if no application source lines changed.
 printf 'shared=%s\n' "$shared"
 printf 'tools=%s\nchecks=%s\n' "${tools[*]}" "${checks[*]}"
+# Extend the matrix only with these owners, one native task per worker.
+if (( ${#arm[@]} )); then
+    printf 'include=['
+    for ((i=0; i<${#arm[@]}; i++)); do
+        if ((i)); then printf ','; fi
+        printf '{"os":"windows-11-arm","batch":{"id":%d,"tests":"%s"}}' "$((i+1))" "${arm[i]}"
+    done
+    printf ']\n'
+fi
 # Let the runner estimate the same selection it will execute. Reuse the
 # workspace walk across owners. A large fallback needs its own worker too.
 small=()
 dedicated=()
 for ((i=0; i<${#tests[@]}; i++)); do
     task=${tests[i]}
-    # Run Windows probes without waiting for the app. Only this task
-    # needs an extra Arm worker, with the same changed-line filters.
-    if [[ $task == "$windows_platform" ]]; then
+    # Run Windows platform probes without waiting for the app.
+    if [[ $task == //packages/kuru-platform:test ]] && changed packages/kuru-platform/src/windows; then
         dedicated+=("$task")
-        printf 'include=[{"os":"windows-11-arm","batch":{"id":1,"tests":"%s"}}]\n' "$task"
         continue
     fi
     count=$(bash "$(dirname "$0")/pr-tests.sh" "$base" "$head" "$task" --count <<< "$reach")

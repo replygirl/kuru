@@ -75,7 +75,12 @@ Other tasks share a worker in groups of up to four. The estimate affects
 scheduling only. The runner still computes the actual filters and fallbacks.
 Edits under `packages/kuru-platform/src/windows` give the platform tests
 their own worker on each host so they can run alongside the app build.
-Only that selected task also runs on Windows on Arm, using native Arm64 Rust.
+Within a Rust package's `src` or `tests`, edits to `windows.rs`,
+`windows_*.rs` or files under a `windows/` directory also select that
+package once on Windows on Arm. Each selected package uses native Arm64
+Rust and the same filters and fallbacks, including a full package run for
+an embedded PowerShell change. The app, runtime and memory packages run on
+Arm in the full native CI on main, which prepares the required Dolt build.
 The first Ubuntu worker runs the static checks, even on a docs-only PR.
 The required `ci-gate` checks the plan and every worker on every host.
 

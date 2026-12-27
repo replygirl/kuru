@@ -2037,9 +2037,26 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
         ["//packages/kuru-core:test"]
     );
 
-    // Windows platform probes run independently of app builds on x64,
-    // and only that task joins the matrix on Windows on Arm.
+    fn arm(plan: &str) -> Vec<String> {
+        let raw = plan
+            .lines()
+            .find_map(|line| line.strip_prefix("include="))
+            .unwrap_or("[]");
+        let entries: Vec<serde_json::Value> = serde_json::from_str(raw).unwrap();
+        entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                assert_eq!(entry["os"], "windows-11-arm");
+                assert_eq!(entry["batch"]["id"], index + 1);
+                entry["batch"]["tests"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    }
+    // Windows platform probes run independently of app builds on x64.
     repo.write("packages/kuru-platform/Cargo.toml", "[package]\n");
+    repo.write("packages/kuru-connectors/Cargo.toml", "[package]\n");
+    repo.write("packages/kuru-memory/Cargo.toml", "[package]\n");
     let before = tree().await;
     repo.write(root_test, "#[test]\nfn changed_app() {}\n");
     repo.write("packages/kuru-platform/src/unix.rs", "fn local() {}\n");
@@ -2060,9 +2077,45 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
             batches(&selection),
             ["//apps/kuru-tui:test", "//packages/kuru-platform:test"]
         );
-        assert!(selection.lines().any(|line| line
-            == r#"include=[{"os":"windows-11-arm","batch":{"id":1,"tests":"//packages/kuru-platform:test"}}]"#));
+        assert_eq!(arm(&selection), ["//packages/kuru-platform:test"]);
     }
+
+    // Windows-specific modules select each eligible owner once on Arm.
+    // The other hosts retain the same grouped and dedicated batches.
+    repo.write("packages/kuru-connectors/src/windowsill.rs", "fn sill() {}");
+    repo.write("apps/kuru-tui/tests/windows_cli.rs", "#[test]\nfn cli() {}");
+    repo.write("packages/kuru-memory/src/windows.rs", "fn db() {}");
+    repo.write("packages/kuru-runtime/src/windows_tests.rs", "fn run() {}");
+    let excluded = tree().await;
+    assert!(!plan(&windows, &excluded).await.contains("windows-11-arm"));
+    repo.write(
+        "packages/kuru-connectors/src/windows_shell.rs",
+        "fn cmd() {}",
+    );
+    repo.write(
+        "packages/kuru-connectors/src/jobs/tests/windows_profiles.rs",
+        "#[test]\nfn profile() {}",
+    );
+    repo.write("packages/kuru-platform/src/fs/windows.rs", "fn read() {}");
+    let mixed = tree().await;
+    let owners = [
+        "//packages/kuru-connectors:test",
+        "//packages/kuru-platform:test",
+    ];
+    let selection = plan(&excluded, &mixed).await;
+    assert!(selection.starts_with(native), "{selection}");
+    assert_eq!(arm(&selection), owners);
+    assert_eq!(batches(&selection), [owners.join(" ")]);
+    let with_probe = plan(&before, &mixed).await;
+    assert_eq!(arm(&with_probe), owners);
+    assert!(batches(&with_probe).iter().any(|batch| batch == owners[1]));
+    repo.write(
+        "packages/kuru-connectors/src/tools/profiles/windows/files.ps1",
+        "Get-Item",
+    );
+    let script = plan(&mixed, &tree().await).await;
+    assert!(script.starts_with(native), "{script}");
+    assert_eq!(arm(&script), ["//packages/kuru-connectors:test"]);
 
     // Later changes in this checkout must never change the earlier plan.
     assert_eq!(
@@ -2166,6 +2219,28 @@ esac
     assert_eq!(select(&base, &edited, "empty", 0).await, [filtered, full]);
     assert_eq!(select(&base, &edited, "fail", 23).await, [filtered]);
     assert_eq!(select(&edited, &base, "ok", 0).await, [full]);
+    // Windows owners use the same filters. Editing an embedded script
+    // still requires the full owner, even with a matching Rust test.
+    let connectors = "//packages/kuru-connectors:test";
+    let profiles = "packages/kuru-connectors/src/jobs/tests/windows_profiles.rs";
+    let script = "packages/kuru-connectors/src/tools/profiles/windows/files.ps1";
+    repo.write(script, "Get-Item");
+    repo.write(
+        "packages/kuru-connectors/src/windows_shell.rs",
+        r#"const SCRIPT: &str = include_str!("tools/profiles/windows/files.ps1");"#,
+    );
+    repo.write(profiles, old);
+    let prior = tree().await;
+    repo.write(profiles, &old.replace("false", "true"));
+    assert_eq!(
+        select_for(&prior, &tree().await, connectors, "ok", 0).await,
+        [format!("run {connectors} -- -- changed")]
+    );
+    repo.write(script, "Get-ChildItem");
+    assert_eq!(
+        select_for(&prior, &tree().await, connectors, "ok", 0).await,
+        [format!("run {connectors}")]
+    );
     // An independent Rust edit still uses its normal filters when a leaf
     // adds a dependency. The changed dependency and all of its consumers
     // get the entire package even when a Rust filter would match.
