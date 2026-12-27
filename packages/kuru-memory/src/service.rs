@@ -36,7 +36,7 @@ pub use rpc::{ServiceCall, ServiceReply, ServiceRequest, ServiceResponse, Servic
 // distinct major makes those binaries stop at their own discovery check.
 pub const PROTOCOL_MAJOR: u16 = 2;
 // Share selected notes at the same revision as the public transcript.
-pub const PROTOCOL_MINOR: u16 = 43;
+pub const PROTOCOL_MINOR: u16 = 44;
 pub const HANDSHAKE_LIMIT: usize = 16 * 1024;
 /// Silence establishing a connection or providing a complete private proof.
 /// Partial unauthenticated bytes cannot extend the replacement handshake
@@ -1577,6 +1577,18 @@ pub(crate) enum OwnerRoot {
 }
 
 impl OwnerRoot {
+    #[cfg(windows)]
+    fn owner_directory(&self) -> Result<PathBuf> {
+        match self {
+            Self::Project(project) => Ok(project.owner_directory().to_owned()),
+            // The owner's working directory remains open until process exit,
+            // even after orderly retirement has released the last store lock.
+            // Pass the verified personal path only in the service arguments.
+            Self::Personal(_) => Ok(kuru_platform::windows::process::system_directory()?),
+        }
+    }
+
+    #[cfg(unix)]
     fn owner_directory(&self) -> &Path {
         match self {
             Self::Project(project) => project.owner_directory(),
@@ -1773,8 +1785,7 @@ async fn spawn_service(
 ) -> Result<kuru_platform::windows::process::NativeChild> {
     use kuru_platform::windows::process::{Console, Lifetime, NativeSpawnSpec, Stdio};
     let resolved = ensure_store_scope(&options.data_dir, project, &options.project_scope).await?;
-    let mut command =
-        NativeSpawnSpec::new(executable.to_owned(), resolved.owner_directory().to_owned());
+    let mut command = NativeSpawnSpec::new(executable.to_owned(), resolved.owner_directory()?);
     command.args = service_arguments(options, project, starter_token);
     if starter_token.is_some() {
         command.args.push(starter::flag(options).into());
@@ -6498,6 +6509,18 @@ mod tests {
             root
         };
         let (project, workspaces) = starter_paths(project, &mut options, personal).await?;
+        let owner = ensure_store_scope(&options.data_dir, &project, &options.project_scope).await?;
+        let working = owner.owner_directory()?;
+        assert_eq!(owner.memory_path(), project);
+        if personal {
+            assert_eq!(
+                working,
+                kuru_platform::windows::process::system_directory()?
+            );
+            assert!(!working.starts_with(&options.data_dir));
+        } else {
+            assert_eq!(working, project);
+        }
         let barrier = root.path().join("both-starters-go");
         let ready = [
             root.path().join("starter-one-ready"),

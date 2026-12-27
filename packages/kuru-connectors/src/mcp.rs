@@ -712,11 +712,20 @@ impl McpHosts {
             routes.write().await.retain(|_, (owner, _)| owner != &alias);
             let result = async {
                 let lease = store.acquire(&alias).await?;
-                let (lease, Some(record)) = lease.read_for_logout().await? else {
+                let (lease, record) = lease.read_for_logout().await?;
+                let Some(record) = record else {
+                    drop(lease);
+                    let local_deleted = store
+                        .delete_mount_record(&alias, oauth_binding(b"alias", &alias))
+                        .await?;
                     return Ok(McpOAuthLogout {
                         alias,
-                        local_deleted: false,
-                        remote: "no_local_credential",
+                        local_deleted,
+                        remote: if local_deleted {
+                            "legacy_local_only"
+                        } else {
+                            "no_local_credential"
+                        },
                     });
                 };
                 let generation = record.generation;
@@ -738,6 +747,9 @@ impl McpHosts {
                 // Local deletion is unconditional after the bounded remote
                 // attempt, including malformed records and uncertain network.
                 lease.delete(generation).await?;
+                store
+                    .delete_mount_record(&alias, oauth_binding(b"alias", &alias))
+                    .await?;
                 Ok(McpOAuthLogout {
                     alias,
                     local_deleted: true,
@@ -3891,6 +3903,26 @@ mod tests {
                     .is_none()
             );
         }
+        #[cfg(target_os = "macos")]
+        {
+            let old = fixture_credential(&store, "auth", &resource, unix_time().unwrap() + 300);
+            store.create_mount_fixture("auth", old).await.unwrap();
+            assert!(
+                store
+                    .acquire("auth")
+                    .await
+                    .unwrap()
+                    .get()
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(store.delete_mount_record("auth", [0; 32]).await.is_err());
+            let outcome = hosts.oauth_logout("auth").await.unwrap();
+            assert!(outcome.local_deleted);
+            assert_eq!(outcome.remote, "legacy_local_only");
+            assert!(!hosts.oauth_logout("auth").await.unwrap().local_deleted);
+        }
         assert_eq!(revocations.load(Ordering::Relaxed), 5);
 
         hosts.shutdown().await.unwrap();
@@ -4307,21 +4339,16 @@ mod tests {
         assert!(hosts.execute(&route, json!({})).await.is_err());
         assert_eq!(tool_calls.load(Ordering::Relaxed), 2);
         revocation_release.notify_one();
-        // The released revocation answers inside its POST's `IO_TIMEOUT`
-        // (http.rs:9) before the settlement deletes the credential under its
-        // lease; each `acquire` below waits for that lease within
-        // `LOCK_DEADLINE` (mcp_credentials.rs:86-91).
-        tokio::time::timeout(IO_TIMEOUT + crate::mcp_credentials::LOCK_DEADLINE, async {
-            loop {
-                if credentials.acquire("auth").await?.get().await?.is_none() {
-                    break Ok::<_, anyhow::Error>(());
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap()
-        .unwrap();
+        // Settlement retains the account lease from the observed POST through
+        // local deletion. Its first successor must already see an empty store.
+        let record =
+            tokio::time::timeout(IO_TIMEOUT + crate::mcp_credentials::LOCK_DEADLINE, async {
+                credentials.acquire("auth").await?.get().await
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(record.is_none());
         assert!(hosts.selector(&route).await.is_err());
         assert!(hosts.execute(&route, json!({})).await.is_err());
         assert_eq!(tool_calls.load(Ordering::Relaxed), 2);

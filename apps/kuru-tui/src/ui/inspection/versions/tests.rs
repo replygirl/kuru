@@ -65,6 +65,12 @@ fn busy_history_keeps_the_draft_and_typed_records_keep_their_kind() {
         (RecordKey::Relationship, "Relationship"),
         (RecordKey::Development { track: "a".into() }, "Development"),
         (
+            RecordKey::LearnedValue {
+                parameter: "threshold".into(),
+            },
+            "Learned threshold",
+        ),
+        (
             RecordKey::SharedStore {
                 name: "a".into(),
                 sequence: 1,

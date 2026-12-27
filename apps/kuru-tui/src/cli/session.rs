@@ -585,6 +585,7 @@ impl Workspace {
             }
             let launch = crate::authentication::session::Launch {
                 profile: cli.profile.as_deref(),
+                explicit_data: cli.data_dir.is_some(),
                 data: data.clone(),
                 exclusion: exclusion.clone(),
                 memory: &memory,

@@ -113,7 +113,7 @@ impl ApprovalRecord {
             store_schema: LEGACY_STORE_SCHEMA,
             manifest_schema: manifest.schema_version(),
             root_digest: root_digest(root),
-            root_identity: hex(&root.identity().to_bytes()),
+            root_identity: hex(&root.authority_key()),
             manifest_digest: manifest.full_digest().to_string(),
             claim_digests: claim_digests(manifest),
             approved_at_unix_seconds,
@@ -141,7 +141,7 @@ impl ApprovalRecord {
         self.structurally_valid()
             && self.manifest_schema == manifest.schema_version()
             && self.root_digest == root_digest(root)
-            && self.root_identity == hex(&root.identity().to_bytes())
+            && self.root_identity == hex(&root.authority_key())
             && self.manifest_digest == manifest.full_digest().to_string()
             && self.claim_digests == claim_digests(manifest)
     }

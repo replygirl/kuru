@@ -26,8 +26,9 @@ The terminal's User label and `/status` identify the local user. The Profile
 label refers to the conversation style chosen with `/profile`.
 
 Keep the same profile and data directory when following instructions to
-approve a workspace, sign in or purge personal records. If a purge command
-ends in `--data-dir`, supply the same base directory as its final argument.
+approve a workspace, sign in or manage memory. If a suggested command ends
+in `--data-dir`, supply the same base directory as its final argument.
+Kuru omits the private path from the hint.
 
 Each user has separate sign-in, settings, grants, trust, sessions, forks and
 project and personal memory. This includes [MCP logins](protocols.md#mcp-authorization).
@@ -988,6 +989,7 @@ correct and forget preferences and standing requests independently of a mode.
 `memory edit` changes one note and retains the original wording. Summaries,
 other dream notes and conversations stay unchanged and can still reflect it.
 `memory edits` lists the earlier wording, editor and revision for each change.
+It includes a confirmed revert that replaces a live note's wording.
 `memory forget` removes the selected sequence even if the wording has changed.
 It retains prior revisions.
 For private replacements, use the [terminal editor](memory.md#correct-or-forget-a-note)
@@ -1287,7 +1289,8 @@ terminal and review the new values. This does not enable any plan.
 Use `--profile NAME` to select a different local user.
 
 `kuru gateway checkins history` lists up to 20 attempts, newest first.
-Use `--before NUMBER` to read earlier records. Blocked and suppressed
+Repeat the same command with `--before NUMBER` to read earlier records.
+Keep your profile and data directory options. Blocked and suppressed
 attempts made no send. An uncertain outcome may already have reached
 the conversation and consumes the allowance. Kuru keeps the receipt
 without retrying that delivery.

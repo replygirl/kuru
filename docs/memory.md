@@ -287,6 +287,12 @@ record's `action` to distinguish `added`, `removed` and `changed`.
 Other kinds show metadata only. A physical memory move or a receipt alone
 does not count as a change to a record.
 
+A learned parameter has its own `learned_value` record, even when no
+stage changes. Its `parameter` is `strength`, `threshold` or `range` for a
+part, or `capacity` for the mode. Omit `--owner` to include mode capacity.
+Undoing a first adjustment can remove the stored value and return the
+parameter to its declared starting value.
+
 For a retained dream, copy the exact branch, base and head from
 `kuru memory candidate-status BRANCH`. Use `BRANCH@BASE@HEAD` in either
 position. For example, `kuru memory diff BASE BRANCH@BASE@HEAD` compares
@@ -514,6 +520,12 @@ again. The command line edits the current text at the requested sequence.
 Each entry records the editor (`person` or the owning `part`), revision and
 previous wording. The default is 20 entries. Use `--limit` from 1 through
 100 and check `truncated` for older changes or the 32 MiB result bound.
+
+When you confirm a revert that replaces a live note's wording, the list
+shows a `person` edit at the revert revision. The mode's usual correction
+notice applies. Keeping a note or restoring a forgotten note adds no edit.
+For a revert made before Kuru recorded these edits, use `memory blame`
+and compare the revisions to inspect the change.
 
 Press `f` then F2 to forget, or use `kuru memory forget ID --note SEQUENCE`.
 Forgetting removes the selected sequence from active notes in its own revision,
@@ -1181,6 +1193,15 @@ reverses the project's membership or stage change and leaves personal
 summaries in place. You can reject a staged dream after signing out.
 Keep the original personal store enabled here to resolve its candidate.
 
+If rejection stops after Kuru discards the personal draft, inspect the same
+project candidate again and choose **Reject** to finish. A confirmed
+personal rejection rules out acceptance. The `candidate-abandon` command
+also checks and discards the linked personal draft, including when Kuru
+stopped before the final report. A changed store or uncertain result stops
+the operation. Keep both stores and reopen the original project to check
+the outcome. For an older proposal whose final report is the only link to
+personal memory, use `/dreams BRANCH` to review and reject it.
+
 Publishing a mixed dream waits for the memory requests that are already
 running, first in the project's store and then in the personal one. A store
 that is still waiting serves every session, and new sessions can open both
@@ -1190,8 +1211,9 @@ refused request was not started. Nothing was read or changed, so it can be
 tried again.
 
 Cancelling the dream ends the wait. Publication does not wait for a backup.
-It stops and leaves both stores unchanged if a backup is running, or if a
-write changed a store while it waited.
+Kuru reconciles independent changes in either store, including notes added
+since review began. A conflicting edit, repeated movement during publication
+or an active backup stops acceptance with both live stores unchanged.
 
 Close standalone readers if the stores are busy. If publication stops
 between stores, reopen the original project with the same data directory.

@@ -1908,7 +1908,17 @@ async fn abandon_candidate(store: &MemoryStore, names: &CandidateNames) -> Resul
         .context(CandidateFailureStage::RefInspection)?;
     cleanup_abandoned_candidate(store, names, &target, &heads)
         .await
-        .context(CandidateFailureStage::Cleanup)
+        .context(CandidateFailureStage::Cleanup)?;
+    if store.physical_scope().starts_with("project/") {
+        let data = store.driver_data_root()?.to_owned();
+        let branch = names.open.clone();
+        let instance = store.service_instance().to_owned();
+        tokio::task::spawn_blocking(move || {
+            crate::facade::forget_companion(&data, &branch, &instance, None)
+        })
+        .await?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]
@@ -4776,6 +4786,16 @@ impl MemoryStore {
                     .context(CandidateFailureStage::RefInspection),
             );
         }
+        // Validate the project completely before retiring an attached personal
+        // draft. Keep the owner reservation and write gate through both steps.
+        ensure_branch_clean(self, &names.open).await?;
+        Box::pin(crate::facade::reject_selected(
+            self,
+            branch,
+            expected_base,
+            expected_head,
+        ))
+        .await?;
         abandon_candidate(self, &names).await
     }
 

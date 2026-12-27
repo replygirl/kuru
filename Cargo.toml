@@ -70,6 +70,7 @@ tracing = "=0.1.44"
 tiktoken-rs = "=0.12.1"
 # The 0.1.16 device wrappers import engine types even in low-level mode.
 maudio = "=0.1.16"
+mac-stat = "=1.0.0"
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = [
   "registry",
   "std",

@@ -716,6 +716,36 @@ async fn check_revert(
     assert_eq!(notes_after[0].content, "λ".repeat(400));
     assert_eq!(notes_after[1].content, "initial dream");
     assert_eq!(notes_after[2].content, "keep later");
+    let evidence = memory.note_edits(notes, edited, 1).await?;
+    assert!(evidence.truncated);
+    assert_eq!(
+        evidence.entries,
+        [layout::NoteEdit {
+            revision: after.hash().to_owned(),
+            editor: layout::NoteEditor::Person,
+            previous: "revised".into(),
+        }]
+    );
+    let correction = |sequence| {
+        layout::correction_key(
+            memory.history_scope(),
+            owner.mode,
+            &owner.identity,
+            sequence,
+        )
+    };
+    let key = correction(edited);
+    let marker = memory.get(&key).await?;
+    assert!(layout::corrected(
+        &key,
+        marker.clone(),
+        edited,
+        &notes_after[0].content
+    )?);
+    assert!(!layout::corrected(&key, marker, edited, "revised")?);
+    for sequence in [missing, keep, forget] {
+        assert!(memory.get(&correction(sequence)).await?.is_none());
+    }
     let changed = memory
         .compare_revisions(before.clone(), after.clone(), None, 10)
         .await?;
@@ -755,6 +785,9 @@ async fn check_revert(
     );
     assert_eq!(memory.revert_revision(&selected).await?, after.hash());
     assert!(memory.apply_revert(&selected).await.is_err());
+    let reverted_again = memory.note_edits(notes, edited, 2).await?;
+    assert_eq!(reverted_again.entries[0].previous, notes_after[0].content);
+    assert_eq!(reverted_again.entries[1], evidence.entries[0]);
     let proof = memory
         .preview_revert(owner.clone(), target.hash().into())
         .await?;
@@ -780,6 +813,7 @@ async fn check_revert(
         "{stale:#}"
     );
     assert_eq!(main(memory).await?, latest);
+    assert_eq!(memory.note_edits(notes, edited, 2).await?, reverted_again);
     Ok(())
 }
 
