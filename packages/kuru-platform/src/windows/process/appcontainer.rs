@@ -1,5 +1,5 @@
 //! A launch-scoped Windows package token. No existing identity is reused.
-//! Remove Windows' automatically writable package storage before resume.
+//! Remove Windows' automatically writable package storage before releasing user source.
 use super::{Attributes, invalid, wide};
 use crate::windows::security::{bounded_sid, current_user_sid};
 use std::{
@@ -88,15 +88,41 @@ fn hresult(operation: &str, code: i32) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) struct Identity {
+/// Initial package storage belongs only to the fixed PowerShell bootstrap.
+/// The owner must verify removal before sending user source.
+pub struct BootstrapStorage {
     registration: Registration,
-    pub(super) storage: std::path::PathBuf,
+    pub(super) root: std::path::PathBuf,
+}
+
+impl BootstrapStorage {
+    pub(super) fn local_app_data(&self) -> io::Result<&std::path::Path> {
+        self.root
+            .parent()
+            .filter(|p| {
+                p.file_name()
+                    .is_some_and(|c| c.eq_ignore_ascii_case("Packages"))
+            })
+            .and_then(std::path::Path::parent)
+            .ok_or_else(|| invalid("unexpected Windows package hierarchy"))
+    }
+
+    pub fn retire(&mut self) -> io::Result<()> {
+        self.registration.close()?;
+        if self.root.try_exists()? {
+            return Err(invalid("Windows left the package storage available"));
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Identity {
     sid: String,
     internet: bool,
 }
 
 impl Identity {
-    pub(super) fn create(internet: bool) -> io::Result<Self> {
+    pub(super) fn create(internet: bool) -> io::Result<(Self, BootstrapStorage)> {
         use windows_sys::Win32::{
             Security::{
                 Authorization::ConvertSidToStringSidW,
@@ -150,12 +176,16 @@ impl Identity {
                     .is_some_and(|name| name.eq_ignore_ascii_case(&label))
             })
             .ok_or_else(|| invalid("unexpected Windows package storage location"))?;
-        Ok(Self {
-            registration,
-            storage: root.to_owned(),
-            sid: sid?,
-            internet,
-        })
+        Ok((
+            Self {
+                sid: sid?,
+                internet,
+            },
+            BootstrapStorage {
+                registration,
+                root: root.to_owned(),
+            },
+        ))
     }
 }
 
@@ -326,16 +356,12 @@ impl Launch {
     /// The Job list is installed by CreateProcessW. Check both resulting
     /// properties on the retained process before even the bootstrap can run.
     pub(super) fn resume(
-        &mut self,
+        &self,
         process: &OwnedHandle,
         thread: &OwnedHandle,
         job: Option<&OwnedHandle>,
     ) -> io::Result<()> {
         let checked = self.verify(process, job).and_then(|()| {
-            self.identity.registration.close()?;
-            if self.identity.storage.try_exists()? {
-                return Err(invalid("Windows left the package storage available"));
-            }
             // SAFETY: creation returned the suspended primary thread and we
             // still own the handle. Require exactly one outstanding suspend.
             if unsafe { ResumeThread(thread.as_raw_handle()) } == 1 {

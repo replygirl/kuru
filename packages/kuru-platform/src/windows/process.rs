@@ -284,7 +284,7 @@ impl NativeSpawnSpec {
         let listed = listed.filter(|_| !self.suspended);
         let count = if listed.is_some() { 2 } else { 1 };
         #[cfg(test)]
-        let mut container = self
+        let container = self
             .appcontainer
             .map(appcontainer::Identity::prepare)
             .transpose()?;
@@ -393,7 +393,7 @@ impl NativeSpawnSpec {
         // SAFETY: same transfer of the primary thread handle.
         let thread = unsafe { OwnedHandle::from_raw_handle(process.hThread) };
         #[cfg(test)]
-        if let Some(container) = &mut container {
+        if let Some(container) = &container {
             container.resume(&process_handle, &thread, job.as_ref())?;
         } else if self.suspended {
             security_probe::own(&process_handle, &thread, job.as_ref())?;

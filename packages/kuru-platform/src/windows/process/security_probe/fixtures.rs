@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 // Detects a hang. A launch starts the stock engine twice, and the first start
 // on a fresh host can stall for tens of seconds; the connector fixtures allow
@@ -27,6 +27,14 @@ $ProgressPreference = 'SilentlyContinue'
 $null = Microsoft.PowerShell.Core\Import-Module -Name ([IO.Path]::Combine($PSHOME,'Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1')) -ErrorAction Stop
 $null = Microsoft.PowerShell.Core\Import-Module -Name ([IO.Path]::Combine($PSHOME,'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1')) -ErrorAction Stop
 $who = $env:PROBE_DEPTH
+if ($env:PROBE_STORAGE -and $who -eq 'root') {
+    [Console]::Write('!')
+    [Console]::Out.Flush()
+    if ([Console]::ReadLine() -ne 'go') { throw 'storage was not retired' }
+    foreach ($name in 'LOCALAPPDATA','TEMP','TMP') {
+        [Environment]::SetEnvironmentVariable($name, $env:PROBE_SCRATCH)
+    }
+}
 function Attempt([string]$name, [scriptblock]$op) {
     try { $null = & $op }
     catch { [Console]::WriteLine($who + '-' + $name + '-denied'); return }
@@ -173,11 +181,17 @@ impl Workspace {
         // Restricted launches need this order to be owned at all. Ordinary
         // cancellation uses it too, so every host checks it.
         spec.suspended = cancel || spec.security.is_some();
+        let mut storage = None;
+        let mut local = self.scratch.clone();
         if profile == Profile::AppContainer {
-            let identity = crate::windows::process::appcontainer::Identity::create(internet)?;
+            let (identity, profile) =
+                crate::windows::process::appcontainer::Identity::create(internet)?;
             spec.cwd = system.clone();
+            spec.stdin = Stdio::Pipe;
+            local = profile.local_app_data()?.to_owned();
             spec.environment
-                .push(("PROBE_STORAGE".into(), identity.storage.as_os_str().into()));
+                .push(("PROBE_STORAGE".into(), profile.root.as_os_str().into()));
+            storage = Some(profile);
             spec.environment
                 .push(("PSModuleAnalysisCachePath".into(), "nul".into()));
             spec.appcontainer = Some(identity);
@@ -219,7 +233,7 @@ impl Workspace {
             // A launch with a security environment fails with
             // ERROR_ENVVAR_NOT_FOUND unless this and SystemRoot are present.
             // Windows also moves TEMP into a package directory below it.
-            ("LOCALAPPDATA".into(), self.scratch.clone().into_os_string()),
+            ("LOCALAPPDATA".into(), local.into_os_string()),
             (
                 "PROBE_SCRATCH".into(),
                 self.scratch.clone().into_os_string(),
@@ -257,6 +271,7 @@ impl Workspace {
         spec.stdout = Stdio::Pipe;
         spec.stderr = Stdio::Pipe;
         let mut child = spec.spawn().await?;
+        let mut input = child.take_stdin();
         let mut out = child.take_stdout().unwrap();
         let mut err = child.take_stderr().unwrap();
         // Bytes read before a timeout stay here for its report.
@@ -281,7 +296,19 @@ impl Workspace {
         };
         let session = async {
             tokio::try_join!(
-                out.read_to_end(&mut output),
+                async {
+                    if let Some(profile) = &mut storage {
+                        let tag = out.read_u8().await?;
+                        if tag != b'!' {
+                            return Err(io::Error::other(
+                                "stock setup failed before storage retirement",
+                            ));
+                        }
+                        profile.retire()?;
+                        input.as_mut().unwrap().write_all(b"go\r\n").await?;
+                    }
+                    out.read_to_end(&mut output).await
+                },
                 err.read_to_end(&mut diagnostics),
                 wait
             )

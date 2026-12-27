@@ -5,7 +5,7 @@
 - [x] 1.1 Exercise a fresh restricted identity in the Windows process fixtures and compare stdio, module import, file access and listener outcomes with the stock control.
 - [x] 1.2 Determine whether a profile must exist at process creation and whether its storage grants unintended file access. Record the exact failing operation and verify cleanup of each successful registration, including retirement before resume.
 - [x] 1.3 Check job membership and descendant authority in the same fixture, run Windows target lint and record observed results separately for both Windows architectures.
-- [ ] 1.4 Retain the no-grant launch with both network settings and verify exact capabilities and effective access before resuming the process. Keep the package storage and direct file denials under regression test.
+- [ ] 1.4 Retain the no-grant launch with both network settings and verify exact capabilities and effective access before resuming the process. After stock startup, remove and verify package storage before the workload. Keep storage and direct file denials under regression test.
 
 ## Native comparison
 
