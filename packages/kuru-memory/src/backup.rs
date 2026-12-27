@@ -484,6 +484,7 @@ pub(crate) async fn restore(
     let maintenance = crate::service::acquire_maintenance_permit(&options).await?;
     resolved.revalidate_async().await?;
     let _publication = crate::joint::Gate::open(&options).await?;
+    crate::store::purge::ensure_open_allowed(&options.data_dir, &options.project_scope)?;
     // The one permit owns native maintenance, owner/startup coordination and
     // all stage work. No nested project-exclusive permit is acquired.
     let runtime = image_runtime(&options).await?;
@@ -1563,47 +1564,7 @@ mod tests {
         Ok(())
     }
 
-    async fn restored_search(store: &crate::store::MemoryStore) -> Result<()> {
-        use crate::{SearchKind, SearchQuery, SearchRequest};
-        let read = |request| crate::store::search::Read {
-            actor: None,
-            request,
-        };
-        for (kind, text) in [
-            (SearchKind::Episode, "decision pending"),
-            (SearchKind::Digest, "decision history"),
-            (SearchKind::Report, "captured state"),
-            (SearchKind::Note, "captured revised wording"),
-            (SearchKind::Message, "captured private history"),
-        ] {
-            let search = store
-                .search(read(SearchRequest::Find {
-                    query: SearchQuery::new(text.into()),
-                }))
-                .await?;
-            if kind == SearchKind::Message {
-                // The more recent sibling has all terms in a different order.
-                // The exact phrase in writer's history must rank first.
-                ensure!(
-                    search.hits.len() == 2 && search.hits[1].session.as_deref() == Some("sibling")
-                );
-            } else {
-                ensure!(
-                    search.hits.len() == 1,
-                    "restored {kind:?} did not have one hit"
-                );
-            }
-            let hit = &search.hits[0];
-            ensure!(hit.kind == kind && hit.session.as_deref() == Some("writer"));
-            let page = store
-                .search(read(SearchRequest::Open {
-                    source: hit.source.clone(),
-                }))
-                .await?;
-            ensure!(page.hits[0].address == hit.address && page.hits[0].excerpt == text);
-        }
-        Ok(())
-    }
+    mod sealed;
 
     async fn prepare_alternate_memory(
         writer: &crate::MemoryStore,
@@ -1810,6 +1771,7 @@ mod tests {
             let options = test_support::warmed_open_options(root.path().join("state"), scope.clone()).await?;
             let deadline = test_support::FixtureDeadline::start(Duration::from_secs(150), "managed concurrent backup fixture");
             let mut restored = None;
+            let mut plain_matches = None;
             let outcome = deadline.serve(async |served| {
                 let _gate = crate::spawn_gate::spawning().await;
                 let owner = service::ServiceOwner::open(options.clone(), &project).await?;
@@ -1944,7 +1906,6 @@ mod tests {
                 target_options.project_scope = service::canonical_project_scope(&restored_project)?;
                 MemoryStore::restore_backup(target_options.clone(), restore_checkout.workspace(), &target, true, &cancellation).await?;
                 let offline = crate::store::MemoryStore::open(target_options).await?;
-                Box::pin(restored_search(&offline)).await?;
                 test_support::closing::register(offline.server_for_teardown());
                 restored = Some(offline.clone());
                 ensure!(offline.revision_record(&head, false).await? == receipt,
@@ -2003,6 +1964,7 @@ mod tests {
                 }
                 ensure!(offline.session_catalog_record("writer").await?.is_some(), "offline cut lost the session catalog");
                 checked.verify_unchanged()?;
+                plain_matches = Some(Box::pin(sealed::capture(&offline, &actor)).await?);
                 Ok::<_, anyhow::Error>(())
             }, async |served| {
                 served.retire(&options, None, Duration::from_secs(15), "concurrent backup fixture owner did not reap").await
@@ -2019,6 +1981,11 @@ mod tests {
                     // classified notes, source rows and two active histories.
                     let purged = crate::store::MemoryStore::purge(options.clone()).await?;
                     ensure!(purged.removed_trees == 1 && !MemoryStore::exists(&options.data_dir, &scope)?);
+                    let matches = plain_matches.context("missing plaintext search results")?;
+                    tokio::time::timeout(
+                        test_support::fixture_deadline(2, 7),
+                        Box::pin(sealed::recover(options, &restored_project, &project, &matches)),
+                    ).await.context("protected search through native restore")??;
                 }
                 Ok::<_, anyhow::Error>(())
             }.await;

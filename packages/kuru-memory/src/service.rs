@@ -27,6 +27,7 @@ use crate::project::Project;
 pub(crate) mod activity;
 mod frame;
 pub(crate) mod rpc;
+mod starter;
 use frame::FrameWait;
 pub use frame::{read_frame, write_frame};
 pub use rpc::{ServiceCall, ServiceReply, ServiceRequest, ServiceResponse, ServiceValue};
@@ -41,7 +42,6 @@ pub const HANDSHAKE_LIMIT: usize = 16 * 1024;
 /// Partial unauthenticated bytes cannot extend the replacement handshake
 /// beyond the abandoned connection's protection interval (see `rpc`).
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
-const WATCH_STARTER: &str = "--watch-starter";
 /// Longest single accept wait before the serve loop re-verifies its owner
 /// lock, while attachments are live or while a new owner awaits its starter.
 const OWNER_LOCK_RECHECK_INTERVAL: Duration = Duration::from_secs(35);
@@ -174,28 +174,13 @@ pub async fn service_entry(arguments: impl IntoIterator<Item = OsString>) -> Res
     }
     crate::open_timeline::install_from_env();
     let mut arguments = arguments.into_iter().collect::<Vec<_>>();
-    let watch = arguments.last().is_some_and(|last| last == WATCH_STARTER);
-    if watch {
-        arguments.pop();
-    }
-    let (project, options) = parse_service_arguments(arguments)?;
+    let watch = starter::Watch::take(&mut arguments);
+    let (project, mut options) = parse_service_arguments(arguments)?;
     let departed = Arc::new(tokio::sync::Notify::new());
-    if watch {
-        ensure!(
-            options.starter_token.is_some(),
-            "missing lifetime pipe starter"
-        );
-        // Only a private lifetime pipe is read. The starter sends no data.
-        // EOF (also a broken pipe on Windows) is a sticky departure signal.
-        // A stalled starter must not pin the runtime's blocking pool on exit.
-        let signal = departed.clone();
-        std::thread::Builder::new()
-            .name("kuru-starter".into())
-            .spawn(move || {
-                let _ = io::stdin().read_exact(&mut [0]);
-                signal.notify_one();
-            })
-            .context("observe memory starter pipe")?;
+    if let Some(watch) = watch {
+        watch
+            .observe(&mut options, io::stdin(), departed.clone())
+            .await?;
     }
     let owner = ServiceOwner::open(options, &project).await?;
     let mut knobs = owner.knobs();
@@ -1054,7 +1039,7 @@ pub(crate) async fn attach_or_start_observed(
     );
     let started = tokio::time::Instant::now();
     let deadline = started + Duration::from_secs(options.config.startup_timeout_secs);
-    if let Some(attached) = try_attach(&options.data_dir, &options.project_scope, project)
+    if let Some(attached) = try_attach_existing(options, project)
         .await
         .context("attach before memory service start election")?
     {
@@ -1072,7 +1057,7 @@ pub(crate) async fn attach_or_start_observed(
             tokio::time::Instant::now() < deadline,
             "memory service election deadline exceeded"
         );
-        if let Some(attached) = try_attach(&options.data_dir, &options.project_scope, project)
+        if let Some(attached) = try_attach_existing(options, project)
             .await
             .context("attach while waiting for memory service start election")?
         {
@@ -1100,7 +1085,7 @@ async fn attach_or_spawn_elected(
 ) -> Result<ServiceAttachment> {
     let elected = tokio::time::Instant::now();
     let deadline = elected + Duration::from_secs(options.config.startup_timeout_secs);
-    if let Some(attached) = try_attach(&options.data_dir, &options.project_scope, project)
+    if let Some(attached) = try_attach_existing(options, project)
         .await
         .context("attach after acquiring memory service start election")?
     {
@@ -1123,7 +1108,7 @@ async fn attach_or_spawn_elected(
             tokio::time::Instant::now() < deadline,
             "the previous memory service was still shutting down or did not publish a valid endpoint within memory.startup_timeout_secs"
         );
-        if let Some(attached) = try_attach(&options.data_dir, &options.project_scope, project)
+        if let Some(attached) = try_attach_existing(options, project)
             .await
             .context("attach while the elected memory service owner is still active")?
         {
@@ -1177,6 +1162,7 @@ async fn attach_or_spawn_elected(
         .await
         .context("spawn elected memory service owner")?,
     );
+    child.deliver(options).await?;
     let spawned = tokio::time::Instant::now();
     let outcome: Result<ServiceAttachment> = async {
         // Every starter reads its own owner's record, observed or not; only an
@@ -1186,31 +1172,25 @@ async fn attach_or_spawn_elected(
         let mut polls: u32 = 0;
         loop {
             polls = polls.saturating_add(1);
-            let last_attach = match try_attach_observed(
-                &options.data_dir,
-                &options.project_scope,
-                project,
-                Some(starter_token),
-            )
-            .await
-            {
-                Ok(Ok(attached)) => return Ok(attached),
-                Ok(Err(miss)) => miss,
-                Err(error) => {
-                    let child_state = match child.try_wait() {
-                        Ok(Some(status)) => format!("exited with {status}"),
-                        Ok(None) => "remained running".into(),
-                        Err(status_error) => {
-                            format!("status observation failed with {status_error}")
-                        }
-                    };
-                    return Err(error).with_context(|| {
+            let last_attach =
+                match try_attach_requested(options, project, Some(starter_token)).await {
+                    Ok(Ok(attached)) => return Ok(attached),
+                    Ok(Err(miss)) => miss,
+                    Err(error) => {
+                        let child_state = match child.try_wait() {
+                            Ok(Some(status)) => format!("exited with {status}"),
+                            Ok(None) => "remained running".into(),
+                            Err(status_error) => {
+                                format!("status observation failed with {status_error}")
+                            }
+                        };
+                        return Err(error).with_context(|| {
                         format!(
                             "attach after starting the elected memory service; child {child_state}"
                         )
                     });
-                }
-            };
+                    }
+                };
             // Exit evidence carries the last stage read at an earlier poll: this
             // poll's read follows the exit check.
             if let Some(status) = child.try_wait()? {
@@ -1305,6 +1285,11 @@ async fn attach_or_spawn_elected(
     {
         forward_startup_diagnostic(diagnostic, &mut forward);
     }
+    if outcome.is_err()
+        && let Some(reason) = starter::refusal(options, starter_token).await
+    {
+        return Err(reason.into());
+    }
     outcome
 }
 
@@ -1342,9 +1327,7 @@ pub(crate) async fn attach_existing_observed(
     let mut deadline = tokio::time::Instant::now() + window;
     let mut waiting_for_owner = false;
     loop {
-        if let Some(attachment) =
-            try_attach(&options.data_dir, &options.project_scope, project).await?
-        {
+        if let Some(attachment) = try_attach_existing(options, project).await? {
             return Ok(Some(attachment));
         }
         if let Some(start) = ServiceLock::try_acquire(
@@ -1424,15 +1407,42 @@ pub(crate) async fn attach_published(
 ) -> Result<Option<ServiceAttachment>> {
     ensure_store_scope(&options.data_dir, project, &options.project_scope).await?;
     options.config.validate()?;
-    try_attach(&options.data_dir, &options.project_scope, project).await
+    try_attach_existing(options, project).await
 }
 
+async fn try_attach_existing(
+    options: &crate::store::OpenOptions,
+    project: &Path,
+) -> Result<Option<ServiceAttachment>> {
+    Ok(try_attach_requested(options, project, None).await?.ok())
+}
+
+async fn try_attach_requested(
+    options: &crate::store::OpenOptions,
+    project: &Path,
+    starter: Option<uuid::Uuid>,
+) -> Result<std::result::Result<ServiceAttachment, AttachMiss>> {
+    let attached =
+        try_attach_observed(&options.data_dir, &options.project_scope, project, starter).await?;
+    // Even after spawning, a different owner can win the owner lock.
+    if let Ok(owner) = &attached
+        && options.sealing.recovery.is_some()
+    {
+        Box::pin(crate::server::check_recovery(
+            options,
+            owner.store_instance(),
+        ))
+        .await?;
+    }
+    Ok(attached)
+}
+
+#[cfg(test)]
 async fn try_attach(data: &Path, scope: &str, project: &Path) -> Result<Option<ServiceAttachment>> {
     Ok(try_attach_observed(data, scope, project, None).await?.ok())
 }
 
-/// [`try_attach`] that also names which existing check found no usable
-/// owner. It performs exactly the same reads, connects and handshake. Only a
+/// Name which existing check found no usable owner. Only a
 /// starter attaching to the child it just spawned presents its token.
 async fn try_attach_observed(
     data: &Path,
@@ -1727,7 +1737,7 @@ async fn spawn_service(
     #[cfg(test)]
     let _creation = crate::spawn_gate::child_creation().await;
     let child = if starter_token.is_some() {
-        command.arg(WATCH_STARTER);
+        command.arg(starter::flag(options));
         kuru_platform::unix::spawn_independent_with_stdin(command, stderr)
     } else {
         kuru_platform::unix::spawn_independent(command, stderr)
@@ -1758,7 +1768,7 @@ async fn spawn_service(
         NativeSpawnSpec::new(executable.to_owned(), resolved.owner_directory().to_owned());
     command.args = service_arguments(options, project, starter_token);
     if starter_token.is_some() {
-        command.args.push(WATCH_STARTER.into());
+        command.args.push(starter::flag(options).into());
         command.stdin = Stdio::Pipe;
     }
     command.lifetime = Lifetime::IndependentService;
@@ -1770,6 +1780,13 @@ async fn spawn_service(
         expect(unused_mut, reason = "only test support adds layers")
     )]
     let mut layers: Vec<Vec<(OsString, OsString)>> = Vec::new();
+    #[cfg(feature = "test-support")]
+    if crate::sealing::fixture::enabled() {
+        layers.push(vec![(
+            crate::sealing::fixture::ENV.into(),
+            OsString::from("1"),
+        )]);
+    }
     #[cfg(feature = "test-support")]
     if fixture_startup_stages_enabled() {
         layers.push(vec![(
@@ -1851,24 +1868,28 @@ type ServiceChild = kuru_platform::windows::process::NativeChild;
 /// A retained child handle is installed immediately after spawn. Dropping a
 /// cancelled starter still arranges process observation without terminating
 /// the independently owned service.
-struct ServiceProcess(Option<ServiceChild>);
+struct ServiceProcess {
+    child: Option<ServiceChild>,
+    input: Option<starter::Input>,
+}
 
 impl ServiceProcess {
-    fn new(child: ServiceChild) -> Self {
-        Self(Some(child))
+    fn new(mut child: ServiceChild) -> Self {
+        #[cfg(unix)]
+        let input = child.stdin.take();
+        #[cfg(windows)]
+        let input = child.take_stdin();
+        Self {
+            child: Some(child),
+            input,
+        }
     }
 
     fn try_wait(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
-        self.0.as_mut().expect("retained service child").try_wait()
-    }
-
-    fn release_starter(&mut self) {
-        if let Some(child) = self.0.as_mut() {
-            #[cfg(unix)]
-            drop(child.stdin.take());
-            #[cfg(windows)]
-            drop(child.take_stdin());
-        }
+        self.child
+            .as_mut()
+            .expect("retained service child")
+            .try_wait()
     }
 }
 
@@ -1876,8 +1897,8 @@ impl Drop for ServiceProcess {
     fn drop(&mut self) {
         // Reaping can outlive this startup and any number of other clients.
         // Never give the reaper the writer the owner is waiting on.
-        self.release_starter();
-        let Some(mut child) = self.0.take() else {
+        drop(self.input.take());
+        let Some(mut child) = self.child.take() else {
             return;
         };
         #[cfg(unix)]
@@ -1924,7 +1945,7 @@ impl FixtureLoggedOwner {
         let deadline = tokio::time::Instant::now() + crate::server::close_budget();
         loop {
             if let Some(status) = self.process.try_wait()? {
-                self.process.0.take();
+                self.process.child.take();
                 ensure!(
                     status.success(),
                     "fixture memory owner exited unsuccessfully"
@@ -1946,9 +1967,10 @@ impl FixtureLoggedOwner {
     #[cfg(unix)]
     pub async fn exited(mut self, deadline: Duration) -> Result<()> {
         self.attachment.close();
+        drop(self.process.input.take());
         let mut child = self
             .process
-            .0
+            .child
             .take()
             .context("fixture memory owner was already observed")?;
         let (sender, receiver) = tokio::sync::oneshot::channel();
@@ -1982,9 +2004,7 @@ pub(crate) async fn spawn_logged_owner_fixture(
         "fixture executable must be absolute"
     );
     ensure!(
-        try_attach(&options.data_dir, &options.project_scope, project)
-            .await?
-            .is_none(),
+        try_attach_existing(options, project).await?.is_none(),
         "fixture already has a managed memory owner"
     );
     let starter_token = uuid::Uuid::new_v4();
@@ -1998,17 +2018,11 @@ pub(crate) async fn spawn_logged_owner_fixture(
         )
         .await?,
     );
+    child.deliver(options).await?;
     let deadline =
         tokio::time::Instant::now() + Duration::from_secs(options.config.startup_timeout_secs);
     loop {
-        if let Ok(attachment) = try_attach_observed(
-            &options.data_dir,
-            &options.project_scope,
-            project,
-            Some(starter_token),
-        )
-        .await?
-        {
+        if let Ok(attachment) = try_attach_requested(options, project, Some(starter_token)).await? {
             return Ok(FixtureLoggedOwner {
                 process: child,
                 attachment,
@@ -4033,7 +4047,7 @@ mod tests {
         fn terminate(&mut self) -> Result<()> {
             let child = self
                 .0
-                .0
+                .child
                 .as_mut()
                 .context("service child was already reaped")?;
             #[cfg(unix)]

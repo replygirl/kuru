@@ -444,6 +444,8 @@ Provider time adds each send attempt, including retries, and excludes queueing, 
 | `kuru memory forget ID --report SEQUENCE`                      | Remove one state report and keep the earlier revisions                                                                                                                                                                                                                                                                  |
 | `kuru memory purge --yes`                                      | Remove one project's managed current memory and Dolt history after explicit confirmation                                                                                                                                                                                                                                |
 | `kuru memory export`                                           | Export every application record from one committed active-memory snapshot                                                                                                                                                                                                                                               |
+| `kuru memory seal --yes`                                       | [Seal an existing project](../concepts/memory#seal-project-memory). Confirm separately that you saved the directory recovery key on first use                                                                                                                                                                           |
+| `kuru --recover-memory memory verify PATH`                     | Prompt privately for the source directory key when the keychain is unavailable                                                                                                                                                                                                                                          |
 | `kuru memory backup PATH`                                      | Publish a new private native image, including retained history, refs, working sets and usage                                                                                                                                                                                                                            |
 | `kuru memory verify PATH`                                      | Independently restore and validate a selected immutable backup                                                                                                                                                                                                                                                          |
 | `kuru memory restore PATH [--remap-project]`                   | Restore into an absent memory target; explicitly select remapping for a different canonical project                                                                                                                                                                                                                     |
@@ -815,6 +817,14 @@ unattributed legacy rows. It excludes previous revisions, candidate branches, un
 working rows, operations and schema tables. A supplied output path is published
 only as a new file after private staging; it never overwrites an existing path.
 It does not create memory or import legacy SQLite data for a fresh project.
+
+Close project sessions before `kuru memory seal --yes`. The command
+removes the old project store after validation and publication.
+Previous backups, exports and SQLite input can still be readable.
+Use `--recover-memory` with chat, sessions, run, dream, undo-dream,
+project inspection, backup, verification or restore to enter a key
+without echo. This does not provision new stores or change personal
+memory. See [protection and recovery](../concepts/memory#seal-project-memory).
 
 `kuru memory backup PATH` captures the complete native dataset through the
 existing memory owner while other sessions remain admitted. The destination must

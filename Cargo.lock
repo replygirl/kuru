@@ -2613,6 +2613,7 @@ dependencies = [
  "usage-lib",
  "uuid",
  "vt100",
+ "zeroize",
 ]
 
 [[package]]

@@ -877,7 +877,7 @@ impl Server {
         } else {
             ensure!(
                 access.recovery.is_none(),
-                "recovery requires an existing store"
+                crate::MemoryKeyRefusal::NotSealed
             );
             ensure!(!options.read_only, "memory has not been initialized");
         }
@@ -2053,6 +2053,39 @@ pub(crate) fn existing_instance(directory: &Path, project_scope: &str) -> Result
     Ok(identity.instance)
 }
 
+/// Read only checked, non-secret metadata. Authentication under the
+/// selected key and SQL identity is still required at every owner open.
+pub(crate) fn protection(directory: &Path, scope: &str) -> Result<(String, Option<[u8; 32]>)> {
+    let identity = load_identity(directory, scope)?.context("missing memory identity")?;
+    ensure!(identity.initialized, "uninitialized memory identity");
+    let seal = identity.seal_fingerprint()?;
+    Ok((identity.instance, seal))
+}
+
+/// An existing owner may already be unlocked. A successful attachment alone
+/// says nothing about a recovery key explicitly provided by this client.
+pub(crate) async fn check_recovery(
+    options: &crate::store::OpenOptions,
+    expected: &str,
+) -> Result<()> {
+    let scope = options.project_scope.clone();
+    let directory = crate::store::project_directory(&options.data_dir, &scope)?;
+    let identity = tokio::task::spawn_blocking(move || load_identity(&directory, &scope))
+        .await??
+        .context(crate::MemoryKeyRefusal::Changed)?;
+    ensure!(
+        identity.initialized && identity.instance == expected,
+        crate::MemoryKeyRefusal::Changed
+    );
+    let descriptor = identity
+        .sealed
+        .as_ref()
+        .context(crate::MemoryKeyRefusal::NotSealed)?;
+    let (instance, scope) = identity.sql_identity();
+    options.sealing.open(descriptor, instance, scope).await?;
+    Ok(())
+}
+
 /// The caller holds the store's startup lock through this check and open.
 /// Missing or replaced identity is refusal, never permission to create it.
 pub(crate) fn require_existing_instance(
@@ -2201,7 +2234,6 @@ pub(crate) fn verify_restored_identity(
 /// Under exclusive stage ownership after the reconstruction engine has
 /// retired. Keep the former live instance so its accepted operations still
 /// reconcile, and require the distinct protected identity inside SQL.
-#[cfg(test)]
 pub(crate) fn finish_protected_identity(
     directory: &Path,
     origin_scope: &str,

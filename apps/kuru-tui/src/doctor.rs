@@ -7,7 +7,7 @@ use std::{path::Path, sync::Arc};
 use anyhow::Result;
 use kuru_connectors::AuthManager;
 use kuru_core::{AuthorityClaimCategory, ConfigSnapshot, ProjectPreferences};
-use kuru_memory::{MemoryStore, OpenOptions, ProjectStructure};
+use kuru_memory::{MemoryStore, OpenOptions, ProjectStructure, SealStatus};
 use kuru_platform::fs::{Directory, DirectoryExclusion};
 use serde::Serialize;
 
@@ -61,6 +61,7 @@ enum Condition {
     ApprovalInvalid,
     NotInitialized,
     ActivationInvalid,
+    SealingIncomplete,
     LiveOwnerChecked,
     NewerMemorySchema,
     ColdHealthUnchecked,
@@ -90,6 +91,7 @@ enum Action {
     CheckConfiguration,
     OpenProjectNormally,
     ConsultTroubleshooting,
+    ResumeSealing,
     RetryInspection,
     ReinstallKuru,
     UpgradeKuru,
@@ -110,6 +112,8 @@ struct Finding {
     versions: Option<kuru_memory::NewerMemorySchema>,
     #[serde(skip_serializing_if = "Option::is_none")]
     release: Option<online::Release>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    protection: Option<SealStatus>,
 }
 
 impl Finding {
@@ -121,6 +125,7 @@ impl Finding {
             action,
             versions: None,
             release: None,
+            protection: None,
         }
     }
 }
@@ -158,6 +163,16 @@ impl Report {
                 .iter()
                 .any(|check| matches!(check.id, CheckId::ProviderCatalog));
             for check in &self.checks {
+                if let Some(status) = check.protection {
+                    let description = match status {
+                        SealStatus::Absent => "no project store",
+                        SealStatus::Plain => "unsealed",
+                        SealStatus::Sealed => "sealed",
+                        SealStatus::OriginalRetained => "incomplete, plaintext original retained",
+                        SealStatus::CleanupRequired => "incomplete, plaintext cleanup required",
+                    };
+                    println!("Project protection (metadata only) — {description}");
+                }
                 if let Some(versions) = check.versions {
                     println!(
                         "{}: {} — {versions}",
@@ -248,6 +263,7 @@ fn human_condition(value: Condition) -> &'static str {
         Condition::ApprovalInvalid => "stored approval is invalid",
         Condition::NotInitialized => "project memory has not been activated",
         Condition::ActivationInvalid => "project activation metadata is invalid",
+        Condition::SealingIncomplete => "project sealing is incomplete",
         Condition::LiveOwnerChecked => "an existing memory owner answered a read-only check",
         Condition::NewerMemorySchema => "project memory needs a newer Kuru",
         Condition::ColdHealthUnchecked => {
@@ -288,6 +304,9 @@ fn human_action(value: Action) -> &'static str {
         Action::OpenProjectNormally => "Open the project normally to activate its memory store.",
         Action::ConsultTroubleshooting => {
             "See the troubleshooting guide before changing project memory."
+        }
+        Action::ResumeSealing => {
+            "Preserve the memory directories and retry `kuru memory seal --yes`."
         }
         Action::RetryInspection => {
             "Retry the local check after resolving the reported access issue."
@@ -775,33 +794,57 @@ async fn memory(exclusion: &DirectoryExclusion, root: &Arc<Directory>) -> Findin
         );
     };
     let scope = project.scope();
-    match MemoryStore::inspect_project_structure(data, &scope) {
-        ProjectStructure::Absent => {
-            return Finding::new(
-                id,
-                State::NotConfigured,
-                Condition::NotInitialized,
-                Action::OpenProjectNormally,
-            );
-        }
-        ProjectStructure::InvalidActivation => {
-            return Finding::new(
-                id,
-                State::Problem,
-                Condition::ActivationInvalid,
-                Action::ConsultTroubleshooting,
-            );
-        }
-        ProjectStructure::Unverified => {
-            return Finding::new(
-                id,
-                State::Unverified,
-                Condition::InspectionUnavailable,
-                Action::RetryInspection,
-            );
-        }
-        ProjectStructure::Activated => {}
-    }
+    let dir = data.to_path_buf();
+    let selected = scope.clone();
+    let Ok((structure, status)) = tokio::task::spawn_blocking(move || {
+        (
+            MemoryStore::inspect_project_structure(&dir, &selected),
+            MemoryStore::seal_status(&dir, &selected),
+        )
+    })
+    .await
+    else {
+        return Finding::new(
+            id,
+            State::Unverified,
+            Condition::InspectionUnavailable,
+            Action::RetryInspection,
+        );
+    };
+    let protection = status.ok();
+    let mut check = match (protection, structure) {
+        (Some(SealStatus::OriginalRetained | SealStatus::CleanupRequired), _) => Finding::new(
+            id,
+            State::Problem,
+            Condition::SealingIncomplete,
+            Action::ResumeSealing,
+        ),
+        (_, ProjectStructure::Activated) => memory_health(data, scope, root).await,
+        (_, ProjectStructure::Absent) => Finding::new(
+            id,
+            State::NotConfigured,
+            Condition::NotInitialized,
+            Action::OpenProjectNormally,
+        ),
+        (_, ProjectStructure::InvalidActivation) => Finding::new(
+            id,
+            State::Problem,
+            Condition::ActivationInvalid,
+            Action::ConsultTroubleshooting,
+        ),
+        (_, ProjectStructure::Unverified) => Finding::new(
+            id,
+            State::Unverified,
+            Condition::InspectionUnavailable,
+            Action::RetryInspection,
+        ),
+    };
+    check.protection = protection.filter(|state| !matches!(state, SealStatus::Absent));
+    check
+}
+
+async fn memory_health(data: &std::path::Path, scope: String, root: &Directory) -> Finding {
+    let id = CheckId::Memory;
     let mut options = OpenOptions::new(data.to_path_buf(), scope);
     options.read_only = true;
     let executable = match std::env::current_exe() {

@@ -1146,9 +1146,18 @@ cache. These optional settings control the extracted runtime:
 [memory]
 offline = false
 startup_timeout_secs = 30
+# seal_new = true  # User configuration file only
 # cache_dir = "/absolute/path/to/dolt-cache"
 # dolt_binary = "/absolute/path/to/dolt"
 ```
+
+Only the user configuration file can set `memory.seal_new` (default
+`false`). It covers each new project, including legacy SQLite imports.
+The first use requires a native keychain and a terminal to save the
+recovery key. Managed policy, repository and local files, `--config`
+and `-c` cannot set either value. A settings change never converts an
+existing store or changes the format of a restored native backup.
+See [sealing and recovery](memory.md#project-protection).
 
 The default engine cache is `tools/dolt` inside the data directory. A fresh cache
 works offline without a separate engine installation. `offline` remains accepted

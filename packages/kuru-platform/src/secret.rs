@@ -13,6 +13,8 @@ enum Service {
     #[default]
     Mcp,
     Memory,
+    #[cfg(feature = "test-support")]
+    FixtureMemory,
 }
 
 impl Service {
@@ -20,6 +22,8 @@ impl Service {
         match self {
             Self::Mcp => "io.kuru.mcp.oauth",
             Self::Memory => "io.kuru.memory",
+            #[cfg(feature = "test-support")]
+            Self::FixtureMemory => "io.kuru.fixture.memory",
         }
     }
 
@@ -27,6 +31,8 @@ impl Service {
         match self {
             Self::Mcp => b"KURU-MCP-SECRET\0",
             Self::Memory => b"KURU-MEM-SECRET\0",
+            #[cfg(feature = "test-support")]
+            Self::FixtureMemory => b"KURU-MEM-TEST-v1",
         }
     }
 }
@@ -202,6 +208,15 @@ pub struct NativeSecretStore {
 }
 
 impl NativeSecretStore {
+    /// A separate native service for installed-executable acceptance tests.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub const fn memory_fixture() -> Self {
+        Self {
+            store: Store::new(PlatformBackend(Service::FixtureMemory)),
+        }
+    }
+
     pub const fn new() -> Self {
         Self {
             store: Store::new(PlatformBackend(Service::Mcp)),
@@ -573,6 +588,24 @@ mod tests {
 
         let mcp_bytes = tokens.backend.get(&account).unwrap();
         let memory_bytes = keys.backend.get(&account).unwrap();
+        #[cfg(feature = "test-support")]
+        {
+            let fixture = NativeSecretStore::memory_fixture().store.backend.service();
+            assert_eq!(fixture.name(), "io.kuru.fixture.memory");
+            for bytes in [&mcp_bytes, &memory_bytes] {
+                assert_eq!(
+                    fixture.decode(bytes).unwrap_err().kind(),
+                    NativeSecretErrorKind::Corrupt
+                );
+            }
+            let fixture_bytes = fixture.encode(&key).unwrap();
+            for service in [memory, mcp] {
+                assert_eq!(
+                    service.decode(&fixture_bytes).unwrap_err().kind(),
+                    NativeSecretErrorKind::Corrupt
+                );
+            }
+        }
         let legacy = [
             b"KURU-MCP-SECRET\0".as_slice(),
             &[4; 16],

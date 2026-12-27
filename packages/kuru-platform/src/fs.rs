@@ -62,6 +62,17 @@ pub struct FileIdentity {
 }
 
 impl FileIdentity {
+    /// Rebind a recorded child to the volume of this open parent. Only
+    /// Unix mount numbers may change. Callers must verify the result
+    /// against a fresh child handle before using that handle.
+    pub fn current_child_key(self, mut recorded: [u8; 24]) -> Option<[u8; 24]> {
+        let current = self.volume.to_le_bytes();
+        if cfg!(unix) {
+            recorded[..8].copy_from_slice(&current);
+        }
+        (recorded[..8] == current).then_some(recorded)
+    }
+
     /// Full identity for caller-owned lock keys: little-endian volume followed
     /// by all sixteen opaque object-ID bytes. Only the retained handle makes
     /// this identity authoritative; an old serialized key cannot prove liveness.

@@ -643,9 +643,18 @@ Windows memory and engine caches require local volumes with persistent ACLs. UNC
 [memory]
 offline = false
 startup_timeout_secs = 30
+# seal_new = true  # User configuration file only
 # cache_dir = "/absolute/path/to/dolt-cache"
 # dolt_binary = "/absolute/path/to/dolt"
 ```
+
+Only the user configuration file can set `memory.seal_new` (default
+`false`). It covers each new project, including legacy SQLite imports.
+The first use requires a native keychain and a terminal to save the
+recovery key. Managed policy, repository and local files, `--config`
+and `-c` cannot set either value. A settings change never converts an
+existing store or changes the format of a restored native backup.
+See [sealing and recovery](../concepts/memory#seal-project-memory).
 
 The project memory service shuts down as soon as all clients have disconnected and accepted work has finished. Existing configurations may keep `memory.service_idle_timeout_secs` (integer 0–300, default 30). Kuru validates the key for compatibility and ignores its value.
 

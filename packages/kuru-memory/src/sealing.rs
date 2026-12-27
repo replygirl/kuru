@@ -19,6 +19,8 @@ use zeroize::Zeroizing;
 use crate::{files, store};
 
 mod access;
+#[cfg(feature = "test-support")]
+pub(crate) mod fixture;
 pub(crate) mod history;
 mod values;
 pub(crate) use access::Access;
@@ -28,10 +30,13 @@ const LOCK: &str = "sealing.lock";
 const ROOT: &str = "sealing";
 const RECORD: &str = "key.json";
 const PREFIX: &str = "kuru1-";
+pub(crate) const RECOVERY_BYTES: usize = PREFIX.len() + 43;
 const WARNING: &str = "Save this recovery key for all sealed memory in this data directory. Losing both this key and the keychain entry loses the memory.";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum KeyRefusal {
+    NotSealed,
     Missing,
     Denied,
     Unavailable,
@@ -44,6 +49,7 @@ pub enum KeyRefusal {
 impl fmt::Display for KeyRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::NotSealed => "recovery requires an existing sealed project or backup. Check the selected project or open it without recovery",
             Self::Missing => "memory key missing from the keychain. Use the saved recovery key to open existing memory",
             Self::Denied => "keychain access denied. Unlock or authorize the keychain, or open existing memory with the recovery key",
             Self::Unavailable => "native key storage unavailable. Restore keychain service, or use the recovery key for existing memory",
@@ -156,8 +162,20 @@ impl DirectoryKey {
         Ok(key)
     }
 
+    fn from_recovery(text: &str) -> Result<Self> {
+        let encoded = text
+            .strip_prefix(PREFIX)
+            .filter(|_| text.len() == RECOVERY_BYTES)
+            .ok_or(KeyRefusal::Wrong)?;
+        let mut key = Self(Zeroizing::new([0; 32]));
+        URL_SAFE_NO_PAD
+            .decode_slice(encoded, key.0.as_mut_slice())
+            .map_err(|_| KeyRefusal::Wrong)?;
+        Ok(key)
+    }
+
     fn recovery(&self) -> Zeroizing<String> {
-        let mut text = Zeroizing::new(String::with_capacity(PREFIX.len() + 43));
+        let mut text = Zeroizing::new(String::with_capacity(RECOVERY_BYTES));
         text.push_str(PREFIX);
         URL_SAFE_NO_PAD.encode_string(self.0.as_slice(), &mut text);
         text
@@ -172,22 +190,17 @@ impl KeyId {
         keys: &impl Keys,
         recovery: Option<Zeroizing<String>>,
     ) -> Result<DirectoryKey> {
-        let mut key = DirectoryKey(Zeroizing::new([0; 32]));
-        if let Some(text) = recovery {
-            let encoded = text
-                .strip_prefix(PREFIX)
-                .filter(|encoded| encoded.len() == 43)
-                .ok_or(KeyRefusal::Wrong)?;
-            URL_SAFE_NO_PAD
-                .decode_slice(encoded, key.0.as_mut_slice())
-                .map_err(|_| KeyRefusal::Wrong)?;
+        let key = if let Some(text) = recovery {
+            DirectoryKey::from_recovery(&text)?
         } else {
+            let mut key = DirectoryKey(Zeroizing::new([0; 32]));
             let record = keys.read(&NativeSecretAccount::from_digest(self.0))?;
             if record.secret().len() != key.0.len() {
                 return Err(KeyRefusal::Wrong);
             }
             key.0.copy_from_slice(record.secret());
-        }
+            key
+        };
         if key.id() != *self {
             return Err(KeyRefusal::Wrong);
         }
@@ -278,7 +291,10 @@ impl Marker {
     }
 }
 
-type Present = Box<dyn FnOnce(&str, &str) -> bool + Send>;
+/// Synchronous, local presentation of the loss warning and recovery key.
+/// Called on a blocking worker only for a first, unconfirmed enrollment.
+pub type RecoveryPresentation = Box<dyn FnOnce(&str, &str) -> bool + Send>;
+type Present = RecoveryPresentation;
 
 fn authorize(
     data: &Directory,

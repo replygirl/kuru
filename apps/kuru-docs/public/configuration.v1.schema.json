@@ -172,7 +172,12 @@
     "update": { "$ref": "#/$defs/update" },
     "memory": {
       "$ref": "#/$defs/memory",
-      "default": { "offline": false, "startup_timeout_secs": 30, "service_idle_timeout_secs": 30 }
+      "default": {
+        "offline": false,
+        "seal_new": false,
+        "startup_timeout_secs": 30,
+        "service_idle_timeout_secs": 30
+      }
     },
     "ui": {
       "type": "object",
@@ -308,13 +313,19 @@
       "properties": { "notice": { "type": "boolean", "default": false } }
     },
     "configValues": { "$ref": "#" },
+    "managedValues": {
+      "$ref": "#/$defs/configValues",
+      "properties": {
+        "memory": { "properties": { "seal_new": false } }
+      }
+    },
     "managed": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "defaults": { "$ref": "#/$defs/configValues" },
+        "defaults": { "$ref": "#/$defs/managedValues" },
         "constraints": {
-          "$ref": "#/$defs/configValues",
+          "$ref": "#/$defs/managedValues",
           "allOf": [{ "$ref": "#/$defs/literalValues" }]
         }
       }
@@ -544,6 +555,11 @@
           "default": null
         },
         "offline": { "type": "boolean", "default": false },
+        "seal_new": {
+          "description": "User configuration file only. Create new project stores sealed. Existing stores and restored backups retain their protection.",
+          "type": "boolean",
+          "default": false
+        },
         "startup_timeout_secs": { "type": "integer", "minimum": 1, "maximum": 300, "default": 30 },
         "service_idle_timeout_secs": {
           "description": "Accepted for compatibility. The service shuts down after the last attachment and all accepted work finish, regardless of this value.",

@@ -793,6 +793,9 @@ pub struct MemoryConfig {
     pub dolt_binary: Option<PathBuf>,
     pub cache_dir: Option<PathBuf>,
     pub offline: bool,
+    /// Only the user file can choose protection for newly created project memory.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub seal_new: bool,
     pub startup_timeout_secs: u64,
     /// Legacy compatibility field. The owner retires on the last settled detach.
     pub service_idle_timeout_secs: u64,
@@ -804,6 +807,7 @@ impl Default for MemoryConfig {
             dolt_binary: None,
             cache_dir: None,
             offline: false,
+            seal_new: false,
             startup_timeout_secs: 30,
             service_idle_timeout_secs: 30,
         }
@@ -1499,6 +1503,9 @@ impl ConfigSnapshot {
             let patch: toml::Value = toml::from_str(&source)
                 .map_err(|error| config_parse_error(&path, &source, &error))?;
             reject_removed_settings(&patch).map_err(|_| config_error("validation", &path))?;
+            if automatic {
+                reject_non_user_seal(&patch)?;
+            }
             references.capture(&patch, &safe_source(&path), automatic, false)?;
             ensure!(
                 !automatic
@@ -1540,6 +1547,7 @@ impl ConfigSnapshot {
             let patch: toml::Value = toml::from_str(&source)
                 .map_err(|error| config_parse_error(path, &source, &error))?;
             reject_removed_settings(&patch).map_err(|_| config_error("validation", path))?;
+            reject_non_user_seal(&patch)?;
             references.capture(&patch, &safe_source(path), false, false)?;
             let mut checked = merged.clone();
             merge(&mut checked, patch.clone());
@@ -2848,6 +2856,17 @@ fn endpoint(label: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+fn reject_non_user_seal(patch: &toml::Value) -> Result<()> {
+    ensure!(
+        patch
+            .get("memory")
+            .and_then(|memory| memory.get("seal_new"))
+            .is_none(),
+        "only the user configuration file may set memory.seal_new"
+    );
+    Ok(())
+}
+
 fn reject_removed_settings(patch: &toml::Value) -> Result<()> {
     ensure!(
         patch.get("codex_command").is_none(),
@@ -2869,6 +2888,7 @@ fn empty_table() -> toml::Value {
 
 fn validate_patch(patch: &toml::Value, path: &Path) -> Result<Config> {
     ensure!(patch.is_table(), "managed configuration requires tables");
+    reject_non_user_seal(patch)?;
     reject_removed_settings(patch).map_err(|_| config_error("validation", path))?;
     let mut checked = toml::Value::try_from(Config::default())?;
     merge(&mut checked, patch.clone());
@@ -2921,6 +2941,7 @@ fn parse_captured_patch(
     );
     let patch: toml::Value =
         toml::from_str(source).map_err(|error| config_parse_error(path, source, &error))?;
+    reject_non_user_seal(&patch)?;
     reject_removed_settings(&patch).map_err(|_| config_error("validation", path))?;
     let mut checked = base.clone();
     merge(&mut checked, patch.clone());
@@ -2950,8 +2971,10 @@ fn typed_assignment(assignment: &str) -> Result<toml::Value> {
             && !value.contains(['\r', '\n']),
         "-c has an invalid key or multiline value"
     );
-    toml::from_str(&format!("{key}={value}"))
-        .map_err(|_| anyhow::anyhow!("-c has an invalid TOML value"))
+    let patch = toml::from_str(&format!("{key}={value}"))
+        .map_err(|_| anyhow::anyhow!("-c has an invalid TOML value"))?;
+    reject_non_user_seal(&patch)?;
+    Ok(patch)
 }
 
 fn command_line_origin() -> LayerOrigin {
