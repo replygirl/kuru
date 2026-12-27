@@ -1209,31 +1209,21 @@ fn draw_welcome(frame: &mut Frame<'_>, view: &View, area: Rect) {
         total,
     );
     let wordmark = [
-        "██  ██  ██    ██  ██████   ██    ██",
-        "██ ██   ██    ██  ██   ██  ██    ██",
-        "████    ██    ██  ██████   ██    ██",
-        "██ ██   ██    ██  ██   ██  ██    ██",
-        "██  ██   ██████   ██   ██   ██████ ",
+        ["██  ██ ", " ██    ██ ", " ██████  ", " ██    ██"],
+        ["██ ██  ", " ██    ██ ", " ██   ██ ", " ██    ██"],
+        ["████   ", " ██    ██ ", " ██████  ", " ██    ██"],
+        ["██ ██  ", " ██    ██ ", " ██   ██ ", " ██    ██"],
+        ["██  ██ ", "  ██████  ", " ██   ██ ", "  ██████ "],
     ];
     let mut lines = vec![];
     if tall {
+        let styles = [MINT, BLUE, LILAC, AMBER].map(|color| bold(theme, color));
         for line in wordmark {
             lines.push(
                 Line::from(
-                    line.chars()
-                        .enumerate()
-                        .map(|(index, c)| {
-                            let color = if index < 7 {
-                                MINT
-                            } else if index < 17 {
-                                BLUE
-                            } else if index < 26 {
-                                LILAC
-                            } else {
-                                AMBER
-                            };
-                            Span::styled(c.to_string(), bold(theme, color))
-                        })
+                    line.into_iter()
+                        .zip(styles)
+                        .map(|(text, style)| Span::styled(text, style))
                         .collect::<Vec<_>>(),
                 )
                 .alignment(Alignment::Center),
