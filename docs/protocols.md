@@ -850,6 +850,12 @@ tool use. The next model request keeps the unique name and omits the added
 metadata. A cached identity alone cannot authorize a call. Older records,
 unknown proposals and labels withheld by redaction may lack this field.
 
+A matched JSON-RPC error ends that call. Its details stay private and
+other tools remain available on the same session. Kuru never replays
+the call because the server could have completed part of its work.
+A permanent refusal to delete a session is reported once. A later
+discovery can open a fresh session.
+
 Each tool call supplies a
 [`_meta.progressToken`](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress).
 Increasing `notifications/progress` values for that request can update its
