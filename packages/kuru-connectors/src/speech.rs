@@ -1,6 +1,9 @@
 //! Bounded speech processing with local English recognition and synthesis.
 //! The caller owns devices, visibility, source selection and cancellation.
 //! Run CPU work on a blocking worker.
+mod decode;
+pub use decode::decode;
+
 use anyhow::{Result, bail, ensure};
 use flite_rs::Flow;
 use kuru_platform::fs::{Directory, NameRetention, Privacy};
