@@ -4,9 +4,13 @@ use super::*;
 use serde_json::Value;
 use std::borrow::Cow;
 
+enum Destination<'a, 'view> {
+    Screen(&'a mut Flow<'view>, &'a Theme),
+    Linear(&'a mut String),
+}
+
 struct Output<'a, 'view> {
-    flow: &'a mut Flow<'view>,
-    theme: &'a Theme,
+    destination: Destination<'a, 'view>,
     lines: usize,
     bytes: usize,
     hidden_lines: usize,
@@ -16,7 +20,15 @@ struct Output<'a, 'view> {
 impl Output<'_, '_> {
     fn show(&mut self, text: &str, role: Role) {
         for line in text.lines() {
-            if self.flow.done() {
+            let (flow, theme) = match &mut self.destination {
+                Destination::Screen(flow, theme) => (flow, theme),
+                Destination::Linear(body) => {
+                    body.push_str(line);
+                    body.push('\n');
+                    continue;
+                }
+            };
+            if flow.done() {
                 return;
             }
             if self.lines == 0 || self.bytes == 0 {
@@ -29,17 +41,17 @@ impl Output<'_, '_> {
             self.bytes = self.bytes.saturating_sub(line.len());
             self.hidden_bytes += line.len() - end;
             if line.is_empty() {
-                self.flow.literal(Line::default());
+                flow.literal(Line::default());
             } else if end != line.len() {
-                detail(self.flow, self.theme, &format!("{}…", &line[..end]), role);
+                detail(flow, theme, &format!("{}…", &line[..end]), role);
             } else {
-                detail(self.flow, self.theme, line, role);
+                detail(flow, theme, line, role);
             }
         }
     }
 
     fn value(&mut self, key: &str, value: &Value, depth: usize) {
-        if self.flow.done() {
+        if matches!(&self.destination, Destination::Screen(flow, _) if flow.done()) {
             return;
         }
         let indent = "  ".repeat(depth.min(6));
@@ -196,7 +208,9 @@ impl Output<'_, '_> {
                         if self.lines == 0 || self.bytes < url.len() {
                             self.hidden_lines += 1;
                             self.hidden_bytes += url.len();
-                        } else if self.flow.web_source(url) {
+                        } else if let Destination::Screen(flow, _) = &mut self.destination
+                            && flow.web_source(url)
+                        {
                             self.lines -= 1;
                             self.bytes -= url.len();
                         } else {
@@ -253,23 +267,8 @@ fn plain(text: &str) -> Cow<'_, str> {
     }
 }
 
-pub(super) fn draw(
-    flow: &mut Flow<'_>,
-    theme: &Theme,
-    name: &str,
-    text: &str,
-    all: bool,
-    more: &str,
-) -> bool {
-    let mut output = Output {
-        flow,
-        theme,
-        lines: if all { usize::MAX } else { 10 },
-        bytes: if all { usize::MAX } else { 1152 },
-        hidden_lines: 0,
-        hidden_bytes: 0,
-    };
-    let streams = if text.is_empty() {
+fn project(output: &mut Output<'_, '_>, name: &str, text: &str) -> bool {
+    if text.is_empty() {
         output.show("(empty result)", MUTED);
         false
     } else if let Ok(mut value) = serde_json::from_str::<Value>(text)
@@ -283,7 +282,38 @@ pub(super) fn draw(
     } else {
         output.show(&plain(text), TEXT);
         false
+    }
+}
+
+pub(in crate::ui) fn linear_result(name: &str, text: &str) -> String {
+    let mut body = String::new();
+    let mut output = Output {
+        destination: Destination::Linear(&mut body),
+        lines: usize::MAX,
+        bytes: usize::MAX,
+        hidden_lines: 0,
+        hidden_bytes: 0,
     };
+    project(&mut output, name, text);
+    body
+}
+
+pub(super) fn draw(
+    flow: &mut Flow<'_>,
+    theme: &Theme,
+    name: &str,
+    text: &str,
+    all: bool,
+    more: &str,
+) -> bool {
+    let mut output = Output {
+        destination: Destination::Screen(flow, theme),
+        lines: if all { usize::MAX } else { 10 },
+        bytes: if all { usize::MAX } else { 1152 },
+        hidden_lines: 0,
+        hidden_bytes: 0,
+    };
+    let streams = project(&mut output, name, text);
     let (lines, bytes) = (output.hidden_lines, output.hidden_bytes);
     if lines != 0 || bytes != 0 {
         detail(

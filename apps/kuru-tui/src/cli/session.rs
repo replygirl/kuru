@@ -99,7 +99,7 @@ impl Sources {
             .await?
     }
 
-    async fn read(
+    pub(super) async fn read(
         &self,
         cli: &Cli,
         root: &Arc<Directory>,
@@ -138,7 +138,10 @@ impl Sources {
         root: &Arc<Directory>,
         exclusion: &Arc<DirectoryExclusion>,
     ) -> Result<ConfigSnapshot> {
-        let snapshot = self.read(cli, root, exclusion).await?;
+        Self::activate(cli, self.read(cli, root, exclusion).await?)
+    }
+
+    pub(super) fn activate(cli: &Cli, snapshot: ConfigSnapshot) -> Result<ConfigSnapshot> {
         for notice in snapshot.instruction_notices() {
             eprintln!("{notice}");
         }
@@ -241,6 +244,10 @@ impl Ready {
 pub(crate) type ChoicePins = std::collections::BTreeMap<&'static str, String>;
 
 impl Launcher {
+    pub(crate) fn plain(&self) -> bool {
+        self.cli.plain
+    }
+
     pub(crate) async fn save_choice(
         &self,
         harness: &Harness,

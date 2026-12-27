@@ -95,6 +95,7 @@ impl Channel {
             }
         };
         view.targets.question = None;
+        view.targets.plain_question_shown = false;
         if let Some(request) = request {
             if view.busy && !request.reply.is_closed() {
                 let count = match &request.question.input {

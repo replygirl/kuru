@@ -14,6 +14,7 @@ impl Builder {
     pub fn new(workspace: impl Into<PathBuf>, data: impl Into<PathBuf>) -> Self {
         Self {
             cli: Cli {
+                plain: false,
                 directory: workspace.into(),
                 config: None,
                 config_values: Vec::new(),

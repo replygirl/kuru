@@ -38,6 +38,11 @@ impl Panel {
         false
     }
 
+    pub(super) fn review_details(&self) -> Option<(&str, bool)> {
+        self.reviewing
+            .then_some((self.target.as_deref()?, self.share))
+    }
+
     pub(super) fn text(&self, keys: &super::Keys) -> Option<String> {
         let mut lines = Vec::new();
         if self.reviewing

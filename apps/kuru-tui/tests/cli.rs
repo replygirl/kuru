@@ -149,6 +149,29 @@ impl Sandbox {
 }
 
 #[test]
+fn plain_requires_a_tty_and_never_changes_headless_output() {
+    let sandbox = Sandbox::new();
+    for args in [&["--plain"][..], &["--plain", "run", "headless"]] {
+        let output = sandbox.run(args);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("kuru run"));
+    }
+    let output = sandbox
+        .command()
+        .env("KURU_PLAIN", "nonsense")
+        .arg("models")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("Plain mode"));
+}
+
+#[test]
 fn canary_without_kuru_credentials_is_unverified_before_workspace_authority_or_memory() {
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("project");

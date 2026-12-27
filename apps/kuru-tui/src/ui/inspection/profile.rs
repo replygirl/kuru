@@ -131,26 +131,24 @@ impl Page {
         self.review.can_confirm(sequence).then_some(sequence)
     }
 
-    pub(super) fn help(&self, keys: &crate::ui::Keys, selected: usize) -> String {
+    pub(super) fn guide(&self, selected: usize) -> Guide {
+        use KeyAction::*;
+        let mut g = Guide::default();
         if self.confirming {
-            return legend!(keys, "Share this wording across enabled projects? ", ReviewConfirm => "F2", " confirm · ", ReviewClose => "Esc", " cancel").into();
+            g.question = "Share this wording across enabled projects? ";
+            g.add(ReviewConfirm, "F2", "confirm");
+            g.add(ReviewClose, "Esc", "cancel");
+        } else {
+            if self.eligible(selected).is_some() {
+                g.add(ReviewProfile, "c", "review");
+            }
+            if self.review.page().next.is_some() {
+                g.add(ReviewNextPage, "→", "older");
+            }
+            g.close();
         }
-        let confirm = if self.eligible(selected).is_some() {
-            legend!(keys, "", ReviewProfile => "c", " review · ")
-        } else {
-            "".into()
-        };
-        let older = if self.review.page().next.is_some() {
-            legend!(keys, "", ReviewNextPage => "→", " older · ")
-        } else {
-            "".into()
-        };
-        format!(
-            "{confirm}{older}{} close",
-            keys.hint(crate::ui::KeyAction::ReviewClose, "Esc")
-        )
+        g
     }
-
     pub(super) fn key(&mut self, code: KeyCode, selected: usize) -> Option<Action> {
         if self.confirming {
             match code {

@@ -37,6 +37,42 @@ for supported terminals and forwarding details.
 
 ## Accessibility
 
+### Read chat in scrollback
+
+Start `kuru --plain` from an interactive terminal. The first line confirms
+plain mode and names the setting that selected it. To keep it on, use
+`KURU_PLAIN=1` or set `plain = true` under `[ui]` in your personal
+`config.toml`. The flag wins, then the environment (`0` switches it off),
+then your personal choice. See [plain terminal settings](configuration.md#plain-terminal).
+For pipes and scripts, use `kuru run PROMPT`.
+
+The terminal keeps a reading history of speakers, settled responses, visible
+thinking summaries, tool outcomes and notices. Work stays quiet between updates.
+There is no canvas, colour or animation. You can keep editing a draft while a
+response arrives. Consider who can read your scrollback before opening a private
+review.
+
+- At **You>**, send an empty line for controls such as Model, Effort and
+  Framework. Type `/sessions` to choose a conversation.
+- At **Choice>**, type the number beside the action you want and press
+  **Enter**. Read the full scope before approving a tool. The numbers and
+  Enter stay the same if you change the approval shortcuts or send key.
+  Type the number directly. Kuru ignores choices marked as bracketed paste.
+  On Windows and terminals such as `TERM=dumb` that send pasted text as
+  keystrokes, a pasted number and Enter can confirm a choice.
+  If the options change while you're typing
+  or a review interrupts a draft, press Enter to clear the unfinished choice
+  and choose again. The draft stays available after the review.
+- Press **Tab** after a partial slash command to see numbered suggestions.
+  Fill the command before sending it. The prompt shows a replacement key
+  if you changed this shortcut.
+- To answer a question or edit a private note, choose its edit option.
+  Follow the prompt to return to the review, then choose a numbered action.
+- **Ctrl+C** interrupts active work or quits. Notifications still follow
+  the [focus and sound settings](configuration.md#terminal-notifications-and-titles).
+
+### Change keyboard shortcuts
+
 The key tables in this guide list the defaults. Type `/help keys` in a session
 to read all current keyboard actions, alternate keys and their source.
 Actions belong to the screen that has focus. Ctrl+R searches earlier prompts

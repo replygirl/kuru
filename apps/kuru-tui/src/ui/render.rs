@@ -20,6 +20,7 @@ use super::{
 use theme::{Role, Theme};
 
 mod cards;
+pub(super) use cards::linear_result;
 mod inspection;
 mod markdown;
 #[cfg(test)]

@@ -96,32 +96,25 @@ pub(super) async fn open(
 }
 
 impl Page {
-    pub(super) fn help(&self, keys: &crate::ui::Keys) -> String {
+    pub(super) fn guide(&self) -> Guide {
+        use KeyAction::*;
+        let mut g = Guide::default();
         if self.source.is_some() {
-            return legend!(keys, "", ReviewBack => "←", " results · ", ReviewPageUp/ReviewPageDown => "PgUp/PgDn", " scroll · ", ReviewClose => "Esc", " close").into();
+            g.add(ReviewBack, "←", "results");
+            g.add(ReviewPageUp, "PgUp/PgDn", "scroll");
+        } else {
+            g.add(ReviewPrevious, "↑↓", "select");
+            g.add(ReviewInspect, "Enter", "open");
+            if !self.previous.is_empty() {
+                g.add(ReviewBack, "←", "previous");
+            }
+            if self.next.is_some() {
+                g.add(ReviewNextPage, "→", "next");
+            }
         }
-        let back = if self.previous.is_empty() {
-            "".into()
-        } else {
-            legend!(keys, "", ReviewBack => "←", " previous · ")
-        };
-        let more = if self.next.is_some() {
-            legend!(keys, "", ReviewNextPage => "→", " next · ")
-        } else {
-            "".into()
-        };
-        format!(
-            "{} select · {} open · {back}{more}{} close",
-            keys.pair(
-                crate::ui::KeyAction::ReviewPrevious,
-                crate::ui::KeyAction::ReviewNext,
-                "↑↓"
-            ),
-            keys.hint(crate::ui::KeyAction::ReviewInspect, "Enter"),
-            keys.hint(crate::ui::KeyAction::ReviewClose, "Esc")
-        )
+        g.close();
+        g
     }
-
     pub(super) fn select(
         &mut self,
         key: KeyCode,

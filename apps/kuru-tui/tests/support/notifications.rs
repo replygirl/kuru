@@ -23,10 +23,27 @@ impl Callbacks for Metadata {
     }
 }
 
-fn observe(terminal: &Terminal, count: usize) -> Result<()> {
-    let (rows, cols) = terminal.frame().size();
+fn parse((rows, cols): (u16, u16), bytes: &[u8]) -> Parser<Metadata> {
     let mut parser = Parser::new_with_callbacks(rows, cols, 0, Metadata::default());
-    parser.process(&terminal.output);
+    parser.process(bytes);
+    parser
+}
+
+pub(super) fn bell_count(terminal: &Terminal) -> usize {
+    parse(terminal.frame().size(), &terminal.output)
+        .callbacks()
+        .bells
+}
+
+#[test]
+fn title_terminators_are_not_audible_bells() {
+    let wire = b"\x1b]0;process\x07\x1b]2;session\x07\x07";
+    let parser = parse((30, 80), wire);
+    assert_eq!(parser.callbacks().bells, 1);
+}
+
+fn observe(terminal: &Terminal, count: usize) -> Result<()> {
+    let parser = parse(terminal.frame().size(), &terminal.output);
     let metadata = parser.callbacks();
     ensure!(
         metadata.bells == count,

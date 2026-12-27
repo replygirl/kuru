@@ -1206,7 +1206,7 @@ async fn first_run_indicator_is_drawn_before_input_then_recorded_outside_the_tra
         let loop_task = tokio::spawn(async move {
             let mut terminal = Terminal::new(backend).unwrap();
             run_loop_with_stream_and_notice(
-                &mut terminal,
+                Some(&mut terminal),
                 harness,
                 models,
                 std::iter::once(input),
@@ -1354,7 +1354,7 @@ async fn failed_initial_tui_draw_never_marks_the_notice_shown() {
         let mut terminal = Terminal::new(FailingBackend::initially_failing(provider)).unwrap();
         let input = Box::pin(stream::empty());
         let error = run_loop_with_stream_and_notice(
-            &mut terminal,
+            Some(&mut terminal),
             harness,
             models,
             std::iter::once(input),
@@ -1400,7 +1400,7 @@ async fn notice_text_never_reaches_the_provider_request_for_a_real_tui_turn() {
         let loop_task = tokio::spawn(async move {
             let mut terminal = Terminal::new(TestBackend::new(120, 45)).unwrap();
             run_loop_with_stream_and_notice(
-                &mut terminal,
+                Some(&mut terminal),
                 harness,
                 models,
                 std::iter::once(input),

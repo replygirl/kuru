@@ -118,7 +118,9 @@ use crate::{
         WorkMovement, WorkRoute,
     },
     metrics::{Operation, OperationMetrics, Outcome},
-    progress::{ContextSnapshot, FacingProgress, ProgressDescriptor, ProgressTurn},
+    progress::{
+        ContextSnapshot, FacingProgress, ProgressDescriptor, ProgressTurn, SpeakingSummary,
+    },
     tool_batches::ToolBatches,
     tool_cards::{ToolCardBinding, ToolCardFeed, ToolCards, ToolReadControl},
     tool_results::{self, Receipt, ResultOrigin, ToolResults},
@@ -925,6 +927,7 @@ pub struct Harness {
     tool_results: ToolResults,
     tool_read_control: ToolReadControl,
     progress: watch::Sender<Option<FacingProgress>>,
+    spoken_summaries: Option<tokio::sync::mpsc::Sender<SpeakingSummary>>,
     context: watch::Sender<ContextSnapshot>,
     context_epoch: Arc<AtomicU64>,
     /// The provider's model listing, filled by the first successful
@@ -1648,6 +1651,7 @@ impl Harness {
             tool_results: ToolResults::default(),
             tool_read_control: ToolReadControl::default(),
             progress,
+            spoken_summaries: None,
             context,
             context_epoch: Arc::new(AtomicU64::new(0)),
             model_infos: OnceCell::new(),
@@ -1890,6 +1894,20 @@ impl Harness {
     /// A final turn result remains the only authoritative answer.
     pub fn subscribe_progress(&self) -> watch::Receiver<Option<FacingProgress>> {
         self.progress.subscribe()
+    }
+
+    /// One optional local display may consume the visible preview after
+    /// each speaking request. The maximum pending work is one admitted
+    /// turn, including the final request once the tool budget is spent.
+    pub fn speaking_summaries(&mut self) -> tokio::sync::mpsc::Receiver<SpeakingSummary> {
+        let requests = self
+            .config
+            .max_tool_calls
+            .saturating_add(1)
+            .min(Semaphore::MAX_PERMITS);
+        let (tx, rx) = tokio::sync::mpsc::channel(requests);
+        self.spoken_summaries = Some(tx);
+        rx
     }
 
     /// Estimated fit for the last prepared provider request; contains no prompt content.
@@ -7266,6 +7284,9 @@ impl Harness {
                     public_input_override.as_ref(),
                 )
                 .await?;
+            if let Some(sender) = &self.spoken_summaries {
+                progress_turn.offer_summary(&speaker, request_round, sender);
+            }
             actions.charge(&completion);
             let answer = completion.text_projection();
             let calls = completion.calls();
