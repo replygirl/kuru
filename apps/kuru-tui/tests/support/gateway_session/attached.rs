@@ -58,6 +58,9 @@ async fn live() -> Result<()> {
             .await?;
         bot.expect(message(14, 91, 91, "kuru status"), 91, "Telegram can see")
             .await?;
+        // The next poll confirms the receiver finished saving the disclosure
+        // before bind takes the same access lock.
+        bot.wait(|s| s.queue.is_empty()).await?;
         bind(env, &selected)?;
         let delivery = message(15, 91, 91, "/quit literal-channel");
         let offer = bot.expect(delivery.clone(), 90, "Kuru tool review").await?;
