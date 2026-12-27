@@ -26,19 +26,28 @@ fn refused(check: io::Result<()>, reason: &str) {
 
 // Keep a fixed inbox process waiting for input on a private pipe. Its
 // retained process and Job handles outlive all the negative observations.
-async fn start(identity: Option<Identity>) -> io::Result<NativeChild> {
+async fn start(package: Option<(Identity, &BootstrapStorage)>) -> io::Result<NativeChild> {
     let system = system_directory()?;
     let mut spec = NativeSpawnSpec::new(system.join("cmd.exe"), system);
     spec.args = vec!["/d".into(), "/q".into()];
     spec.console = Console::PrivateHidden;
     spec.stdin = Stdio::Pipe;
-    spec.appcontainer = identity;
+    if let Some((identity, storage)) = package {
+        // Windows resolves the new package storage relative to this path.
+        spec.environment.push((
+            "LOCALAPPDATA".into(),
+            storage.local_app_data()?.as_os_str().into(),
+        ));
+        spec.appcontainer = Some(identity);
+    }
     for key in ["SystemRoot", "SystemDrive", "WINDIR", "LLVM_PROFILE_FILE"] {
         if let Some(value) = std::env::var_os(key) {
             spec.environment.push((key.into(), value));
         }
     }
-    spec.spawn().await
+    spec.spawn()
+        .await
+        .map_err(|error| io::Error::other(format!("control launch failed: {error}")))
 }
 
 async fn finish(mut child: NativeChild) -> io::Result<()> {
@@ -98,7 +107,7 @@ async fn job_membership_and_a_live_pid_do_not_prove_isolation() -> io::Result<()
 async fn package_and_enabled_capabilities_must_match_the_launch() -> io::Result<()> {
     let (identity, mut storage) = Identity::create(true)?;
     let sid = identity.sid.clone();
-    let child = start(Some(identity)).await?;
+    let child = start(Some((identity, &storage))).await?;
     {
         let check = |expected: &Launch| expected.verify(&child.process, child.job.as_ref());
         check(&expected(&sid, true)?)?;
