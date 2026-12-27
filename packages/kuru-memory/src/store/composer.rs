@@ -75,7 +75,7 @@ impl MemoryStore {
                 }
                 let id = String::from_utf8(row.try_get::<Vec<u8>, _>("session_id")?)?;
                 session_identity("session identity", &id, 128)?;
-                let message = decode_session_source_row(&row, 0)?.message;
+                let message = decode_session_source_row(&self.pool.values, &row, 0)?.message;
                 ensure!(message.role == ROLE, "invalid composer record");
                 let text = message.plain_text().context("invalid composer text")?;
                 validate_prompt(text)?;

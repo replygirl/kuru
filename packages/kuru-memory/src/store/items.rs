@@ -88,6 +88,7 @@ fn compatible(role: &str, origin: Option<&Origin>) -> bool {
 }
 
 pub(super) fn row_origin(
+    codec: &Values,
     namespace: &str,
     role: &str,
     row: &MySqlRow,
@@ -96,7 +97,13 @@ pub(super) fn row_origin(
     if version < migrations::ITEM_VERSION {
         return Ok(None);
     }
-    let origin = origin(namespace, row.try_get("item_origin")?)?;
+    let origin = origin(
+        namespace,
+        codec.optional(
+            Cell::Origin(row.try_get("sequence")?),
+            row.try_get("item_origin")?,
+        )?,
+    )?;
     ensure!(
         compatible(role, origin.as_ref()),
         "item origin on a non-note row"
@@ -104,7 +111,12 @@ pub(super) fn row_origin(
     Ok(origin)
 }
 
-fn read_row(namespace: &str, row: &MySqlRow, version: i32) -> Result<(Recalled, Option<Origin>)> {
+fn read_row(
+    codec: &Values,
+    namespace: &str,
+    row: &MySqlRow,
+    version: i32,
+) -> Result<(Recalled, Option<Origin>)> {
     let sequence = row.try_get("sequence")?;
     let role = String::from_utf8(row.try_get("role")?)?;
     let format = if version >= 3 {
@@ -112,9 +124,13 @@ fn read_row(namespace: &str, row: &MySqlRow, version: i32) -> Result<(Recalled, 
     } else {
         TEXT_FORMAT
     };
-    let origin = row_origin(namespace, &role, row, version)?;
-    let message = decode_message(role, format, row.try_get("content")?)
-        .with_context(|| format!("invalid stored note sequence {sequence}"))?;
+    let origin = row_origin(codec, namespace, &role, row, version)?;
+    let message = decode_message(
+        role,
+        format,
+        &codec.read(Cell::Message(sequence), row.try_get("content")?)?,
+    )
+    .with_context(|| format!("invalid stored note sequence {sequence}"))?;
     let annotation = origin.as_ref().and_then(Origin::annotation);
     Ok((
         Recalled {
@@ -126,14 +142,19 @@ fn read_row(namespace: &str, row: &MySqlRow, version: i32) -> Result<(Recalled, 
     ))
 }
 
-pub(super) fn decode(namespace: &str, row: MySqlRow, version: i32) -> Result<StoredNote> {
+pub(super) fn decode(
+    codec: &Values,
+    namespace: &str,
+    row: MySqlRow,
+    version: i32,
+) -> Result<StoredNote> {
     let (
         Recalled {
             sequence, message, ..
         },
         origin,
-    ) = read_row(namespace, &row, version)?;
-    let derived = episodes::row_mark(namespace, &message.role, &row, version)?;
+    ) = read_row(codec, namespace, &row, version)?;
+    let derived = episodes::row_mark(codec, namespace, &message.role, &row, version)?;
     let content = message
         .plain_text()
         .context("stored note contains structured content")?
@@ -159,8 +180,8 @@ fn encode(namespace: &str, origin: Origin) -> Result<String> {
 }
 
 impl Write {
-    pub(super) async fn apply(self, tx: &mut Transaction<'_, MySql>) -> Result<()> {
-        layout::check_notes(tx, &self.namespace).await?;
+    pub(super) async fn apply(self, codec: &Values, tx: &mut Transaction<'_, MySql>) -> Result<()> {
+        layout::check_notes(codec, tx, &self.namespace).await?;
         if let Action::Remember { text } = self.action {
             ensure!(
                 self.origin.transfer.is_none(),
@@ -171,12 +192,16 @@ impl Write {
                 "invalid note length"
             );
             let origin = encode(&self.namespace, self.origin)?;
-            sqlx::query("INSERT INTO messages (namespace, session_id, role, content, item_origin) VALUES (?, ?, 'note', ?, ?)")
-                .bind(self.namespace.as_bytes()).bind(self.session.as_bytes()).bind(text).bind(origin)
-                .execute(Observed(tx)).await?;
+            MessageInsert {
+                session: Some(&self.session),
+                origin: Some(&origin),
+                ..MessageInsert::new(&self.namespace, "note", &text)
+            }
+            .insert(codec, tx)
+            .await?;
             return Ok(());
         }
-        Box::pin(self.update_transfer(tx)).await
+        Box::pin(self.update_transfer(codec, tx)).await
     }
 }
 
@@ -217,9 +242,25 @@ impl MemoryStore {
                         limit <= CANDIDATES,
                         "recall exceeds the declared item window"
                     );
-                    ranked(&mut tx, namespace, selector, limit, substitute).await?
+                    ranked(
+                        &self.pool.values,
+                        &mut tx,
+                        namespace,
+                        selector,
+                        limit,
+                        substitute,
+                    )
+                    .await?
                 } else {
-                    recent(&mut tx, namespace, version, limit, substitute).await?
+                    recent(
+                        &self.pool.values,
+                        &mut tx,
+                        namespace,
+                        version,
+                        limit,
+                        substitute,
+                    )
+                    .await?
                 };
             tx.commit().await?;
             Ok::<_, anyhow::Error>(window)
@@ -232,6 +273,7 @@ impl MemoryStore {
 // No mode policy means recent ordinary notes. A previously marked item
 // cannot become public to an actor simply because a declaration went away.
 async fn recent(
+    codec: &Values,
     tx: &mut crate::pool::MemoryTransaction,
     namespace: &str,
     version: i32,
@@ -275,7 +317,7 @@ async fn recent(
     let notes = rows
         .into_iter()
         .rev()
-        .map(|row| read_row(namespace, &row, version).map(|(row, _)| row))
+        .map(|row| read_row(codec, namespace, &row, version).map(|(row, _)| row))
         .collect::<Result<_>>()?;
     Ok(Window {
         notes,
@@ -287,6 +329,7 @@ async fn recent(
 // Read only metadata until selection. Both queries use the same transaction,
 // including on a candidate. An invisible row cannot leak through omission counts.
 async fn ranked(
+    codec: &Values,
     tx: &mut crate::pool::MemoryTransaction,
     namespace: &str,
     selector: &Selector,
@@ -299,7 +342,7 @@ async fn ranked(
         "SELECT sequence, role, IF(OCTET_LENGTH(item_origin) > ?, '', item_origin) AS item_origin FROM messages WHERE namespace = ? ORDER BY sequence DESC LIMIT ?"
     };
     let rows = sqlx::query(statement)
-        .bind(i64::try_from(MAX_ORIGIN)?)
+        .bind(i64::try_from(codec.stored_len(MAX_ORIGIN))?)
         .bind(namespace.as_bytes())
         .bind(i64::try_from(CANDIDATES)?)
         .fetch_all(Observed(tx))
@@ -308,7 +351,13 @@ async fn ranked(
         .into_iter()
         .map(|row| {
             let sequence = row.try_get("sequence")?;
-            let marker = origin(namespace, row.try_get("item_origin")?)?;
+            let marker = origin(
+                namespace,
+                codec.optional(
+                    Cell::Origin(row.try_get("sequence")?),
+                    row.try_get("item_origin")?,
+                )?,
+            )?;
             let role = String::from_utf8(row.try_get("role")?)?;
             ensure!(
                 compatible(&role, marker.as_ref()),
@@ -333,7 +382,7 @@ async fn ranked(
         ids.push_unseparated(")");
         let mut by_id = BTreeMap::new();
         for row in query.build().fetch_all(Observed(tx)).await? {
-            let (note, _) = read_row(namespace, &row, migrations::ITEM_VERSION)?;
+            let (note, _) = read_row(codec, namespace, &row, migrations::ITEM_VERSION)?;
             by_id.insert(note.sequence, note);
         }
         for id in selected.sequences {

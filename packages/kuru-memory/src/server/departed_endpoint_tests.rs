@@ -117,6 +117,7 @@ async fn a_listener_that_never_answers_keeps_the_original_failure() -> Result<()
         reader_password: secret(),
         initialized: true,
         template: None,
+        sealed: None,
         source: None,
     };
     // The system completes each connection. Nothing ever reads from it.

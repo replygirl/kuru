@@ -12,6 +12,7 @@ fn identity() -> Identity {
         reader_password: secret(),
         initialized: false,
         template: None,
+        sealed: None,
         source: None,
     }
 }
@@ -406,6 +407,7 @@ async fn supervisor_rejects_bad_configuration_and_parent_eof_without_spawning() 
     let root = fixture()?;
     let request = || Request {
         observe_progress: false,
+        expected_seal: None,
         expected_instance: None,
         binary: "/unexecuted".into(),
         directory: fs::canonicalize(root.path()).expect("fixture canonical path"),
@@ -561,6 +563,7 @@ async fn waiting_supervisor_refuses_recreated_stage_after_original_lock_moves() 
     let owner = Server::quiescence(&stage, Duration::from_secs(1)).await?;
     let request = Request {
         observe_progress: false,
+        expected_seal: None,
         expected_instance: None,
         binary: "/unexecuted".into(),
         directory: stage.clone(),
@@ -661,6 +664,7 @@ async fn closing_an_attached_handle_does_not_establish_quiescence() -> Result<()
 fn collision_request(root: &Path, binary: PathBuf) -> Result<Request> {
     Ok(Request {
         observe_progress: false,
+        expected_seal: None,
         expected_instance: None,
         binary,
         directory: fs::canonicalize(root)?.join("collision-memory"),
@@ -1361,6 +1365,7 @@ fn a_failure_reason_never_carries_a_connection_secret() {
         reader_password: secret(),
         initialized: true,
         template: None,
+        sealed: None,
         source: None,
     };
     let text = format!(

@@ -246,11 +246,11 @@ impl ImageStage {
                             } else {
                                 crate::server::stage_restored_identity(
                                     stage.directory.path(), &source.storage_scope,
-                                    &source.sql_origin_instance, &source.sql_origin_scope,
+                                    &source.sql_origin_instance, &source.sql_origin_scope,source.values.descriptor().cloned(),
                                 )?;
                             }
                             server = Some(
-                                crate::server::Server::open(crate::server::ServerOptions {
+                                crate::server::Server::open_authorized(crate::server::ServerOptions {
                                     expected_instance: None,
                                     binary: stage.binary.clone(),
                                     directory: stage.directory.path().to_owned(),
@@ -262,7 +262,7 @@ impl ImageStage {
                                     retained: None,
                                     lifecycle_root: stage.lifecycle_root.clone(),
                                     ticks: None,
-                                })
+                                },None,&crate::sealing::Access::image(source.values.clone()))
                                 .await?,
                             );
                             progress::advanced();

@@ -1,0 +1,16 @@
+# Verification
+
+## 1. Rebuild historical content [critical]
+
+- [x] 1.1 @integration (agent) Build a sealed stage from a real populated project with branch history and private payloads -> macOS arm64 `store::replay::tests::replay_preserves_project_references_and_private_history` passed on the bundled engine using schema 15, catalog, retained and removed messages, protected writer provenance, a usage ledger and a two-parent candidate merge. The latter includes equal logical writes with independently protected cells and disjoint changes. Original and new owners shared the intended instance after close and reopen.
+- [x] 1.2 @integration (agent) Compare revision reads and the resulting native image, including historical sentinel bytes -> The same fixture compared every listed revision, original and candidate heads, a checked historical page containing the removed note and the exact attributed record. Closed image, backup and restored tree scans found none of the UTF-8 or UTF-16 sentinels or the recovery value.
+- [x] 1.3 @integration (agent) Exercise unsupported or damaged state -> Deleting a revision mapping left the branch dirty and refused the next open with `MemoryKeyRefusal::Changed`. Adding an unknown branch blocked replay planning. The plaintext source reopened with its original tip and historical row.
+
+## 2. Preserve request authority [critical]
+
+- [x] 2.1 @integration (agent) Reconcile an existing accepted operation and reject a changed proof after reconstruction -> The earlier accepted ID resolved against the same arguments, refused a changed argument digest and suppressed a duplicate write without a new revision.
+- [x] 2.2 @integration (agent) Check native backup and fresh remap of a converted project -> A native backup verified using only the synthetic recovery input in a fresh data directory. Restoring to another canonical project preserved revision and historical reads and changed live authority, so the prior owner's receipt did not authorize new writes.
+
+## 3. Engineering checks
+
+- [x] 3.1 @regression (agent) Run affected schema, history and backup checks with static and documentation validation -> 37 focused macOS tests passed across replay, candidate reconciliation, history, layout, messages, attribution, sealed legacy, usage reader inventory and sealed search with backup and restore. Memory package typecheck, host and Windows-target lint, repository tooling check, formatting, docs build and link checks, managed Cospec drift check and strict change validation passed. Native Windows and Linux, keychain interaction, CLI and crash publication, full workspace coverage and deployment were not run. The focused selection missed the source scan that rejects a raw branch deletion. Temporary branches are now deleted through the session-end proof, after the server confirms that no session holds them. The complete memory package suite then ran on macOS arm64. Every test passed except two source scans, which stopped on a wide character literal in an earlier change. Both passed with the separate scanner correction applied. The replay fixture fails if any temporary branch remains. This gate proves the private construction step with synthetic keys. Native operating system and publication evidence remains separate.

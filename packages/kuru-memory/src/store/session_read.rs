@@ -55,6 +55,7 @@ pub(super) async fn catalog_page(
     )
     .await
     .context("session catalog revision deadline exceeded")??;
+    let captured_revision = pool.values.logical(&captured_revision).to_owned();
     if let Some(expected) = expected_revision {
         ensure!(
             captured_revision == expected,
@@ -88,7 +89,7 @@ pub(super) async fn catalog_page(
         .await
         .context("session catalog row deadline exceeded")??
     {
-        let record = decode_session_catalog_row(&row)?;
+        let record = decode_session_catalog_row(&pool.values, &row)?;
         if lifecycle_state.is_some_and(|state| state != record.lifecycle_state) {
             bail!("session catalog query returned a different lifecycle state");
         }
@@ -139,7 +140,8 @@ pub(super) async fn catalog_record(
     )
     .await
     .context("session catalog record deadline exceeded")??;
-    row.map(|row| decode_session_catalog_row(&row)).transpose()
+    row.map(|row| decode_session_catalog_row(&pool.values, &row))
+        .transpose()
 }
 
 pub(super) async fn transcript_page(
@@ -182,7 +184,7 @@ pub(super) async fn transcript_page(
     .await
     .context("public transcript catalog deadline exceeded")??
     .context("public transcript session does not exist")?;
-    let catalog = decode_session_catalog_row(&catalog_row)?;
+    let catalog = decode_session_catalog_row(&pool.values, &catalog_row)?;
     ensure!(
         catalog.session_id == session_id,
         "public transcript catalog returned a different session"
@@ -197,7 +199,7 @@ pub(super) async fn transcript_page(
     let pending = if let Some(pending_node_id) = &catalog.pending_node_id {
         let pending = crate::pool::within(
             QUERY_TIMEOUT,
-            load_public_turn(&mut transaction, pending_node_id),
+            load_public_turn(&pool.values, &mut transaction, pending_node_id),
         )
         .await
         .context("public transcript pending turn deadline exceeded")??
@@ -287,11 +289,13 @@ pub(super) async fn transcript_page(
             && found_requested_turn
             && next.is_none()
         {
-            let record =
-                crate::pool::within(QUERY_TIMEOUT, load_public_turn(&mut transaction, &node_id))
-                    .await
-                    .context("public transcript row lookup stalled")??
-                    .context("public transcript returned turn does not exist")?;
+            let record = crate::pool::within(
+                QUERY_TIMEOUT,
+                load_public_turn(&pool.values, &mut transaction, &node_id),
+            )
+            .await
+            .context("public transcript row lookup stalled")??
+            .context("public transcript returned turn does not exist")?;
             crate::service::rpc::progress::advanced();
             let entry = PublicTranscriptEntry::Turn {
                 record: record.clone(),
@@ -348,11 +352,14 @@ pub(super) async fn transcript_page(
                     .is_none_or(|stored| stored == prefix.source_session_id),
                 "legacy transcript row belongs to a different session"
             );
+            let content = pool
+                .values
+                .read(Cell::Message(sequence), row.try_get("content")?)?;
             let message = decode_message(
                 String::from_utf8(row.try_get::<Vec<u8>, _>("role")?)
                     .context("legacy transcript role is not UTF-8")?,
                 &row.try_get::<String, _>("content_format")?,
-                &row.try_get::<String, _>("content")?,
+                &content,
             )?;
             let entry = PublicTranscriptEntry::Legacy { sequence, message };
             let row_bytes = serde_json::to_vec(&entry)?.len();

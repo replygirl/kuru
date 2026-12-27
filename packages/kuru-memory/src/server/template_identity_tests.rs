@@ -13,6 +13,7 @@ fn identity(template: Option<&str>) -> Identity {
         reader_password: "b".repeat(64),
         initialized: false,
         template: template.map(str::to_owned),
+        sealed: None,
         source: None,
     }
 }

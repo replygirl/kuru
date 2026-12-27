@@ -332,6 +332,7 @@ impl Drop for PendingAcquire {
 /// A memory branch pool. Cloning shares the same SQLx pool and observation.
 #[derive(Clone)]
 pub struct MemoryPool {
+    pub(crate) values: crate::sealing::Values,
     pool: MySqlPool,
     branch: Arc<str>,
     observation: ConnectionObservation,
@@ -379,8 +380,14 @@ async fn observe_drain(
 }
 
 impl MemoryPool {
-    pub(crate) fn new(pool: MySqlPool, branch: &str, observation: ConnectionObservation) -> Self {
+    pub(crate) fn new(
+        pool: MySqlPool,
+        branch: &str,
+        observation: ConnectionObservation,
+        values: crate::sealing::Values,
+    ) -> Self {
         Self {
+            values,
             pool,
             branch: branch.into(),
             observation,
@@ -392,7 +399,12 @@ impl MemoryPool {
     /// identity callback, so its observation counts nothing.
     #[cfg(test)]
     pub(crate) fn fixture(pool: MySqlPool, branch: &str) -> Self {
-        Self::new(pool, branch, ConnectionObservation::detached())
+        Self::new(
+            pool,
+            branch,
+            ConnectionObservation::detached(),
+            Default::default(),
+        )
     }
 
     /// Acquire one session. An acquisition that reaches the pool ceiling

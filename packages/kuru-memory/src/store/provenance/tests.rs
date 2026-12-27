@@ -1,4 +1,5 @@
 use super::*;
+use crate as kuru_memory;
 use kuru_core::ModeProfile;
 use serde_json::json;
 
@@ -47,9 +48,10 @@ fn a_private_writer_must_name_a_member_with_parts_in_that_generation() -> Result
         },
     ];
     let operation = Uuid::new_v4().to_string();
-    let encoded = message("state", &operation, Some(&writes), None)?;
+    let codec = Values::default();
+    let encoded = message(&codec, "state", &operation, Some(&writes), None)?;
     assert_eq!(
-        record("hash".into(), &encoded, encoded.len())?
+        record(&codec, "hash".into(), &encoded, encoded.len())?
             .writes
             .as_ref(),
         Some(&writes)
@@ -63,7 +65,7 @@ fn a_private_writer_must_name_a_member_with_parts_in_that_generation() -> Result
     for invalid in [assembly, Mode::Jungian, Mode::Polyvagal] {
         let mut forged = writes.clone();
         forged.writer = author(invalid);
-        assert!(message("state", &operation, Some(&forged), None).is_err());
+        assert!(message(&codec, "state", &operation, Some(&forged), None).is_err());
         forged.writer = Writer::Runtime;
         forged.attribute_state(
             "state",
@@ -88,56 +90,110 @@ fn a_private_writer_must_name_a_member_with_parts_in_that_generation() -> Result
 fn invalid_labels_unknown_writes_and_incomplete_records_do_not_acquire_a_writer() -> Result<()> {
     let operation = Uuid::new_v4().to_string();
     let mut writes = metadata();
-    let valid = message("state", &operation, Some(&writes), None)?;
+    let valid = message(
+        &Default::default(),
+        "state",
+        &operation,
+        Some(&writes),
+        None,
+    )?;
     assert_eq!(
-        record("hash".into(), &valid, valid.len())?.writes.as_ref(),
+        record(&Default::default(), "hash".into(), &valid, valid.len())?
+            .writes
+            .as_ref(),
         Some(&writes)
     );
     let fake = format!("text\n{valid}");
     assert!(matches!(
-        record("hash".into(), &fake, fake.len())?
+        record(&Default::default(), "hash".into(), &fake, fake.len())?
             .revision
             .provenance,
         RevisionSource::Unrecorded
     ));
     let widest = "🦀".repeat(128);
-    assert!(message(&widest, &operation, Some(&writes), None).is_ok());
+    assert!(
+        message(
+            &Default::default(),
+            &widest,
+            &operation,
+            Some(&writes),
+            None
+        )
+        .is_ok()
+    );
     for bad in [
         format!("label\n{TAG}"),
         " ".into(),
         "\0".into(),
         format!("{widest}x"),
     ] {
-        assert!(message(&bad, &operation, Some(&writes), None).is_err());
-        assert!(message(&bad, &operation, None, None).is_err());
+        assert!(message(&Default::default(), &bad, &operation, Some(&writes), None).is_err());
+        assert!(message(&Default::default(), &bad, &operation, None, None).is_err());
     }
-    assert!(message("state", "unknown", Some(&writes), None).is_err());
+    assert!(message(&Default::default(), "state", "unknown", Some(&writes), None).is_err());
     for bad in [
         valid.replace("turn-a", "turn-z"),
         valid.replace("ifs ", "jungian "),
         valid[..valid.len() - 1].to_owned(),
         format!("state [{operation}]\n{TAG} bogus\n{{}}"),
     ] {
-        assert!(record("hash".into(), &bad, bad.len()).is_err());
+        assert!(record(&Default::default(), "hash".into(), &bad, bad.len()).is_err());
     }
-    assert!(record("hash".into(), &valid, valid.len() + 1).is_err());
+    assert!(record(&Default::default(), "hash".into(), &valid, valid.len() + 1).is_err());
     writes.turn_id = Some("abc\ndef".into());
-    assert!(message("state", &operation, Some(&writes), None).is_err());
+    assert!(
+        message(
+            &Default::default(),
+            "state",
+            &operation,
+            Some(&writes),
+            None
+        )
+        .is_err()
+    );
     writes.turn_id = None;
     writes.project = Some("personal".into());
-    assert!(message("state", &operation, Some(&writes), None).is_err());
+    assert!(
+        message(
+            &Default::default(),
+            "state",
+            &operation,
+            Some(&writes),
+            None
+        )
+        .is_err()
+    );
     writes.project = None;
     writes.writer = Writer::Relationship {
         id: "edge".into(),
         member: None,
         instruction_sha256: "wrong".into(),
     };
-    assert!(message("state", &operation, Some(&writes), None).is_err());
-    writes.writer = Writer::Runtime;
-    writes.attribute_state("other", part("one"));
-    assert!(message("state", &operation, Some(&writes), None).is_err());
     assert!(
         message(
+            &Default::default(),
+            "state",
+            &operation,
+            Some(&writes),
+            None
+        )
+        .is_err()
+    );
+    writes.writer = Writer::Runtime;
+    writes.attribute_state("other", part("one"));
+    assert!(
+        message(
+            &Default::default(),
+            "state",
+            &operation,
+            Some(&writes),
+            None
+        )
+        .is_err()
+    );
+    assert!(
+        message(
+            &Default::default(),
             "state",
             &operation,
             Some(&writes),
@@ -152,7 +208,16 @@ fn invalid_labels_unknown_writes_and_incomplete_records_do_not_acquire_a_writer(
 
 #[tokio::test]
 async fn bundled_engine_keeps_exact_mixed_authors_up_to_the_message_limit() -> Result<()> {
-    let mut store = MemoryStore::temporary().await?;
+    mixed_authors(MemoryStore::temporary().await?).await
+}
+
+#[tokio::test]
+async fn sealed_commits_preserve_full_authorship_without_exposing_its_wording() -> Result<()> {
+    kuru_memory::test_support::closing(sealed_tests::exercise("Second edition α", mixed_authors))
+        .await
+}
+
+async fn mixed_authors(mut store: MemoryStore) -> Result<()> {
     let original = store.revisions(30).await?;
     assert!(
         original
@@ -172,7 +237,14 @@ async fn bundled_engine_keeps_exact_mixed_authors_up_to_the_message_limit() -> R
     // UUID, and the byte count remains five digits throughout.
     let mutation = Mutation::State(encode_state(&rows)?);
     let operation = Uuid::new_v4().to_string();
-    let initial = message("state", &operation, Some(&writes), Some(&mutation))?.len();
+    let initial = message(
+        &Default::default(),
+        "state",
+        &operation,
+        Some(&writes),
+        Some(&mutation),
+    )?
+    .len();
     let mut extra = MAX_MESSAGE - initial;
     for (index, (key, _)) in rows.iter().enumerate().take(MAX_STATE_BATCH_KEYS - 1) {
         let count = extra.min(900);
@@ -186,12 +258,28 @@ async fn bundled_engine_keeps_exact_mixed_authors_up_to_the_message_limit() -> R
         extra -= count;
     }
     assert_eq!(
-        message("state", &operation, Some(&writes), Some(&mutation))?.len(),
+        message(
+            &Default::default(),
+            "state",
+            &operation,
+            Some(&writes),
+            Some(&mutation)
+        )?
+        .len(),
         MAX_MESSAGE
     );
     let mut over = writes.clone();
     over.version.label.as_mut().unwrap().push('!');
-    assert!(message("state", &operation, Some(&over), Some(&mutation)).is_err());
+    assert!(
+        message(
+            &Default::default(),
+            "state",
+            &operation,
+            Some(&over),
+            Some(&mutation)
+        )
+        .is_err()
+    );
     store.writes = Some(Arc::new(writes.clone()));
     store.put_many(&rows).await?;
     let hash = store.revision().await?;
@@ -209,7 +297,13 @@ async fn bundled_engine_keeps_exact_mixed_authors_up_to_the_message_limit() -> R
     }
     assert_eq!(writes.state_writer(&membership), &Writer::Runtime);
     store.writes = None;
-    let imitation = message("state", &operation, Some(&metadata()), None)?;
+    let imitation = message(
+        &Default::default(),
+        "state",
+        &operation,
+        Some(&metadata()),
+        None,
+    )?;
     store
         .put(&membership, &json!({"name":"after", "text":imitation}))
         .await?;

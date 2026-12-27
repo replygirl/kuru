@@ -68,6 +68,7 @@ fn proof(namespace: &str, sequence: i64, text: &str) -> String {
 }
 
 async fn sources(
+    codec: &Values,
     tx: &mut MySqlConnection,
     namespace: &str,
     ids: &[i64],
@@ -78,10 +79,13 @@ async fn sources(
     );
     let mut query = QueryBuilder::<MySql>::new(
         "SELECT sequence, session_id, role, content_format, content, item_origin, derived FROM messages
-         WHERE item_origin IS NULL AND role IN ('note','dream') AND OCTET_LENGTH(content) <= 8192
-         AND COALESCE(OCTET_LENGTH(derived), 0) <= 8192 AND namespace = ",
+         WHERE item_origin IS NULL AND role IN ('note','dream') AND OCTET_LENGTH(content) <= ",
     );
     query
+        .push_bind(codec.stored_len(8192) as u64)
+        .push(" AND COALESCE(OCTET_LENGTH(derived), 0) <= ")
+        .push_bind(codec.stored_len(episodes::MAX_DERIVED) as u64)
+        .push(" AND namespace = ")
         .push_bind(namespace.as_bytes())
         .push(" AND sequence IN (");
     let mut values = query.separated(", ");
@@ -94,11 +98,12 @@ async fn sources(
         .fetch_all(Observed(tx))
         .await?
         .into_iter()
-        .map(|row| items::decode(namespace, row, migrations::DIGEST_VERSION))
+        .map(|row| items::decode(codec, namespace, row, migrations::DIGEST_VERSION))
         .collect()
 }
 
 async fn select(
+    codec: &Values,
     tx: &mut MySqlConnection,
     namespace: &str,
     above: u16,
@@ -113,7 +118,7 @@ async fn select(
     let capacity = i64::try_from(dependent_limit)?;
     let mut ids: Vec<i64> = sqlx::query_scalar(
         "SELECT m.sequence FROM messages m WHERE m.namespace = ?
-         AND m.item_origin IS NULL AND m.role IN ('note','dream') AND OCTET_LENGTH(m.content) <= 8192
+         AND m.item_origin IS NULL AND m.role IN ('note','dream') AND OCTET_LENGTH(m.content) <= ?
          AND NOT EXISTS (SELECT 1 FROM digest_sources d WHERE d.source_sequence = m.sequence AND d.current_wording = 1)
          AND (SELECT COUNT(*) FROM digest_sources r WHERE r.digest_sequence = m.sequence) < ?
          AND (SELECT COUNT(*) FROM digest_sources s WHERE s.source_sequence = m.sequence) < ?
@@ -124,7 +129,7 @@ async fn select(
            GROUP BY ancestor.source_sequence HAVING COUNT(*) >= ?
          )
          ORDER BY m.sequence LIMIT ?"
-    ).bind(namespace.as_bytes()).bind(i64::try_from(COVERED / 2)?)
+    ).bind(namespace.as_bytes()).bind(codec.stored_len(8192) as u64).bind(i64::try_from(COVERED / 2)?)
         .bind(capacity).bind(capacity)
         .bind(i64::from(above) + i64::try_from(DIRECT)?)
         .fetch_all(Observed(tx)).await?;
@@ -135,7 +140,7 @@ async fn select(
     let mut covered = BTreeMap::new();
     let mut records = Vec::new();
     let mut remaining = MAX_BYTES;
-    for row in sources(tx, namespace, &ids).await? {
+    for row in sources(codec, tx, namespace, &ids).await? {
         let mut combined = covered.clone();
         if let Some(Derived::Digest { covered, .. }) = row.derived.as_deref() {
             for (id, hash) in covered {
@@ -151,12 +156,12 @@ async fn select(
         records.push((row.sequence, row.content));
     }
     ensure!(records.len() >= 2, "digest sources changed");
-    let revision = sqlx::query_scalar("SELECT DOLT_HASHOF('HEAD')")
+    let revision: String = sqlx::query_scalar("SELECT DOLT_HASHOF('HEAD')")
         .fetch_one(Observed(tx))
         .await?;
     Ok(Some(Window {
         selection: Selection {
-            revision,
+            revision: codec.logical(&revision).to_owned(),
             direct: records.iter().map(|(id, _)| *id).collect(),
             covered: covered.into_iter().collect(),
         },
@@ -183,8 +188,9 @@ impl MemoryStore {
         }
         crate::pool::within(QUERY_TIMEOUT, async {
             let mut tx = self.pool.begin().await?;
-            layout::check_notes(&mut tx, namespace).await?;
-            let selected = select(&mut tx, namespace, above, MAX_DEPENDENTS).await?;
+            layout::check_notes(&self.pool.values, &mut tx, namespace).await?;
+            let selected =
+                select(&self.pool.values, &mut tx, namespace, above, MAX_DEPENDENTS).await?;
             tx.commit().await?;
             Ok::<_, anyhow::Error>(selected)
         })
@@ -232,12 +238,12 @@ impl MemoryStore {
 }
 
 impl Write {
-    pub(super) async fn apply(self, tx: &mut Transaction<'_, MySql>) -> Result<()> {
+    pub(super) async fn apply(self, codec: &Values, tx: &mut Transaction<'_, MySql>) -> Result<()> {
         let current: String = sqlx::query_scalar("SELECT DOLT_HASHOF('HEAD')")
             .fetch_one(Observed(tx))
             .await?;
         ensure!(
-            current == self.selection.revision,
+            codec.logical(&current) == self.selection.revision,
             "digest candidate changed"
         );
         let mark = Derived::Digest {
@@ -251,20 +257,19 @@ impl Write {
         };
         let encoded = serde_json::to_string(&mark)?;
         episodes::decode(&self.namespace, "dream", Some(encoded.clone()))?;
-        let inserted = sqlx::query("INSERT INTO messages (namespace, session_id, role, content, derived) VALUES (?, ?, 'dream', ?, ?)")
-            .bind(self.namespace.as_bytes()).bind(self.session.as_bytes()).bind(self.text).bind(encoded)
-            .execute(Observed(tx)).await?;
-        install(
-            tx,
-            &self.namespace,
-            i64::try_from(inserted.last_insert_id())?,
-            &mark,
-        )
-        .await
+        let sequence = MessageInsert {
+            session: Some(&self.session),
+            derived: Some(&encoded),
+            ..MessageInsert::new(&self.namespace, "dream", &self.text)
+        }
+        .insert(codec, tx)
+        .await?;
+        install(codec, tx, &self.namespace, sequence, &mark).await
     }
 }
 
 pub(super) async fn install(
+    codec: &Values,
     tx: &mut Transaction<'_, MySql>,
     namespace: &str,
     sequence: i64,
@@ -297,7 +302,7 @@ pub(super) async fn install(
             .is_none(),
         "too many dependents for an exact digest receipt"
     );
-    let current: BTreeMap<_, _> = sources(tx, namespace, &ids)
+    let current: BTreeMap<_, _> = sources(codec, tx, namespace, &ids)
         .await?
         .into_iter()
         .map(|row| (row.sequence, proof(namespace, row.sequence, &row.content)))
@@ -317,16 +322,18 @@ pub(super) async fn install(
 /// An edit exposes the new wording immediately. A selective restoration
 /// reactivates only summaries that covered those exact restored bytes.
 pub(super) async fn changed(
+    codec: &Values,
     tx: &mut Transaction<'_, MySql>,
     namespace: &str,
     sequence: i64,
     text: &str,
 ) -> Result<()> {
     let rows = sqlx::query(
-        "SELECT d.digest_sequence, IF(OCTET_LENGTH(m.derived) <= 8192, m.derived, NULL) AS derived
+        "SELECT d.digest_sequence, IF(OCTET_LENGTH(m.derived) <= ?, m.derived, NULL) AS derived
          FROM digest_sources d JOIN messages m ON m.sequence = d.digest_sequence
          WHERE d.source_sequence = ? AND m.namespace = ? LIMIT ?",
     )
+    .bind(codec.stored_len(episodes::MAX_DERIVED) as u64)
     .bind(sequence)
     .bind(namespace.as_bytes())
     .bind(i64::try_from(MAX_DEPENDENTS + 1)?)
@@ -342,7 +349,14 @@ pub(super) async fn changed(
     let expected = proof(namespace, sequence, text);
     let mut active = Vec::new();
     for row in rows {
-        let mark = episodes::decode(namespace, "dream", row.try_get("derived")?)?;
+        let mark = episodes::decode(
+            namespace,
+            "dream",
+            codec.optional(
+                Cell::Derived(row.try_get("digest_sequence")?),
+                row.try_get("derived")?,
+            )?,
+        )?;
         let Some(Derived::Digest { covered, .. }) = mark.as_deref() else {
             bail!("missing digest record")
         };
@@ -400,7 +414,11 @@ pub(super) async fn corrected(
 
 /// Settle the links of these sources against their wording in this
 /// transaction, as an edit on the same branch would have done.
-pub(super) async fn recheck(tx: &mut Transaction<'_, MySql>, sources: &[i64]) -> Result<()> {
+pub(super) async fn recheck(
+    codec: &Values,
+    tx: &mut Transaction<'_, MySql>,
+    sources: &[i64],
+) -> Result<()> {
     for &sequence in sources {
         let row = sqlx::query("SELECT namespace, content FROM messages WHERE sequence = ?")
             .bind(sequence)
@@ -408,10 +426,11 @@ pub(super) async fn recheck(tx: &mut Transaction<'_, MySql>, sources: &[i64]) ->
             .await?;
         let namespace = String::from_utf8(row.try_get("namespace")?)?;
         changed(
+            codec,
             tx,
             &namespace,
             sequence,
-            &row.try_get::<String, _>("content")?,
+            &codec.read(Cell::Message(sequence), row.try_get("content")?)?,
         )
         .await?;
     }

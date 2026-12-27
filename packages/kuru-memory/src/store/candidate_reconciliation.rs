@@ -54,14 +54,14 @@ async fn merge_base(pool: &MemoryPool, first: &str, second: &str) -> Result<Stri
     let base: String = crate::pool::within(
         QUERY_TIMEOUT,
         sqlx::query_scalar("SELECT DOLT_MERGE_BASE(?, ?)")
-            .bind(first)
-            .bind(second)
+            .bind(pool.values.physical(first))
+            .bind(pool.values.physical(second))
             .fetch_one(pool),
     )
     .await
     .context("candidate common-base lookup exceeded its budget")??;
     commit(&base)?;
-    Ok(base)
+    Ok(pool.values.logical(&base).to_owned())
 }
 
 async fn clean(pool: &MemoryPool) -> Result<bool> {
@@ -76,6 +76,7 @@ async fn clean(pool: &MemoryPool) -> Result<bool> {
 
 async fn parents(pool: &MemoryPool, head: &str) -> Result<Vec<(i64, String)>> {
     commit(head)?;
+    let head = pool.values.physical(head);
     let mut parents = Vec::new();
     // Dolt 2.3.5's broad commit-hash query failed with max1Row for two parents.
     // Exact-index queries work; separately prove there is no third parent.
@@ -96,7 +97,10 @@ async fn parents(pool: &MemoryPool, head: &str) -> Result<Vec<(i64, String)>> {
         for (_, parent) in &rows {
             commit(parent)?;
         }
-        parents.extend(rows);
+        parents.extend(
+            rows.into_iter()
+                .map(|(index, id)| (index, pool.values.logical(&id).to_owned())),
+        );
     }
     let extra: Vec<i64> = crate::pool::within(
         QUERY_TIMEOUT,
@@ -180,6 +184,7 @@ pub(super) async fn observe(
 
 async fn schema_at(store: &MemoryStore, at: &str) -> Result<()> {
     commit(at)?;
+    let at = store.pool.values.physical(at);
     let schema: i32 = crate::pool::within(
         QUERY_TIMEOUT,
         sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -198,6 +203,7 @@ async fn schema_at(store: &MemoryStore, at: &str) -> Result<()> {
 
 async fn membership_tokens(store: &MemoryStore, at: &str) -> Result<BTreeMap<String, i64>> {
     schema_at(store, at).await?;
+    let at = store.pool.values.physical(at);
     let mut query = sqlx::QueryBuilder::<sqlx::MySql>::new(format!(
         "SELECT `key`, version FROM state AS OF '{at}' WHERE `key` IN ("
     ));
@@ -314,6 +320,7 @@ impl MemoryStore {
 /// connection leaves the candidate at its original head. False means that
 /// the merge conflicts and changed nothing.
 async fn merge_corrected(
+    codec: &Values,
     connection: &mut MySqlConnection,
     live: &str,
     sources: &[i64],
@@ -327,7 +334,7 @@ async fn merge_corrected(
         transaction.rollback().await?;
         return Ok(false);
     }
-    digests::recheck(&mut transaction, sources).await?;
+    digests::recheck(codec, &mut transaction, sources).await?;
     sqlx::query("CALL DOLT_COMMIT('-Am', ?, '--author', ?)")
         .bind("Merge live memory and recheck digest sources")
         .bind(AUTHOR)
@@ -344,6 +351,8 @@ async fn conflict_coordinates(
 ) -> Result<(Vec<String>, Vec<String>)> {
     commit(from)?;
     commit(live)?;
+    let from = pool.values.physical(from);
+    let live = pool.values.physical(live);
     let tables: Vec<String> = crate::pool::within(
         QUERY_TIMEOUT,
         sqlx::query_scalar(
@@ -479,7 +488,12 @@ impl Candidate {
             let (mut connection, id) = owned_connection(&pool).await?;
             let corrected = crate::pool::within(
                 QUERY_TIMEOUT,
-                digests::corrected(&mut connection, &base, &from, &live),
+                digests::corrected(
+                    &mut connection,
+                    pool.values.physical(&base),
+                    pool.values.physical(&from),
+                    pool.values.physical(&live),
+                ),
             )
             .await
             .context("candidate digest check exceeded its budget")??;
@@ -495,10 +509,16 @@ impl Candidate {
             let result = crate::pool::within(QUERY_TIMEOUT, async {
                 // A conflict takes the ordinary merge for its exact refusal.
                 if corrected.is_empty()
-                    || !merge_corrected(&mut connection, &live, &corrected).await?
+                    || !merge_corrected(
+                        &pool.values,
+                        &mut connection,
+                        pool.values.physical(&live),
+                        &corrected,
+                    )
+                    .await?
                 {
                     sqlx::query("CALL DOLT_MERGE(?)")
-                        .bind(&live)
+                        .bind(pool.values.physical(&live))
                         .fetch_all(Observed(&mut connection))
                         .await?;
                 }

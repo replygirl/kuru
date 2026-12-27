@@ -60,7 +60,11 @@ pub(crate) fn key(scope: &str, mode: Mode, session: &str, name: &str) -> Result<
     Ok(key)
 }
 
-async fn current(tx: &mut Transaction<'_, MySql>, key: &str) -> Result<Option<Slot>> {
+async fn current(
+    codec: &Values,
+    tx: &mut Transaction<'_, MySql>,
+    key: &str,
+) -> Result<Option<Slot>> {
     let raw: Option<String> =
         sqlx::query_scalar("SELECT value FROM state WHERE `key` = ? FOR UPDATE")
             .bind(key.as_bytes())
@@ -69,27 +73,35 @@ async fn current(tx: &mut Transaction<'_, MySql>, key: &str) -> Result<Option<Sl
     let Some(raw) = raw else {
         return Ok(None);
     };
+    let raw = codec.read(Cell::State(key.as_bytes()), raw)?;
     ensure!(raw.len() <= MAX_ORIGIN, "oversized transfer marker");
     serde_json::from_str(&raw).context("invalid transfer marker")
 }
 
-async fn set(tx: &mut Transaction<'_, MySql>, key: String, slot: Option<Slot>) -> Result<()> {
+async fn set(
+    codec: &Values,
+    tx: &mut Transaction<'_, MySql>,
+    key: String,
+    slot: Option<Slot>,
+) -> Result<()> {
     let value = serde_json::to_string(&slot)?;
     ensure!(value.len() <= MAX_ORIGIN, "oversized transfer marker");
-    versioned_state::upsert(tx, true, vec![(key, value)]).await
+    versioned_state::upsert(codec, tx, true, vec![(key, value)]).await
 }
 
 async fn holds(
+    codec: &Values,
     tx: &mut Transaction<'_, MySql>,
     key: &str,
     sequence: i64,
     origin: &Origin,
 ) -> Result<bool> {
-    let existing = current(tx, key).await?;
+    let existing = current(codec, tx, key).await?;
     Ok(existing.is_some_and(|slot| slot.sequence == sequence && slot.origin == *origin))
 }
 
 pub(in crate::store) async fn clear_selected(
+    codec: &Values,
     tx: &mut Transaction<'_, MySql>,
     namespace: &str,
     sequence: i64,
@@ -99,7 +111,8 @@ pub(in crate::store) async fn clear_selected(
     let Some(raw) = raw else {
         return Ok(());
     };
-    let stamp = origin(namespace, raw)?.context("missing transfer origin")?;
+    let stamp = origin(namespace, codec.optional(Cell::Origin(sequence), raw)?)?
+        .context("missing transfer origin")?;
     let record = stamp
         .transfer
         .as_deref()
@@ -118,7 +131,7 @@ pub(in crate::store) async fn clear_selected(
     let prefix = format!("{scope}/");
     let suffix = format!("/transfer/{name}");
     let mut addresses = vec![home.clone()];
-    if !holds(tx, &home, sequence, &stamp).await? {
+    if !holds(codec, tx, &home, sequence, &stamp).await? {
         let found: Vec<Vec<u8>> = sqlx::query_scalar(
             "SELECT `key` FROM state WHERE LEFT(`key`, ?) = ? AND RIGHT(`key`, ?) = ?",
         )
@@ -134,15 +147,19 @@ pub(in crate::store) async fn clear_selected(
             .collect::<std::result::Result<_, _>>()?;
     }
     for address in addresses {
-        if holds(tx, &address, sequence, &stamp).await? {
-            return set(tx, address, None).await;
+        if holds(codec, tx, &address, sequence, &stamp).await? {
+            return set(codec, tx, address, None).await;
         }
     }
     bail!("the selected transfer is no longer active")
 }
 
 impl Write {
-    pub(super) async fn update_transfer(self, tx: &mut Transaction<'_, MySql>) -> Result<()> {
+    pub(super) async fn update_transfer(
+        self,
+        codec: &Values,
+        tx: &mut Transaction<'_, MySql>,
+    ) -> Result<()> {
         let Self {
             namespace,
             session,
@@ -169,7 +186,7 @@ impl Write {
             Action::Remember { .. } => bail!("a private note cannot act as a transfer"),
             Action::Offer { text, .. } => {
                 ensure!(
-                    current(tx, &address).await?.is_none(),
+                    current(codec, tx, &address).await?.is_none(),
                     "this transfer slot is already occupied"
                 );
                 // The holder has a carried row. The author keeps a held one.
@@ -183,13 +200,16 @@ impl Write {
                     !text.trim().is_empty() && text.len() <= capacity,
                     "invalid transfer size"
                 );
-                layout::check_transfer(tx, scope, (author, &origin.owner), other).await?;
-                let result=sqlx::query("INSERT INTO messages (namespace,session_id,role,content,item_origin) VALUES (?,?,'transfer',?,?)")
-                    .bind(namespace.as_bytes()).bind(session.as_bytes()).bind(text).bind(previous)
-                    .execute(Observed(tx)).await?;
-                let sequence = i64::try_from(result.last_insert_id())?;
+                layout::check_transfer(codec, tx, scope, (author, &origin.owner), other).await?;
+                let sequence = MessageInsert {
+                    session: Some(&session),
+                    origin: Some(&previous),
+                    ..MessageInsert::new(&namespace, "transfer", &text)
+                }
+                .insert(codec, tx)
+                .await?;
                 ensure!(sequence > 0, "missing transfer sequence");
-                set(tx, address, Some(Slot { sequence, origin })).await
+                set(codec, tx, address, Some(Slot { sequence, origin })).await
             }
             Action::Advance {
                 sequence,
@@ -203,16 +223,42 @@ impl Write {
                 )
                 .await?;
                 ensure!(
-                    holds(tx, &address, sequence, &origin).await?,
+                    holds(codec, tx, &address, sequence, &origin).await?,
                     "the selected transfer is no longer active"
                 );
+                // A fresh seal of the expected metadata has a different nonce.
+                // Compare the selected before-image, then retain its exact wire
+                // bytes for the guarded update in the same transaction.
+                let previous = if codec.sealed() {
+                    let raw: String = sqlx::query_scalar(
+                        "SELECT item_origin FROM messages WHERE namespace=? AND sequence=?
+                         AND session_id=? AND role='transfer' FOR UPDATE",
+                    )
+                    .bind(namespace.as_bytes())
+                    .bind(sequence)
+                    .bind(session.as_bytes())
+                    .fetch_one(Observed(tx))
+                    .await?;
+                    ensure!(
+                        codec.read(Cell::Origin(sequence), raw.clone())? == previous,
+                        "the selected transfer has changed"
+                    );
+                    raw
+                } else {
+                    previous
+                };
                 let mut destination = namespace.clone();
                 match (origin.transfer.as_deref_mut(), step) {
                     (Some(Transfer::Carried { holder, .. }), Step::Pass { holder: to }) => {
-                        destination =
-                            layout::check_transfer(tx, scope, (home, holder), (route.peer, &to))
-                                .await?
-                                .notes;
+                        destination = layout::check_transfer(
+                            codec,
+                            tx,
+                            scope,
+                            (home, holder),
+                            (route.peer, &to),
+                        )
+                        .await?
+                        .notes;
                         *holder = to;
                     }
                     (Some(Transfer::Carried { released, .. }), Step::Release {}) => {
@@ -227,6 +273,7 @@ impl Write {
                         Step::Deliver {},
                     ) => {
                         let location = layout::check_transfer(
+                            codec,
                             tx,
                             scope,
                             (home, &origin.owner),
@@ -236,15 +283,37 @@ impl Write {
                         // Allocate a fresh sequence in the actual conversation.
                         // Reusing an older outbox sequence could put a new
                         // delivery behind the recipient's compaction cursor.
-                        let inserted=sqlx::query("INSERT INTO messages (namespace,session_id,role,content)
+                        if codec.sealed() {
+                            // The target has its own sequence and therefore its own address.
+                            let raw: String = sqlx::query_scalar(
+                                "SELECT content FROM messages WHERE namespace=? AND sequence=?
+                                 AND session_id=? AND role='transfer' AND content_format='text-v1'
+                                 AND BINARY item_origin=BINARY ? FOR UPDATE",
+                            )
+                            .bind(namespace.as_bytes())
+                            .bind(sequence)
+                            .bind(session.as_bytes())
+                            .bind(&previous)
+                            .fetch_one(Observed(tx))
+                            .await?;
+                            let content = codec.read(Cell::Message(sequence), raw)?;
+                            MessageInsert {
+                                session: Some(&session),
+                                ..MessageInsert::new(&location.history, "user", &content)
+                            }
+                            .insert(codec, tx)
+                            .await?;
+                        } else {
+                            let inserted=sqlx::query("INSERT INTO messages (namespace,session_id,role,content)
                             SELECT ?,session_id,'user',content FROM messages WHERE namespace=? AND sequence=? AND session_id=?
                             AND role='transfer' AND content_format='text-v1' AND BINARY item_origin=BINARY ?")
                             .bind(location.history.as_bytes()).bind(namespace.as_bytes()).bind(sequence)
                             .bind(session.as_bytes()).bind(&previous).execute(Observed(tx)).await?;
-                        ensure!(
-                            inserted.rows_affected() == 1,
-                            "held message is no longer available"
-                        );
+                            ensure!(
+                                inserted.rows_affected() == 1,
+                                "held message is no longer available"
+                            );
+                        }
                         *delivered = true;
                     }
                     _ => bail!("operation does not match the current transfer"),
@@ -252,14 +321,22 @@ impl Write {
                 let next = encode(&destination, origin.clone())?;
                 let changed=sqlx::query("UPDATE messages SET namespace=?, item_origin=? WHERE namespace=? AND sequence=? AND session_id=?
                             AND role='transfer' AND BINARY item_origin=BINARY ?")
-                    .bind(destination.as_bytes()).bind(next).bind(namespace.as_bytes()).bind(sequence)
+                    .bind(destination.as_bytes())
+                    .bind(codec.write(Cell::Origin(sequence), &next)?)
+                    .bind(namespace.as_bytes()).bind(sequence)
                     .bind(session.as_bytes()).bind(previous).execute(Observed(tx)).await?;
                 ensure!(
                     changed.rows_affected() == 1,
                     "the selected transfer has changed"
                 );
                 let active = origin.transfer.as_deref().is_some_and(Transfer::active);
-                set(tx, address, active.then_some(Slot { sequence, origin })).await
+                set(
+                    codec,
+                    tx,
+                    address,
+                    active.then_some(Slot { sequence, origin }),
+                )
+                .await
             }
         }
     }

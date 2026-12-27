@@ -104,8 +104,13 @@ impl MemoryStore {
         .context("versioned state read deadline exceeded")??;
         row.map(|row| {
             Ok(VersionedValue {
-                value: serde_json::from_str(&row.try_get::<String, _>("value")?)
-                    .context("stored state contains invalid JSON")?,
+                value: serde_json::from_str(
+                    &self
+                        .pool
+                        .values
+                        .read(Cell::State(key.as_bytes()), row.try_get("value")?)?,
+                )
+                .context("stored state contains invalid JSON")?,
                 version: checked_version(row.try_get("version")?)?,
             })
         })
@@ -149,7 +154,7 @@ impl MemoryStore {
         let mut query = QueryBuilder::<MySql>::new(
             "SELECT `key`, OCTET_LENGTH(value) AS value_bytes, IF(OCTET_LENGTH(value) <= ",
         );
-        query.push_bind(MAX_STATE_BATCH_BYTES as u64);
+        query.push_bind(self.pool.values.stored_len(MAX_STATE_BATCH_BYTES) as u64);
         query.push(", value, NULL) AS value, ");
         query.push(if versioned { "version" } else { "0" });
         query.push(" AS row_version FROM state WHERE `key` IN (");
@@ -165,18 +170,26 @@ impl MemoryStore {
             {
                 let mut rows = query.build().fetch(Observed(&mut transaction));
                 while let Some(row) = rows.try_next().await? {
+                    let key = String::from_utf8(row.try_get("key")?)
+                        .context("stored state key is not UTF-8")?;
                     let bytes = usize::try_from(row.try_get::<i64, _>("value_bytes")?)?;
+                    ensure!(
+                        bytes <= self.pool.values.stored_len(MAX_STATE_BATCH_BYTES),
+                        "state batch read exceeds {MAX_STATE_BATCH_BYTES} stored JSON bytes"
+                    );
+                    let raw = self
+                        .pool
+                        .values
+                        .read(Cell::State(key.as_bytes()), row.try_get("value")?)?;
                     total = total
-                        .checked_add(bytes)
+                        .checked_add(raw.len())
                         .context("state batch read size overflow")?;
                     ensure!(
                         total <= MAX_STATE_BATCH_BYTES,
                         "state batch read exceeds {MAX_STATE_BATCH_BYTES} stored JSON bytes"
                     );
-                    let key = String::from_utf8(row.try_get("key")?)
-                        .context("stored state key is not UTF-8")?;
-                    let value = serde_json::from_str(&row.try_get::<String, _>("value")?)
-                        .context("stored state contains invalid JSON")?;
+                    let value =
+                        serde_json::from_str(&raw).context("stored state contains invalid JSON")?;
                     found.insert(
                         key,
                         VersionedValue {
@@ -261,6 +274,7 @@ pub(super) async fn compare(
 /// Every overwrite on schema 9 advances the version, even when its value is
 /// equal. Historical branches retain their exact prior SQL/schema contract.
 pub(super) async fn upsert(
+    codec: &Values,
     transaction: &mut sqlx::Transaction<'_, MySql>,
     versioned: bool,
     values: Vec<(String, String)>,
@@ -293,7 +307,7 @@ pub(super) async fn upsert(
     for (key, value) in values {
         sqlx::query(sql)
             .bind(key.as_bytes())
-            .bind(value)
+            .bind(codec.write(Cell::State(key.as_bytes()), &value)?)
             .execute(Observed(transaction))
             .await?;
     }

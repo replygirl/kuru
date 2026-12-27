@@ -111,11 +111,11 @@ impl StateReadCut {
         ensure!(!reader.pool.is_closed(), "state cut owner is closed");
         let value = crate::pool::within(QUERY_TIMEOUT, async {
             let row = sqlx::query("SELECT OCTET_LENGTH(value) AS value_bytes, IF(OCTET_LENGTH(value) <= ?, value, NULL) AS value, version FROM state WHERE `key` = ?")
-                .bind(crate::service::rpc::OPERATION_FRAME_LIMIT as u64)
+                .bind(reader.pool.values.stored_len(crate::service::rpc::OPERATION_FRAME_LIMIT) as u64)
                 .bind(key.as_bytes())
                 .fetch_optional(reader.pool.as_ref())
                 .await?;
-            row.map(|row| decode(row, None)).transpose()
+            row.map(|row|decode(&reader.pool.values,key,row,None).map(|(v,_)|v)).transpose()
         })
         .await
         .context("state cut read budget elapsed")??;
@@ -189,7 +189,7 @@ impl StateReadCut {
             let mut rows = sqlx::query(
                 "SELECT `key`, OCTET_LENGTH(value) AS value_bytes, IF(OCTET_LENGTH(value) <= ?, value, NULL) AS value, version FROM state WHERE `key` >= ? AND `key` < ? AND `key` > ? ORDER BY `key` LIMIT 256",
             )
-            .bind(crate::service::rpc::OPERATION_FRAME_LIMIT as u64)
+            .bind(reader.pool.values.stored_len(crate::service::rpc::OPERATION_FRAME_LIMIT) as u64)
             .bind(prefix.as_bytes())
             .bind(upper)
             .bind(after)
@@ -206,12 +206,7 @@ impl StateReadCut {
                 };
                 // Do not turn a small projection into permission to scan a
                 // full batch of individually large source records at once.
-                let source_bytes = if suffix.is_some() {
-                    usize::try_from(row.try_get::<i64, _>("value_bytes")?)?
-                } else {
-                    0
-                };
-                let value = decode(row, suffix)?;
+                let (value,source_bytes)=decode(&reader.pool.values,&key,row,suffix)?;
                 let encoded = crate::service::rpc::encoded_bytes(&(&key, &value))?.max(source_bytes);
                 if !page.values.is_empty() && bytes.saturating_add(encoded) > MAX_STATE_BATCH_BYTES {
                     page.next = Some(self.cursor(binding, &page.values));
@@ -308,21 +303,33 @@ impl StateReadCut {
     }
 }
 
-fn decode(row: sqlx::mysql::MySqlRow, agent_suffix: Option<&str>) -> Result<VersionedValue> {
+fn decode(
+    codec: &Values,
+    key: &str,
+    row: sqlx::mysql::MySqlRow,
+    agent_suffix: Option<&str>,
+) -> Result<(VersionedValue, usize)> {
     ensure!(
         usize::try_from(row.try_get::<i64, _>("value_bytes")?)?
-            <= crate::service::rpc::OPERATION_FRAME_LIMIT,
+            <= codec.stored_len(crate::service::rpc::OPERATION_FRAME_LIMIT),
         "stored state exceeds the service envelope"
     );
     let version = u64::try_from(row.try_get::<i64, _>("version")?)
         .context("stored state version is negative")?;
-    let value = match agent_suffix {
-        Some(suffix) if !agent_key(suffix) => Value::Null,
-        Some(_) => agent_evidence(&row.try_get::<String, _>("value")?)?,
-        None => serde_json::from_str(&row.try_get::<String, _>("value")?)
-            .context("stored state contains invalid JSON")?,
+    let text = codec.read(Cell::State(key.as_bytes()), row.try_get("value")?)?;
+    ensure!(
+        text.len() <= crate::service::rpc::OPERATION_FRAME_LIMIT,
+        "stored state exceeds the service envelope"
+    );
+    let (value, bytes) = match agent_suffix {
+        Some(suffix) if !agent_key(suffix) => (Value::Null, text.len()),
+        Some(_) => (agent_evidence(&text)?, text.len()),
+        None => (
+            serde_json::from_str(&text).context("stored state contains invalid JSON")?,
+            0,
+        ),
     };
-    Ok(VersionedValue { value, version })
+    Ok((VersionedValue { value, version }, bytes))
 }
 
 // Other session subkeys have independent schemas. This is only a shape

@@ -200,14 +200,18 @@ impl MessageNamespace {
         let key = layout::PublishedLayout::key(scope, mode);
         let value: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT value FROM state AS OF '{}' WHERE `key` = ?",
-            migrations::commit_hash(commit)?
+            pool.values.physical(migrations::commit_hash(commit)?)
         )))
         .bind(key.as_bytes())
         .fetch_optional(pool)
         .await?;
         crate::pool::advanced();
         let layout = layout::PublishedLayout::decode(
-            value.as_deref().map(serde_json::from_str).transpose()?,
+            pool.values
+                .optional(Cell::State(key.as_bytes()), value)?
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()?,
         )?;
         let locations = layout.layout.resolve(scope, mode, owner)?;
         Ok(if matches!(self.stream, MessageStream::Notes { .. }) {
@@ -353,23 +357,24 @@ impl MemoryStore {
         let head = revision(&self.pool).await?;
         let commit = requested.as_deref().unwrap_or(&head);
         migrations::commit_hash(commit).map_err(|_| MessageRefusal::Revision)?;
+        let physical = self.pool.values.physical(commit);
         if commit != head {
             let base = crate::pool::within(
                 QUERY_TIMEOUT,
                 sqlx::query_scalar::<_, Option<String>>("SELECT DOLT_MERGE_BASE(?, ?)")
-                    .bind(commit)
-                    .bind(&head)
+                    .bind(physical)
+                    .bind(self.pool.values.physical(&head))
                     .fetch_one(self.pool.as_ref()),
             )
             .await
             .context("message ancestry lookup stalled")?
             .map_err(|_| MessageRefusal::Revision)?;
-            ensure!(base.as_deref() == Some(commit), MessageRefusal::Revision);
+            ensure!(base.as_deref() == Some(physical), MessageRefusal::Revision);
             crate::pool::advanced();
         }
         // Read every table AS OF the same checked immutable commit. No
         // transaction or writer resource survives the request.
-        let version = migrations::version_as_of(&self.pool, commit).await?;
+        let version = migrations::version_as_of(&self.pool, physical).await?;
         ensure!(
             (1..=migrations::CURRENT_VERSION).contains(&version),
             MessageRefusal::Revision
@@ -453,19 +458,23 @@ impl MessagePage {
             Some(_) if version >= 5 => "AND session_id = ?",
             Some(_) => "AND FALSE",
         };
-        let commit = migrations::commit_hash(&cursor.revision)?;
+        let commit = pool
+            .values
+            .physical(migrations::commit_hash(&cursor.revision)?);
         let mut query = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT sequence, role, {format} AS content_format, {session} AS session_id,
                     {turn} AS origin_turn,
                     IF(OCTET_LENGTH({items}) > {item_bound}, '', {items}) AS item_origin,
                     IF(OCTET_LENGTH({derived}) > {derived_bound}, '', {derived}) AS derived,
-                    IF(OCTET_LENGTH(content) <= {MAX_SESSION_SOURCE_BYTES}, content, NULL) AS content
+                    IF(OCTET_LENGTH(content) <= {body_bound}, content, NULL) AS content
              FROM messages AS OF '{commit}'
              WHERE namespace = ? {filter} AND sequence {compare} ?
              ORDER BY sequence {order} LIMIT ?",
-            item_bound = items::MAX_ORIGIN,
-            derived_bound = episodes::MAX_DERIVED,
-        ))).bind(namespace.as_bytes());
+            body_bound = pool.values.stored_len(MAX_SESSION_SOURCE_BYTES),
+            item_bound = pool.values.stored_len(items::MAX_ORIGIN),
+            derived_bound = pool.values.stored_len(episodes::MAX_DERIVED),
+        )))
+        .bind(namespace.as_bytes());
         if let Some(session) = &scope.session_id
             && version >= 5
         {
@@ -493,10 +502,11 @@ impl MessagePage {
                 return Ok(());
             };
             let role = String::from_utf8(row.try_get("role")?)?;
+            let content = pool.values.read(Cell::Message(sequence), content)?;
             let entry = AddressedMessage {
                 origin_turn: episodes::row_turn(&row, version)?,
-                origin: items::row_origin(&namespace, &role, &row, version)?,
-                derived: episodes::row_mark(&namespace, &role, &row, version)?,
+                origin: items::row_origin(&pool.values, &namespace, &role, &row, version)?,
+                derived: episodes::row_mark(&pool.values, &namespace, &role, &row, version)?,
                 id: MessageId {
                     namespace: scope.namespace.clone(),
                     sequence,

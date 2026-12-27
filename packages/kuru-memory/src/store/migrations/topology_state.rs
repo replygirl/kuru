@@ -25,7 +25,7 @@ struct LegacyReport {
     note: String,
 }
 
-pub(super) async fn materialize(connection: &mut MySqlConnection) -> Result<()> {
+pub(super) async fn materialize(codec: &Values, connection: &mut MySqlConnection) -> Result<()> {
     let mut after = Vec::new();
     loop {
         // Scan bounded key pages, releasing each query before writing through
@@ -52,17 +52,17 @@ pub(super) async fn materialize(connection: &mut MySqlConnection) -> Result<()> 
             }
             let row = bounded_query(
                 sqlx::query("SELECT OCTET_LENGTH(value) AS value_bytes, IF(OCTET_LENGTH(value) <= ?, value, NULL) AS value FROM state WHERE `key` = ?")
-                    .bind(crate::service::rpc::OPERATION_FRAME_LIMIT as u64)
+                    .bind(codec.stored_len(crate::service::rpc::OPERATION_FRAME_LIMIT) as u64)
                     .bind(key.as_bytes())
                     .fetch_one(&mut *connection),
             )
             .await?;
             ensure!(
                 usize::try_from(row.try_get::<i64, _>("value_bytes")?)?
-                    <= crate::service::rpc::OPERATION_FRAME_LIMIT,
+                    <= codec.stored_len(crate::service::rpc::OPERATION_FRAME_LIMIT),
                 "legacy topology exceeds the service envelope"
             );
-            let raw: String = row.try_get("value")?;
+            let raw = codec.read(Cell::State(key.as_bytes()), row.try_get("value")?)?;
             let topology: LegacyTopology = serde_json::from_str(&raw)
                 .with_context(|| format!("invalid legacy mode topology at {key}"))?;
             validate(&topology)?;
@@ -71,15 +71,26 @@ pub(super) async fn materialize(connection: &mut MySqlConnection) -> Result<()> 
                 "parts": topology.parts,
                 "relationships": topology.relationships,
             });
-            insert_equal_or_absent(connection, &format!("{base}/membership"), &membership).await?;
+            insert_equal_or_absent(
+                codec,
+                connection,
+                &format!("{base}/membership"),
+                &membership,
+            )
+            .await?;
             for (identity, report) in topology.states {
                 let suffix = Sha256::digest(identity.as_bytes())
                     .iter()
                     .map(|byte| format!("{byte:02x}"))
                     .collect::<String>();
                 let value = json!({"record_format":"state_report.v1", "identity":identity, "report":report});
-                insert_equal_or_absent(connection, &format!("{base}/state/{suffix}"), &value)
-                    .await?;
+                insert_equal_or_absent(
+                    codec,
+                    connection,
+                    &format!("{base}/state/{suffix}"),
+                    &value,
+                )
+                .await?;
             }
         }
     }
@@ -124,6 +135,7 @@ fn validate(topology: &LegacyTopology) -> Result<()> {
 }
 
 async fn insert_equal_or_absent(
+    codec: &Values,
     connection: &mut MySqlConnection,
     key: &str,
     value: &Value,
@@ -131,21 +143,21 @@ async fn insert_equal_or_absent(
     super::super::identifier("materialized state key", key, 1024)?;
     let existing = bounded_query(
         sqlx::query("SELECT OCTET_LENGTH(value) AS value_bytes, IF(OCTET_LENGTH(value) <= ?, value, NULL) AS value, version FROM state WHERE `key` = ?")
-            .bind(crate::service::rpc::OPERATION_FRAME_LIMIT as u64)
+            .bind(codec.stored_len(crate::service::rpc::OPERATION_FRAME_LIMIT) as u64)
             .bind(key.as_bytes())
             .fetch_optional(&mut *connection),
     ).await?;
     if let Some(existing) = existing {
         ensure!(
             usize::try_from(existing.try_get::<i64, _>("value_bytes")?)?
-                <= crate::service::rpc::OPERATION_FRAME_LIMIT,
+                <= codec.stored_len(crate::service::rpc::OPERATION_FRAME_LIMIT),
             "topology destination exceeds the service envelope"
         );
         ensure!(
             existing.try_get::<i64, _>("version")? >= 0,
             "topology destination has a negative version"
         );
-        let raw: String = existing.try_get("value")?;
+        let raw = codec.read(Cell::State(key.as_bytes()), existing.try_get("value")?)?;
         let found: Value =
             serde_json::from_str(&raw).context("invalid topology destination JSON")?;
         ensure!(
@@ -158,7 +170,7 @@ async fn insert_equal_or_absent(
     bounded_query(
         sqlx::query("INSERT INTO state (`key`, value, version) VALUES (?, ?, 0)")
             .bind(key.as_bytes())
-            .bind(serde_json::to_string(value)?)
+            .bind(codec.write_owned(Cell::State(key.as_bytes()), serde_json::to_string(value)?)?)
             .execute(&mut *connection),
     )
     .await?;

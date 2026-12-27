@@ -1395,6 +1395,28 @@ scanning every summary. The table stores only sequence pairs and whether
 the wording still matches. The full evidence stays in the derived row.
 Both change in the same transaction. An upgrade starts with empty coverage.
 
+Schema 15 reserves extra storage for protected session labels. The label
+limit stays at 1,024 UTF-8 bytes. Upgrading preserves existing text and
+leaves plaintext projects unsealed.
+
+In a protected conversion image, the bundled engine reconstructs every
+retained revision under a new SQL identity. The owner authenticates a
+separate, immutable branch mapping original revision names to the new
+commits. A missing, dirty or replaced mapping blocks the open. Existing
+revision links and accepted write receipts still name the same history.
+A native restore keeps the links and receives a fresh instance for new
+writes. Ordinary upgrades never run the conversion worker.
+
+The worker refuses unrecognized tables or branches, dirty work, tags
+and remotes. It checks each changed row and commit parent before a
+stage can be used. Commit names, parent links, operation kinds, row
+identifiers, dates and payload sizes remain visible to the database.
+Encryption uses fresh randomness. Simultaneous writes to the same
+cell can therefore conflict even when the wording matches. A live
+candidate keeps its conflict for explicit review. During reconstruction
+of an already accepted two-parent commit, the worker compares both full
+rows after decryption and checks the result against the original commit.
+
 Complete topology reads use one captured committed revision. Small reads use a
 bounded versioned batch; larger inventories use bounded pages from an immutable
 read cut. Updates between pages cannot mix revisions, and closing a cut releases
@@ -1487,7 +1509,7 @@ happens, a read-only command on the project, such as inspection or export,
 fails with `memory schema version 7 requires writable upgrade to 8`.
 This is the same refusal every pending schema step produces, and it changes
 nothing. Projects created from the store template after the update start at
-schema 14 with publication records, state versions, split topology storage,
+schema 15 with publication records, state versions, split topology storage,
 workspace identities, classified notes, episode sources and digest links.
 
 The SQL schema version is independent from the format-1 `ready.json` activation
@@ -1580,7 +1602,7 @@ template format, the pinned engine version and this platform's engine digest,
 the schema versions and every schema step, the format of the migration
 publication records, and the statements and settings that create a store. A
 release that changes any of them uses a new key and builds a new template once;
-old templates stay, as old engine versions do. After the update to schema 14,
+old templates stay, as old engine versions do. After the update to schema 15,
 the first new project builds the template once, running every schema step once.
 Nothing removes a template or its lock file during ordinary use.
 
