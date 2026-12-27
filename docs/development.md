@@ -419,9 +419,20 @@ counts once there, so it reads higher than the gate metric. Because each
 partition exports its own coverage, merging on Ubuntu needs no macOS or Windows
 runner and no instrumented objects.
 
-Native workspace partitions allow 55 minutes per job, including the
-10-minute evidence reserve. The separate Linux arm64 memory partitions
-allow 45 minutes. Setup and cold builds consume part of the same wall time.
+Keep both `--config` options after `cargo test` when the partition uses a
+test profile override. With Cargo 1.99, placing the runner file before
+`test` and the profile setting after it dropped the runner. Each partition
+then ran the entire suite without its per-test deadline or ledger.
+
+Native workspace partitions allow 55 minutes on Ubuntu and 70 on macOS
+and Windows. The separate Linux arm64 memory partitions allow 45 minutes.
+Each limit includes setup, compilation and a 10-minute evidence reserve.
+A [Windows x64 build](https://github.com/replygirl/kuru/actions/runs/52040726343/job/160912531159)
+took 34 minutes to reach the first test with a partially reusable cache.
+[One earlier partition](https://github.com/replygirl/kuru/actions/runs/51997781001/job/160784495580)
+took another 15 minutes just to execute tests. A
+[macOS job](https://github.com/replygirl/kuru/actions/runs/51997781001/job/160784495312)
+took 38 minutes overall before the additional dependencies.
 
 The partition runner stops test executables at a deadline derived from the job's
 `timeout-minutes`, less a fixed evidence reserve, and checks it before every
@@ -1637,8 +1648,10 @@ setting still takes precedence. This keeps the instrumented CLI within
 the [private copy limit](#change-checks). Application tests take longer to
 compile after changes to these libraries. For faster focused builds, the
 individual core, memory and runtime mise test tasks disable optimization
-for the package under test. Debug assertions, overflow checks and coverage
-counters stay enabled. Use the [installed-runtime checks](#which-builds-have-recorded-a-readiness-failure)
+for the package under test. The macOS and Windows workspace partitions
+use the same fast runtime setting when building the inventory and executing
+it. Ubuntu keeps the smaller runtime for its instrumented executable.
+Debug assertions, overflow checks and coverage counters stay enabled. Use the [installed-runtime checks](#which-builds-have-recorded-a-readiness-failure)
 to distinguish the developer build from an installable release.
 
 Coverage includes the application and all packages. Do not exclude hard-to-test

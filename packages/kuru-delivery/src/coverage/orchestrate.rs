@@ -668,15 +668,31 @@ fn neutral_pool(pattern: &str) -> String {
     neutral
 }
 
-/// Package arguments for Cargo: the workspace, or each scoped package.
-fn package_args(mode: Mode, packages: &[String]) -> Vec<String> {
-    match mode {
-        Mode::Instrumented => vec!["--workspace".to_owned()],
-        Mode::Uninstrumented => packages
-            .iter()
-            .flat_map(|package| ["-p".to_owned(), package.clone()])
-            .collect(),
+/// Inventory and execution must compile the same test artifacts.
+fn test_args(os: &str, mode: Mode, packages: &[String], runner: Option<&str>) -> Vec<String> {
+    // Keep both --config options after the subcommand. Splitting them
+    // across `test` loses the runner and runs every test in every partition.
+    let mut args = vec!["test".to_owned()];
+    if let Some(config) = runner {
+        args.extend(["--config".to_owned(), config.to_owned()]);
     }
+    match mode {
+        Mode::Instrumented => args.push("--workspace".to_owned()),
+        Mode::Uninstrumented => {
+            for package in packages {
+                args.extend(["-p".to_owned(), package.clone()]);
+            }
+        }
+    }
+    // Only Linux needs the smaller runtime for its instrumented CLI.
+    // The hosted native builds can use the runtime package's fast test setting.
+    if matches!(os, "windows-latest" | "windows-11-arm" | "macos-latest") {
+        args.extend([
+            "--config".to_owned(),
+            "profile.test.package.kuru-runtime.opt-level=0".to_owned(),
+        ]);
+    }
+    args
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -841,8 +857,7 @@ async fn prepare<H: Host>(
 
     let started = unix_now()?;
     let messages = state.join("full-messages.json");
-    let mut args = vec!["test".to_owned()];
-    args.extend(package_args(inputs.mode, &inputs.packages));
+    let mut args = test_args(&common.os, inputs.mode, &inputs.packages, None);
     args.extend(
         [
             "--all-targets",
@@ -1018,8 +1033,7 @@ async fn run_shard<H: Host>(
         .to_str()
         .context("Cargo runner configuration path is not UTF-8")?;
     let started = unix_now()?;
-    let mut args = vec!["--config".to_owned(), config.to_owned(), "test".to_owned()];
-    args.extend(package_args(inputs.mode, &inputs.packages));
+    let mut args = test_args(&common.os, inputs.mode, &inputs.packages, Some(config));
     args.extend(
         [
             "--all-targets",
@@ -1912,9 +1926,8 @@ mod tests {
         }
 
         /// Act as Cargo driving the task-private runner over the inventory.
-        async fn run_tests(&self, invocation: &Invocation) -> Result<()> {
-            let config = PathBuf::from(&invocation.args[1]);
-            let runner: toml::Value = toml::from_str(&fs::read_to_string(&config)?)?;
+        async fn run_tests(&self, invocation: &Invocation, config: &str) -> Result<()> {
+            let runner: toml::Value = toml::from_str(&fs::read_to_string(config)?)?;
             let command: Vec<_> = runner["target"][HOST_TRIPLE]["runner"]
                 .as_array()
                 .unwrap()
@@ -2118,10 +2131,10 @@ mod tests {
                     self.call(Call::Prefetch)?;
                     assert!(Self::env(invocation, "CARGO_TARGET_DIR").is_some());
                 }
-                ["--config", _, "test", ..] => {
+                ["test", "--config", config, ..] => {
                     assert!(stdout.is_none());
                     self.call(Call::TestRun)?;
-                    self.run_tests(invocation).await?;
+                    self.run_tests(invocation, config).await?;
                 }
                 [
                     "llvm-cov",
@@ -2476,9 +2489,9 @@ mod tests {
         assert_eq!(
             cargo[2].args,
             [
+                "test",
                 "--config",
                 state.join("runner-config.toml").to_str().unwrap(),
-                "test",
                 "--workspace",
                 "--all-targets",
                 "--all-features",
@@ -3255,13 +3268,83 @@ mod tests {
         assert_ne!(first, threads);
         let unset = profile_env_sha256(&env(None), &[], &[]).unwrap();
         assert_ne!(unset, profile_env_sha256(&env(Some("")), &[], &[]).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cargo_uses_the_partition_runner_with_the_native_profile() -> Result<()> {
+        let temp = TempDir::new()?;
+        let root = temp.path();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = 'kuru-runtime'\nversion = '0.0.0'\nedition = '2024'\n[workspace]\n",
+        )?;
+        fs::create_dir(root.join("src"))?;
+        fs::write(
+            root.join("src/lib.rs"),
+            "#[test] fn kept() {}\n#[test] fn outside() {}\n",
+        )?;
+        fs::write(
+            root.join("runner.toml"),
+            r#"[target.'cfg(unix)']
+runner = ["/bin/sh", "-c", 'exec "$0" --exact kept']
+"#,
+        )?;
+        let args = test_args(
+            "macos-latest",
+            Mode::Instrumented,
+            &[],
+            Some("./runner.toml"),
+        );
+        let mut args: Vec<_> = args.iter().map(String::as_str).collect();
+        args.push("--all-targets");
+        let cargo = Invocation::new("cargo", &args, root).with_env(&[
+            ("CARGO_TARGET_DIR".into(), root.join("target").into()),
+            ("CARGO_NET_OFFLINE".into(), "true".into()),
+            ("CARGO_ENCODED_RUSTFLAGS".into(), "".into()),
+            ("RUSTC_WRAPPER".into(), "".into()),
+        ]);
+        let output = System.capture(&cargo, unix_now()? + 90).await?;
+        assert!(output.contains("test kept ... ok"), "{output}");
+        assert!(output.contains("1 filtered out"), "{output}");
+        Ok(())
+    }
+
+    #[test]
+    fn native_partition_builds_keep_the_linux_size_setting_and_skip_it_elsewhere() {
+        let packages = ["kuru-memory".to_owned(), "kuru-runtime".to_owned()];
+        let fast = "profile.test.package.kuru-runtime.opt-level=0";
         assert_eq!(
-            package_args(Mode::Instrumented, &["x".to_owned()]),
-            ["--workspace"]
+            test_args("ubuntu-latest", Mode::Instrumented, &packages, None),
+            ["test", "--workspace"]
+        );
+        for os in ["macos-latest", "windows-latest"] {
+            assert_eq!(
+                test_args(os, Mode::Instrumented, &packages, None),
+                ["test", "--workspace", "--config", fast],
+                "{os}"
+            );
+        }
+        assert_eq!(
+            test_args("windows-11-arm", Mode::Uninstrumented, &packages, None),
+            [
+                "test",
+                "-p",
+                "kuru-memory",
+                "-p",
+                "kuru-runtime",
+                "--config",
+                fast
+            ]
         );
         assert_eq!(
-            package_args(Mode::Uninstrumented, &["a".to_owned(), "b".to_owned()]),
-            ["-p", "a", "-p", "b"]
+            test_args(
+                "ubuntu-24.04-arm",
+                Mode::Uninstrumented,
+                &packages[..1],
+                None
+            ),
+            ["test", "-p", "kuru-memory"]
         );
     }
 

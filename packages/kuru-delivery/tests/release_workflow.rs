@@ -1719,7 +1719,7 @@ fn native_workflow_partitions_every_os_and_keeps_the_aggregate_fail_closed() {
         .lines()
         .filter_map(|line| line.strip_prefix("    timeout-minutes: "))
         .collect();
-    assert_eq!(timeout, ["55"]);
+    assert_eq!(timeout, ["${{ inputs.os == 'ubuntu-latest' && 55 || 70 }}"]);
     // Check the backstop for each setup step independently of their order.
     for (name, minutes) in [
         ("Install Ubuntu native secret-store fixture tools", "13"),
@@ -1734,10 +1734,12 @@ fn native_workflow_partitions_every_os_and_keeps_the_aggregate_fail_closed() {
     }
     let deadlines: Vec<_> = shards
         .lines()
-        .filter_map(|line| line.trim().strip_prefix("KURU_COVERAGE_JOB_MINUTES: \""))
-        .map(|value| value.strip_suffix('"').unwrap())
+        .filter(|line| line.trim_start().starts_with("KURU_COVERAGE_JOB_MINUTES:"))
         .collect();
-    assert_eq!(deadlines, [timeout[0], timeout[0], timeout[0]]);
+    assert_eq!(
+        deadlines,
+        [format!("      KURU_COVERAGE_JOB_MINUTES: {}", timeout[0])]
+    );
     // The Linux secret-store leg and the other runners run the same
     // partition under an identical environment, selected by runner.os.
     let other = named_step(&steps, "Run one checked coverage partition");
