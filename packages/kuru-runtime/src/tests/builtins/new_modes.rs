@@ -194,22 +194,44 @@ async fn dialogical_lifecycle() -> Result<()> {
     let pair = vec![ids["Maker"].clone(), ids["Successor"].clone()];
     let group = kuru_core::Relationship::new(RelationshipKind::Alliance, pair.clone())?;
     let fake = discussion(group.id.clone());
+    // Keep successive turns and both reopens off one large debug stack frame.
+    let (root, mut h, first_witness) = Box::pin(transactional_history(&fake)).await?;
+    h.set_mode(Mode::Dialogical).await?;
+    assert_ne!(first_witness, h.resolve("Witness")?);
+    h.relate(group.kind, pair).await?;
+    Box::pin(check_coalition(&mut h, &ids, &group.id, &fake)).await?;
+    let (session, formed) = Box::pin(ground_position(&mut h, &ids, &fake)).await?;
+    let mut h = Box::pin(reopen(h, &root, &fake, &session)).await?;
+    assert_eq!(h.resolve("Handover")?, formed);
+    assert!(h.notes_for("Handover", 3).await?.notes.is_empty());
+    h.run_for("Check your origin", Some(&formed)).await?;
+    let seen = take(&fake);
+    assert_eq!(seen.len(), 1);
+    assert!(serde_json::to_string(&seen[0].messages)?.contains("each migration step"));
+    assert!(!seen[0].instructions.contains(PROPOSAL));
+    h.undo_dream().await?;
+    assert!(h.topology.parts.iter().any(|p| p.id == formed && !p.active));
+    h.restore_unit(&formed).await?;
+    assert_eq!(h.resolve("Handover")?, formed);
+    h.set_mode(Mode::Ifs).await?;
+    assert_eq!(h.resolve("Witness")?, first_witness);
+    assert_eq!(h.notes_for("Witness", 1).await?.notes[0].content, PRIVATE);
+    h.shutdown(false).await
+}
+
+async fn transactional_history(fake: &Arc<Fake>) -> Result<(TempDir, Box<Harness>, String)> {
     let (root, mut h) = fixture(Mode::Ifs, fake.clone()).await;
     let first_witness = h.resolve("Witness")?;
     let stored = h.run_for("Initial concern", Some("Witness")).await?;
     assert_eq!(offered(&stored, "remember"), [ToolOutcome::Ok]);
     assert_eq!(h.notes_for("Witness", 1).await?.notes[0].content, PRIVATE);
-    take(&fake);
+    take(fake);
     h.set_mode(Mode::Transactional).await?;
     let before = h.topology.parts.clone();
     let thought = h.run_for("Try an alternative", Some("Spark")).await?;
     assert_eq!(thought.speaker, cast(Mode::Transactional)["Spark"]);
     let session = h.session.id.clone();
-    let memory = h.memory.clone();
-    let config = h.config.clone();
-    h.shutdown(false).await?;
-    drop(h);
-    let mut h = Harness::new(config, root.path(), memory, fake.clone(), Some(&session)).await?;
+    let mut h = Box::pin(reopen(Box::new(h), &root, fake, &session)).await?;
     assert_eq!(h.config.mode, Mode::Transactional);
     let dream = h.dream().await?;
     assert!(dream.accepted.is_empty() && dream.rejected.is_empty());
@@ -217,27 +239,55 @@ async fn dialogical_lifecycle() -> Result<()> {
     let refusal = h.undo_dream().await.unwrap_err();
     assert!(refusal.to_string().contains("no dreaming change to undo"));
     assert_eq!(h.topology.parts, before);
-    assert!(!serde_json::to_string(&take(&fake))?.contains(PRIVATE));
+    assert!(!serde_json::to_string(&take(fake))?.contains(PRIVATE));
+    Ok((root, h, first_witness))
+}
 
-    h.set_mode(Mode::Dialogical).await?;
-    assert_ne!(first_witness, h.resolve("Witness")?);
-    h.relate(group.kind, pair).await?;
+async fn reopen(
+    mut h: Box<Harness>,
+    root: &TempDir,
+    fake: &Arc<Fake>,
+    session: &str,
+) -> Result<Box<Harness>> {
+    let memory = h.memory.clone();
+    let config = h.config.clone();
+    h.shutdown(false).await?;
+    drop(h);
+    Harness::new(config, root.path(), memory, fake.clone(), Some(session))
+        .await
+        .map(Box::new)
+}
+
+async fn check_coalition(
+    h: &mut Harness,
+    ids: &BTreeMap<String, String>,
+    group: &str,
+    fake: &Fake,
+) -> Result<()> {
     let joint = h.run(REPAIR).await?;
-    assert_eq!(invited(&joint), peers(&ids, &["Maker", "Successor"]));
-    assert_eq!(joint.speaker, group.id);
-    let seen = take(&fake);
-    let joint_request = seen.iter().find(|r| actor(r) == group.id).unwrap();
+    assert_eq!(invited(&joint), peers(ids, &["Maker", "Successor"]));
+    assert_eq!(joint.speaker, group);
+    let seen = take(fake);
+    let joint_request = seen.iter().find(|r| actor(r) == group).unwrap();
     assert_eq!(current(joint_request).matches(SAFETY).count(), 2);
     assert!(!serde_json::to_string(joint_request)?.contains("PRIVATE DISCUSSION"));
     assert_eq!(h.topology.parts.len(), 4);
     // A focused pair still needs two new bids each turn. Release the
     // explicit focus before asking for the missing views.
-    assert_ne!(h.run("Any more objections?").await?.speaker, group.id);
+    assert_ne!(h.run("Any more objections?").await?.speaker, group);
     h.focus(None).await?;
     let next = h.run("We still disagree").await?;
-    assert_eq!(invited(&next), peers(&ids, &["Witness", "Counterpart"]));
+    assert_eq!(invited(&next), peers(ids, &["Witness", "Counterpart"]));
     assert_eq!(next.speaker, ids["Witness"]);
     assert!(h.notes_for("Witness", 3).await?.notes.is_empty());
+    Ok(())
+}
+
+async fn ground_position(
+    h: &mut Harness,
+    ids: &BTreeMap<String, String>,
+    fake: &Fake,
+) -> Result<(String, String)> {
     let stop = CancellationToken::new();
     let first = h
         .run_local_controlled(FIRST, None, "handoff-one", &stop)
@@ -279,7 +329,7 @@ async fn dialogical_lifecycle() -> Result<()> {
         assert_eq!(source.speaker, ids[name]);
         assert_eq!(source.reply, public_turn_node_id(&session, turn)?);
     }
-    let seen = take(&fake);
+    let seen = take(fake);
     assert!(!serde_json::to_string(&seen)?.contains(PRIVATE));
     let proposer = seen
         .iter()
@@ -288,27 +338,7 @@ async fn dialogical_lifecycle() -> Result<()> {
     let records = serde_json::to_string(&proposer.messages)?;
     assert!(records.contains("each migration step") && records.contains("includes a rollback"));
     assert!(!proposer.instructions.contains(PROPOSAL));
-    let memory = h.memory.clone();
-    let config = h.config.clone();
-    h.shutdown(false).await?;
-    drop(h);
-    let mut h = Harness::new(config, root.path(), memory, fake.clone(), Some(&session)).await?;
-    let formed = id.to_string();
-    assert_eq!(h.resolve("Handover")?, formed);
-    assert!(h.notes_for("Handover", 3).await?.notes.is_empty());
-    h.run_for("Check your origin", Some(&formed)).await?;
-    let seen = take(&fake);
-    assert_eq!(seen.len(), 1);
-    assert!(serde_json::to_string(&seen[0].messages)?.contains("each migration step"));
-    assert!(!seen[0].instructions.contains(PROPOSAL));
-    h.undo_dream().await?;
-    assert!(h.topology.parts.iter().any(|p| p.id == formed && !p.active));
-    h.restore_unit(&formed).await?;
-    assert_eq!(h.resolve("Handover")?, formed);
-    h.set_mode(Mode::Ifs).await?;
-    assert_eq!(h.resolve("Witness")?, first_witness);
-    assert_eq!(h.notes_for("Witness", 1).await?.notes[0].content, PRIVATE);
-    h.shutdown(false).await
+    Ok((session, id.to_string()))
 }
 
 #[tokio::test]
