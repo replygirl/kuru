@@ -19,6 +19,8 @@ pub(super) enum Operation {
     ResponsesCatalog,
     ChatCompletion,
     ChatCatalog,
+    MessagesCompletion,
+    MessagesCatalog,
     ChatgptCompletion,
     ChatgptCatalog,
     ChatgptDictation,
@@ -31,6 +33,8 @@ impl fmt::Display for Operation {
             Self::ResponsesCatalog => "Responses model catalog",
             Self::ChatCompletion => "Chat completion",
             Self::ChatCatalog => "Chat model catalog",
+            Self::MessagesCompletion => "Messages completion",
+            Self::MessagesCatalog => "Messages model catalog",
             Self::ChatgptCompletion => "ChatGPT completion",
             Self::ChatgptCatalog => "ChatGPT model catalog",
             Self::ChatgptDictation => "ChatGPT dictation",
@@ -45,10 +49,16 @@ impl Operation {
             Self::ResponsesCatalog => "responses-catalog",
             Self::ChatCompletion => "chat-completion",
             Self::ChatCatalog => "chat-catalog",
+            Self::MessagesCompletion => "messages-completion",
+            Self::MessagesCatalog => "messages-catalog",
             Self::ChatgptCompletion => "chatgpt-completion",
             Self::ChatgptCatalog => "chatgpt-catalog",
             Self::ChatgptDictation => "chatgpt-dictation",
         }
+    }
+
+    const fn is_messages(self) -> bool {
+        matches!(self, Self::MessagesCompletion | Self::MessagesCatalog)
     }
 
     /// Configured endpoints use API diagnostic wording and never suggest a subscription login.
@@ -59,6 +69,8 @@ impl Operation {
                 | Self::ResponsesCatalog
                 | Self::ChatCompletion
                 | Self::ChatCatalog
+                | Self::MessagesCompletion
+                | Self::MessagesCatalog
         )
     }
 }
@@ -182,13 +194,24 @@ pub(super) async fn rejected(
 ) -> Rejected {
     let status = response.status();
     let body = diagnostic_body(&mut response, operation, progress).await;
-    let retryable = match status {
-        StatusCode::INTERNAL_SERVER_ERROR | StatusCode::SERVICE_UNAVAILABLE => true,
-        StatusCode::TOO_MANY_REQUESTS => {
-            !operation.is_configured_api() || !is_responses_quota(body.as_ref())
-        }
-        _ => false,
-    };
+    let retry_denied = operation.is_messages()
+        && response
+            .headers()
+            .get("x-should-retry")
+            .is_some_and(|value| value == "false");
+    let retryable = !retry_denied
+        && match status {
+            status if operation.is_messages() && status.as_u16() == 529 => true,
+            StatusCode::INTERNAL_SERVER_ERROR | StatusCode::SERVICE_UNAVAILABLE => true,
+            StatusCode::TOO_MANY_REQUESTS => {
+                if operation.is_messages() {
+                    !spend_limit(body.as_ref())
+                } else {
+                    !operation.is_configured_api() || !is_responses_quota(body.as_ref())
+                }
+            }
+            _ => false,
+        };
     let error = if matches!(operation, Operation::ChatCatalog)
         && matches!(status.as_u16(), 404 | 405 | 501)
     {
@@ -386,6 +409,12 @@ pub(super) fn stream_event(operation: Operation, event: &Value) -> Error {
     Error::msg(message)
 }
 
+fn spend_limit(body: Option<&Value>) -> bool {
+    body.and_then(|body| body.pointer("/error/details/error_code"))
+        .and_then(Value::as_str)
+        == Some("enforced_spend_limit_reached")
+}
+
 fn status_message(operation: Operation, status: StatusCode, body: Option<&Value>) -> String {
     let code = body
         .and_then(|body| body.pointer("/error/code"))
@@ -397,7 +426,10 @@ fn status_message(operation: Operation, status: StatusCode, body: Option<&Value>
             "{operation} selected model is unavailable or access is denied (HTTP {status})"
         );
     }
-    if api && status == 429 && is_responses_quota(body) {
+    if operation.is_messages() && (status == 402 || (status == 429 && spend_limit(body))) {
+        return format!("{operation} is blocked by a billing or spending limit (HTTP {status})");
+    }
+    if api && !operation.is_messages() && status == 429 && is_responses_quota(body) {
         return format!("{operation} is blocked by an API quota or billing limit (HTTP 429)");
     }
     match status {
@@ -406,6 +438,7 @@ fn status_message(operation: Operation, status: StatusCode, body: Option<&Value>
         403 => format!("{operation} access was denied (HTTP 403)"),
         404 => format!("{operation} resource was not found (HTTP 404)"),
         429 => format!("{operation} is rate limited (HTTP 429)"),
+        529 if operation.is_messages() => format!("{operation} is overloaded (HTTP 529)"),
         500..=599 => format!("{operation} service failed (HTTP {status})"),
         _ => format!("{operation} failed (HTTP {status})"),
     }
@@ -457,6 +490,24 @@ async fn diagnostic_body(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn messages_respects_the_do_not_retry_header_on_an_overload() {
+        for (operation, retryable) in [
+            (Operation::MessagesCompletion, false),
+            (Operation::MessagesCatalog, false),
+            (Operation::ResponsesCompletion, true),
+        ] {
+            let response = axum::http::Response::builder()
+                .status(503)
+                .header("x-should-retry", "false")
+                .body("private reply")
+                .unwrap();
+            let denial = rejected(Response::from(response), operation, || {}).await;
+            assert_eq!(denial.retryable, retryable);
+            assert!(!denial.error.to_string().contains("private reply"));
+        }
+    }
 
     #[test]
     fn api_body_mappings_do_not_cross_into_native_statuses() {

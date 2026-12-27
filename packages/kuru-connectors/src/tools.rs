@@ -7462,6 +7462,7 @@ $checks = [ordered]@{{
     WINDIR = [string]::Equals($env:WINDIR, $expectedWindows, [System.StringComparison]::Ordinal)
     ComSpec = [string]::Equals($env:ComSpec, $expectedComSpec, [System.StringComparison]::Ordinal)
     OPENAI_API_KEY_absent = -not (Test-Path Env:OPENAI_API_KEY)
+    ANTHROPIC_API_KEY_absent = -not (Test-Path Env:ANTHROPIC_API_KEY)
     HTTP_PROXY_absent = -not (Test-Path Env:HTTP_PROXY)
     PSModulePath_reconstructed = -not [string]::IsNullOrEmpty($env:PSModulePath)
     PSModulePath_hostile_absent = $env:PSModulePath -notlike '*fake-modules*'
@@ -7554,7 +7555,7 @@ if ($failed.Count -eq 0) {{
                 &expected_temporary,
                 " && test \"$XDG_CACHE_HOME\" = ",
                 &expected_cache,
-                " && test \"$LC_CTYPE\" = 'C.UTF-8' && test -z \"${OPENAI_API_KEY+x}\" && test -z \"${HTTP_PROXY+x}\" && test -z \"${SSH_AUTH_SOCK+x}\" && test -z \"${GIT_ASKPASS+x}\" && test -z \"${LD_LIBRARY_PATH+x}\" && test -z \"${BASH_ENV+x}\" && test -z \"${KURU_SHELL_ENVIRONMENT_TEST_CHILD+x}\" && test -z \"${UNRELATED_SHELL_FIXTURE+x}\" && test -z \"${LLVM_PROFILE_FILE+x}\" && touch cwd-write \"$HOME/home-write\" \"$TMPDIR/temp-write\" && test -f cwd-write && test -f \"$HOME/home-write\" && test -f \"$TMPDIR/temp-write\" && printf ok",
+                " && test \"$LC_CTYPE\" = 'C.UTF-8' && test -z \"${OPENAI_API_KEY+x}\" && test -z \"${ANTHROPIC_API_KEY+x}\" && test -z \"${HTTP_PROXY+x}\" && test -z \"${SSH_AUTH_SOCK+x}\" && test -z \"${GIT_ASKPASS+x}\" && test -z \"${LD_LIBRARY_PATH+x}\" && test -z \"${BASH_ENV+x}\" && test -z \"${KURU_SHELL_ENVIRONMENT_TEST_CHILD+x}\" && test -z \"${UNRELATED_SHELL_FIXTURE+x}\" && test -z \"${LLVM_PROFILE_FILE+x}\" && touch cwd-write \"$HOME/home-write\" \"$TMPDIR/temp-write\" && test -f cwd-write && test -f \"$HOME/home-write\" && test -f \"$TMPDIR/temp-write\" && printf ok",
             ]
             .concat();
             let host = ToolHost::new(
@@ -7598,6 +7599,7 @@ if ($failed.Count -eq 0) {{
             .env("LC_CTYPE", "C.UTF-8")
             .env("XDG_CACHE_HOME", &cache)
             .env("OPENAI_API_KEY", "fake-api-key")
+            .env("ANTHROPIC_API_KEY", "fake-messages-key")
             .env("HTTP_PROXY", "fake-proxy")
             .env("SSH_AUTH_SOCK", "fake-agent")
             .env("GIT_ASKPASS", "fake-askpass")
@@ -7808,6 +7810,7 @@ if ($failed.Count -eq 0) {{
                 ("WINDIR".into(), r"C:\hostile-windir".into()),
                 ("ComSpec".into(), r"C:\hostile-cmd.exe".into()),
                 ("OPENAI_API_KEY".into(), "fake-api-key".into()),
+                ("ANTHROPIC_API_KEY".into(), "fake-messages-key".into()),
                 ("HTTP_PROXY".into(), "fake-proxy".into()),
                 ("pSmOdUlEpAtH".into(), "fake-modules".into()),
                 (CHILD.into(), "1".into()),

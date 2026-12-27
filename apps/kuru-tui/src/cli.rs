@@ -115,7 +115,7 @@ pub struct Cli {
     /// Prompt privately for this project's or backup's memory recovery key.
     #[arg(long, global = true)]
     pub recover_memory: bool,
-    /// Choose a configured provider name, ChatGPT (codex), an API key (responses), or the offline demo.
+    /// Choose a configured provider name, ChatGPT (codex), the OpenAI API (responses), Anthropic, or the offline demo.
     #[arg(long, global = true, value_parser = help::ProviderParser)]
     pub provider: Option<String>,
     /// Choose a built-in framework or an authored @ID from `kuru modes`.
@@ -1175,6 +1175,15 @@ pub async fn select_model(
     config: &mut Config,
     provider: &Arc<dyn Provider>,
 ) -> Result<Vec<ModelInfo>> {
+    ensure!(
+        config.model != "auto"
+            || !matches!(
+                config.provider_route()?,
+                kuru_core::ProviderRoute::Messages { .. }
+            ),
+        "Messages needs an explicit model. Select --model MODEL_ID from kuru --provider {} models",
+        config.provider
+    );
     let models = provider.models().await?;
     apply_model_catalog(config, &models)?;
     Ok(models)

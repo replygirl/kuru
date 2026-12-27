@@ -24,7 +24,10 @@ pub(super) fn api_url(base: &str, segments: &[&str]) -> Result<Url> {
 }
 
 pub(super) fn url(base: &str, operation: Operation) -> Result<Url> {
-    if matches!(operation, Operation::ChatCatalog) {
+    if matches!(
+        operation,
+        Operation::ChatCatalog | Operation::MessagesCatalog
+    ) {
         return api_url(base, &["models"]);
     }
     let mut url = Url::parse(&format!("{}/models", base.trim_end_matches('/')))
@@ -99,12 +102,21 @@ pub async fn observe_api_catalog(route: &ApiRouteConfig) -> CatalogObservation {
     let operation = match route.protocol() {
         ProviderProtocol::Responses => Operation::ResponsesCatalog,
         ProviderProtocol::ChatCompletions => Operation::ChatCatalog,
+        ProviderProtocol::Messages => Operation::MessagesCatalog,
     };
     let Ok(key) = super::api_key(route.api_key_env()) else {
         return CatalogObservation::Unavailable;
     };
     observe(route.api_base(), operation, |request| {
-        Ok(super::authorize(request, key.as_deref()))
+        if matches!(operation, Operation::MessagesCatalog) {
+            super::messages::authorize(
+                request,
+                key.as_deref()
+                    .context("Messages requires a configured API key")?,
+            )
+        } else {
+            Ok(super::authorize(request, key.as_deref()))
+        }
     })
     .await
 }

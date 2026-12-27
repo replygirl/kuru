@@ -131,7 +131,7 @@ pub struct InvocationUsage {
 }
 
 /// Whether every provider invocation in this session reported a component.
-/// A pre-ledger session is incomplete for all four components regardless of
+/// A pre-ledger session is incomplete for all components regardless of
 /// how many current records happen to have reports.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -139,6 +139,8 @@ pub struct UsageCompleteness {
     pub input_tokens: bool,
     pub output_tokens: bool,
     pub cached_input_tokens: bool,
+    #[serde(default)]
+    pub cache_write_input_tokens: bool,
     pub reasoning_output_tokens: bool,
 }
 

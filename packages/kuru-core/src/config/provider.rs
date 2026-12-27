@@ -12,6 +12,7 @@ const LIMIT: usize = 64;
 pub enum ProviderProtocol {
     Responses,
     ChatCompletions,
+    Messages,
 }
 
 impl ProviderProtocol {
@@ -19,13 +20,14 @@ impl ProviderProtocol {
         match self {
             Self::Responses => "responses",
             Self::ChatCompletions => "chat-completions",
+            Self::Messages => "messages",
         }
     }
 
     pub(super) const fn claim(self) -> AuthorityClaimCategory {
         match self {
             Self::Responses => AuthorityClaimCategory::ResponsesRoute,
-            Self::ChatCompletions => AuthorityClaimCategory::ProviderConnection,
+            Self::ChatCompletions | Self::Messages => AuthorityClaimCategory::ProviderConnection,
         }
     }
 }
@@ -72,6 +74,10 @@ pub enum ProviderRoute<'a> {
         api_base: &'a str,
         api_key_env: &'a str,
     },
+    Messages {
+        api_base: &'a str,
+        api_key_env: &'a str,
+    },
     ChatCompletions {
         api_base: &'a str,
         api_key_env: Option<&'a str>,
@@ -82,6 +88,7 @@ impl<'a> ProviderRoute<'a> {
     pub(super) fn api(self) -> Option<(ProviderProtocol, &'a str)> {
         match self {
             Self::Responses { api_base, .. } => Some((ProviderProtocol::Responses, api_base)),
+            Self::Messages { api_base, .. } => Some((ProviderProtocol::Messages, api_base)),
             Self::ChatCompletions { api_base, .. } => {
                 Some((ProviderProtocol::ChatCompletions, api_base))
             }
@@ -91,7 +98,9 @@ impl<'a> ProviderRoute<'a> {
 
     pub fn api_key_env(self) -> Option<&'a str> {
         match self {
-            Self::Responses { api_key_env, .. } => Some(api_key_env),
+            Self::Responses { api_key_env, .. } | Self::Messages { api_key_env, .. } => {
+                Some(api_key_env)
+            }
             Self::ChatCompletions { api_key_env, .. } => api_key_env,
             Self::Codex | Self::Demo => None,
         }
@@ -103,6 +112,7 @@ impl<'a> ProviderRoute<'a> {
             Self::Demo => ModelRoute::Demo,
             Self::Responses { api_base, .. } => ModelRoute::responses(api_base),
             Self::ChatCompletions { .. } => ModelRoute::ChatCompletions,
+            Self::Messages { .. } => ModelRoute::AnthropicMessages,
         }
     }
 }
@@ -112,6 +122,7 @@ pub(super) fn protocol(fields: &toml::Table, provider: &str) -> Result<Option<Pr
     match provider {
         "codex" | "demo" => Ok(None),
         "responses" => Ok(Some(ProviderProtocol::Responses)),
+        "anthropic" => Ok(Some(ProviderProtocol::Messages)),
         name => fields
             .get("providers")
             .and_then(|providers| providers.get(name))
@@ -142,7 +153,7 @@ pub(super) fn connection_leaf(path: &[String], selected: &str) -> bool {
 fn section_name(name: &str) -> Result<()> {
     alias("provider", name)?;
     ensure!(
-        !matches!(name, "codex" | "demo" | "anthropic"),
+        !matches!(name, "codex" | "demo"),
         "providers.{name} is reserved and cannot be configured"
     );
     Ok(())
@@ -150,13 +161,16 @@ fn section_name(name: &str) -> Result<()> {
 
 impl ProviderSection {
     fn check_literals(&self, name: &str, merged: bool) -> Result<()> {
-        ensure!(
-            name != "responses"
-                || self
-                    .protocol
-                    .is_none_or(|p| p == ProviderProtocol::Responses),
-            "providers.responses.protocol cannot change"
-        );
+        if let Some(protocol) = self.protocol {
+            ensure!(
+                match name {
+                    "responses" => protocol == ProviderProtocol::Responses,
+                    "anthropic" => protocol == ProviderProtocol::Messages,
+                    _ => true,
+                },
+                "providers.{name}.protocol cannot change"
+            );
+        }
         if let Some(base) = &self.api_base
             && !base.contains("${")
         {
@@ -180,6 +194,10 @@ impl ProviderSection {
         let api_key_env = self.api_key_env.as_deref();
         match protocol {
             ProviderProtocol::Responses => Ok(ProviderRoute::Responses {
+                api_base,
+                api_key_env: api_key_env.ok_or_else(|| missing("api_key_env"))?,
+            }),
+            ProviderProtocol::Messages => Ok(ProviderRoute::Messages {
                 api_base,
                 api_key_env: api_key_env.ok_or_else(|| missing("api_key_env"))?,
             }),
@@ -264,19 +282,25 @@ pub(super) fn normalize(layer: &mut toml::Value) -> Result<()> {
 /// The built-in protocol is fixed whether or not a section repeats it, so
 /// a managed lock compares against that value instead of an absent one.
 pub(super) fn fill_protocol(values: &mut toml::Value) -> Result<()> {
-    let mut section = values;
-    for name in ["providers", "responses"] {
-        section = section
-            .as_table_mut()
-            .context("expected configuration table")?
-            .entry(name)
-            .or_insert_with(empty_table);
-    }
-    section
+    let providers = values
         .as_table_mut()
         .context("expected configuration table")?
-        .entry("protocol")
-        .or_insert(toml::Value::try_from(ProviderProtocol::Responses)?);
+        .entry("providers")
+        .or_insert_with(empty_table)
+        .as_table_mut()
+        .context("expected providers table")?;
+    for (name, protocol) in [
+        ("responses", ProviderProtocol::Responses),
+        ("anthropic", ProviderProtocol::Messages),
+    ] {
+        providers
+            .entry(name)
+            .or_insert_with(empty_table)
+            .as_table_mut()
+            .context("expected provider section")?
+            .entry("protocol")
+            .or_insert(toml::Value::try_from(protocol)?);
+    }
     Ok(())
 }
 
@@ -291,6 +315,17 @@ impl Config {
         match self.provider.as_str() {
             "codex" => Ok(ProviderRoute::Codex),
             "demo" => Ok(ProviderRoute::Demo),
+            "anthropic" => {
+                let section = self.providers.get("anthropic");
+                Ok(ProviderRoute::Messages {
+                    api_base: section
+                        .and_then(|s| s.api_base.as_deref())
+                        .unwrap_or("https://api.anthropic.com/v1"),
+                    api_key_env: section
+                        .and_then(|s| s.api_key_env.as_deref())
+                        .unwrap_or("ANTHROPIC_API_KEY"),
+                })
+            }
             "responses" => Ok(ProviderRoute::Responses {
                 api_base: &self.api_base,
                 api_key_env: &self.api_key_env,
@@ -298,7 +333,7 @@ impl Config {
             name => {
                 section_name(name)?;
                 self.providers.get(name)
-                    .context("configuration validation error: provider must be codex, responses, demo, or a configured name")?
+                    .context("configuration validation error: provider must be codex, responses, anthropic, demo, or a configured name")?
                     .route(name)
             }
         }
@@ -311,7 +346,7 @@ impl Config {
         );
         for (name, section) in &self.providers {
             section_name(name)?;
-            if name != "responses" {
+            if !matches!(name.as_str(), "responses" | "anthropic") {
                 section.route(name)?;
             }
             section.check_literals(name, true)?;

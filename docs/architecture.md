@@ -897,7 +897,8 @@ checks each group again against the final messages and recipient.
 A provider only performs inference. The connector package owns native OpenAI
 authentication, Kuru's private token store and direct HTTP transports. The
 `codex` provider uses ChatGPT subscription access; `responses` uses an explicitly
-selected API-key route. A [named connection](./configuration.md#named-providers)
+selected OpenAI API-key route. The `anthropic` connection speaks Messages
+with its own endpoint and API key. A [named connection](./configuration.md#named-providers)
 uses its own endpoint and key variable. Core resolves one route per invocation
 before a connector is built. None launches an external Codex harness. Kuru owns
 actor context, memory, [temporary workers](#temporary-workers) and tools.
