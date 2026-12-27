@@ -24,6 +24,10 @@ async fn open(project: &Project, options: &OpenOptions) -> Result<MemoryStore> {
     .await
 }
 
+fn never() -> impl std::future::Future<Output = anyhow::Error> {
+    std::future::pending()
+}
+
 fn actor(view: &MemoryStore, scope: &str, session: &str, phase: ActorPhase) -> Result<ActorMemory> {
     actor_in(ModeProfile::builtin(Mode::Ifs), view, scope, session, phase)
 }
@@ -136,9 +140,16 @@ async fn lose_reply(
     assert!(Coordinator::acquire(data, selection.clone()).await.is_err());
     control.prepare().await?;
     assert!(MemoryStore::open(direct.clone()).await.is_err());
-    assert!(open(project, options).await.is_err());
+    // This coordinator settles its own decision, so others can attach. They
+    // work until an owner is prepared, like sessions that were already open.
+    let joined = open(project, options).await?;
+    assert_eq!(joined.revision().await?, store.revision().await?);
     owners.advance(&selection, Phase::Preparing).await?;
-    assert!(store.revision().await.is_err());
+    for session in [store, &joined, &open(project, options).await?] {
+        let refused = session.revision().await.unwrap_err();
+        assert!(refused.is::<crate::PublicationPending>(), "{refused:#}");
+    }
+    joined.close().await?;
     assert!(personal.revision().await.is_err());
     assert!(owners.advance(&selection, Phase::Commit).await.is_err());
     main.session.retain_publication(Some(selection.clone()))?;
@@ -299,7 +310,9 @@ async fn mixed(
     assert!(forged.reject(&access, &candidate).await.is_err());
     assert!(
         proof
-            .publish(&access, &candidate, &head, async { bail!("cancelled") })
+            .publish(&access, &candidate, &head, never(), async {
+                bail!("cancelled")
+            })
             .await
             .is_err()
     );
@@ -310,7 +323,7 @@ async fn mixed(
     let ready = tokio::sync::Notify::new();
     tokio::select! {
         () = ready.notified() => {},
-        early = proof.publish(&access, &candidate, &head, async {
+        early = proof.publish(&access, &candidate, &head, never(), async {
             ready.notify_one();
             std::future::pending().await
         }) => bail!("failed before joint decision: {early:?}"),
@@ -332,7 +345,7 @@ async fn mixed(
     assert_eq!(proof.side.base, private.revision().await?);
     assert_eq!(
         proof
-            .publish(&access, &candidate, &head, async { Ok(()) })
+            .publish(&access, &candidate, &head, never(), async { Ok(()) })
             .await?,
         head
     );
@@ -464,6 +477,97 @@ async fn bystander(
             .is_none()
     );
     store.close().await
+}
+
+/// Hold a request in the project owner, so that a dream has to wait for it.
+async fn waiting(
+    owner: &mut crate::joint::tests::Served,
+    project: &Project,
+    tree: &ParentDirectories,
+) -> Result<()> {
+    let selected = tree.prepare_personal(None).await?;
+    tree.set_personal(None, PersonalChoice::On(selected.clone()))
+        .await?;
+    let (options, scope) = (&owner.options, project.scope());
+    let access = tree.open_personal(&selected).await?;
+    let base = open(project, options).await?;
+    let (store, driver) = base
+        .bind_session_driver(&options.data_dir, project.workspace())
+        .await?;
+    base.close().await?;
+    let (candidate, mut companion, head) =
+        stage(&store, &driver, &access, &scope, "waiting").await?;
+    let proof = companion.seal(&access, &candidate).await?;
+    let personal = access.checked_for(&store)?.revision().await?;
+
+    let running = owner.store.publication_gate().request(false)?;
+    let stop = tokio::sync::Notify::new();
+    let cancelled = async {
+        stop.notified().await;
+        anyhow::anyhow!("the person stopped the dream")
+    };
+    let publishing = proof.publish(&access, &candidate, &head, cancelled, async {
+        bail!("the dream did not wait")
+    });
+    let others = async {
+        while Decision::current(&options.data_dir, &scope)
+            .await?
+            .is_none()
+        {
+            tokio::task::yield_now().await;
+        }
+        let opened = open(project, options)
+            .await
+            .context("the project could not be opened beside a waiting dream")?;
+        opened.put("beside", &serde_json::json!(1)).await?;
+        let again = tree
+            .open_personal(&selected)
+            .await
+            .context("the personal store could not be opened beside a waiting dream")?;
+        assert_eq!(again.checked_for(&opened)?.revision().await?, personal);
+        again.close().await?;
+        opened.close().await?;
+        stop.notify_one();
+        Ok::<_, anyhow::Error>(())
+    };
+    let (published, ()) = tokio::try_join!(async { Ok(publishing.await) }, others)?;
+    let stopped = published.expect_err("a cancelled dream was published");
+    assert_eq!(stopped.to_string(), "the person stopped the dream");
+
+    // The decision is settled although the request still runs, so neither
+    // store refuses anything and nothing is left to recover.
+    assert!(
+        Decision::current(&options.data_dir, &scope)
+            .await?
+            .is_none()
+    );
+    store.put("after", &serde_json::json!(2)).await?;
+    assert_eq!(access.checked_for(&store)?.revision().await?, personal);
+    drop(running);
+    proof.reject(&access, &candidate).await?;
+    candidate.abandon_exact(&head).await?;
+    driver.close().await?;
+    access.close().await?;
+    store.close().await
+}
+
+#[tokio::test]
+async fn a_waiting_dream_lets_others_open_both_stores_and_stops_when_cancelled() -> Result<()> {
+    kuru_memory::test_support::closing(crate::joint::tests::with_owner(
+        "a dream that waits for a running request",
+        async |owner| {
+            let project = Project::resolve(&owner.project)?;
+            let data = Arc::new(crate::files::directory(&owner.options.data_dir)?);
+            let tree = ParentDirectories::for_test(project.clone(), data.clone());
+            let identity = PersonalIdentity::initialize(data.clone()).await?;
+            let personal =
+                test_support::warmed_open_options(data.path().to_owned(), identity.scope().into())
+                    .await?;
+            let body = waiting(owner, &project, &tree).await;
+            test_support::settle(body, test_support::await_managed_quiescence(&personal)).await
+        },
+    ))
+    .await
 }
 
 async fn retire(attachment: &mut ServiceAttachment) -> Result<bool> {

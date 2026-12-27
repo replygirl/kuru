@@ -729,6 +729,12 @@ impl ServiceAttachment {
         })
     }
 
+    /// Whether another call can use this connection. A dropped or incomplete
+    /// call closes it.
+    pub(crate) fn is_connected(&self) -> bool {
+        self.stream.is_some()
+    }
+
     /// Close the live stream and any held one. A held stream left in a
     /// retained clone of this attachment would otherwise keep the owner
     /// running after an explicit close.
