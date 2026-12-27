@@ -694,10 +694,15 @@ rows omitted from the bounded display remain in storage. See
 ## The live interface
 
 Kuru uses an ink background with distinct accents for roles, speakers and activity.
-Wide terminals show the peer constellation, current phases and relationship
-memberships beside the conversation. Narrow panes prioritize chat and the editor.
-The activity feed shows peer routing and phase changes without printing private
-peer messages or state notes.
+On wide terminals the sidebar shows the parts, their current phases and
+relationship memberships. When names overlap in a portrait, Kuru arranges
+them in roster order or uses numbers. If space runs short, use `/parts` to
+see the full list. Narrow panes prioritize chat and the editor.
+
+Activity shows peer routing and phase changes without printing private peer
+messages or state notes. A `draft omitted` entry means the draft did not fit
+in the speaker’s input. Use `/drivers` for the recorded contributors when
+older events have scrolled out of view.
 
 While the selected speaker responds, a provisional preview shows its latest
 text, including an unfinished line. A separate thinking region shows a

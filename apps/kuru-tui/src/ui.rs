@@ -1245,9 +1245,6 @@ impl View {
             }
             Event::Dream { actor, detail } => ("dream".into(), actor, detail),
             Event::PeerWork { actor, route } => {
-                if actor == route.recipient {
-                    return;
-                }
                 let action = match route.movement {
                     WorkMovement::Task(_) => Some("task"),
                     WorkMovement::Result(_) => Some("result"),
@@ -1256,11 +1253,16 @@ impl View {
                     // Nothing arrived, so this draws no route.
                     WorkMovement::Omitted => None,
                 };
-                let detail = action.map_or_else(
-                    || "contribution did not fit".into(),
-                    |action| format!("{action} {}", self.route_to(&actor, &route.recipient)),
-                );
-                ("peer".into(), actor, detail)
+                if let Some(action) = action {
+                    if actor == route.recipient {
+                        return;
+                    }
+                    let detail = format!("{action} {}", self.route_to(&actor, &route.recipient));
+                    ("peer".into(), actor, detail)
+                } else {
+                    // Keep the outcome visible even if the sender's name clips.
+                    ("draft omitted".into(), actor, String::new())
+                }
             }
             Event::Peer { actor, envelope } => {
                 // Show routing, never the private message contained in the envelope.
@@ -9614,6 +9616,75 @@ mod tests {
     }
 
     #[test]
+    fn crowded_sidebar_shows_recent_missed_drafts_without_inventing_routes() {
+        let mut view = fixture();
+        view.show_scene = false;
+        view.mode = "@review".into();
+        view.parts = (1..=36)
+            .map(|i| (i.to_string(), format!("Reviewer {i:02} · reader")))
+            .collect();
+        view.event(Event::PeerWork {
+            actor: "32".into(),
+            route: kuru_runtime::WorkRoute {
+                recipient: "1".into(),
+                movement: WorkMovement::Contribution,
+            },
+        });
+        for i in 33..=36 {
+            view.event(Event::PeerWork {
+                actor: i.to_string(),
+                route: kuru_runtime::WorkRoute {
+                    recipient: "1".into(),
+                    movement: WorkMovement::Omitted,
+                },
+            });
+        }
+        view.event(Event::Response { actor: "1".into() });
+        let screen = rendered(&view);
+        assert!(screen.contains("more · /parts"));
+        assert!(screen.contains("Activity"));
+        for i in 33..=36 {
+            assert!(screen.contains(&format!("draft omitted · Reviewer {i}")));
+        }
+        assert_eq!(view.routes, [("32".into(), "1".into())]);
+    }
+
+    #[test]
+    fn adding_activity_keeps_the_small_pool_portrait_in_place() {
+        let mut view = fixture();
+        view.show_scene = false;
+        view.relationships.push(
+            Relationship::new(
+                RelationshipKind::Alliance,
+                vec![view.parts[0].0.clone(), view.parts[1].0.clone()],
+            )
+            .unwrap(),
+        );
+        for height in [37, 38] {
+            let mut terminal = Terminal::new(TestBackend::new(120, height)).unwrap();
+            for events in 0..=5 {
+                view.activity = (0..events).map(|i| format!("recent {i}")).collect();
+                terminal.draw(|frame| draw(frame, &view)).unwrap();
+                let screen: String = terminal
+                    .backend()
+                    .buffer()
+                    .content
+                    .iter()
+                    .map(|cell| cell.symbol())
+                    .collect();
+                assert!(
+                    screen.contains("1 ○ "),
+                    "lost portrait at {height} with {events} events"
+                );
+                assert!(screen.contains("Relationships"));
+                if events > 0 {
+                    assert!(screen.contains(&format!("recent {}", events - 1)));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn activity_summarizes_routing_without_disclosing_peer_contents_or_state_notes() {
         let mut view = fixture();
         let from = view.parts[0].0.clone();
@@ -9659,11 +9730,9 @@ mod tests {
                 movement: WorkMovement::Omitted,
             },
         });
-        assert!(
-            view.activity
-                .last()
-                .unwrap()
-                .contains("contribution did not fit")
+        assert_eq!(
+            view.activity.last().unwrap(),
+            &format!("draft omitted · {}", view.actor_name(&from))
         );
         assert_eq!(view.routes, routes);
         let activity = view.activity.clone();

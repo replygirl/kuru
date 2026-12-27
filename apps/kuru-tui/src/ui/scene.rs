@@ -230,8 +230,18 @@ pub(super) fn draw(frame: &mut Frame<'_>, view: &View, area: Rect) {
         Block::default().style(theme.background(Style::default(), INK)),
         area,
     );
-    let compact = area.width < 40 || area.height < 10;
     let mut canvas = Canvas::new(area.width, area.height);
+    let Some((positions, compact)) = peer_layout(view, &canvas) else {
+        if area.width >= 6 {
+            frame.render_widget(
+                Paragraph::new("/parts")
+                    .centered()
+                    .style(theme.foreground(Style::default(), Role::Muted)),
+                Rect::new(area.x, area.y + area.height / 2, area.width, 1),
+            );
+        }
+        return;
+    };
     let phase = if view.motion && theme.depth() != theme::Depth::None {
         view.frame as f64 / 12.5
     } else {
@@ -241,7 +251,6 @@ pub(super) fn draw(frame: &mut Frame<'_>, view: &View, area: Rect) {
     if let Some(draw_contour) = portrait.contour {
         draw_contour(theme, &mut canvas, phase, themed(theme, portrait.accent));
     }
-    let positions = positions(view, &canvas);
     draw_relationships(&mut canvas, view, &positions, phase);
     canvas.paint(theme, frame, area);
     draw_peers(frame, view, area, &positions, compact);
@@ -437,27 +446,88 @@ fn open_arcs(theme: &Theme, canvas: &mut Canvas, phase: f64, accent: Color) {
     }
 }
 
+/// Try the mode portrait first. A crowded portrait uses roster order so that
+/// relation lines, activity markers and list numbers still refer to one peer.
+fn peer_layout(view: &View, canvas: &Canvas) -> Option<(Vec<Point>, bool)> {
+    let count = view.parts.len();
+    if count == 0 {
+        return Some((vec![], false));
+    }
+    let (width, height) = (usize::from(canvas.width), usize::from(canvas.height));
+    let names = view
+        .parts
+        .iter()
+        .map(|(_, label)| name(label).width())
+        .max()?
+        + 2;
+    let compact = width < 40 || height < 10 || (width / names) * (height / 2) < count;
+    // A compact cell holds the glyph, every digit and a space.
+    let (w, h) = if compact {
+        (count.ilog10() as usize + 3, 1)
+    } else {
+        (names, 2)
+    };
+    let columns = width / w;
+    if columns * (height / h) < count {
+        return None;
+    }
+
+    let mut points = positions(view, canvas);
+    let mut occupied = vec![false; canvas.cells.len()];
+    let mut reserve = |x: usize, y: usize, span: usize| {
+        if x + span > width || y >= height {
+            return false;
+        }
+        let start = y * width + x;
+        occupied[start..start + span]
+            .iter_mut()
+            .all(|cell| !std::mem::replace(cell, true))
+    };
+    let fits = points.iter().zip(&view.parts).all(|(point, (_, label))| {
+        let (x, y) = (point.x as usize, point.y as usize);
+        if compact {
+            return reserve(x, y, w);
+        }
+        // A nearby label can share the glyph's row without touching it.
+        let span = name(label).width() + 2;
+        let left = x.saturating_sub(span / 2).min(width - span);
+        reserve(x, y, 1) && reserve(left, y + 1, span)
+    });
+    if !fits {
+        // Balance a sparse grid instead of cramming numbers onto one long row.
+        let rows = count.div_ceil(columns).max(count.isqrt().min(height / h));
+        let columns = count.div_ceil(rows);
+        for (i, point) in points.iter_mut().enumerate() {
+            let column = i % columns;
+            let row = i / columns;
+            let across = columns.min(count - row * columns);
+            let x = (2 * column + 1) * width / (2 * across);
+            let y = (2 * row + 1) * height / (2 * rows);
+            point.x = (if compact { x - w / 2 } else { x }) as i32;
+            point.y = (y - h / 2) as i32;
+        }
+    }
+    Some((points, compact))
+}
+
 fn positions(view: &View, canvas: &Canvas) -> Vec<Point> {
     let count = view.parts.len();
-    let mut occurrences = std::collections::BTreeMap::<&str, usize>::new();
+    let mut roles = std::collections::BTreeMap::<&str, (usize, usize)>::new();
+    for (_, label) in &view.parts {
+        roles.entry(role(label)).or_default().0 += 1;
+    }
     view.parts
         .iter()
         .enumerate()
         .map(|(index, (_, label))| {
             let role = role(label);
-            let entry = occurrences.entry(role).or_default();
-            let order = *entry;
-            *entry += 1;
-            let same_role = view
-                .parts
-                .iter()
-                .filter(|(_, other)| self::role(other) == role)
-                .count();
-            let spread = if same_role > 1 {
-                order as f64 / (same_role - 1) as f64 - 0.5
+            let (total, order) = roles.entry(role).or_default();
+            let spread = if *total > 1 {
+                *order as f64 / (*total - 1) as f64 - 0.5
             } else {
                 0.0
             };
+            *order += 1;
             let (x, y) = match view.mode.as_str() {
                 "ifs" => match role {
                     "self" => (0.5 + spread * 0.2, 0.10),
@@ -751,6 +821,24 @@ mod tests {
         view.frame = 13;
         assert_ne!(route, render(&view, 65, 14));
         assert!(text(&route).contains('*'));
+    }
+
+    #[test]
+    fn crowded_portraits_keep_names_and_compact_numbers_separate() {
+        let mut view = view(Mode::Ifs);
+        view.mode = "@review".into();
+        view.parts = (1..=36)
+            .map(|i| (i.to_string(), format!("Reader {i:02} · reader")))
+            .collect();
+        let welcome = text(&render(&view, 76, 20));
+        for (_, label) in &view.parts {
+            assert!(welcome.contains(name(label)), "lost {label}");
+        }
+        let compact = text(&render(&view, 29, 10));
+        let actual = compact.split_whitespace().collect::<BTreeSet<_>>();
+        let expected = (1..=36).map(|i| format!("○{i}")).collect::<BTreeSet<_>>();
+        assert_eq!(actual, expected.iter().map(String::as_str).collect());
+        assert!(text(&render(&view, 12, 3)).contains("/parts"));
     }
 
     #[test]
