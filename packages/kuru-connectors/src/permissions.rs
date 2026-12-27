@@ -70,7 +70,13 @@ impl<'a> PermissionInvocation<'a> {
         let scope = exact_display
             .clone()
             .unwrap_or_else(|| bounded_redacted(&exact_scope));
-        let preview = bounded_redacted(&serde_json::to_string(self.arguments).unwrap_or_default());
+        let preview = if self.selector == PermissionSelector::native(NativeTool::WebSearch) {
+            crate::WebSearch::public_query(self.arguments)
+                .unwrap_or("[withheld]")
+                .to_owned()
+        } else {
+            bounded_redacted(&serde_json::to_string(self.arguments).unwrap_or_default())
+        };
         PermissionDisplay {
             label,
             scope,
@@ -722,6 +728,7 @@ const fn native_label(name: NativeTool) -> &'static str {
         NativeTool::ShellPoll => "shell_poll",
         NativeTool::ShellKill => "shell_kill",
         NativeTool::WebFetch => "web fetch",
+        NativeTool::WebSearch => "send query to ChatGPT web search",
         NativeTool::AskUser => "question for the person",
     }
 }
@@ -841,6 +848,29 @@ mod tests {
 
     fn file_write() -> PermissionSelector {
         PermissionSelector::native(NativeTool::FileWrite)
+    }
+
+    #[test]
+    fn web_search_permission_shows_the_whole_checked_query_or_withholds_it() {
+        let preview = |query: &str| {
+            PermissionInvocation::new(
+                PermissionSelector::native(NativeTool::WebSearch),
+                None,
+                &serde_json::json!({"query":query}),
+            )
+            .unwrap()
+            .display()
+            .preview
+        };
+        let long = format!("{}last word", "public docs ".repeat(169));
+        assert_eq!(preview(&long), long);
+        for unsafe_query in [
+            &"x".repeat(2049),
+            "not\none line",
+            "sk-proj-1234567890abcdef",
+        ] {
+            assert_eq!(preview(unsafe_query), "[withheld]");
+        }
     }
 
     #[test]

@@ -74,6 +74,61 @@ impl Dispatch<'_> {
 }
 
 impl Harness {
+    async fn web_search(
+        &self,
+        turn: &mut Dispatch<'_>,
+        actor: &str,
+        call: &ToolCall,
+    ) -> Result<String> {
+        let mut offer = self
+            .tool_batches
+            .search(actor)
+            .context("web search was not offered in this request")?;
+        let target = &offer.destination;
+        let model = &offer.invocation.model;
+        ensure!(
+            offer.invocation.route == "codex"
+                && self.provider.web_search_destination(model).as_ref() == Some(target),
+            "web search requires the active ChatGPT subscription"
+        );
+        let search = turn
+            .cancellation
+            .wait(self.tools.prepare_web_search(
+                &call.arguments,
+                turn.reviews.tools.permission,
+                target.clone(),
+                model,
+                offer.budget.clone(),
+            ))
+            .await?;
+        // One search is one new provider invocation, even when a model
+        // repeats a query in the same batch. The actor keeps its own phase.
+        offer.invocation.invocation_id =
+            format!("web-{}-{}", offer.invocation.invocation_id, turn.used);
+        offer.invocation.effort = None;
+        let effect = self.tool_batches.serial_effect(actor);
+        let result = crate::actor::search(
+            self.provider.as_ref(),
+            search,
+            *offer,
+            self.memory
+                .usage_ledger()
+                .map_err(crate::actor::AccountingFailure)?,
+            self.metrics(),
+            turn.cancellation,
+            &effect,
+        )
+        .await;
+        match result {
+            Ok(completion) => {
+                turn.charge(&completion);
+                Ok(completion.text_projection())
+            }
+            Err(error) if effect.load(Ordering::Acquire) => Err(error.context(ToolStop::Unknown)),
+            Err(error) => Err(error),
+        }
+    }
+
     fn job_scope(&self, actor: &str, name: &str) -> Result<Option<Box<kuru_connectors::JobScope>>> {
         use kuru_core::{NativeTool, PermissionAction, PermissionSelector};
         let tool = match name {
@@ -163,6 +218,11 @@ impl Harness {
             && !self.tool_batches.image_read_offered(actor)
         {
             catalog.to_mut().retain(|tool| tool.name != "image_read");
+        }
+        if calls.iter().any(|call| call.name == "web_search")
+            && self.tool_batches.search(actor).is_none()
+        {
+            catalog.to_mut().retain(|tool| tool.name != "web_search");
         }
         // The shared turn catalog predates each actor's personal grant.
         // Reconstruct the same offer from this exact outstanding batch.
@@ -386,6 +446,15 @@ impl Harness {
                 });
                 if instructions_refreshed {
                     Ok("New path-specific instructions were activated. Replan this call before executing it; the original call made no change.".to_owned())
+                } else if call.name == "web_search" {
+                    let response = Box::pin(self.web_search(turn, actor, &call)).await;
+                    if let Err(error) = &response
+                        && error.is::<crate::actor::AccountingFailure>()
+                    {
+                        return Err(response.unwrap_err());
+                    }
+                    trace_settled_admission(&call, &response, admitted);
+                    response
                 } else if matches!(call.name.as_str(), "ask_consent" | "withdraw_consent") {
                     self.reconcile().await?;
                     cancellation.check()?;

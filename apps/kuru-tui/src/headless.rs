@@ -72,6 +72,7 @@ impl ToolRefusal {
             "shell_start" => "shell_start",
             "shell_poll" => "shell_poll",
             "shell_kill" => "shell_kill",
+            "web_search" => "web_search",
             "image_read" => "image_read",
             "lsp" => "lsp",
             _ => return error,

@@ -146,6 +146,7 @@ fn projected_target(name: &str, projected: &str) -> Option<String> {
         "shell" | "shell_start" => &["command"],
         "shell_poll" | "shell_kill" => &["handle"],
         "web_fetch" => &["url"],
+        "web_search" => &["query"],
         "ask_user" => &["question"],
         _ => &["path", "uri", "url", "query", "name"],
     };

@@ -144,7 +144,11 @@ fn overlapping_rules_ignore_array_order_and_legacy_flags_are_only_fallbacks() {
             PermissionAction::Ask
         );
     }
-    for name in [NativeTool::Shell, NativeTool::WebFetch] {
+    for name in [
+        NativeTool::Shell,
+        NativeTool::WebFetch,
+        NativeTool::WebSearch,
+    ] {
         assert_eq!(
             config.permission_decision(&PermissionSelector::native(name), None),
             PermissionAction::Ask

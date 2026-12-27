@@ -24,6 +24,7 @@ use crate::{DreamProposal, Event, Harness, ToolOutcome};
 
 mod shell_jobs;
 mod turn_inputs;
+mod web_search;
 
 #[derive(Clone, Copy)]
 enum Script {
@@ -34,7 +35,7 @@ enum Script {
     SpeakingFileWrite,
     SpeakingHeldShell,
     SpeakingQuestion,
-    SessionJob,
+    ProposeTool,
 }
 
 struct ScriptedProvider {
@@ -42,7 +43,7 @@ struct ScriptedProvider {
     recipient: String,
     requests: Mutex<Vec<CompletionRequest>>,
     speaking_call_issued: AtomicBool,
-    job: Mutex<Option<ToolCall>>,
+    proposal: Mutex<Option<ToolCall>>,
 }
 
 pub(super) fn question_provider() -> Arc<dyn Provider> {
@@ -59,7 +60,7 @@ impl ScriptedProvider {
             recipient,
             requests: Mutex::new(vec![]),
             speaking_call_issued: AtomicBool::new(false),
-            job: Mutex::new(None),
+            proposal: Mutex::new(None),
         }
     }
 
@@ -78,7 +79,9 @@ impl Provider for ScriptedProvider {
         let deliberate = request.instructions.contains("Phase: deliberate");
         let speak = request.instructions.contains("Phase: speak and act");
         let calls = match self.script {
-            Script::SessionJob if speak => self.job.lock().unwrap().take().into_iter().collect(),
+            Script::ProposeTool if speak => {
+                self.proposal.lock().unwrap().take().into_iter().collect()
+            }
             Script::DeliberatePeer if deliberate => vec![ToolCall {
                 id: "direct-edge".into(),
                 name: "peer_send".into(),

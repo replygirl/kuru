@@ -112,7 +112,7 @@ async fn fetch_with_resolver(
     unreachable!("redirect count is bounded")
 }
 
-fn parse_url(value: &str) -> Result<Url> {
+pub(crate) fn parse_url(value: &str) -> Result<Url> {
     let url = Url::parse(value).context("web fetch URL is invalid")?;
     ensure!(
         matches!(url.scheme(), "http" | "https"),

@@ -72,6 +72,26 @@ pub(super) enum Format {
 }
 
 impl Flow<'_> {
+    /// Use the exact URL as both label and target. Never parse search
+    /// content, titles or fragments as Markdown.
+    pub(super) fn web_source(&mut self, url: &str) -> bool {
+        if !inline::safe_link(url, url) {
+            return false;
+        }
+        self.paragraph(
+            &[Run::new("    ", Style::default())],
+            [Run {
+                text: url,
+                style: style(self.theme, BLUE).add_modifier(Modifier::UNDERLINED),
+                link: Some(layout::Destination {
+                    source: url,
+                    clickable: self.hyperlinks,
+                }),
+            }],
+        );
+        true
+    }
+
     pub(super) fn body(
         &mut self,
         body: &str,

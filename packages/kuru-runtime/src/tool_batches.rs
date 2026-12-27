@@ -18,6 +18,21 @@ use uuid::Uuid;
 
 use crate::tool_cards::ToolCardBinding;
 
+/// The provider choice that actually produced the search proposal. A
+/// freshly selected model or login cannot inherit the outstanding offer.
+#[derive(Clone)]
+pub(crate) struct SearchOffer {
+    pub invocation: InvocationStart,
+    pub destination: kuru_connectors::ContextDestination,
+    pub budget: kuru_core::ContextBudget,
+    pub personal: Option<Arc<crate::personal::Active>>,
+}
+
+pub(crate) struct Offered {
+    pub image_read: bool,
+    pub search: Option<Box<SearchOffer>>,
+}
+
 #[derive(Clone)]
 pub(crate) struct OutstandingCall {
     pub call: ToolCall,
@@ -30,7 +45,7 @@ pub(crate) struct OutstandingCall {
 
 struct Batch {
     grant: Arc<NamespaceGrant>,
-    image_read_offered: bool,
+    offered: Offered,
     writer: kuru_memory::Writer,
     invocation: String,
     key: String,
@@ -74,7 +89,7 @@ impl ToolBatches {
         invocation: &InvocationStart,
         blocks: &[ContentBlock],
         budget: ToolResultBudget,
-        image_read_offered: bool,
+        offered: Offered,
     ) -> Result<(String, Value)> {
         let mut batches = self.lock();
         ensure!(
@@ -88,7 +103,7 @@ impl ToolBatches {
         );
         let batch = Batch {
             grant: grant.clone(),
-            image_read_offered,
+            offered,
             writer: writer.clone(),
             invocation: invocation.invocation_id.clone(),
             key: ActorMemory::tool_batch_key(grant)?,
@@ -247,7 +262,11 @@ impl ToolBatches {
     pub(crate) fn image_read_offered(&self, actor: &str) -> bool {
         self.lock()
             .get(actor)
-            .is_some_and(|batch| batch.image_read_offered)
+            .is_some_and(|batch| batch.offered.image_read)
+    }
+
+    pub(crate) fn search(&self, actor: &str) -> Option<Box<SearchOffer>> {
+        self.lock().get(actor)?.offered.search.clone()
     }
 
     pub(crate) fn actors(&self) -> Vec<String> {
