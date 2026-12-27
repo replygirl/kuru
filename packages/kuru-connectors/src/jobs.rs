@@ -107,9 +107,19 @@ pub struct JobOutput {
     pub skipped_bytes: usize,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Startup {
+    #[default]
+    Pending,
+    // An isolated shell may have received its release byte. An empty Job
+    // after cleanup cannot tell us whether the command had effects.
+    Releasing,
+    Started,
+}
+
 #[derive(Default)]
 struct State {
-    launched: bool,
+    startup: Startup,
     refused: Option<SetupRefused>,
     stopping: bool,
     stalled: bool,
@@ -131,9 +141,16 @@ pub(crate) struct Job {
 }
 
 impl Job {
+    #[cfg(windows)]
+    pub(crate) fn releasing(&self) {
+        self.state
+            .send_modify(|state| state.startup = Startup::Releasing);
+    }
+
     pub(crate) fn launched(&self, clock: &CommandTime) {
         clock.run_until_stopped();
-        self.state.send_modify(|state| state.launched = true);
+        self.state
+            .send_modify(|state| state.startup = Startup::Started);
     }
 
     pub(crate) fn publish(&self, stream: ShellStream, recent: Recent) {
@@ -151,9 +168,11 @@ impl Job {
     fn status_at(&self, state: &State) -> JobStatus {
         match state.outcome {
             Some(_) if self.owner.has_owners() => JobStatus::CleanupUnconfirmed,
+            #[cfg(windows)]
+            _ if self.owner.storage_failed() => JobStatus::Failed,
             Some(outcome) => outcome,
             None if state.stalled => JobStatus::CleanupUnconfirmed,
-            None if state.launched => JobStatus::Running,
+            None if state.startup == Startup::Started => JobStatus::Running,
             None => JobStatus::Starting,
         }
     }
@@ -162,7 +181,7 @@ impl Job {
         let state = self.state.borrow();
         JobInfo {
             handle: self.handle.clone(),
-            kuru_shell: self.note.filter(|_| state.launched),
+            kuru_shell: self.note.filter(|_| state.startup == Startup::Started),
             status: self.status_at(&state),
         }
     }
@@ -239,7 +258,8 @@ impl Job {
             })
         });
         self.state.send_modify(|state| {
-            state.refused = refused.filter(|_| !state.stopping && !state.launched);
+            state.refused =
+                refused.filter(|_| !state.stopping && state.startup == Startup::Pending);
             state.outcome = Some(exit.unwrap_or(if state.stopping {
                 JobStatus::Stopped
             } else {
@@ -431,26 +451,40 @@ impl Jobs {
             };
             runner.settle(result);
         });
+        let info = self.confirm_start(&job, effect).await?;
+        pending.0 = None;
+        Ok(info)
+    }
+
+    async fn confirm_start(&self, job: &Arc<Job>, effect: Option<&AtomicBool>) -> Result<JobInfo> {
         let mut notices = job.state.subscribe();
-        let (launched, refused) = {
+        let (startup, refused) = {
             let state = notices
-                .wait_for(|state| state.launched || state.outcome.is_some())
+                .wait_for(|state| state.startup == Startup::Started || state.outcome.is_some())
                 .await?;
-            (state.launched, state.refused)
+            (state.startup, state.refused)
         };
         if let Some(flag) = effect {
-            flag.store(!launched && job.owner.has_owners(), Ordering::Release);
+            let unknown = match startup {
+                Startup::Pending => job.owner.has_owners(),
+                Startup::Releasing => true,
+                Startup::Started => false,
+            };
+            flag.store(unknown, Ordering::Release);
         }
         if let Some(reason) = refused
             && !job.owner.has_owners()
         {
             self.table()
                 .jobs
-                .retain(|existing| !Arc::ptr_eq(&job, existing));
+                .retain(|existing| !Arc::ptr_eq(job, existing));
             return Err(reason.into());
         }
-        ensure!(launched, "shell job failed to start");
-        pending.0 = None;
+        ensure!(
+            startup != Startup::Releasing,
+            "shell job start unconfirmed, command may have had effects"
+        );
+        ensure!(startup == Startup::Started, "shell job failed to start");
         Ok(job.info())
     }
 
@@ -512,6 +546,11 @@ impl Jobs {
                 .iter()
                 .any(|info| info.status == JobStatus::CleanupUnconfirmed),
             "shell job cleanup unconfirmed, native ownership retained"
+        );
+        #[cfg(windows)]
+        ensure!(
+            !jobs.iter().any(|job| job.owner.storage_failed()),
+            "Windows shell job storage cleanup failed"
         );
         self.table()
             .jobs

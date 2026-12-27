@@ -3,9 +3,10 @@
 
 use kuru_platform::windows::pipe::Pipe;
 use kuru_platform::windows::process::{
-    CommandSyntax, NativeChild, NativeSpawnSpec, StandardStream, Stdio, configured_command,
-    current_process_handle, duplicate_inherited_process_handle, environment_key_eq,
-    inherited_stdio, merge_environment, resolve_executable, system_directory, wait_process_handle,
+    CommandSyntax, Lifetime, NativeChild, NativeSpawnSpec, StandardStream, Stdio,
+    configured_command, current_process_handle, duplicate_inherited_process_handle,
+    environment_key_eq, fixed_drive, inherited_stdio, merge_environment, resolve_executable,
+    system_directory, wait_process_handle,
 };
 use std::{
     ffi::{OsStr, OsString},
@@ -29,6 +30,51 @@ fn environment(root: &Path) -> Vec<(OsString, OsString)> {
         }
     }
     env
+}
+
+#[test]
+fn shell_drive_preflight_requires_an_absolute_local_disk_path() {
+    let system = system_directory().unwrap();
+    assert!(fixed_drive(&system));
+    assert!(fixed_drive(&system.canonicalize().unwrap()));
+    for path in [
+        "relative",
+        r"\rooted",
+        "C:relative",
+        r"\\server\share\project",
+        r"\\?\UNC\server\share\project",
+        r"\\.\pipe\service",
+    ] {
+        assert!(!fixed_drive(Path::new(path)), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn isolated_launch_requires_an_owned_job_before_registering_storage() {
+    let dir = tempfile::tempdir().unwrap();
+    for lifetime in [
+        Lifetime::TrustedSupervisor,
+        Lifetime::IndependentService,
+        Lifetime::FixtureBreakawayJob,
+    ] {
+        // A missing executable distinguishes preflight from a failed create.
+        let mut spec = NativeSpawnSpec::new(dir.path().join("absent.exe"), dir.path().to_owned());
+        spec.lifetime = lifetime;
+        spec.stdout = Stdio::Pipe;
+        spec.stderr = Stdio::Pipe;
+        let mut storage = None;
+        let error = spec
+            .spawn_isolated(false, &mut storage)
+            .await
+            .err()
+            .expect("isolation requires the owned Job");
+        assert_eq!(
+            error.kind(),
+            std::io::ErrorKind::InvalidInput,
+            "{lifetime:?}"
+        );
+        assert!(storage.is_none(), "{lifetime:?}");
+    }
 }
 
 #[tokio::test]

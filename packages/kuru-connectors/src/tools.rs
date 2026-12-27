@@ -247,7 +247,7 @@ use profiles::{Launch, SetupRefused};
 /// needs native enforcement. MCP servers keep their own authority.
 pub struct ToolHost {
     files: FileTools,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     shell_user_config: Option<PathBuf>,
     subscription: bool,
     language: Option<language::Servers>,
@@ -556,7 +556,7 @@ impl ToolHost {
         root_guard.revalidate()?;
         Ok(Self {
             subscription: config.provider == "codex",
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             shell_user_config: None,
             mcp: McpHosts::with_retained_root(root_guard.clone(), &config.mcp)?
                 .with_unavailable(&config.unavailable.mcp),
@@ -612,7 +612,7 @@ impl ToolHost {
             .context("missing user configuration root")?;
         let prefix = existing.canonicalize()?;
         let resolved = prefix.join(absolute.strip_prefix(existing)?);
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         {
             // An extra cache root could cover configuration outside the
             // ordinary workspace. Keep that write exclusion as well.
@@ -1147,16 +1147,21 @@ impl ToolHost {
             .advertises(&PermissionSelector::native(NativeTool::Shell))
         {
             let authority = self.permissions.shell_description()?;
+            let location = if cfg!(windows) {
+                "for the project"
+            } else {
+                "in the project cwd"
+            };
             specs.push(spec(
                 "shell",
                 &format!(
-                    "Execute in the project cwd. Shell profile: {authority}. Restricted profiles require OS enforcement or the command is refused. Only the documented compatibility environment is inherited. Output is capped. The default stops after 30 seconds without bounded progress. Set timeout_ms for a total of up to 120 seconds."
+                    "Execute a command {location}. Shell profile: {authority}. Restricted profiles require OS enforcement or the command is refused. Only the documented compatibility environment is inherited. Output is capped. The default stops after 30 seconds without bounded progress. Set timeout_ms for a total of up to 120 seconds."
                 ),
                 &["command"],
                 &["command"],
             ));
             let background = format!(
-                "Start one command in the project cwd. Shell profile: {authority}. Restricted profiles require OS enforcement or the command is refused. It runs until exit, stop or session end, without a time limit. Save the returned handle."
+                "Start one command {location}. Shell profile: {authority}. Restricted profiles require OS enforcement or the command is refused. It runs until exit, stop or session end, without a time limit. Save the returned handle."
             );
             for (selector, name, description, field) in [
                 (
@@ -3358,13 +3363,14 @@ pub(crate) async fn shell_with_progress(
 ) -> Result<String> {
     let root = root_guard.path().to_owned();
     #[cfg(windows)]
-    let _ = launch;
-    #[cfg(windows)]
     return registry
         .execute(
             root_guard,
-            root,
-            command.into(),
+            crate::windows_shell::Request {
+                path: root,
+                source: command.into(),
+                launch,
+            },
             limit,
             progress.cloned(),
             hold,
@@ -3426,8 +3432,7 @@ fn windows_shell_fixture_stage_path() -> Option<PathBuf> {
 #[cfg(windows)]
 pub(crate) async fn windows_shell_owned(
     root_guard: &Directory,
-    root: &Path,
-    command: &str,
+    request: &mut crate::windows_shell::Request,
     progress: Option<&crate::ShellProgress>,
     control: &crate::windows_shell::Control,
     retained: &mut Option<kuru_platform::windows::process::NativeChild>,
@@ -3436,6 +3441,13 @@ pub(crate) async fn windows_shell_owned(
     use base64::Engine;
     use kuru_platform::windows::process::{
         Stdio, configured_command, system_directory, wait_process_handle,
+    };
+    use profiles::windows::{BOOTSTRAP, Channel};
+    let root = request.path.as_path();
+    let command = request.source.as_str();
+    let boundary = match &mut request.launch {
+        Launch::Restricted(boundary) => Some(boundary.as_mut()),
+        _ => None,
     };
     ensure!(!command.trim().is_empty(), "shell command is empty");
     // This is deliberately authorized PowerShell source, not command argv.
@@ -3474,7 +3486,11 @@ pub(crate) async fn windows_shell_owned(
         before_imports = before_imports,
         after_management = after_management,
         after_utility = after_utility,
-        command = command
+        command = if boundary.is_some() {
+            BOOTSTRAP
+        } else {
+            command
+        }
     );
     let bytes: Vec<_> = source.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let mut args: Vec<std::ffi::OsString> = [
@@ -3501,18 +3517,38 @@ pub(crate) async fn windows_shell_owned(
     // This owned stock-shell launch must reconstruct its own module paths: a
     // PowerShell 7 parent can otherwise leave incompatible modules through Kuru.
     // Generic configured commands retain their caller's deliberate environment.
-    let environment = windows_shell_environment(std::env::vars_os(), &system_directory)?;
-    let mut spec = configured_command(program.as_os_str(), &args, root, environment)?;
-    spec.stdout = Stdio::Pipe;
-    spec.stderr = Stdio::Pipe;
-    // blocking-review: Reject a swapped root at the last point before handing off the spawn.
-    root_guard.revalidate()?;
-    control.check_launch()?;
-    *retained = Some(
-        spec.spawn()
+    let mut isolated = if let Some(boundary) = boundary {
+        let mut spec = boundary.spec(program, args, &system_directory)?;
+        spec.stdout = Stdio::Pipe;
+        spec.stderr = Stdio::Pipe;
+        control.check_launch()?;
+        let launch = spec
+            .spawn_isolated(boundary.internet(), &mut boundary.bootstrap)
             .await
-            .context("cannot start Windows PowerShell")?,
-    );
+            .map_err(|_| SetupRefused("Windows process isolation unavailable"))?;
+        let child = retained.insert(launch.child);
+        let Ok((requests, replies)) = launch.channels else {
+            // The root was created, even when the token or Job check failed.
+            // The retained worker must settle it before any setup retry.
+            native_cleanup::terminate_job(child, Some(&control.clock)).await?;
+            return Err(SetupRefused("Windows process isolation verification failed").into());
+        };
+        Some((Channel { requests, replies }, boundary))
+    } else {
+        let environment = windows_shell_environment(std::env::vars_os(), &system_directory)?;
+        let mut spec = configured_command(program.as_os_str(), &args, root, environment)?;
+        spec.stdout = Stdio::Pipe;
+        spec.stderr = Stdio::Pipe;
+        // blocking-review: Reject a swapped root at the last point before handing off the spawn.
+        root_guard.revalidate()?;
+        control.check_launch()?;
+        *retained = Some(
+            spec.spawn()
+                .await
+                .context("cannot start Windows PowerShell")?,
+        );
+        None
+    };
     let child = retained
         .as_mut()
         .context("Windows shell owner was not retained")?;
@@ -3523,11 +3559,14 @@ pub(crate) async fn windows_shell_owned(
     let mut err = ShellCapture::for_progress(progress);
     let clock = &control.clock;
     let job = progress.and_then(crate::ShellProgress::job);
-    if let Some(job) = job {
+    let mut refused = None;
+    if isolated.is_none()
+        && let Some(job) = job
+    {
         job.launched(clock);
     }
     let operation = async {
-        let (_, _, status) = tokio::try_join!(
+        let (_, _, status, ()) = tokio::try_join!(
             out.read_with_progress(
                 &mut stdout,
                 progress,
@@ -3547,6 +3586,19 @@ pub(crate) async fn windows_shell_owned(
                 }
                 Ok(status)
             },
+            async {
+                if let Some((channel, boundary)) = &mut isolated {
+                    if let Err(error) = channel.start(boundary, control, command, job).await {
+                        refused = error.downcast_ref::<SetupRefused>().copied();
+                        return Err(error);
+                    }
+                    if let Some(job) = job {
+                        job.launched(clock);
+                    }
+                    channel.serve(boundary, control).await?;
+                }
+                Ok(())
+            },
         )?;
         out.finish()?;
         err.finish()?;
@@ -3556,7 +3608,7 @@ pub(crate) async fn windows_shell_owned(
         biased;
         () = control.cancelled() => Err(ShellFailureCategory::Cancelled),
         () = clock.elapsed() => Err(ShellFailureCategory::TimedOut),
-        result = operation => result.map_err(|_| ShellFailureCategory::CaptureFailed),
+        result = operation => result.map_err(|_| control.interruption().unwrap_or(ShellFailureCategory::CaptureFailed)),
     };
     let mut cleanup_unconfirmed = false;
     let result = match result {
@@ -3593,6 +3645,14 @@ pub(crate) async fn windows_shell_owned(
     clock.cleaning_until(tokio::time::Instant::now() + CLEANUP_IDLE);
     let cleanup = async {
         let (out, err) = tokio::join!(stdout.close(CLEANUP_IDLE), stderr.close(CLEANUP_IDLE),);
+        if let Some((channel, _)) = &mut isolated {
+            let (r, w) = tokio::join!(
+                channel.requests.close(CLEANUP_IDLE),
+                channel.replies.close(CLEANUP_IDLE)
+            );
+            r?;
+            w?;
+        }
         out?;
         err?;
         Ok::<_, anyhow::Error>(())
@@ -3606,6 +3666,9 @@ pub(crate) async fn windows_shell_owned(
         Err(category) => {
             if cleanup.is_err() {
                 cleanup_unconfirmed = true;
+            }
+            if !cleanup_unconfirmed && let Some(refused) = refused {
+                return Err(refused.into());
             }
             Err(shell_failure_with_cleanup(
                 category,

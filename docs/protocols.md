@@ -700,11 +700,13 @@ select the profile. Configured MCP servers retain their own permissions.
 The [Linux launch requirements](configuration.md#restrictive-profiles-on-linux)
 apply equally to background and foreground commands. An unsupported host
 or missing early Rust host dispatcher refuses the operation before execution.
-On [Windows](configuration.md#restrictive-profiles-on-windows), both
-restrictive profiles are unavailable. The operating system controls tested
-could not prevent access through other names for protected files. A refusal
-does not return a running job handle. A one-use offer includes the fixed
-setup reason and warns that unrestricted access includes private state.
+On [Windows](configuration.md#restrictive-profiles-on-windows), an isolated
+PowerShell process must complete setup before Kuru releases the command.
+The initial shell has checked file commands over private handles. Windows
+restricts direct project access, local services and network use throughout
+the process tree. No new RPC method, listener or credential is involved.
+A refusal does not return a running job handle. A one-use offer includes
+the setup reason and warns that unrestricted access includes private state.
 
 The unrestricted shell receives a finite compatibility subset of inherited
 environment variables for command discovery, home/profile, temporary paths,

@@ -286,13 +286,13 @@ async fn later_session() -> Result<()> {
 #[tokio::test]
 async fn an_earlier_project_keeps_collectives_note_and_its_own_group_reply() -> Result<()> {
     kuru_memory::test_support::closing(async {
-        let (_root, mut h) = reopened(
+        let (_root, mut h) = Box::pin(reopened(
             Mode::Jungian,
             Mode::Ifs,
             "Collective",
             "Bridge",
             "Trace a recurring pattern",
-        )
+        ))
         .await?;
         h.shutdown(false).await?;
         h.memory.close().await

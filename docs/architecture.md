@@ -938,6 +938,20 @@ fixture explicitly grants execution of its own image to run thread and
 network probes. The CLI and SDK use the ordinary system-image rule even
 when compiled with test support.
 
+A restricted Windows launch creates the suspended system PowerShell in the
+owned Job. The platform verifies the effective package SID, less privileged
+AppContainer token, effective access, capabilities and Job before resume.
+Only the fixed bootstrap runs while Windows' fresh package storage is
+available. It loads the stock modules and opens two inherited one-way
+handles. Kuru removes its own registration and verifies that the package
+directory is gone before sending the command. The bootstrap
+provides PowerShell file commands. Every frame is untrusted. The owning
+worker bounds its size and checks the requested operation against retained
+directories before accessing a live file. It never evaluates source or
+grants a directory handle to the process. Output capture is independent
+of this channel. The worker retains the Job, roots and temporary directory
+until the process tree settles.
+
 For a named local user, Linux verifies the retained directory identities
 of the data tree and selected profile at handoff. macOS uses the kernel
 spelling of the enclosing tree. Both keep the private and configuration

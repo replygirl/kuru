@@ -9,6 +9,8 @@ use tokio::{io::AsyncReadExt, net::TcpListener, time::timeout};
 
 #[cfg(target_os = "macos")]
 mod profiles;
+#[cfg(windows)]
+mod windows_profiles;
 
 fn scope() -> JobScope {
     JobScope {
@@ -144,9 +146,12 @@ async fn shell_profile_refuses_before_start_and_binds_one_unrestricted_attempt()
         );
         #[cfg(windows)]
         {
-            assert!(cause.contains("Windows") && cause.contains("hard links"));
-            assert!(spec.description.contains(cause));
-            assert!(!spec.description.contains("No access to private state"));
+            assert!(cause.contains("Windows private state boundary unavailable"));
+            assert!(
+                spec.description
+                    .contains("checked PowerShell file commands")
+            );
+            assert!(spec.description.contains("No access to private state"));
         }
         let mut forged = args.clone();
         forged["profile"] = json!("unrestricted");

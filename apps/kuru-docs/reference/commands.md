@@ -196,8 +196,11 @@ the command. Choose Once for this request only. Session and Always may
 also authorize later requests from parts. Press <kbd>Esc</kbd> to cancel.
 Kuru stops the group or Job it owns. A process that leaves it can survive.
 
-Commands run in the project root with closed input and the built-in
-shell's limited environment. They skip actor hooks. **The default
+Commands use the project root, closed input and the built-in shell's
+limited environment. On [restricted Windows shells](./tools#restrictive-profiles-on-windows),
+the project root is the logical location of the initial PowerShell file
+commands. Native programs start in the Windows system directory. Commands
+skip actor hooks. **The default
 [profile](./tools#shell-profiles) is unrestricted.** Kuru records the command, bounded output and exit status as
 user evidence without starting a turn. Subsequent prompts may include
 that history. Only recognizable secrets are filtered from the command

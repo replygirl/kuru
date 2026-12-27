@@ -461,9 +461,12 @@ process group or Windows Job. A process that leaves it can survive.
 An uncertain cleanup or save does not undo the command. Check its effects
 before running it again.
 
-Commands use `sh` or stock Windows PowerShell in the project root with
-closed input and captured output. Use your own terminal for interactive
-programs. The built-in shell passes a limited set of command search,
+Commands use `sh` or stock Windows PowerShell with closed input and
+captured output. They start in the project root except under
+[restrictive Windows profiles](configuration.md#restrictive-profiles-on-windows).
+There, the initial PowerShell file commands use the project as their
+logical location. The native working directory is the Windows system
+directory. Use your own terminal for interactive programs. The built-in shell passes a limited set of command search,
 home, temporary, locale and standard platform paths. It omits other
 exports, provider keys, proxy settings and inherited `PSModulePath`.
 **The default is unrestricted.** Commands can access Kuru's private state,

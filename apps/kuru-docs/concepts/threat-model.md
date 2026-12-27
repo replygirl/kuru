@@ -16,10 +16,13 @@ stay excluded inside writable directories. Check for existing public
 hard links before sharing a folder. Approving an unrestricted retry
 can repeat changes made before a permission error.
 
-On [Windows](../reference/tools#restrictive-profiles-on-windows), Kuru refuses
-both restrictive profiles before launch. A Windows Job manages descendants
-but leaves the shell's access to files and services intact. Decline the
-unrestricted option if you need an enforced boundary.
+On [Windows](../reference/tools#restrictive-profiles-on-windows), Windows
+restricts the shell and its descendants with a less privileged AppContainer.
+The initial PowerShell session can ask Kuru for checked file operations.
+Programs receive no direct project grant. Keep private files out of locations
+shared with restricted Windows apps. If isolation is unavailable, Kuru
+refuses the operation. Decline any unrestricted attempt if you need these
+protections. A Windows Job alone controls only process lifetime.
 
 ## Local data and providers
 

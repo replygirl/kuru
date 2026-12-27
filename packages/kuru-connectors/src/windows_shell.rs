@@ -17,7 +17,23 @@ use crate::{
     command_time::{CommandTime, Limit},
     native_cleanup::{self, CLEANUP_IDLE, POLL},
     shell_diagnostic::{ShellCapture, ShellFailureCategory, failure_with_cleanup},
+    tools::profiles::{Launch, SetupRefused},
 };
+
+pub(crate) struct Request {
+    pub(crate) path: PathBuf,
+    pub(crate) source: String,
+    pub(crate) launch: Launch,
+}
+
+impl Request {
+    fn release(&mut self) -> Result<()> {
+        if let Launch::Restricted(boundary) = &mut self.launch {
+            boundary.release()?;
+        }
+        Ok(())
+    }
+}
 
 pub(crate) struct ShellRegistry {
     inner: Arc<Inner>,
@@ -30,6 +46,7 @@ struct Inner {
 #[derive(Default)]
 struct State {
     closing: bool,
+    storage_failed: bool,
     owners: BTreeMap<u64, Arc<Control>>,
 }
 pub(crate) struct Control {
@@ -38,12 +55,18 @@ pub(crate) struct Control {
     changed: Notify,
 }
 impl Control {
-    pub(crate) fn check_launch(&self) -> Result<()> {
-        let category = if self.cancelled.load(Ordering::Acquire) {
-            ShellFailureCategory::Cancelled
+    pub(crate) fn interruption(&self) -> Option<ShellFailureCategory> {
+        if self.cancelled.load(Ordering::Acquire) {
+            Some(ShellFailureCategory::Cancelled)
         } else if self.clock.expired() {
-            ShellFailureCategory::TimedOut
+            Some(ShellFailureCategory::TimedOut)
         } else {
+            None
+        }
+    }
+
+    pub(crate) fn check_launch(&self) -> Result<()> {
+        let Some(category) = self.interruption() else {
             return Ok(());
         };
         Err(crate::shell_diagnostic::failure(
@@ -89,6 +112,28 @@ struct Worker {
     registry: Weak<Inner>,
     id: u64,
 }
+impl Worker {
+    // Storage errors can arrive after a cancelled caller has gone away.
+    // Keep the outcome visible to job stop and host shutdown independently
+    // of whether any native process owner is still registered.
+    fn release(&self, request: &mut Request) -> Result<()> {
+        if request.release().is_ok() {
+            return Ok(());
+        }
+        if let Some(registry) = self.registry.upgrade() {
+            registry
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .storage_failed = true;
+        }
+        Err(crate::shell_diagnostic::failure(
+            ShellFailureCategory::CleanupUnconfirmed,
+            &ShellCapture::new(),
+        ))
+    }
+}
+
 impl Drop for Worker {
     fn drop(&mut self) {
         if let Some(registry) = self.registry.upgrade() {
@@ -117,13 +162,12 @@ impl ShellRegistry {
     pub(crate) async fn execute(
         &self,
         root: Arc<Directory>,
-        path: PathBuf,
-        command: String,
+        mut request: Request,
         limit: Limit,
         progress: Option<crate::ShellProgress>,
         hold: Option<InvocationHold>,
     ) -> Result<String> {
-        ensure!(!command.trim().is_empty(), "shell command is empty");
+        ensure!(!request.source.trim().is_empty(), "shell command is empty");
         let control = Arc::new(Control {
             clock: limit.start(None),
             cancelled: AtomicBool::new(false),
@@ -165,8 +209,7 @@ impl ShellRegistry {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     runtime.block_on(crate::tools::windows_shell_owned(
                         &root,
-                        &path,
-                        &command,
+                        &mut request,
                         progress.as_ref(),
                         &control,
                         &mut owner,
@@ -183,7 +226,8 @@ impl ShellRegistry {
                     Err(error)
                         if error
                             .downcast_ref::<crate::shell_diagnostic::ProjectedShellDiagnostic>()
-                            .is_some() =>
+                            .is_some()
+                            || error.is::<SetupRefused>() =>
                     {
                         Err(error)
                     }
@@ -211,14 +255,24 @@ impl ShellRegistry {
                     .is_some_and(|owner| !matches!(owner.try_wait(), Ok(Some(_))));
                 if !retaining {
                     drop(owner);
+                    let result = worker.release(&mut request).and(result);
+                    drop(request);
                     drop(runtime);
                     drop(hold);
                     drop(worker);
                     let _ = reply.send(result);
                     return;
                 }
-                // Existing result/refusal is available before a retained cleanup
-                // retry. This thread owns the actual child and immutable hold.
+                // Do not offer an unrestricted retry while native cleanup
+                // is pending, even if startup had refused before user code.
+                let result = match result {
+                    Err(error) if error.is::<SetupRefused>() => Err(failure_with_cleanup(
+                        ShellFailureCategory::CleanupUnconfirmed,
+                        true,
+                        &ShellCapture::new(),
+                    )),
+                    result => result,
+                };
                 let _ = reply.send(result);
                 if let Some(mut owner) = owner {
                     runtime.block_on(async {
@@ -232,6 +286,10 @@ impl ShellRegistry {
                         }
                     });
                 }
+                // The live roots and private temporary directory remain held
+                // until the last process has left the Job.
+                let _ = worker.release(&mut request);
+                drop(request);
                 drop(hold);
                 drop(worker);
             })
@@ -276,6 +334,14 @@ impl ShellRegistry {
             .is_empty()
     }
 
+    pub(crate) fn storage_failed(&self) -> bool {
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .storage_failed
+    }
+
     pub(crate) async fn wait_for_cleanup(&self) -> Result<()> {
         let handoff = tokio::time::Instant::now() + CLEANUP_IDLE;
         loop {
@@ -289,7 +355,13 @@ impl ShellRegistry {
                 .values()
                 .map(|control| control.clock.shutdown_until(handoff))
                 .min();
-            let Some(until) = until else { return Ok(()) };
+            let Some(until) = until else {
+                ensure!(
+                    !self.storage_failed(),
+                    "Windows shell storage cleanup failed"
+                );
+                return Ok(());
+            };
             ensure!(
                 tokio::time::Instant::now() < until,
                 "Windows shell cleanup remains unconfirmed; ownership is retained"
@@ -333,8 +405,11 @@ mod tests {
                     let result = registry
                         .execute(
                             directory,
-                            path,
-                            "[Console]::Write('complete')".into(),
+                            Request {
+                                path,
+                                source: "[Console]::Write('complete')".into(),
+                                launch: Launch::Unrestricted,
+                            },
                             Limit::Total(crate::IO_TIMEOUT),
                             None,
                             Some(hold),

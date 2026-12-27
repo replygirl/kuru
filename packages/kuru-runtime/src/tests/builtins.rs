@@ -362,7 +362,7 @@ async fn reopened(
     owner: &str,
     peer: &str,
     register: &str,
-) -> Result<(TempDir, Harness)> {
+) -> Result<(TempDir, Box<Harness>)> {
     let root = tempfile::tempdir()?;
     let memory = MemoryStore::temporary().await?;
     let config = Config {
@@ -379,47 +379,58 @@ async fn reopened(
         }
         answer("stored answer")
     });
-    let original = ModeDeclaration::reference(mode).resolve(32)?;
-    let old_version = crate::mode_version(&original);
-    let mut old = Harness::new_with_test_profile(
-        config.clone(),
-        root.path(),
-        memory.clone(),
-        fake.clone(),
-        None,
-        original,
-    )
-    .await?;
-    let id = old.session.id.clone();
-    let cast = old.topology.parts.clone();
     let token = CancellationToken::new();
-    let remembered = old.run_for("retain note", Some(owner)).await?;
-    assert_eq!(offered(&remembered, "remember"), [ToolOutcome::Ok]);
-    let alliance = old
-        .relate(RelationshipKind::Alliance, vec![peer.into(), owner.into()])
+    // Separate poll frames keep the two harness constructors off each other's
+    // stack in unoptimized tests. Only the evidence survives the old driver.
+    let (id, cast, old_version, alliance, answer) = Box::pin(async {
+        let original = ModeDeclaration::reference(mode).resolve(32)?;
+        let old_version = crate::mode_version(&original);
+        let mut old = Harness::new_with_test_profile(
+            config.clone(),
+            root.path(),
+            memory.clone(),
+            fake.clone(),
+            None,
+            original,
+        )
         .await?;
-    let answer = old
-        .run_controlled("old question", Some(&alliance.id), "old-group", &token)
-        .await?;
-    assert_eq!(answer.speaker, alliance.id);
-    assert!(!take(&fake).is_empty());
-    old.shutdown(false).await?;
-    drop(old);
+        let id = old.session.id.clone();
+        let cast = old.topology.parts.clone();
+        let remembered = old.run_for("retain note", Some(owner)).await?;
+        assert_eq!(offered(&remembered, "remember"), [ToolOutcome::Ok]);
+        let alliance = old
+            .relate(RelationshipKind::Alliance, vec![peer.into(), owner.into()])
+            .await?;
+        let answer = old
+            .run_controlled("old question", Some(&alliance.id), "old-group", &token)
+            .await?;
+        assert_eq!(answer.speaker, alliance.id);
+        assert!(!take(&fake).is_empty());
+        old.shutdown(false).await?;
+        anyhow::Ok((id, cast, old_version, alliance, answer))
+    })
+    .await?;
 
-    let mut h = Harness::new(config, root.path(), memory.clone(), fake.clone(), Some(&id)).await?;
-    assert_eq!(h.topology.parts, cast);
-    assert_ne!(crate::mode_version(&h.profile), old_version);
-    let reused = h
-        .run_controlled("old question", Some(&alliance.id), "old-group", &token)
-        .await?;
-    assert_eq!(reused.text, answer.text);
-    assert_eq!(reused.speaker, answer.speaker);
-    assert!(
-        h.run_controlled("new question", Some(&alliance.id), "new-group", &token)
-            .await
-            .is_err()
-    );
-    assert!(take(&fake).is_empty());
+    let mut h = Box::pin(async {
+        let mut h = Box::new(
+            Harness::new(config, root.path(), memory.clone(), fake.clone(), Some(&id)).await?,
+        );
+        assert_eq!(h.topology.parts, cast);
+        assert_ne!(crate::mode_version(&h.profile), old_version);
+        let reused = h
+            .run_controlled("old question", Some(&alliance.id), "old-group", &token)
+            .await?;
+        assert_eq!(reused.text, answer.text);
+        assert_eq!(reused.speaker, answer.speaker);
+        assert!(
+            h.run_controlled("new question", Some(&alliance.id), "new-group", &token)
+                .await
+                .is_err()
+        );
+        assert!(take(&fake).is_empty());
+        anyhow::Ok(h)
+    })
+    .await?;
     h.set_mode(away).await?;
     h.run("other mode").await?;
     assert!(!serde_json::to_string(&take(&fake))?.contains(PRIVATE));
@@ -442,15 +453,21 @@ async fn reopened(
 }
 
 async fn upgrade() -> Result<()> {
-    let (_root, mut h) = reopened(
+    let (_root, mut h) = Box::pin(reopened(
         Mode::Ifs,
         Mode::Jungian,
         "Witness",
         "Guardian",
         "concrete safeguard",
-    )
+    ))
     .await?;
     let memory = h.memory.clone();
+    Box::pin(verify_retirement(&mut h)).await?;
+    h.shutdown(false).await?;
+    memory.close().await
+}
+
+async fn verify_retirement(h: &mut Harness) -> Result<()> {
     let cast = h.topology.parts.clone();
     // A previously known peer can still be archived reversibly. The
     // named role with only one remaining member must stay represented.
@@ -473,8 +490,7 @@ async fn upgrade() -> Result<()> {
     assert_eq!(h.topology.parts, cast);
     assert!(h.actors.contains_key(&retired));
     assert_eq!(h.notes_for(&retired, 3).await?.notes[0].content, PRIVATE);
-    h.shutdown(false).await?;
-    memory.close().await
+    Ok(())
 }
 
 /// The opening has three places and a group can have four members. Focus still

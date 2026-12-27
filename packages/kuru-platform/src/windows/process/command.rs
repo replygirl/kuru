@@ -12,6 +12,26 @@ use std::{
 };
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 
+/// Preflight the drive itself before admitting a directory to a local
+/// process policy. Callers still need checked, reparse-free path handles.
+pub fn fixed_drive(path: &Path) -> bool {
+    use windows_sys::Win32::{
+        Storage::FileSystem::GetDriveTypeW, System::WindowsProgramming::DRIVE_FIXED,
+    };
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return false;
+    };
+    if !path.is_absolute() || !letter.is_ascii_alphabetic() {
+        return false;
+    }
+    let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: the local array is a terminated drive-root string.
+    unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
+}
+
 /// Resolve the OS directory without trusting PATH, COMSPEC or user variables.
 pub fn system_directory() -> io::Result<PathBuf> {
     let mut buffer = vec![0u16; 260];

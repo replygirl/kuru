@@ -17,9 +17,12 @@ availability; there is no response-time guarantee.
 Report cross-project or cross-part memory exposure, bypasses of file-tool
 capabilities, protocol authentication failures and unsafe installer updates here.
 Report vulnerabilities in external providers or dependencies to their maintainers.
-Shell execution, when explicitly enabled, uses the user's process permissions;
-it is not an operating-system sandbox. See [protocols](docs/protocols.md) and
-[configuration](docs/configuration.md) for supported behavior.
+Approved shell commands default to unrestricted process permissions, including
+access to private state. The [shell profiles](docs/configuration.md#shell-profiles)
+describe the protections available on each host. On Windows, report problems with
+the restricted process token, descendant isolation or checked file operations.
+An unrestricted retry can repeat earlier effects. See [protocols](docs/protocols.md)
+for the approval and result contract.
 
 [Project memory sealing](docs/memory.md#project-protection) is optional.
 It protects project text and subsequent native backups copied without
