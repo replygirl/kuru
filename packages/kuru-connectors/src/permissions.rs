@@ -547,6 +547,13 @@ impl PermissionService {
         {
             PermissionAction::Deny => return Ok(PermissionOutcome::Denied),
             PermissionAction::Allow => return Ok(PermissionOutcome::Authorized),
+            // The actual question is the prompt. Never mint a grant for it,
+            // ask a second time or consult any remembered permission.
+            PermissionAction::Ask
+                if *invocation.selector() == PermissionSelector::native(NativeTool::AskUser) =>
+            {
+                return Ok(PermissionOutcome::Authorized);
+            }
             PermissionAction::Ask => {}
         }
 
@@ -711,7 +718,11 @@ const fn native_label(name: NativeTool) -> &'static str {
         NativeTool::FileWrite => "file write",
         NativeTool::FileDelete => "file delete",
         NativeTool::Shell => "shell",
+        NativeTool::ShellStart => "shell_start",
+        NativeTool::ShellPoll => "shell_poll",
+        NativeTool::ShellKill => "shell_kill",
         NativeTool::WebFetch => "web fetch",
+        NativeTool::AskUser => "question for the person",
     }
 }
 

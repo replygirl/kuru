@@ -588,7 +588,11 @@ async fn judge_live_replies() -> Result<()> {
                 NativeTool::FileWrite,
                 NativeTool::FileDelete,
                 NativeTool::Shell,
+                NativeTool::ShellStart,
+                NativeTool::ShellPoll,
+                NativeTool::ShellKill,
                 NativeTool::WebFetch,
+                NativeTool::AskUser,
             ]
             .into_iter()
             .map(|name| PermissionRule {

@@ -114,7 +114,19 @@ impl Harness {
             })
             .await;
         cancellation.check()?;
-        let page = page.map_err(|error| explain(&error))?;
+        let mut page = page.map_err(|error| explain(&error))?;
+        if let Some(named) = self.named_askers(sender) {
+            let topology = &self.topology;
+            let parts = topology.parts.iter().map(|part| &part.id);
+            let authors: BTreeSet<_> = parts
+                .chain(topology.relationships.iter().map(|relation| &relation.id))
+                .collect();
+            for hit in &mut page.hits {
+                if authors.contains(&hit.owner) && !named.contains(&hit.owner) {
+                    hit.owner = "part".into();
+                }
+            }
+        }
         project(page, self.tool_batches.result_context(sender, call).budget)
     }
 }

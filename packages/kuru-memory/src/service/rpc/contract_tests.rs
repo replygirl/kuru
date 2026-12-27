@@ -1705,7 +1705,10 @@ fn session_turn_checkpoint_samples() -> Vec<crate::SessionTurnCheckpoint> {
             expected_node_id: "node".into(),
             expected_count: 0,
             before: crate::TurnBoundary::Deliberation(1),
+            // The pin covers both ordinary rewrite flags and the optional
+            // question shape. A real exchange carries no rewrite flags.
             rewritten: vec![false],
+            question: Some(sample_public_question()),
         },
         SessionTurnCheckpoint::ShellEvidence {
             expected_generation: 0,
@@ -2692,8 +2695,9 @@ fn wire_surface() -> Result<String> {
             after_terminal_entries: 0,
             entries: vec![crate::TurnAddition {
                 before: crate::TurnBoundary::Speaking(1),
-                text: "correction".into(),
-                rewritten: true,
+                text: "answer".into(),
+                rewritten: false,
+                question: Some(sample_public_question()),
             }],
         })?)
     ));
@@ -2712,6 +2716,14 @@ fn wire_surface() -> Result<String> {
     ));
     lines.push(String::new());
     Ok(lines.join("\n"))
+}
+
+fn sample_public_question() -> Box<kuru_core::PublicQuestion> {
+    Box::new(kuru_core::PublicQuestion {
+        actor: "part".into(),
+        name: "Speaker".into(),
+        prompt: "How?".into(),
+    })
 }
 
 fn recorded_protocol(surface: &str) -> Option<(u16, u16)> {

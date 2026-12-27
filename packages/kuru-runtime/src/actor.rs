@@ -318,6 +318,8 @@ pub(crate) struct Work {
     pub received: Vec<Message>,
     /// These modes can admit a public quotation as persistent context.
     pub public_origins: bool,
+    /// Who the public transcript may name to this reader. None is everyone.
+    pub named_askers: Option<BTreeSet<String>>,
     pub recalled: Option<Box<kuru_memory::HistoryWindow>>,
     pub compaction_notices: CompactionNotices,
     pub events: broadcast::Sender<crate::Event>,
@@ -803,6 +805,7 @@ impl WorkerSource {
                                 &work.memory,
                                 PUBLIC_WINDOW,
                                 &required,
+                                work.named_askers.as_ref(),
                                 &work.cancellation,
                             )
                             .await?
@@ -1680,6 +1683,7 @@ async fn read_public_window(
     memory: &ActorMemory,
     limit: usize,
     required: &[Message],
+    named_askers: Option<&BTreeSet<String>>,
     cancellation: &CancellationToken,
 ) -> Result<(Vec<Message>, u64)> {
     let page = cancellation
@@ -1721,6 +1725,16 @@ async fn read_public_window(
                     );
                     visible.extend(record.terminal_entries.drain(..prior));
                     for (index, input) in group.entries.iter().enumerate() {
+                        if let Some(question) = &input.question {
+                            let named =
+                                named_askers.is_none_or(|ids| ids.contains(&question.actor));
+                            visible.extend(if named {
+                                question.messages(&input.text)
+                            } else {
+                                question.unattributed().messages(&input.text)
+                            });
+                            continue;
+                        }
                         let user = Message::text("user", &input.text);
                         visible.push(if input.rewritten {
                             provider_user_entry(memory, &record, &user, Some(index), cancellation)

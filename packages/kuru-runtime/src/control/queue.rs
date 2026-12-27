@@ -227,7 +227,7 @@ impl Composer {
             turn: stored.id().parse().unwrap_or_else(|_| Uuid::new_v4()),
             prompt: stored.prompt().to_owned(),
         };
-        self.host.admit(&mut state, work);
+        self.host.admit_recorded(&mut state, work, stored.id());
         let mut admitted = self
             .host
             .take_pending(&mut state)
@@ -308,10 +308,17 @@ impl Schedule {
 
 impl Host {
     fn admit(&self, state: &mut State, work: Work) {
+        let id = work.turn.to_string();
+        self.admit_recorded(state, work, &id);
+    }
+
+    /// The local client uses a UUID even when retrying a user-chosen
+    /// identifier. Drafts and question answers belong to the recorded ID.
+    fn admit_recorded(&self, state: &mut State, work: Work, recorded: &str) {
         let active = Active {
             turn: work.turn,
             client: work.client,
-            inbox: TurnInbox::new(self.session(), &work.turn.to_string()),
+            inbox: TurnInbox::new(self.session(), recorded),
             stop: CancellationToken::new(),
         };
         state.schedule.active = Some(active);

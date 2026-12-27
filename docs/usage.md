@@ -41,6 +41,7 @@ composer beside their shortcuts; `kuru models` prints the provider's current cat
 | Up / Down in suggestions | Move the highlight without editing |
 | Tab / Shift+Tab | Fill or cycle commands and local argument values |
 | `/help` | Show commands |
+| `/jobs [ID\|stop ID]` | [List, read or stop background commands](interface.md#background-commands) |
 | `/auth` | Check local ChatGPT status and review sharing this project's context |
 | `/login [--device\|--no-browser]` | Sign in to ChatGPT without leaving the session |
 | `/logout` | Sign out of ChatGPT across Kuru processes using this data directory |
@@ -241,7 +242,7 @@ While a message is waiting, take it back to edit before your draft or discard
 it. Take back a command only into an empty draft. The queue and draft share
 128 KiB. Wait for any review prompt to clear before submitting text.
 
-`/help`, `/auth`, `/clients`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
+`/help`, `/auth`, `/clients`, `/jobs`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
 Session changes, `/login`, `/logout`, `/parents`, `/personal` and pickers including `/relationships`,
 `/dreams` and `/undo-dream` require idle submission. Other commands join the queue.
 Each result, even a limited answer, starts the next entry with its
@@ -888,6 +889,24 @@ but an unresolved ask refuses immediately instead of opening a prompt. Shell
 uses your process permissions; it is not a sandbox. See
 [tool permissions](configuration.md#tool-permissions) for legacy flags, explicit
 rules, grant lifetimes and deny precedence.
+
+A part can run a [background command](protocols.md#background-commands)
+with `shell_start` and `{"command":"cargo test"}`. The command runs with
+your process authority. The initiating part can read new output with
+`shell_poll` or end the tree with `shell_kill`. Both take `{"handle":"…"}`.
+Use [`/jobs`](interface.md#background-commands) to manage these from your
+terminal. Direct `kuru tool` calls lack a session owner and cannot start,
+read or stop a job. An unresolved permission ask or denial exits with
+status 3, empty stdout and a JSON error on stderr.
+
+`ask_user` takes one field, for example `{"question":"Which release should I check?"}`.
+Only the person working in the originating interactive terminal can
+[answer or dismiss it](interface.md#public-questions). Direct commands,
+headless runs and remote submissions get `{"status":"unavailable"}`
+without waiting. The normal tool budget and hooks apply. Replaying a
+completed turn never repeats the question.
+If a rule explicitly denies `ask_user`, a direct call exits with status 3
+and reports `permission_denied` on stderr with empty stdout.
 
 With a ChatGPT subscription a part can call `image_read` on a project
 file. The part receives the [prepared pixels](protocols.md#subscription-image-input)

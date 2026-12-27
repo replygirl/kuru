@@ -465,7 +465,11 @@ async fn all_four_reference_modes_select_on_current_reports_and_preserve_request
                         "file_edit",
                         "file_delete",
                         "web_fetch",
+                        "ask_user",
                         "shell",
+                        "shell_start",
+                        "shell_poll",
+                        "shell_kill",
                     ]
                 );
                 let reader = &request.tools[0].parameters;

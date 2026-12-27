@@ -189,7 +189,7 @@ Take back or discard a waiting message before Kuru starts recording it.
 Take-back puts it ahead of existing text. A command needs an empty composer.
 Queue controls pause during an instruction or permission review.
 
-- `/help`, `/auth`, `/clients`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
+- `/help`, `/auth`, `/clients`, `/jobs`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
   The roster and usage reflect the last settled state.
 - Use `/drivers`, `/face`, `/observe` and `/search` while idle.
 - While busy, Kuru refuses session commands, `/login`, `/logout`, `/parents`, `/personal` and
@@ -256,6 +256,7 @@ the session and select the saved text.
 | Command                                      | Action                                                                                                              |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `/help`                                      | Show terminal help                                                                                                  |
+| `/jobs [ID\|stop ID]`                        | [List, read or stop background commands](./tools#background-commands), even while a part is working                 |
 | `/auth`                                      | Check local ChatGPT status and [review project sharing](/guide/authentication#review-a-destination)                 |
 | `/login [--device\|--no-browser]`            | [Sign in](/guide/authentication#sign-in-inside-the-terminal) without leaving the session                            |
 | `/logout`                                    | [Sign out](/guide/authentication#sign-out) across Kuru processes using this data directory                          |
@@ -638,6 +639,19 @@ can hold up to 1,500 images, 14 MiB of prepared Base64 data and 128 MiB
 of decoded pixels. Smaller model and context limits still apply. Repeat
 the same images in order for exact retry. Check pixels for secrets before
 sending. They remain in conversation history and typed exports.
+
+When a part uses `ask_user`, the **Public question** panel shows its
+question. Review each page and press F9 to send your answer. Esc or
+Ctrl+D dismisses it and Ctrl+C interrupts the turn. The part's name,
+question and response join the public transcript. Never enter secrets.
+Answers grant no tool permissions and stay out of composer recall.
+
+The input is a single field such as `{"question":"Which release?"}`.
+Questions can contain up to 2,048 bytes and answers up to 4,096.
+Direct, headless and remote submissions receive
+`{"status":"unavailable"}` without waiting.
+An explicit deny makes a direct call exit with status 3 and report
+`permission_denied` on stderr with empty stdout.
 
 With a ChatGPT subscription a part can use `image_read` to see a
 project image. The prepared pixels go to the calling part and remain

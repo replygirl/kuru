@@ -13,6 +13,7 @@ pub(super) struct Channel {
     requests: Option<mpsc::Receiver<Request>>,
     pending: Option<oneshot::Sender<Answer>>,
     selection: Option<kuru_runtime::CancellationToken>,
+    public_reply: bool,
     /// An accepted link. The server gets its answer once the launcher settles.
     opening: Option<(
         BoxFuture<'static, anyhow::Result<()>>,
@@ -98,6 +99,7 @@ impl Channel {
             if view.busy && !request.reply.is_closed() {
                 let count = match &request.question.input {
                     Input::Form(fields) => fields.len(),
+                    Input::PublicAnswer => 1,
                     Input::Link { .. } => 0,
                 };
                 view.notification_pending = !view.focused;
@@ -119,6 +121,11 @@ impl Channel {
     }
 
     pub fn close(&mut self, view: &mut View) {
+        if self.public_reply {
+            // Show only exchanges confirmed on the public turn, even when
+            // an interrupt races the submit key.
+            view.transcript_navigation.newest_needed = true;
+        }
         *self = Self::default();
         view.question = None;
         view.targets.question = None;
@@ -187,6 +194,7 @@ impl Channel {
         if let Some(reply) = self.pending.take()
             && !reply.is_closed()
         {
+            let public = matches!(prompt.question.input, Input::PublicAnswer);
             if let Input::Link { url, .. } = &prompt.question.input
                 && matches!(answer, Answer::Accept(_))
             {
@@ -199,8 +207,8 @@ impl Channel {
                 // cancellation and surface as an unrelated transport error.
                 selection.cancel();
                 self.pending = Some(reply);
-            } else {
-                let _ = reply.send(answer);
+            } else if reply.send(answer).is_ok() && public {
+                self.public_reply = true;
             }
         }
         view.question = None;

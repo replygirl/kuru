@@ -22,6 +22,7 @@ use serde_json::json;
 
 use crate::{DreamProposal, Event, Harness, ToolOutcome};
 
+mod shell_jobs;
 mod turn_inputs;
 
 #[derive(Clone, Copy)]
@@ -32,6 +33,8 @@ enum Script {
     SpeakingPeer,
     SpeakingFileWrite,
     SpeakingHeldShell,
+    SpeakingQuestion,
+    SessionJob,
 }
 
 struct ScriptedProvider {
@@ -39,6 +42,14 @@ struct ScriptedProvider {
     recipient: String,
     requests: Mutex<Vec<CompletionRequest>>,
     speaking_call_issued: AtomicBool,
+    job: Mutex<Option<ToolCall>>,
+}
+
+pub(super) fn question_provider() -> Arc<dyn Provider> {
+    Arc::new(ScriptedProvider::new(
+        Script::SpeakingQuestion,
+        String::new(),
+    ))
 }
 
 impl ScriptedProvider {
@@ -48,6 +59,7 @@ impl ScriptedProvider {
             recipient,
             requests: Mutex::new(vec![]),
             speaking_call_issued: AtomicBool::new(false),
+            job: Mutex::new(None),
         }
     }
 
@@ -66,6 +78,7 @@ impl Provider for ScriptedProvider {
         let deliberate = request.instructions.contains("Phase: deliberate");
         let speak = request.instructions.contains("Phase: speak and act");
         let calls = match self.script {
+            Script::SessionJob if speak => self.job.lock().unwrap().take().into_iter().collect(),
             Script::DeliberatePeer if deliberate => vec![ToolCall {
                 id: "direct-edge".into(),
                 name: "peer_send".into(),
@@ -86,6 +99,15 @@ impl Provider for ScriptedProvider {
                     id: "speaking-consultation".into(),
                     name: "peer_send".into(),
                     arguments: json!({"to":self.recipient,"message":"consult once"}),
+                }]
+            }
+            Script::SpeakingQuestion
+                if speak && !self.speaking_call_issued.swap(true, Ordering::SeqCst) =>
+            {
+                vec![ToolCall {
+                    id: "question".into(),
+                    name: "ask_user".into(),
+                    arguments: json!({"question":"Original wording?"}),
                 }]
             }
             Script::SpeakingHeldShell
