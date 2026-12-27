@@ -874,15 +874,6 @@ impl ResponsesProvider {
     ) -> Result<reqwest::Response> {
         let started = Instant::now();
         use diagnostics::Operation;
-        let (startup, message) = match operation {
-            Operation::ChatgptCompletion | Operation::ResponsesCompletion => {
-                (self.start_timeout, START_TIMEOUT_MESSAGE)
-            }
-            Operation::ChatgptCatalog | Operation::ResponsesCatalog => (
-                crate::IO_TIMEOUT,
-                "model catalog response headers timed out",
-            ),
-        };
         let environment = self.configured_key()?;
         let mut credentials = match &self.auth {
             Authentication::Subscription { manager, initial } => {
@@ -927,7 +918,20 @@ impl ResponsesProvider {
                         start: tokio::time::Instant::now(),
                         outcome: ProviderRetryOutcome::Interrupted,
                     });
-                let response = tokio::time::timeout(startup, request.send()).await;
+                let response = match operation {
+                    // Keep the multipart upload future off the ordinary completion stack.
+                    Operation::ChatgptDictation => Box::pin(self.upload_dictation(request)).await,
+                    Operation::ChatgptCompletion | Operation::ResponsesCompletion => {
+                        tokio::time::timeout(self.start_timeout, request.send())
+                            .await
+                            .context(START_TIMEOUT_MESSAGE)
+                    }
+                    Operation::ChatgptCatalog | Operation::ResponsesCatalog => {
+                        tokio::time::timeout(crate::IO_TIMEOUT, request.send())
+                            .await
+                            .context("model catalog response headers timed out")
+                    }
+                };
                 if let Some(mut retry) = retry {
                     retry.outcome = if matches!(&response, Ok(Ok(r)) if r.status().is_success()) {
                         ProviderRetryOutcome::Ok
@@ -935,9 +939,7 @@ impl ResponsesProvider {
                         ProviderRetryOutcome::Error
                     };
                 }
-                response
-                    .context(message)?
-                    .map_err(|error| diagnostics::transport(operation, error))?
+                response?.map_err(|error| diagnostics::transport(operation, error))?
             };
             if let Some(observer) = sink.as_mut() {
                 observer.request_progress(Duration::ZERO);
