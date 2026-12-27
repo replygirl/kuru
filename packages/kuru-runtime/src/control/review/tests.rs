@@ -115,7 +115,9 @@ async fn scoped_tool_review_uses_the_same_evaluator_and_returns_required_on_depa
 async fn only_the_terminal_decides_a_request_whose_scope_is_incomplete() -> Result<()> {
     kuru_memory::test_support::closing(async {
         use Decision::*;
-        let (host, mut owner) = Host::start("reviews".into(), State::default())?;
+        // Public IDs can contain the same run of digits as the private path.
+        let session = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa";
+        let (host, mut owner) = Host::start(session.into(), State::default())?;
         let input = owner.open_composer()?;
         let mut other = host.attach()?;
         owner.set_drive(other.id, true)?;
@@ -134,6 +136,7 @@ async fn only_the_terminal_decides_a_request_whose_scope_is_incomplete() -> Resu
         };
         let tools = ToolHost::new(project.path(), &config)?;
         let permissions = tools.permission_service();
+        let before_review = other.snapshot();
         let path = format!("{0}/{0}/{0}.txt", "a".repeat(200));
         let args = json!({"path":path,"content":"fixture"});
         let invocation = PermissionInvocation::new(
@@ -162,10 +165,11 @@ async fn only_the_terminal_decides_a_request_whose_scope_is_incomplete() -> Resu
             ));
             ensure!(!owner.decide(q.request, Session) && !owner.decide(q.request, Always));
             ensure!(!owner.delegate_tool(q.request, other.id) && other.reviews.try_recv().is_err());
-            ensure!(!other.snapshot().to_string().contains("aaaa"));
+            ensure!(other.snapshot() == before_review);
             ensure!(owner.decide(q.request, answer));
             ensure!(pending.await? == outcome);
             closed(&mut owner, q.request)?;
+            ensure!(other.reviews.try_recv().is_err() && other.snapshot() == before_review);
         }
         ensure!(permissions.inspect()?.session.is_empty());
         Ok(())
