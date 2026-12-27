@@ -380,24 +380,27 @@ impl Page {
         )
     }
 
-    pub(super) fn help(&self, panel: &Panel) -> String {
+    pub(super) fn help(&self, keys: &crate::ui::Keys, panel: &Panel) -> String {
         let actions = match self {
-            Self::Candidate { confirm: true, .. } => return "Discard the entire candidate and its summaries? F2 reject · Esc cancel".into(),
-            Self::Log { confirm: true, .. } => return "Restore membership, stages and values? Summaries and later work stay. F2 undo · Esc cancel".into(),
-            Self::Log { undo: Some((i, _)), .. } if *i == panel.selected => "u undo · Tab candidates · ",
-            Self::Log { .. } => "Tab candidates · ",
-            Self::Candidates if !panel.rows.is_empty() => "Enter inspect · Tab history · ",
-            Self::Candidate { review, .. } if review.proposed.is_some() => "F3 accept whole · r reject · ← candidates · Tab history · ",
-            Self::Candidate { .. } => "← candidates · Tab history · ",
-            Self::Outcome(DreamOutcome::Unresolved) => "F2 check outcome · ",
-            Self::Candidates | Self::Outcome(_) => "Tab history · ",
+            Self::Candidate { confirm: true, .. } => return legend!(keys, "Discard the entire candidate and its summaries? ", ReviewConfirm => "F2", " reject · ", ReviewClose => "Esc", " cancel · ", DeclineDream => "n", " decline").into(),
+            Self::Log { confirm: true, .. } => return legend!(keys, "Restore membership, stages and values? Summaries and later work stay. ", ReviewConfirm => "F2", " undo · ", ReviewClose => "Esc", " cancel · ", DeclineDream => "n", " decline").into(),
+            Self::Log { undo: Some((i, _)), .. } if *i == panel.selected => legend!(keys, "", UndoDream => "u", " undo · ", ReviewSwitch => "Tab", " candidates · "),
+            Self::Log { .. } => legend!(keys, "", ReviewSwitch => "Tab", " candidates · "),
+            Self::Candidates if !panel.rows.is_empty() => legend!(keys, "", ReviewInspect => "Enter", " inspect · ", ReviewSwitch => "Tab", " history · "),
+            Self::Candidate { review, .. } if review.proposed.is_some() => legend!(keys, "", AcceptDream => "F3", " accept whole · ", RejectDream => "r", " reject · ", ReviewBack => "←", " candidates · ", ReviewSwitch => "Tab", " history · "),
+            Self::Candidate { .. } => legend!(keys, "", ReviewBack => "←", " candidates · ", ReviewSwitch => "Tab", " history · "),
+            Self::Outcome(DreamOutcome::Unresolved) => legend!(keys, "", ReviewConfirm => "F2", " check outcome · "),
+            Self::Candidates | Self::Outcome(_) => legend!(keys, "", ReviewSwitch => "Tab", " history · "),
         };
         let next = if panel.older.is_some() {
-            "→ next · "
+            legend!(keys, "", ReviewNextPage => "→", " next · ")
         } else {
-            ""
+            "".into()
         };
-        format!("{actions}{next}Esc close")
+        format!(
+            "{actions}{next}{} close",
+            keys.hint(crate::ui::KeyAction::ReviewClose, "Esc")
+        )
     }
 
     pub(super) fn key(

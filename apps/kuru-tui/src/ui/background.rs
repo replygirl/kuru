@@ -4,8 +4,8 @@
 use std::io::{self, Write};
 
 #[cfg(unix)]
-use super::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use super::{TerminalEvent, TerminalSession, View};
+use super::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, TerminalEvent};
+use super::{TerminalSession, View};
 
 #[derive(Default)]
 pub(super) struct Probe {
@@ -55,36 +55,59 @@ impl Probe {
         Ok(())
     }
 
-    pub(super) fn input(
+    /// Consume only the raw terminal reply. Never test a translated shortcut
+    /// or a pasted string against the protocol.
+    #[cfg(unix)]
+    pub(super) fn capture(
         &mut self,
         view: &mut View,
-        event: TerminalEvent,
-    ) -> (bool, Option<String>) {
-        #[cfg(unix)]
-        if self.awaiting {
-            if let TerminalEvent::Key(key) = &event {
-                if let Some(redraw) = self.accept(view, *key) {
-                    return (redraw, None);
-                }
-            } else if !matches!(event, TerminalEvent::Paste(_)) {
-                return view.terminal_event(event);
-            }
-            if !self.prefix.is_empty() {
-                // A partial match is ordinary text. Replay it literally, never
-                // as a sequence of approval shortcuts if a review just opened.
-                let text = std::mem::take(&mut self.prefix);
-                view.terminal_event(TerminalEvent::Paste(text));
-                // A genuine answer can start immediately after an unrelated
-                // Alt+] prefix. Retest this key against the empty prefix.
-                if let TerminalEvent::Key(key) = &event
-                    && self.accept(view, *key).is_some()
-                {
-                    return (true, None);
-                }
-                return (true, view.terminal_event(event).1);
-            }
+        event: &TerminalEvent,
+        dirty: &mut bool,
+    ) -> bool {
+        if !self.awaiting {
+            return false;
         }
-        view.terminal_event(event)
+        if let TerminalEvent::Key(key) = event {
+            if let Some(redraw) = self.accept(view, *key) {
+                *dirty |= redraw;
+                return true;
+            }
+        } else if !matches!(event, TerminalEvent::Paste(_)) {
+            return false;
+        }
+        if self.prefix.is_empty() {
+            return false;
+        }
+        // An incomplete prefix belongs to ordinary text. Replay it literally,
+        // never as a sequence of approval shortcuts if a review just opened.
+        let text = std::mem::take(&mut self.prefix);
+        let literal = TerminalEvent::Paste(text);
+        if let Some(question) = &mut view.question {
+            if question.edit(
+                &literal,
+                view.targets.question.map(|_| view.targets.question_page),
+                super::KeyAction::Unbound,
+            ) {
+                view.targets.question = None;
+            }
+        } else if view.images.panel.is_some() {
+            view.image_event(&literal);
+        } else {
+            view.terminal_event(literal);
+        }
+        *dirty = true;
+        // A response can begin immediately after an unrelated Alt+] prefix.
+        matches!(event, TerminalEvent::Key(key) if self.accept(view, *key).is_some())
+    }
+
+    #[cfg(all(test, unix))]
+    fn input(&mut self, view: &mut View, event: TerminalEvent) -> (bool, Option<String>) {
+        let mut dirty = false;
+        if self.capture(view, &event, &mut dirty) {
+            return (dirty, None);
+        }
+        let (redraw, command) = view.terminal_event(event);
+        (dirty || redraw, command)
     }
 
     // Crossterm decodes ESC-prefixed keys as Alt and BEL as Ctrl+G.
@@ -251,6 +274,45 @@ mod tests {
             view.theme.color(Role::Background),
             Some(Color::Rgb(248, 250, 252))
         );
+    }
+
+    #[test]
+    fn partial_replies_keep_private_input_in_its_current_field() {
+        use crate::ui::{attachments, question};
+        use kuru_connectors::questions::{Input, Question};
+        let mut probe = Probe::default();
+        let mut view = fixture();
+        view.paste("untouched");
+        probe.request(&mut Vec::new(), Some("xterm")).unwrap();
+        view.question = Some(Box::new(question::Prompt {
+            question: std::sync::Arc::new(Question {
+                requester: String::from("part"),
+                message: String::from("prompt"),
+                input: Input::PublicAnswer,
+            }),
+            edits: vec![String::new()],
+            active: 0,
+            page: None,
+            read: 0,
+            notice: None,
+        }));
+        view.targets.question = Some(true);
+        for form in [true, false] {
+            let mut dirty = false;
+            for c in "]11;".chars() {
+                assert!(probe.capture(&mut view, &event(c), &mut dirty));
+            }
+            assert!(!probe.capture(&mut view, &event('x'), &mut dirty));
+            assert!(dirty);
+            assert_eq!(view.input, "untouched");
+            if form {
+                assert_eq!(view.question.take().unwrap().edits, ["]11;"]);
+                assert_eq!(view.targets.question, None);
+                view.images.panel = Some(attachments::Panel::default());
+            } else {
+                assert_eq!(view.images.panel.take().unwrap().path, "]11;");
+            }
+        }
     }
 
     #[test]

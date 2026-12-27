@@ -1,6 +1,6 @@
-//! One user-requested draft edit. No prompt or command dispatch enters here.
+//! User-requested draft and personal binding edits share one editor handoff.
 
-use super::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, TerminalEvent, View, composer};
+use super::{View, composer};
 use kuru_platform::fs::Directory;
 use std::{
     env,
@@ -18,18 +18,6 @@ const PRIVATE: &str = "Editor needs a private draft file";
 const INVALID: &str = "Editor left an invalid or unsafe draft";
 const LIMIT: &str = "Editor save exceeds the 128 KiB draft limit";
 type Edit<T> = Result<T, &'static str>;
-
-pub(super) fn requested(event: &TerminalEvent) -> bool {
-    matches!(
-        event,
-        TerminalEvent::Key(KeyEvent {
-            code: KeyCode::Char('o'),
-            modifiers: KeyModifiers::CONTROL,
-            kind: KeyEventKind::Press,
-            ..
-        })
-    )
-}
 
 impl View {
     pub(super) fn finish_editor(&mut self, result: Edit<(&'static str, String)>) {
@@ -108,21 +96,37 @@ impl Editor {
         })
     }
 
+    fn open(&self, path: &Path, name: &str) -> Edit<()> {
+        writeln!(
+            io::stdout(),
+            "Opening {} · save and exit to return",
+            self.label
+        )
+        .map_err(|_| "Could not show editor choice")?;
+        let status = self
+            .launch(path, name)
+            .map_err(|_| "Editor launch or handoff failed")?;
+        if !status.success() {
+            return Err("Editor failed or interrupted");
+        }
+        Ok(())
+    }
+
     #[cfg(unix)]
-    fn launch(&self, directory: &Path) -> io::Result<ExitStatus> {
+    fn launch(&self, directory: &Path, name: &str) -> io::Result<ExitStatus> {
         let mut command = std::process::Command::new(resolve(&self.program)?);
         command
             .current_dir(directory)
             .args(&self.arguments)
-            .arg(DRAFT);
+            .arg(name);
         kuru_platform::unix::run_attached(command)
     }
 
     #[cfg(windows)]
-    fn launch(&self, directory: &Path) -> io::Result<ExitStatus> {
+    fn launch(&self, directory: &Path, name: &str) -> io::Result<ExitStatus> {
         use kuru_platform::windows::{attached, process};
         let mut args = self.arguments.clone();
-        args.push(DRAFT.into());
+        args.push(name.into());
         let mut spec =
             process::configured_command(&self.program, &args, directory, env::vars_os().collect())?;
         if spec
@@ -153,22 +157,14 @@ fn resolve(program: &OsStr) -> io::Result<std::path::PathBuf> {
 
 pub(super) fn edit(data: &Directory, draft: &str) -> Edit<(&'static str, String)> {
     let editor = Editor::selected()?;
-    let text = staged(data, draft, |path| {
-        writeln!(
-            io::stdout(),
-            "Opening {} · save and exit to return",
-            editor.label
-        )
-        .map_err(|_| "Could not show editor choice")?;
-        let status = editor
-            .launch(path)
-            .map_err(|_| "Editor launch or handoff failed")?;
-        if !status.success() {
-            return Err("Editor failed or interrupted");
-        }
-        Ok(())
-    })?;
+    let text = staged(data, draft, |path| editor.open(path, DRAFT))?;
     Ok((editor.label, text))
+}
+
+pub(super) fn bindings(workspace: &Directory, keys: &super::Keys) -> Edit<()> {
+    let editor = Editor::selected()?;
+    keys.edit_file(workspace, |path, name| editor.open(path, name))
+        .map_err(|_| "Cannot create or verify personal keybindings.toml. Check the directory and file links.")?
 }
 
 fn staged(data: &Directory, draft: &str, edit: impl FnOnce(&Path) -> Edit<()>) -> Edit<String> {

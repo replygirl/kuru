@@ -17,7 +17,7 @@ pub(super) fn draw(
     if inner.is_empty() {
         return;
     }
-    let help = data.help();
+    let help = data.help_for(&view.keys);
     let height = |text: &str| {
         if text.is_empty() {
             0
@@ -49,12 +49,7 @@ pub(super) fn draw(
             layout[2]
         },
     );
-    frame.render_widget(
-        Paragraph::new(help)
-            .style(style(theme, MINT))
-            .wrap(Wrap { trim: false }),
-        layout[4],
-    );
+    draw_inspection_help(frame, view, &help, layout[4], MINT, targets);
     let count = data.rows.len();
     let Some(row) = data.rows.get(data.selected) else {
         if data.notice.is_empty() {
@@ -66,11 +61,18 @@ pub(super) fn draw(
         return;
     };
     let guide = if count == 1 {
-        "PgUp/PgDn read".into()
+        legend!(view.keys, "",ReviewPageUp/ReviewPageDown => "PgUp/PgDn", " read").into_owned()
     } else {
         format!(
-            "{} of {count} · ↑↓ select · PgUp/PgDn read",
-            data.selected + 1
+            "{} of {count} · {} select · {} read",
+            data.selected + 1,
+            view.keys
+                .pair(KeyAction::ReviewPrevious, KeyAction::ReviewNext, "↑↓"),
+            view.keys.pair(
+                KeyAction::ReviewPageUp,
+                KeyAction::ReviewPageDown,
+                "PgUp/PgDn"
+            )
         )
     };
     frame.render_widget(

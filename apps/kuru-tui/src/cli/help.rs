@@ -136,7 +136,7 @@ mod tests {
             }
             if matches!(
                 id,
-                "provider" | "mode" | "output_format" | "format" | "shell"
+                "provider" | "mode" | "output_format" | "format" | "shell" | "shell_profile"
             ) {
                 let values = arg.get_possible_values();
                 let names: BTreeSet<_> = values.iter().map(|v| v.get_name()).collect();

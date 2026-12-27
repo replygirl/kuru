@@ -9023,6 +9023,14 @@ async fn real_pty_recall_search_cycles_and_refuses_paste_without_changing_litera
             terminal.wait_composer_frame(&["reverse search", oldest, "1/1"], READY_TIMEOUT)?;
             terminal.send(b"\r")?;
             terminal.wait_composer_frame(&[oldest, "↵ send"], READY_TIMEOUT)?;
+            terminal.send(b"\x1b[A")?;
+            terminal.wait_composer_frame(&[newest, "history 1/2"], READY_TIMEOUT)?;
+            terminal.send(b"\x1b[A")?;
+            terminal.wait_composer_frame(&[oldest, "history 2/2"], READY_TIMEOUT)?;
+            terminal.send(b"\x06nativefind")?;
+            terminal.wait_composer_frame(&[oldest, "Find: nativefind"], READY_TIMEOUT)?;
+            terminal.send(b"\x1b")?;
+            terminal.wait_composer_frame(&[oldest, "↵ send"], READY_TIMEOUT)?;
             terminal.send(b"\r")?;
             terminal.wait_composer_frame(&["3 turns", "↵ send"], READY_TIMEOUT)?;
             terminal.send(b"/quit\r")?;

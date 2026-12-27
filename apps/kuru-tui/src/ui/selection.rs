@@ -3,7 +3,8 @@
 
 use std::io::Write;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use super::{KeyAction, KeyContext};
+use crossterm::event::{KeyEvent, KeyEventKind};
 use kuru_memory::PublicTranscriptCursor;
 
 use super::{
@@ -63,22 +64,22 @@ impl View {
     /// local command. Outside keyboard mode a click never captures typing.
     pub(super) fn selection_key(&mut self, key: KeyEvent) -> Option<Option<String>> {
         let selection = &self.transcript_navigation.selection;
-        match (key.code, key.modifiers) {
-            (KeyCode::Esc, KeyModifiers::NONE)
+        match self.keys.lookup(KeyContext::Selection, key) {
+            KeyAction::ClearSelection
                 if selection.keyboard
                     || selection.message.is_some()
                     || selection.lookup.is_some() =>
             {
                 self.transcript_navigation.end_selection();
             }
-            (KeyCode::F(11), KeyModifiers::NONE) if key.kind == KeyEventKind::Press => {
+            _ if self.keys.matches(KeyAction::CopyMode, key) && key.kind == KeyEventKind::Press => {
                 if selection.keyboard {
                     self.transcript_navigation.end_selection();
                 } else if let Some(id) = &selection.message {
                     if self.transcript.public_text(id).is_some() {
                         self.transcript_navigation.select_message(id.clone(), true);
                     } else {
-                        self.notify("Selection unavailable · Esc to clear");
+                        self.notify(legend!(self.keys, "Selection unavailable · ", ClearSelection => "Esc"," to clear"));
                     }
                 } else if let Some((_, projection)) = self.targets.messages.last()
                     && let Some(item) = self
@@ -93,19 +94,21 @@ impl View {
                     self.step_message(Direction::Older);
                 }
             }
-            (KeyCode::Char('y' | 'Y'), KeyModifiers::ALT) => {
+            _ if self.keys.matches(KeyAction::Copy, key) => {
                 return Some((key.kind == KeyEventKind::Press).then(|| "/copy".into()));
             }
-            (KeyCode::Enter, KeyModifiers::NONE) if selection.keyboard => {
+            KeyAction::CopySelected if selection.keyboard => {
                 return Some((key.kind == KeyEventKind::Press).then(|| "/copy".into()));
             }
-            (KeyCode::Up, KeyModifiers::NONE) if selection.keyboard => {
+            KeyAction::SelectionPrevious if selection.keyboard => {
                 self.step_message(Direction::Older)
             }
-            (KeyCode::Down, KeyModifiers::NONE) if selection.keyboard => {
-                self.step_message(Direction::Newer)
+            KeyAction::SelectionNext if selection.keyboard => self.step_message(Direction::Newer),
+            _ if self.keys.matches(KeyAction::Older, key)
+                || self.keys.matches(KeyAction::Newer, key) =>
+            {
+                return None;
             }
-            (KeyCode::PageUp | KeyCode::PageDown, _) => return None,
             _ if selection.keyboard => {}
             _ => return None,
         }
@@ -174,7 +177,7 @@ impl View {
 
     pub(super) fn request_copy(&mut self, output: &mut impl Write, supported: bool) {
         if !supported {
-            self.notify(CopyError::Unsupported.to_string());
+            self.copy_feedback(Err(CopyError::Unsupported));
             return;
         }
         let selection = &mut self.transcript_navigation.selection;
@@ -185,7 +188,7 @@ impl View {
         let mut lookup = Lookup::default();
         if let Some(id) = &selection.message {
             let Some((item, body)) = self.transcript.public_text(id) else {
-                self.notify("Selection unavailable · Esc to clear");
+                self.notify(legend!(self.keys, "Selection unavailable · ", ClearSelection => "Esc"," to clear"));
                 return;
             };
             if !item.local {
@@ -208,7 +211,7 @@ impl View {
         };
         let body = if let Some((id, projection)) = &lookup.target {
             let Some((item, body)) = self.transcript.public_text(id) else {
-                self.notify("Selection unavailable · Esc to clear");
+                self.notify(legend!(self.keys, "Selection unavailable · ", ClearSelection => "Esc"," to clear"));
                 return;
             };
             if item.projection != *projection || selection.message.as_ref() != Some(id) {
@@ -247,6 +250,10 @@ impl View {
     pub(super) fn copy_feedback(&mut self, result: Result<(), CopyError>) {
         match result {
             Ok(()) => self.notify("Sent to terminal · clipboard unconfirmed"),
+            Err(error @ (CopyError::Unsupported | CopyError::Write)) => self.notify(format!(
+                "{error} · use {} or /export PATH",
+                self.keys.hint(KeyAction::Mouse, "F12")
+            )),
             Err(error) => self.notify(error.to_string()),
         }
     }

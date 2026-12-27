@@ -35,6 +35,66 @@ session ID where a direct Unix title stack or native Windows console can
 restore the previous title. See [terminal notifications and titles](configuration.md#terminal-notifications-and-titles)
 for supported terminals and forwarding details.
 
+## Accessibility
+
+The key tables in this guide list the defaults. Type `/help keys` in a session
+to read all current keyboard actions, alternate keys and their source.
+Actions belong to the screen that has focus. Ctrl+R searches earlier prompts
+in the composer and restores a removed session in the sessions list.
+Ctrl+C stays available to interrupt work or quit. Reading key help stays local.
+
+Run `/keybindings` while idle to open `keybindings.toml` in your
+editor (`VISUAL` or `EDITOR`). On first use Kuru writes every default binding
+to a new file. It leaves an existing file intact for you to edit.
+**Restart Kuru after saving.** A running session keeps its original
+shortcuts, including the answers to permission requests.
+
+The file lives beside your personal `config.toml`. Kuru uses
+`$XDG_CONFIG_HOME/kuru` if set, otherwise `~/.config/kuru` on Unix or
+`%APPDATA%\kuru` on Windows. Starting Kuru in your home directory keeps those personal bindings.
+Project files under `.kuru` and `--config` cannot supply keyboard shortcuts.
+
+Each section names a screen. Each list replaces all the shortcuts for one
+action. Delete a line to return that action to the default.
+
+```toml
+[composer]
+send = ["Ctrl+T"]
+
+[navigation]
+model = ["Ctrl+L"]
+
+[approval]
+once = ["7", "Alt+7"]
+deny = ["0", "Alt+0"]
+```
+
+Use one to four distinct shortcuts per action. Combine `Ctrl`, `Alt` or
+`Shift` with a letter, digit or named key such as `Enter`, `PageUp` or
+`F4`. Choose keys your terminal can send. Ctrl+C stays reserved.
+Typing areas need letters, digits and spaces for input. Explicit confirmations
+such as submitting a question need a function key or a Ctrl or Alt shortcut.
+
+Kuru reads the personal file once when starting an interactive session.
+An invalid binding, conflicting shortcut or empty answer list stops startup
+with the file and entry to correct. Edit it directly or move it aside to
+recover the defaults. Use `/help keys` to see active bindings and their source.
+
+A symlink to your personal settings directory is supported. Kuru checks
+the resolved directory and refuses linked key files. Shift held during
+Backspace or Delete keeps the usual text edit unless you bound that
+exact combination. Ctrl+F while browsing prompt history keeps the
+recalled draft and opens transcript search.
+
+Set `KURU_REDUCED_MOTION=1` to pause ornamental animation. Work status
+still updates. Set `NO_COLOR=1` to turn off color. Labels and keyboard
+controls stay available.
+
+The [example](../apps/kuru-docs/public/keybindings.toml) and
+[schema](../apps/kuru-docs/public/keybindings.v1.schema.json) cover the
+same names as `/help keys`. The file is capped at 64 KiB. Kuru rejects
+linked files and paths through project `.kuru` or private data directories.
+
 ## Conversation controls
 
 The header names the active profile. `/profile` lists choices and
@@ -282,7 +342,9 @@ stored grants. Choose Once to keep later requests separate. Esc cancels
 review or execution. A completed command appears as user evidence with
 its exit status, standard output and standard error. Only recognizable
 secrets are filtered. See [command authority and history](usage.md#run-your-own-command)
-for environment and cleanup limits. Direct shell commands are not sandboxed.
+for environment and cleanup limits. `/shell-profile` reports the current
+[shell profile](configuration.md#shell-profiles), unrestricted by default.
+While idle, append a profile name to change it for this session.
 
 ### External editor
 

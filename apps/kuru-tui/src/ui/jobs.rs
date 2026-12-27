@@ -100,7 +100,10 @@ fn status(job: JobInfo) -> String {
         JobStatus::Failed => "failed".into(),
         JobStatus::CleanupUnconfirmed => "cleanup unconfirmed · ownership retained".into(),
     };
-    format!("{} · {state}", job.handle)
+    match job.kuru_shell {
+        Some(profile) => format!("{} · {state} · {profile}", job.handle),
+        None => format!("{} · {state}", job.handle),
+    }
 }
 
 fn display(output: JobOutput) -> String {

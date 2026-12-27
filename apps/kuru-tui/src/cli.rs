@@ -9,7 +9,7 @@ use std::{
 
 use crate::ui::theme::{self, Role};
 use anyhow::{Context, Result, bail, ensure};
-use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum, builder::TypedValueParser};
 use kuru_connectors::permissions::{PermissionBinding, PermissionService};
 use kuru_connectors::{
     CheckpointStore, McpAvailability, McpCatalogStore, McpCredentialStore, McpStatus, Provider,
@@ -123,9 +123,14 @@ pub struct Cli {
     #[arg(
         long,
         global = true,
-        help = "Allow shell unless an explicit permission rule restricts it (process authority, not a sandbox)"
+        help = "Allow shell unless a permission rule restricts it (unrestricted process authority by default)"
     )]
     pub allow_shell: bool,
+    /// Select read-only, workspace-write or unrestricted (default) shell authority.
+    #[arg(long, global = true, value_parser = clap::builder::PossibleValuesParser::new(
+        ["read-only", "workspace-write", "unrestricted"]
+    ).try_map(|name| name.parse::<kuru_core::ShellProfile>()))]
+    pub shell_profile: Option<kuru_core::ShellProfile>,
     /// Skip automatic dreaming for this invocation.
     #[arg(long, global = true)]
     pub no_dream: bool,
@@ -1014,6 +1019,7 @@ pub(crate) fn invocation_overrides(cli: &Cli) -> InvocationOverrides {
         effort: cli.effort.clone(),
         allow_write: cli.allow_write,
         allow_shell: cli.allow_shell,
+        shell_profile: cli.shell_profile,
         no_dream: cli.no_dream,
     }
 }
@@ -1652,6 +1658,11 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
         bail!("interactive mode requires a terminal; use kuru run PROMPT");
     }
 
+    let keys = if interactive {
+        sources.personal_keys(&root, &exclusion).await?
+    } else {
+        crate::ui::Keys::default()
+    };
     preflight_workspace(&cli, &root, &data, &snapshot, None).await?;
     let snapshot = snapshot.for_command(relevant_claims(&cli));
     // blocking-review: Check the exact preflight root before activating reviewed authority.
@@ -2616,7 +2627,7 @@ async fn execute_inner(mut cli: Cli, install_diagnostics: bool) -> Result<()> {
                 finish(result, cleanup, "harness")?;
             }
             None => {
-                let mut switches = crate::ui::WorkspaceSwitch::new(launcher);
+                let mut switches = crate::ui::WorkspaceSwitch::new(launcher, keys);
                 let mut controls = controls.context("missing interactive controls")?;
                 loop {
                     let update_notice = if harness.config.update.notice

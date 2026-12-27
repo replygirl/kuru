@@ -33,8 +33,9 @@ pub use config::{
     InvocationOverrides, LanguageServerConfig, LifecycleHooks, ManifestDigest, McpConfig,
     McpOAuthConfig, MemoryConfig, ModelOrigin, ModelPreference, ModelSettings, PartModels,
     ProjectPreferences, ResponsesRouteConfig, SafeClaimDisplay, SafeManifest, SafeSource,
-    SelectionOverrides, ThemeCatalog, ToolHookMatcher, UiConfig, UiNotifications, UiThemeName,
-    UnavailableAliases, UpdateConfig, UserPrompts, instruction_heading, load_instructions,
+    SelectionOverrides, ShellConfig, ShellProfile, ThemeCatalog, ToolHookMatcher, UiConfig,
+    UiNotifications, UiThemeName, UnavailableAliases, UpdateConfig, UserPrompts,
+    instruction_heading, load_instructions,
 };
 pub use context::{
     ContextBudget, ContextCompactionPolicy, ContextEstimate, ContextSizing, ContextSourceKind,

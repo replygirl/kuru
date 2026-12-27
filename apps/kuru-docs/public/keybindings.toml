@@ -1,0 +1,13 @@
+# Place this file in your personal Kuru configuration directory.
+# A list replaces all keys for that action. Other actions keep their defaults.
+# Ctrl+C always interrupts a running turn or quits. Restart Kuru after saving.
+
+[composer]
+send = ["Ctrl+T"]
+
+[navigation]
+model = ["Ctrl+L"]
+
+[approval]
+once = ["7", "Alt+7"]
+deny = ["0", "Alt+0"]

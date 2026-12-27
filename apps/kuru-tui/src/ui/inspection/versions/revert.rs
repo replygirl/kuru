@@ -41,11 +41,11 @@ impl Review {
         "Forget removes a note from current memory. Prior history, conversations, other parts and unrelated later work stay intact."
     }
 
-    pub(super) fn help(&self) -> &'static str {
+    pub(super) fn help(&self, keys: &crate::ui::Keys) -> std::borrow::Cow<'static, str> {
         if self.confirming {
-            "F2 confirm these changes · Esc cancel"
+            legend!(keys, "", ReviewConfirm => "F2", " confirm these changes · ", ReviewClose => "Esc", " cancel")
         } else {
-            "Space change choice · Enter review · ← changes · Esc close"
+            legend!(keys, "", Choose => "Space", " change choice · ", ReviewInspect => "Enter", " review · ", ReviewBack => "←", " changes · ", ReviewClose => "Esc", " close")
         }
     }
 

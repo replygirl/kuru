@@ -1,8 +1,19 @@
+<script setup>
+import { withBase } from "vitepress";
+</script>
+
 # Commands & shortcuts
 
 Run `kuru --help` for the installed CLI's options, or `/help` inside the terminal. With no subcommand, `kuru` opens the chat interface.
 
 ## Terminal keys
+
+See [accessibility](#accessibility) to change your shortcuts or turn off color or motion.
+
+These tables list the default shortcuts. Use `/help keys` for the active
+shortcuts grouped by screen, including alternate keys. For example,
+Ctrl+R searches earlier prompts in the composer and restores a removed
+session in the sessions list. Ctrl+C always cancels active work or quits.
 
 | Key                                                                          | Action                                                                          |
 | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
@@ -53,6 +64,59 @@ Run `kuru --help` for the installed CLI's options, or `/help` inside the termina
 | <kbd>Enter</kbd> / <kbd>Escape</kbd> in find                                 | Visit the next match / restore the previous reading position                    |
 | <kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd>                             | Fill and cycle command names or local argument values                           |
 
+## Accessibility
+
+Run `/keybindings` while idle to open `keybindings.toml` in your
+[editor](#use-your-editor). On first use Kuru writes every default binding
+to a new file. It leaves an existing file intact for you to edit.
+**Restart Kuru after saving.** A running session keeps its original
+shortcuts, including the answers to permission requests.
+
+The file lives beside your personal `config.toml`. Kuru uses
+`$XDG_CONFIG_HOME/kuru` if set, otherwise `~/.config/kuru` on Unix or
+`%APPDATA%\kuru` on Windows. Starting Kuru in your home directory keeps those personal bindings.
+Project files under `.kuru` and `--config` cannot supply keyboard shortcuts.
+
+Each section names a screen. Each list replaces all the shortcuts for one
+action. Delete a line to return that action to the default.
+
+```toml
+[composer]
+send = ["Ctrl+T"]
+
+[navigation]
+model = ["Ctrl+L"]
+
+[approval]
+once = ["7", "Alt+7"]
+deny = ["0", "Alt+0"]
+```
+
+Use one to four distinct shortcuts per action. Combine `Ctrl`, `Alt` or
+`Shift` with a letter, digit or named key such as `Enter`, `PageUp` or
+`F4`. Choose keys your terminal can send. Ctrl+C stays reserved.
+Typing areas need letters, digits and spaces for input. Explicit confirmations
+such as submitting a question need a function key or a Ctrl or Alt shortcut.
+
+Kuru reads the personal file once when starting an interactive session.
+An invalid binding, conflicting shortcut or empty answer list stops startup
+with the file and entry to correct. Edit it directly or move it aside to
+recover the defaults. Use `/help keys` to see active bindings and their source.
+
+A symlink to your personal settings directory is supported. Kuru checks
+the resolved directory and refuses linked key files. Shift held during
+Backspace or Delete keeps the usual text edit unless you bound that
+exact combination. Ctrl+F while browsing prompt history keeps the
+recalled draft and opens transcript search.
+
+Set `KURU_REDUCED_MOTION=1` to pause ornamental animation. Work status
+still updates. Set `NO_COLOR=1` to turn off color. Labels and keyboard
+controls stay available.
+
+Download the <a :href="withBase('/keybindings.toml')" download>example keybindings.toml</a>
+or the
+[keybindings schema](/keybindings.v1.schema.json) for your editor.
+
 ## Edit a draft
 
 Hold <kbd>Shift</kbd> while moving the caret. The selected text appears in
@@ -98,8 +162,8 @@ also authorize later requests from parts. Press <kbd>Esc</kbd> to cancel.
 Kuru stops the group or Job it owns. A process that leaves it can survive.
 
 Commands run in the project root with closed input and the built-in
-shell's limited environment. They skip actor hooks. **They are not
-sandboxed.** Kuru records the command, bounded output and exit status as
+shell's limited environment. They skip actor hooks. **The default
+[profile](./tools#shell-profiles) is unrestricted.** Kuru records the command, bounded output and exit status as
 user evidence without starting a turn. Subsequent prompts may include
 that history. Only recognizable secrets are filtered from the command
 and output. Keep sensitive data out of both.
@@ -191,7 +255,7 @@ Queue controls pause during an instruction or permission review.
 
 - `/help`, `/auth`, `/clients`, `/jobs`, `/status`, `/config`, `/copy`, `/theme`, `/parts`, `/cost` and `/quit` run immediately.
   The roster and usage reflect the last settled state.
-- Use `/drivers`, `/face`, `/observe` and `/search` while idle.
+- Use `/drivers`, `/face`, `/observe`, `/search` and `/shell-profile` while idle.
 - While busy, Kuru refuses session commands, `/login`, `/logout`, `/parents`, `/personal` and
   pickers including `/relationships`, `/dreams` and `/undo-dream`. The draft stays editable.
 - Shell drafts beginning with `!` stay in the composer for explicit submission.
@@ -255,8 +319,9 @@ the session and select the saved text.
 
 | Command                                      | Action                                                                                                              |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `/help`                                      | Show terminal help                                                                                                  |
+| `/help [keys]`                               | Show commands, or list active shortcuts by screen                                                                   |
 | `/jobs [ID\|stop ID]`                        | [List, read or stop background commands](./tools#background-commands), even while a part is working                 |
+| `/keybindings`                               | [Edit personal shortcuts](#accessibility) while idle and restart to apply changes                                   |
 | `/auth`                                      | Check local ChatGPT status and [review project sharing](/guide/authentication#review-a-destination)                 |
 | `/login [--device\|--no-browser]`            | [Sign in](/guide/authentication#sign-in-inside-the-terminal) without leaving the session                            |
 | `/logout`                                    | [Sign out](/guide/authentication#sign-out) across Kuru processes using this data directory                          |
@@ -308,6 +373,7 @@ the session and select the saved text.
 | `/search [FILTERS] TEXT`                     | [Search project memory](../concepts/memory#search-retained-words) while idle and open a source                      |
 | `/cost`                                      | Show session and part usage, price estimates and provider time                                                      |
 | `/permissions`                               | Inspect session and saved tool grants                                                                               |
+| `/shell-profile [PROFILE]`                   | Inspect or change the [shell profile](./tools#shell-profiles) for new commands in this session                      |
 | `/mcp prompt ALIAS NAME [JSON]`              | [Start a turn with a listed MCP prompt](./mcp#bring-server-text-into-a-conversation)                                |
 | `/tools`                                     | Inspect built-in and effective MCP tool aliases and their current status                                            |
 | `/memory-status`                             | Inspect the project's memory store and current revision                                                             |
@@ -485,7 +551,7 @@ kuru tool file_list --args '{"path":"."}'
 ```
 
 Replace `SESSION` and `NODE` with the IDs you chose. Pass tool arguments as
-one JSON object. Shell execution grants process authority. Use
+one JSON object. The shell defaults to unrestricted process authority. Use
 `kuru file list [--limit N]` to find file checkpoint IDs, `kuru file inspect ID`
 to check a receipt and `kuru file undo ID` to reverse a matching edit.
 `kuru file prune ID` removes the checkpoint. Adding `--discard-uncertain`
@@ -690,24 +756,25 @@ interrupted.
 
 ## Global options
 
-| Option                   | Effect                                                                                           |
-| ------------------------ | ------------------------------------------------------------------------------------------------ |
-| `-C`, `--directory PATH` | Select the project directory                                                                     |
-| `--config PATH`          | Add a final configuration-file layer                                                             |
-| `-c KEY=VALUE`           | Override a dotted setting with a TOML value, such as `-c max_rounds=4`. Repeat to set more keys. |
-| `--data-dir PATH`        | Choose a separate private storage directory                                                      |
-| `--debug`                | Add bounded local operational detail for runtime-owning commands                                 |
-| `--provider NAME`        | Choose `codex`, `responses`, or `demo`                                                           |
-| `--mode NAME`            | Choose a built-in by name or a [file-backed mode](/reference/authored-modes) by exact `@ID`      |
-| `--model ID`             | Use a provider model ID. See `kuru models` for advertised IDs.                                   |
-| `--effort LEVEL`         | Set model-specific reasoning effort. See `kuru models` for advertised values.                    |
-| `--resume ID`            | Resume a saved conversation in its own checkout                                                  |
-| `--continue`             | Continue the latest local session here, skipping A2A and MCP sessions                            |
-| `--allow-write`          | Permit built-in file mutation tools                                                              |
-| `--allow-shell`          | Permit shell processes with your account's authority                                             |
-| `--trust-workspace-once` | Approve only this command's applicable workspace claims without persisting                       |
-| `--no-dream`             | Disable periodic and session-end dreaming for this invocation                                    |
-| `--metrics FORMAT`       | Write a final `text` or `json` operation report to standard error                                |
+| Option                    | Effect                                                                                           |
+| ------------------------- | ------------------------------------------------------------------------------------------------ |
+| `-C`, `--directory PATH`  | Select the project directory                                                                     |
+| `--config PATH`           | Add a final configuration-file layer                                                             |
+| `-c KEY=VALUE`            | Override a dotted setting with a TOML value, such as `-c max_rounds=4`. Repeat to set more keys. |
+| `--data-dir PATH`         | Choose a separate private storage directory                                                      |
+| `--debug`                 | Add bounded local operational detail for runtime-owning commands                                 |
+| `--provider NAME`         | Choose `codex`, `responses`, or `demo`                                                           |
+| `--mode NAME`             | Choose a built-in by name or a [file-backed mode](/reference/authored-modes) by exact `@ID`      |
+| `--model ID`              | Use a provider model ID. See `kuru models` for advertised IDs.                                   |
+| `--effort LEVEL`          | Set model-specific reasoning effort. See `kuru models` for advertised values.                    |
+| `--resume ID`             | Resume a saved conversation in its own checkout                                                  |
+| `--continue`              | Continue the latest local session here, skipping A2A and MCP sessions                            |
+| `--allow-write`           | Permit built-in file mutation tools                                                              |
+| `--allow-shell`           | Permit shell under the selected profile unless a rule restricts it                               |
+| `--shell-profile PROFILE` | Select `read-only`, `workspace-write` or `unrestricted` (default)                                |
+| `--trust-workspace-once`  | Approve only this command's applicable workspace claims without persisting                       |
+| `--no-dream`              | Disable periodic and session-end dreaming for this invocation                                    |
+| `--metrics FORMAT`        | Write a final `text` or `json` operation report to standard error                                |
 
 Global options can be used alongside subcommands. Choose at most one of
 `--continue` and `--resume`, including when they appear on opposite sides of

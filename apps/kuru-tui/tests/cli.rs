@@ -3015,6 +3015,37 @@ fn discovered_local_config_waits_for_a_slow_git_index_check() {
 }
 
 #[test]
+fn shell_profile_override_rejects_unknown_or_unenforceable_authority() {
+    let env = Sandbox::new();
+    let cache = env.root.path().join("missing");
+    let extra = format!("shell.writable_directories=[{}]", serde_json::json!(cache));
+    for profile in ["all", "workspace-write"] {
+        let output = env.run(&[
+            "--allow-shell",
+            "--shell-profile",
+            profile,
+            "-c",
+            &extra,
+            "tool",
+            "shell",
+            "--args",
+            r#"{"command":"echo ran > refused"}"#,
+        ]);
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr);
+        if profile == "all" {
+            assert!(error.contains("invalid value"), "{error}");
+        } else {
+            assert!(
+                error.contains(profile) && error.contains("never started"),
+                "{error}"
+            );
+        }
+        assert!(!cache.exists() && !env.project.join("refused").exists());
+    }
+}
+
+#[test]
 fn managed_locks_and_typed_overrides_apply_before_demo_dispatch() {
     let env = Sandbox::new();
     let git = git_fixture(&env.project, &["init", "--quiet"]);

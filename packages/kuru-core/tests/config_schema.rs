@@ -43,6 +43,87 @@ fn write(path: impl AsRef<Path>, text: &str) {
 }
 
 #[test]
+fn shell_authority_follows_layers_cli_and_managed_locks() {
+    use kuru_core::ShellProfile::{ReadOnly, Unrestricted, WorkspaceWrite};
+
+    let defaults = Config::default().shell;
+    assert_eq!(defaults.profile, Unrestricted);
+    assert!(!defaults.network && !defaults.profile_locked());
+    assert!(defaults.description(Unrestricted).contains("private state"));
+    let validator = schema();
+    for text in [
+        "[shell]\nprofile='typo'",
+        "[shell]\nnetwork='on'",
+        "[shell]\nextra=true",
+        "[shell]\nwritable_directories=['a','a']",
+    ] {
+        assert!(!validator.is_valid(&json_from_toml(text)), "{text}");
+        assert!(parse_config(text).is_err(), "{text}");
+    }
+    for root in ["relative", "/", "/x/../other"] {
+        assert!(parse_config(&format!("[shell]\nwritable_directories=['{root}']")).is_err());
+    }
+    let dir = TempDir::new().unwrap();
+    let project = dir.path().join("work");
+    let file = project.join(".kuru/config.toml");
+    let user = dir.path().join("user.toml");
+    let managed = dir.path().join("managed.toml");
+    write(&user, "[shell]\nprofile='workspace-write'\nnetwork=true");
+    let capture = |lock: bool, shell_profile| {
+        ConfigSnapshot::parse_with_layers(
+            Some(&user),
+            &project,
+            None,
+            None,
+            lock.then_some(managed.as_path()),
+            InvocationOverrides {
+                shell_profile,
+                ..Default::default()
+            },
+        )
+    };
+    let repository = |profile: kuru_core::ShellProfile, cache: &str| {
+        let root = dir.path().join(cache);
+        let raw = format!(
+            "[shell]\nprofile='{profile}'\nwritable_directories=[{}]",
+            toml::Value::String(root.to_string_lossy().into_owned()),
+        );
+        assert!(validator.is_valid(&json_from_toml(&raw)));
+        write(&file, &raw);
+        let captured = capture(false, None).unwrap();
+        let manifest = captured.manifest();
+        assert!(manifest.claims().iter().any(|claim| {
+            let review = claim.display().as_str();
+            review.contains(&format!("{root:?}")) && review.contains("network on")
+        }));
+        manifest.full_digest()
+    };
+    let first = repository(Unrestricted, "cache");
+    let second = repository(ReadOnly, "cache");
+    assert_ne!(first, second);
+    assert_ne!(second, repository(ReadOnly, "other"));
+    let lock = "[constraints.shell]\nprofile='workspace-write'";
+    assert!(managed_schema().is_valid(&json_from_toml(lock)));
+    write(&managed, lock);
+    assert!(capture(true, Some(Unrestricted)).is_err());
+    let chosen = capture(true, Some(WorkspaceWrite)).unwrap();
+    let display = chosen
+        .display_projection(&Default::default(), Default::default())
+        .unwrap();
+    assert!(
+        display
+            .rows
+            .iter()
+            .any(|row| row.path == "shell.profile" && row.source == "command line")
+    );
+    let shell = chosen.finalize(&Default::default()).unwrap().shell;
+    assert_eq!(shell.profile, WorkspaceWrite);
+    assert!(shell.network && shell.profile_locked());
+    assert_eq!(shell.writable_directories, [dir.path().join("other")]);
+    assert!(shell.description(WorkspaceWrite).contains("1 extra"));
+}
+
+#[test]
 fn published_schema_accepts_defaults_and_documented_configuration() {
     let validator = schema();
     let defaults = serde_json::to_value(Config::default()).unwrap();

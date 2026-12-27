@@ -16,6 +16,7 @@ pub struct UserShellEvidence {
 
 #[derive(Deserialize)]
 struct Capture {
+    kuru_shell: Option<String>,
     exit_code: Option<i32>,
     stdout: String,
     stderr: String,
@@ -32,8 +33,12 @@ impl Capture {
         let exit = self
             .exit_code
             .map_or_else(|| "signal".to_owned(), |code| code.to_string());
+        let note = self
+            .kuru_shell
+            .as_ref()
+            .map_or_else(String::new, |value| format!(" · {value}"));
         format!(
-            "User shell command · exit {exit}\n$ {}\nstdout\n{}\nstderr\n{}",
+            "User shell command · exit {exit}{note}\n$ {}\nstdout\n{}\nstderr\n{}",
             field(command),
             field(&self.stdout),
             field(&self.stderr)
@@ -104,6 +109,7 @@ mod tests {
             "日".repeat(9000)
         );
         let text = Capture {
+            kuru_shell: None,
             exit_code: None,
             stdout: value.clone(),
             stderr: value.clone(),

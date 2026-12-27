@@ -19,8 +19,8 @@ impl std::fmt::Display for CopyError {
         f.write_str(match self {
             Self::Empty => "No text to copy",
             Self::TooLarge => "Over 64 KiB · use /export PATH instead",
-            Self::Unsupported => "Clipboard unsupported · use F12 or /export PATH",
-            Self::Write => "Clipboard write failed · use F12 or /export PATH",
+            Self::Unsupported => "Clipboard unsupported",
+            Self::Write => "Clipboard write failed",
         })
     }
 }

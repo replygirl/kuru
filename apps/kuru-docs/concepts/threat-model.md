@@ -6,7 +6,7 @@ Kuru separates project data, workspace files, provider routes, and explicit proc
 
 Automatically discovered repository configuration and instructions are captured and reviewed under the exact-root workspace-trust policy before their configured authority activates. The doctor can parse configuration and inspect the captured trust manifest, but it does not activate hooks, skills, tools, or instructions. A repository-selected Responses environment-variable name is resolved and looked up only after the applicable authority is approved. The fixed ChatGPT subscription status remains independent of that repository approval.
 
-Built-in file tools and automatic configuration and prompt discovery exclude Kuru’s private data directory. An approved shell command has the user’s normal filesystem and process authority, including access to the private data directory and files outside the workspace.
+Built-in file tools and automatic configuration and prompt discovery exclude Kuru’s private data directory. An approved shell command in the default [unrestricted profile](../reference/tools#shell-profiles) has the user’s normal filesystem and process authority, including access to the private data directory and files outside the workspace.
 
 ## Local data and providers
 

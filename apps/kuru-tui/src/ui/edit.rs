@@ -3,7 +3,8 @@
 
 use std::{collections::VecDeque, io::Write, ops::Range};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use super::{KeyAction, KeyContext};
+use crossterm::event::{KeyEvent, KeyEventKind};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
@@ -185,13 +186,13 @@ impl View {
         if self.draft_selection().is_none() || self.transcript_navigation.selection.keyboard {
             return false;
         }
-        let action = match (key.code, key.modifiers) {
-            (KeyCode::Esc, KeyModifiers::NONE) => {
+        let action = match self.keys.lookup(KeyContext::Composer, key) {
+            KeyAction::Cancel => {
                 self.edits.deselect();
                 return true;
             }
-            (KeyCode::Char('x'), KeyModifiers::CONTROL) => Clipboard::Cut,
-            (KeyCode::Char('y'), KeyModifiers::ALT) => Clipboard::Copy,
+            KeyAction::Cut => Clipboard::Cut,
+            KeyAction::Copy => Clipboard::Copy,
             _ => return false,
         };
         if key.kind == KeyEventKind::Press {
@@ -226,26 +227,23 @@ impl View {
                 self.copy_feedback(Ok(()));
             }
             Err(CopyError::TooLarge) => self.notify("Selection over 64 KiB · select less text"),
-            Err(CopyError::Unsupported) => self.notify("Clipboard unsupported · use F12"),
-            Err(_) => self.notify("Clipboard write failed · use F12"),
+            Err(error) => self.notify(format!(
+                "{error} · use {}",
+                self.keys.hint(KeyAction::Mouse, "F12")
+            )),
         }
     }
 
-    pub(super) fn edit_key(&mut self, key: KeyEvent) -> bool {
-        use KeyCode::*;
-        let mods = key.modifiers;
-        let control = mods.contains(KeyModifiers::CONTROL);
-        let alt = mods.contains(KeyModifiers::ALT);
-        let select = mods.contains(KeyModifiers::SHIFT);
-        let word = control || alt;
-        let cursor = self.cursor;
-        let text = &self.input;
-        let target = match key.code {
-            Char('z' | 'Z' | 'y') if control && !alt => {
-                self.restore_edit(select || key.code == Char('y'));
+    pub(super) fn edit_key(&mut self, key: KeyEvent, composer: KeyAction) -> bool {
+        use KeyAction::*;
+        match composer {
+            Undo | Redo => {
+                self.restore_edit(composer == Redo);
                 return true;
             }
-            Char('x') if control => {
+            Cut => {
+                let text = &self.input;
+                let cursor = self.cursor;
                 if key.kind == KeyEventKind::Press
                     && self.paste_chips.get_at(text, cursor).is_some()
                 {
@@ -259,41 +257,51 @@ impl View {
                 }
                 return true;
             }
-            Backspace | Delete => {
-                self.erase(key.code == Backspace, word);
+            _ => {}
+        }
+        let action = self.keys.lookup(KeyContext::Edit, key);
+        let select = matches!(
+            action,
+            SelectLeft
+                | SelectRight
+                | SelectUp
+                | SelectDown
+                | SelectWordLeft
+                | SelectWordRight
+                | SelectLineStart
+                | SelectLineEnd
+                | SelectStart
+                | SelectEnd
+        );
+        let text = &self.input;
+        let cursor = self.cursor;
+        let target = match action {
+            Erase | EraseWord | DeleteNext | DeleteWord => {
+                self.erase(
+                    matches!(action, Erase | EraseWord),
+                    matches!(action, EraseWord | DeleteWord),
+                );
                 return true;
             }
-            Char('w' | 'h') if control && !alt => {
-                self.erase(true, true);
-                return true;
-            }
-            Char('d') if alt && !control && self.queue.len() == 0 => {
-                self.erase(false, true);
-                return true;
-            }
-            Up | Down if select => {
-                let up = key.code == Up;
+            SelectUp | SelectDown => {
+                let up = action == SelectUp;
                 self.vertical_motion(up)
                     .unwrap_or(if up { 0 } else { text.len() })
             }
-            Left | Right if word => word_target(text, cursor, key.code == Left),
-            Char('b' | 'B' | 'f' | 'F') if alt && !control => {
-                word_target(text, cursor, matches!(key.code, Char('b' | 'B')))
-            }
-            Left => self.draft_selection().filter(|_| !select).map_or_else(
+            WordLeft | SelectWordLeft => word_target(text, cursor, true),
+            WordRight | SelectWordRight => word_target(text, cursor, false),
+            MoveLeft | SelectLeft => self.draft_selection().filter(|_| !select).map_or_else(
                 || composer::previous_grapheme(text, cursor),
                 |span| span.start,
             ),
-            Right => self
+            MoveRight | SelectRight => self
                 .draft_selection()
                 .filter(|_| !select)
                 .map_or_else(|| composer::next_grapheme(text, cursor), |span| span.end),
-            Home if control => 0,
-            End if control => text.len(),
-            Home => composer::line_start(text, cursor),
-            End => composer::line_end(text, cursor),
-            Char('a') if control => composer::line_start(text, cursor),
-            Char('e') if control => composer::line_end(text, cursor),
+            Start | SelectStart => 0,
+            EndDraft | SelectEnd => text.len(),
+            LineStart | SelectLineStart => composer::line_start(text, cursor),
+            LineEnd | SelectLineEnd => composer::line_end(text, cursor),
             _ => return false,
         };
         self.move_caret(target, select);

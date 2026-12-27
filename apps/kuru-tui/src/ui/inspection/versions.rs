@@ -386,45 +386,56 @@ impl Page {
         matches!(&self.0, ScreenState::Preview(_, review) if review.confirming)
     }
 
-    pub(super) fn help(&self, selected: usize) -> String {
+    pub(super) fn help(&self, keys: &crate::ui::Keys, selected: usize) -> String {
         let action = match &self.0 {
             ScreenState::List(list, ..) => {
                 let switch = if list.candidates {
-                    "Tab main"
+                    legend!(keys, "", ReviewSwitch => "Tab", " main")
                 } else {
-                    "Tab candidates"
+                    legend!(keys, "", ReviewSwitch => "Tab", " candidates")
                 };
                 let older = if list.after.is_some() {
-                    " · → next"
+                    legend!(keys, " · ", ReviewNextPage => "→", " next")
                 } else {
-                    ""
+                    "".into()
                 };
-                return format!("Enter compare · Space pin/unpin · {switch}{older} · Esc close");
+                return format!(
+                    "{} compare · {} pin/unpin · {switch}{older} · {} close",
+                    keys.hint(crate::ui::KeyAction::ReviewInspect, "Enter"),
+                    keys.hint(crate::ui::KeyAction::Choose, "Space"),
+                    keys.hint(crate::ui::KeyAction::ReviewClose, "Esc")
+                );
             }
             ScreenState::Changes(..) | ScreenState::Origin(..) => {
                 let back = if matches!(self.0, ScreenState::Origin(..)) {
-                    "← changes"
+                    legend!(keys, "", ReviewBack => "←", " changes")
                 } else {
-                    "← revisions"
+                    legend!(keys, "", ReviewBack => "←", " revisions")
                 };
                 let origin = if self.trace(selected).is_some()
                     && matches!(self.0, ScreenState::Changes(..))
                 {
-                    "Enter origin · "
+                    legend!(keys, "", ReviewInspect => "Enter", " origin · ")
                 } else {
-                    ""
+                    "".into()
                 };
                 let preview = if self.trace(selected).is_some_and(|t| t.reversible) {
-                    "r revert preview · "
+                    legend!(keys, "", Revert => "r", " revert preview · ")
                 } else {
-                    ""
+                    "".into()
                 };
-                return format!("{origin}{preview}{back} · Esc close");
+                return format!(
+                    "{origin}{preview}{back} · {} close",
+                    keys.hint(crate::ui::KeyAction::ReviewClose, "Esc")
+                );
             }
-            ScreenState::Preview(_, review) => return review.help().into(),
-            ScreenState::Result => "← revisions",
+            ScreenState::Preview(_, review) => return review.help(keys).into(),
+            ScreenState::Result => legend!(keys, "", ReviewBack => "←", " revisions"),
         };
-        format!("{action} · Esc close")
+        format!(
+            "{action} · {} close",
+            keys.hint(crate::ui::KeyAction::ReviewClose, "Esc")
+        )
     }
 
     pub(super) fn key(
