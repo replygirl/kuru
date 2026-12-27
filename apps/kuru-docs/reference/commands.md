@@ -830,8 +830,10 @@ command to work with another one.
 
 The bot treats conversation text literally. With a signed-in ChatGPT
 subscription and a model that accepts images, send one supported still
-image up to 20 MiB. Without a caption, Kuru asks for a description. The
-API-key and demo routes ask for text. Authorize the project's exact
+image up to 20 MiB. Without a caption, Kuru asks for a description. If
+either side exceeds 2048 pixels, Kuru scales the image proportionally and
+shows the original and reduced sizes below the answer.
+The API-key and demo routes ask for text. Authorize the project's exact
 workspace in Kuru before using any configured capabilities. An unavailable
 workspace or changed session stops delivery.
 
@@ -873,6 +875,11 @@ A running gateway uses its own connections. Otherwise the job opens only
 the required senders, then exits. A busy session stays with its existing
 driver. After sleep or downtime, missed intervals become at most one late
 attempt per plan.
+
+After a Discord outage, the running gateway processes replayed messages,
+including stop requests, before checking for due plans. Once Discord confirms
+the session has resumed, you don't need to send a new message to restart
+check-ins.
 
 Each profile runs at most one receiver. For example,
 `kuru gateway run --token-stdin discord` serves only that Discord bot.

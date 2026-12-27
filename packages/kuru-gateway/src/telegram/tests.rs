@@ -197,13 +197,13 @@ async fn identity_failure_redirect_and_silence_do_not_expose_the_request() {
         (401, Issue::Credentials),
         (403, Issue::Credentials),
         (409, Issue::Conflict),
-        (429, Issue::RateLimited(Some(Duration::from_secs(3)))),
+        (429, Issue::RateLimited(Some(Duration::from_secs(121)))),
         (503, Issue::Unavailable),
         (200, Issue::Invalid),
     ] {
         f.body(
             status,
-            json!({"ok":false,"description":MARKER,"parameters":{"retry_after":3}}),
+            json!({"ok":false,"description":MARKER,"parameters":{"retry_after":121}}),
         );
         let actual = Telegram::fixture(token(), f.address).await.err().unwrap();
         assert_eq!(actual, issue);

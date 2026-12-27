@@ -1122,6 +1122,13 @@ Each [local user](../apps/kuru-docs/concepts/data-privacy.md#local-user-profiles
 has separate credentials, pairings, sessions and receiver status. Add
 `--profile NAME` to run or inspect the gateway for another one.
 
+When a platform throttles a poll or a connection attempt, Kuru waits
+at least the interval the service supplied. This includes a long Discord
+session reset. Other accounts keep running and Ctrl+C interrupts the
+wait. For an explicitly refused text reply, Kuru may retry the affected
+part once if the platform asks it to wait two minutes or less. A longer
+wait stops that reply. Kuru never repeats an uncertain send.
+
 The first authorized message must receive a retention and audience
 notice before Kuru opens the project. Send `kuru status` to see the
 notice again. Conversation text goes through ordinary model, hook and
@@ -1133,6 +1140,10 @@ withhold personal memory. Shared project notes can still inform replies.
 An authorized photo uses the same checked image path as a local attachment.
 Choose an image-capable subscription model, or use text on the API-key and
 demo routes. An unsupported photo never submits its caption as a text turn.
+When Kuru scales a photo to fit 2048 by 2048 pixels, the gateway appends
+the original and reduced sizes to the new reply in the same conversation.
+This leaves the caption, stored answer and voice reading unchanged.
+Recovering an earlier result does not repeat the size notice.
 
 A scheduled check-in uses the same sender and visibility rules. Only a
 recorded opt-in for that exact destination can authorize it. The
@@ -1310,7 +1321,10 @@ The client runs one Gateway session. It sends heartbeats during long turns.
 It can queue eight messages and hold one more while disconnected. When
 space returns it tries to [resume](https://docs.discord.com/developers/events/gateway#resuming)
 from the retained sequence. Connection failures back off and retry that
-sequence. A temporary failure to check a DM's recipient keeps the message
+sequence. After a reported outage, the receiver waits for Discord's
+`RESUMED` event and processes queued messages before checking for due
+check-ins. A replayed message alone cannot restart scheduled contact.
+A temporary failure to check a DM's recipient keeps the message
 pending and private. If Discord expires the session, Kuru reports the gap
 and reconnects. Messages sent during that gap can be lost. Kuru does not
 save the socket token, sequence or resume address in conversation memory.
@@ -1543,8 +1557,10 @@ A busy driver, stale cursor or unavailable session operation gets `-32004`.
   the committed public transcript.
 - After a cursor mismatch or an overrun of the 64-event buffer, expect
   `control.gap` followed by a fresh `control.snapshot`. The host discards
-  missed events. A blocked write times out after ten seconds and affects
-  only that client. Up to 16 clients may be attached.
+  missed events. Handshake reads and outgoing frames can take longer than
+  ten seconds while bytes keep moving. Ten seconds without progress or
+  a stalled final flush disconnects only that client. Ordinary idle reads
+  have no such deadline. Up to 16 clients may be attached.
 - Send `session.detach` with no parameters to leave and get your `unsent`
   IDs. Closing stdin also detaches and withdraws waiting prompts.
   `kuru control attach` exits with an error if the host leaves before it

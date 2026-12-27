@@ -195,6 +195,11 @@ async fn credentials_and_remote_error_content_are_absent_from_failures() {
             ),
             (
                 200,
+                json!({"url":GATEWAY,"session_start_limit":{"remaining":0,"reset_after":14_400_000}}),
+                Issue::RateLimited(Some(Duration::from_secs(14_400))),
+            ),
+            (
+                200,
                 json!({"url":"wss://gateway.discord.gg.example.com/"}),
                 Issue::Invalid,
             ),

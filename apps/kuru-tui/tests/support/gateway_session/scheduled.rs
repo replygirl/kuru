@@ -13,15 +13,20 @@ async fn setup(reply: Reply) -> Result<(Fixture, Bot, String)> {
         Some(uuid::Uuid::parse_str(&selected)?),
     )
     .await?;
+    register(env)?;
+    let bot = Bot::start().await?;
+    bot.state.lock().unwrap().immediate_idle = true;
+    Ok((f, bot, selected))
+}
+
+pub(super) fn register(env: &Sandbox) -> Result<()> {
     let gateway = kuru_platform::fs::Directory::ensure_private(&env.data.join("gateway"))?;
     use std::io::Write;
     gateway.create_new("wakeup.json".as_ref())?.write_all(&serde_json::to_vec(&serde_json::json!({
         "key":uuid::Uuid::new_v4(),"config":env.root.path().join("config/kuru"),"profile":"default",
         "managed":null,"pending":null,"fixture":true
     }))?)?;
-    let bot = Bot::start().await?;
-    bot.state.lock().unwrap().immediate_idle = true;
-    Ok((f, bot, selected))
+    Ok(())
 }
 
 async fn receipt(env: &Sandbox) -> Result<Attempt> {

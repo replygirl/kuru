@@ -262,6 +262,17 @@ impl Service {
 #[derive(Default)]
 struct Backoff(u64);
 impl Backoff {
+    async fn pause(&mut self, issue: Issue, stop: &CancellationToken) {
+        let Some(until) = tokio::time::Instant::now().checked_add(self.wait(issue)) else {
+            // An unrepresentable reset time never permits an early reconnect.
+            return stop.cancelled().await;
+        };
+        tokio::select! {
+            () = stop.cancelled() => {},
+            () = tokio::time::sleep_until(until) => {},
+        }
+    }
+
     fn wait(&mut self, issue: Issue) -> Duration {
         self.0 = (self.0 * 2).clamp(1, 30);
         if let Issue::RateLimited(Some(wait)) = issue {
@@ -305,10 +316,7 @@ impl Service {
         if matches!(issue, Issue::Credentials) {
             self.stop.cancelled().await;
         } else {
-            tokio::select! {
-                () = self.stop.cancelled() => {},
-                () = tokio::time::sleep(delay.wait(issue)) => {},
-            }
+            delay.pause(issue, &self.stop).await;
         }
         Ok(())
     }
@@ -362,22 +370,24 @@ impl Runner<'_> {
                     continue;
                 }
             };
-            if delay.0 != 0 {
+            if delay.0 != 0 && !inbox.source.replaying() {
                 *delay = Backoff::default();
                 self.service.report(State::Connected).await?;
             }
-            match progress {
+            let caught_up = match progress {
                 Poll::Idle => {
-                    // Every earlier row has settled, so this was an empty
-                    // page. The service already held it for the long poll.
+                    // Empty Telegram page or verified end of Discord replay.
                     self.service.receiver.access(|_| Ok(())).await?;
-                    ready.send_if_modified(|state| !std::mem::replace(state, true));
+                    true
                 }
                 Poll::Blocked => {
                     bail!("gateway cannot advance while a delivery is unsettled")
                 }
                 Poll::Update(row) => {
-                    ready.send_replace(self.service.channel != Channel::Telegram);
+                    let push = self.service.channel != Channel::Telegram;
+                    if !push {
+                        ready.send_replace(false);
+                    }
                     match row.message {
                         Ok(Some(event)) => {
                             let off = super::review::off(&event.body).is_some();
@@ -393,7 +403,13 @@ impl Runner<'_> {
                         Err(_) => self.service.report(State::Invalid).await?,
                     }
                     inbox.source.settle(row.receipt)?;
+                    // A permission review may have consumed the recovery
+                    // while handling this update. Settle the row first.
+                    push && !inbox.source.replaying() && inbox.interrupted.is_none()
                 }
+            };
+            if caught_up && !inbox.source.disconnected() {
+                ready.send_if_modified(|state| !std::mem::replace(state, true));
             }
         }
     }
@@ -563,6 +579,7 @@ impl Runner<'_> {
             target: &target,
             fresh,
         };
+        let scaling = images.items().first().and_then(scaling_notice);
         let admission = Box::pin(self.service.open(input, images)).await;
         let work = dispatch::Work {
             prompt,
@@ -599,7 +616,12 @@ impl Runner<'_> {
         let (message, reading, state) = match result {
             Ok(reply) => {
                 let reading = self.service.voice().and_then(|mode| mode.reading(&reply));
-                (public(reply), reading, State::Connected)
+                let new_answer = fresh && !reply.reused;
+                let mut message = public(reply);
+                if new_answer && let Some(notice) = scaling {
+                    message.push_str(&notice);
+                }
+                (message, reading, State::Connected)
             }
             Err(_) => (
                 "Kuru couldn't confirm this turn. Check the session, permissions and workspace on the local machine before resending.".into(),
@@ -652,6 +674,13 @@ impl Runner<'_> {
     }
 }
 
+fn scaling_notice(image: &PreparedImage) -> Option<String> {
+    let (w, h) = image.original_dimensions();
+    let (width, height) = image.dimensions();
+    ((w, h) != (width, height))
+        .then(|| format!("\n[Image scaled from {w}×{h} to {width}×{height}.]"))
+}
+
 fn public(reply: Reply) -> String {
     let mut message = reply.text;
     if reply.truncated {
@@ -670,5 +699,62 @@ fn public(reply: Reply) -> String {
         "[No public response.]".into()
     } else {
         message
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+    use kuru_connectors::images::fixture_png;
+
+    #[tokio::test]
+    async fn scaling_notice_only_reports_a_reduction_in_the_original_orientation() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            let small = PreparedImage::from_bytes(fixture_png(3, 2)).await?;
+            assert!(scaling_notice(&small).is_none());
+            let tall = PreparedImage::from_bytes(fixture_png(4, 4096)).await?;
+            assert_eq!(
+                scaling_notice(&tall).as_deref(),
+                Some("\n[Image scaled from 4×4096 to 2×2048.]")
+            );
+            Ok(())
+        })
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn receiver_honors_long_minima_and_stops_while_throttled() {
+        kuru_memory::test_support::closing(async {
+            use tokio::time::Instant;
+            let mut delay = Backoff::default();
+            let stop = CancellationToken::new();
+            let before = Instant::now();
+            let reset = Duration::from_secs(14_400);
+            delay.pause(Issue::RateLimited(Some(reset)), &stop).await;
+            assert_eq!(before.elapsed(), reset);
+            assert_eq!(
+                delay.wait(Issue::RateLimited(Some(Duration::from_secs(1)))),
+                Duration::from_secs(2)
+            );
+            assert_eq!(delay.wait(Issue::Unavailable), Duration::from_secs(4));
+            for wait in [reset, Duration::MAX] {
+                let cancel = CancellationToken::new();
+                let before = Instant::now();
+                tokio::join!(
+                    delay.pause(Issue::RateLimited(Some(wait)), &cancel),
+                    async {
+                        tokio::task::yield_now().await;
+                        cancel.cancel();
+                    }
+                );
+                assert!(before.elapsed().is_zero());
+            }
+        })
+        .await
     }
 }
