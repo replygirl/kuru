@@ -82,6 +82,25 @@ impl FileIdentity {
         bytes[8..].copy_from_slice(&self.object);
         bytes
     }
+
+    /// The part of this identity that a host keeps across restarts, for binding
+    /// a private record to its directory. A Unix device number can change at
+    /// each mount, so it is omitted there: an object with the same inode number
+    /// on another filesystem matches. Windows keeps its volume serial number.
+    pub fn to_persistent_bytes(self) -> [u8; 24] {
+        #[cfg(unix)]
+        let stable = Self { volume: 0, ..self };
+        #[cfg(windows)]
+        let stable = self;
+        stable.to_bytes()
+    }
+
+    /// The same object as another mount or restart could report it.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn on_volume(self, volume: u64) -> Self {
+        Self { volume, ..self }
+    }
 }
 
 /// Information obtained from a regular disk file's actual open handle.

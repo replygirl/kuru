@@ -2753,6 +2753,8 @@ dependencies = [
  "objc2-foundation",
  "rustix",
  "seccompy",
+ "secret-service",
+ "security-framework",
  "serde_json",
  "tempfile",
  "tokio",
@@ -2760,6 +2762,7 @@ dependencies = [
  "windows-sys 0.61.2",
  "wl-clipboard-rs",
  "x11rb",
+ "zbus",
  "zeroize",
 ]
 

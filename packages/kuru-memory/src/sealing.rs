@@ -89,7 +89,7 @@ impl From<NativeSecretErrorKind> for KeyRefusal {
     fn from(value: NativeSecretErrorKind) -> Self {
         match value {
             NativeSecretErrorKind::NotFound => Self::Missing,
-            NativeSecretErrorKind::Denied => Self::Denied,
+            NativeSecretErrorKind::Denied | NativeSecretErrorKind::Locked => Self::Denied,
             NativeSecretErrorKind::Unavailable => Self::Unavailable,
             NativeSecretErrorKind::Corrupt => Self::Wrong,
             NativeSecretErrorKind::Stale => Self::Changed,

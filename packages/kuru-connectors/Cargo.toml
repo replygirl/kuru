@@ -9,7 +9,7 @@ description = "Inference and tool transports for Kuru's peer actor runtime"
 
 [features]
 default = []
-test-support = []
+test-support = ["kuru-platform/test-support"]
 
 [[bin]]
 name = "kuru-connectors-stdio-fixture"
@@ -62,6 +62,7 @@ image = { workspace = true, features = ["bmp"] }
 [dev-dependencies]
 axum.workspace = true
 image = { workspace = true, features = ["bmp"] }
+kuru-platform = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

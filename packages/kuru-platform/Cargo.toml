@@ -79,11 +79,14 @@ objc2 = { workspace = true, optional = true }
 objc2-app-kit = { workspace = true, optional = true }
 objc2-foundation = { workspace = true, optional = true }
 keyring = { workspace = true, features = ["v1", "apple-native-keyring-store"] }
+security-framework.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wl-clipboard-rs = { workspace = true, optional = true }
 x11rb = { workspace = true, optional = true }
 keyring = { workspace = true, features = ["v1", "zbus-secret-service-keyring-store"] }
+secret-service.workspace = true
+zbus.workspace = true
 
 [target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
 landlock = { workspace = true, optional = true }

@@ -403,9 +403,11 @@ possibly dispatched results are reconciled against Kuru's private credential
 record without replay. These bounds do not promise remote
 request idempotency and do not add retry behavior to MCP or A2A transports.
 
-An API key belongs in its environment variable, not the TOML file. Kuru keeps
-ChatGPT credentials in the private `auth/openai` directory beneath its data
-directory. Use the same `--data-dir` or `KURU_DATA_DIR` for login and chat. See [authentication](/guide/authentication).
+An API key belongs in its configured environment variable. Kuru selects
+the operating system credential store for ChatGPT. Only a host without a
+credential service uses the private file under `auth/openai`. Use the same
+`--data-dir` or `KURU_DATA_DIR` for login and chat. See
+[sign-in storage](/guide/authentication#where-your-sign-in-is-kept).
 
 Use [`kuru doctor`](/guide/troubleshooting) for a bounded local view of
 configuration, workspace trust, separate authentication routes, project

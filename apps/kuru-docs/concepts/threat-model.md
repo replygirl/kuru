@@ -12,6 +12,8 @@ Built-in file tools and automatic configuration and prompt discovery exclude Kur
 
 The operating system account protects the local data directory. [Sealing a project](./memory#seal-project-memory) protects the text in a copied project store and its subsequent native backups when the copy lacks access to the keychain entry and recovery key. Identifiers, timestamps, sizes, kinds and revision relationships remain readable. It does not protect exports, older plaintext copies, preserved SQLite data, personal memory, credentials, diagnostics or caches. Processes running as you, including approved shells, can still access your data and may obtain keys. Chat and notes do not expire automatically. Forget and purge have documented limits and make no secure deletion promise.
 
+A copy of the native [ChatGPT sign-in binding](/guide/authentication#where-your-sign-in-is-kept) contains no tokens. This protects against a copy of Kuru's files once the sign-in has moved. Previous backups and a private file on a host without a credential service can still contain a sign-in. Another process running under your account, including an approved shell command, may be able to request credentials directly from the operating system. A lock, refusal or service failure leaves a native sign-in in place.
+
 The `codex` ChatGPT subscription route and `responses` API-key route remain separate. Kuru does not switch routes after a failure. Plain doctor checks local status. Explicit `--online` checks access to the selected model catalog and reads the latest release manifest. A successful listing leaves inference untested. Inference requests send their selected content to the configured provider.
 
 ## Memory ownership and the bundled engine

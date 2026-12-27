@@ -47,15 +47,44 @@ After either sign-in flow succeeds, Kuru lists the available subscription model
 IDs. If that listing fails, sign-in remains successful; retry with
 `kuru --provider codex models`. Listing models sends no inference request.
 
-Kuru stores its session in the private `auth/openai` directory beneath its data
-directory. If you choose `--data-dir` or `KURU_DATA_DIR`, use that same location
-for login and chat. Workspace file tools exclude this directory. Kuru does not read
-or copy credentials from another application's store.
+### Where your sign-in is kept
 
-`kuru auth` prints redacted local status as JSON, without creating credentials
-or opening project memory. It is not a live access check.
-Sessions refresh when needed. If login or refresh fails, follow the
-reported sign-in guidance; Kuru does not switch providers automatically.
+Kuru keeps ChatGPT tokens in macOS Keychain, Windows Credential Manager or
+the desktop Secret Service on Linux. If the host has no such service, Kuru
+uses its private credential file. Sign-in confirmation, `/auth` and
+`kuru doctor` identify the location. The `credential_location` field in
+`kuru auth` and the doctor's subscription check uses `native` or
+`private_file` when a location has been selected.
+
+Keep using the same `--data-dir` or `KURU_DATA_DIR` for login and chat.
+The private `auth/openai` directory holds a binding for a native sign-in.
+Copying that directory to another machine does not transfer the account.
+Run `kuru login` there to sign in again. The same command recovers a sign-in
+whose native item was deleted, for example by a keychain reset.
+For an older file sign-in, the first ordinary subscription operation moves
+it to the native store on a capable host. Kuru checks the complete stored
+record before replacing the file with the binding. Retry the operation
+after an interruption. To make the move before chatting, run
+`kuru --provider codex models`. A local status check alone leaves storage unchanged.
+Signing out before the move clears the file directly and does not need the
+native store.
+
+If the service is locked, unlock it in your desktop session. If access is
+denied, check that the current Kuru executable is allowed to use the service,
+including after an update. macOS can report a changed executable as locked, so
+check this too if the keychain is already unlocked. When it is unavailable, restore the original
+service and retry. Kuru never moves a native sign-in back into a file.
+The interactive terminal still opens with the reason in its first notice, so
+you can read history and use `/auth`. Restart Kuru after restoring access.
+Older file backups may still contain tokens. Other processes running as
+you, including approved shell commands, may be able to ask the operating
+system for your credentials. Kuru never imports other applications' logins.
+
+`kuru auth` prints redacted local status as JSON without creating credentials
+or opening project memory. Sessions refresh when needed. Kuru does not switch
+providers automatically.
+
+### Check subscription access
 
 `kuru canary --model MODEL_ID` is an optional, bounded check of the fixed
 ChatGPT subscription route. It checks local credentials, the subscription

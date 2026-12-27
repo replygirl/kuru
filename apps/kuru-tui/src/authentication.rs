@@ -97,8 +97,11 @@ async fn complete_login(
     output: &mut impl Write,
     errors: &mut impl Write,
 ) -> Result<()> {
-    finish(login).await?;
+    let status = finish(login).await?;
     writeln!(output, "Signed in to ChatGPT.")?;
+    if let Some(location) = status.credential_location {
+        writeln!(output, "Sign-in kept in the {location}.")?;
+    }
     report_login_catalog(catalog.await, output, errors)?;
     Ok(())
 }
@@ -289,6 +292,7 @@ mod catalog_tests {
     fn authenticated() -> AuthStatus {
         AuthStatus {
             authenticated: true,
+            credential_location: Some(kuru_connectors::CredentialLocation::Native),
             account_id: None,
             expires_at: None,
             api_key_available: false,
@@ -317,7 +321,7 @@ mod catalog_tests {
             complete_login(
                 async { Ok(authenticated()) },
                 async {
-                    assert_eq!(captured.borrow().as_slice(), b"Signed in to ChatGPT.\n");
+                    assert_eq!(captured.borrow().as_slice(), b"Signed in to ChatGPT.\nSign-in kept in the operating system credential store.\n");
                     Ok(vec![ModelInfo {
                         id: "future-model".into(),
                         name: "Future model".into(),
@@ -333,7 +337,7 @@ mod catalog_tests {
             .unwrap();
             assert_eq!(
                 captured.borrow().as_slice(),
-                b"Signed in to ChatGPT.\nAvailable ChatGPT models:\n  future-model\n"
+                b"Signed in to ChatGPT.\nSign-in kept in the operating system credential store.\nAvailable ChatGPT models:\n  future-model\n"
             );
             assert!(errors.is_empty());
         })
@@ -353,7 +357,10 @@ mod catalog_tests {
             )
             .await
             .unwrap();
-            assert_eq!(output, b"Signed in to ChatGPT.\n");
+            assert_eq!(
+                output,
+                b"Signed in to ChatGPT.\nSign-in kept in the operating system credential store.\n"
+            );
             assert_eq!(
             errors,
             b"Signed-in model listing is unavailable. Retry with kuru --provider codex models.\n"
