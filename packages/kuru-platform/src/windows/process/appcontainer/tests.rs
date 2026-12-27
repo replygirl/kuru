@@ -105,7 +105,8 @@ async fn job_membership_and_a_live_pid_do_not_prove_isolation() -> io::Result<()
 
 #[tokio::test]
 async fn package_and_enabled_capabilities_must_match_the_launch() -> io::Result<()> {
-    let (identity, mut storage) = Identity::create(true)?;
+    let mut storage = None;
+    let (identity, _) = Identity::create(true, &mut storage)?;
     let sid = identity.sid.clone();
     let child = start(Some((identity, &storage))).await?;
     {
@@ -134,21 +135,23 @@ async fn package_and_enabled_capabilities_must_match_the_launch() -> io::Result<
         check(&verifier)?;
     }
     finish(child).await?;
-    storage.retire()
+    storage.unwrap().retire()
 }
 
 #[test]
 fn registration_and_retirement_require_positive_evidence() -> io::Result<()> {
     assert!(expected("bad sid", false).is_err());
     assert!(hresult("registration", 1).is_err());
-    let (_, mut storage) = Identity::create(false)?;
+    let mut owner = None;
+    Identity::create(false, &mut owner)?;
+    let mut storage = owner.unwrap();
     storage.retire()?;
     // Simulate a path still present after retirement using only a throwaway
     // test directory. Never recreate a Windows-managed package path.
     let other = tempfile::tempdir()?;
     let marker = other.path().join("unrelated");
     std::fs::write(&marker, "original")?;
-    storage.root = other.path().to_owned();
+    storage.root = Some(other.path().to_owned());
     assert!(storage.local_app_data().is_err());
     assert!(storage.retire().is_err());
     assert_eq!(std::fs::read(marker)?, b"original");
