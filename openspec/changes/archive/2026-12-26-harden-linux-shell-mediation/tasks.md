@@ -9,4 +9,4 @@
 
 - [x] 2.1 Preserve ancestry and reap adopted children. Check that the native orphan fixture compiles for each Linux architecture.
 - [x] 2.2 Poll pending connections beside the listener. Verify independent progress and completion with local descriptors.
-- [x] 2.3 Document the Linux constraints and check the integrated surface with scoped Clippy, formatting, documentation and strict CoSpec validation.
+- [x] 2.3 Document the Linux constraints and check the integrated surface with scoped Clippy, formatting, documentation and strict Cospec validation.

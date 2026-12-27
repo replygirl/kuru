@@ -13,4 +13,4 @@
 ## 3. Terminal and documentation
 
 - [x] 3.1 Exercise approval labels, matching grants, private results and unattended refusal on real CLI surfaces. Document the new boundary and cleanup behavior.
-- [x] 3.2 Verify focused regressions, formatting, native and Windows-target lint, documentation, repository and CoSpec checks. Archive and confirm merged requirements.
+- [x] 3.2 Verify focused regressions, formatting, native and Windows-target lint, documentation, repository and Cospec checks. Archive and confirm merged requirements.

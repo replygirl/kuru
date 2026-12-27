@@ -13,4 +13,4 @@
 
 ## 3. Delivery
 
-- [x] 3.1 Document checked actions and limits, validate automatic dream regressions and run format, host and Windows-target lint, docs and CoSpec checks before archive.
+- [x] 3.1 Document checked actions and limits, validate automatic dream regressions and run format, host and Windows-target lint, docs and Cospec checks before archive.

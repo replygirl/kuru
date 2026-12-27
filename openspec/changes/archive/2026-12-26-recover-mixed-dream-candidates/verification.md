@@ -29,6 +29,6 @@ The corrected native runs used the package-prepared supervisor and isolated Dolt
 
 ## Local checks
 
-The final filtered test run passed all 11 memory and 5 runtime cases, one test thread, with no live provider. The memory selection included the publication and joint suites and selected abandonment after reply loss. The runtime selection covered owner loss, interrupted rejection, review across reopen, personal access and terminal cleanup. Host Clippy passed for both packages with tests, all features and warnings denied. Package formatting, repository metadata checks, `mise run docs:check` and managed CoSpec drift checks passed.
+The final filtered test run passed all 11 memory and 5 runtime cases, one test thread, with no live provider. The memory selection included the publication and joint suites and selected abandonment after reply loss. The runtime selection covered owner loss, interrupted rejection, review across reopen, personal access and terminal cleanup. Host Clippy passed for both packages with tests, all features and warnings denied. Package formatting, repository metadata checks, `mise run docs:check` and managed Cospec drift checks passed.
 
 Full suites, coverage and foreign-platform execution were outside this focused correction. An older interrupted draft predating both the new link and a final report has no provable companion identity. The implementation does not guess one.

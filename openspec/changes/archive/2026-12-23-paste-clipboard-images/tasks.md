@@ -12,4 +12,4 @@
 
 ## 3. Document and verify
 
-- [x] 3.1 Document the gesture, desktop fallback and test prerequisites. Run focused native, cross-target, workflow, repository, docs and CoSpec checks and record any evidence still pending.
+- [x] 3.1 Document the gesture, desktop fallback and test prerequisites. Run focused native, cross-target, workflow, repository, docs and Cospec checks and record any evidence still pending.
