@@ -50,6 +50,37 @@ fn a_persistent_identity_ignores_only_what_a_restart_can_change() {
     );
 }
 
+#[cfg(feature = "test-support")]
+#[test]
+fn recovery_preserves_sibling_ids_and_only_rebinds_unix_mount_numbers() {
+    let (_temporary, parent) = fixture();
+    let original = parent
+        .create_private_directory(OsStr::new("original"))
+        .unwrap();
+    let stage = parent
+        .create_private_directory(OsStr::new("stage"))
+        .unwrap();
+    let saved = original.identity().to_bytes();
+    let foreign = original.identity().on_volume(0x0102_0304_0506_0708);
+
+    let directory = parent.identity();
+    assert_eq!(directory.current_child_key(saved), Some(saved));
+    assert_eq!(
+        directory.current_child_key(foreign.to_bytes()),
+        cfg!(unix).then_some(saved)
+    );
+    let other = stage.identity().to_bytes();
+    assert_ne!(other, saved);
+    assert_eq!(directory.current_child_key(other), Some(other));
+
+    assert_eq!(
+        parent.authority_key_for(original.identity()),
+        original.authority_key()
+    );
+    // A workspace source on another volume keeps its own full identity.
+    assert_eq!(parent.authority_key_for(foreign), foreign.to_bytes());
+}
+
 #[test]
 fn copied_access_rejects_other_source_aliases_and_other_stage_before_publication() {
     use kuru_platform::fs::{copy_file_access, finalize_file_access, verify_file_access};
@@ -715,6 +746,11 @@ fn new_publication_and_checked_writable_open_keep_existing_bytes_until_explicit_
 #[test]
 fn directory_substitution_invalidates_previously_held_authority() {
     let (temporary, directory) = fixture();
+    let key = directory.authority_key();
+    let reopened =
+        Directory::open(directory.path(), Privacy::OwnerOnly, NameRetention::Movable).unwrap();
+    assert_eq!(reopened.authority_key(), key);
+    drop(reopened);
     let mut file = directory.create_new(OsStr::new("record")).unwrap();
     file.write_all(b"original").unwrap();
     #[cfg(windows)]
@@ -729,6 +765,8 @@ fn directory_substitution_invalidates_previously_held_authority() {
         .write_all(b"replacement")
         .unwrap();
     assert_ne!(replacement.identity(), directory.identity());
+    assert_ne!(replacement.authority_key(), key);
+    assert_eq!(directory.authority_key(), key);
     assert!(directory.revalidate().is_err());
     assert!(directory.read(OsStr::new("record")).is_err());
     assert!(directory.verify(OsStr::new("record"), &file).is_err());
