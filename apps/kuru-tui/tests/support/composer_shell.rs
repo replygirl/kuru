@@ -101,7 +101,7 @@ async fn managed_shell_profile_cannot_be_relaxed_in_the_terminal() -> Result<()>
     .await
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shell_profile_review_distinguishes_a_partial_write_before_retry() -> Result<()> {
     kuru_memory::test_support::closing(async {

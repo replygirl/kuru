@@ -118,6 +118,7 @@ async fn shell_profile_refuses_before_start_and_binds_one_unrestricted_attempt()
         "echo RUN >> started"
     };
     let args = json!({"command":command});
+    let mut refusal = None;
     for tool in ["shell", "shell_start"] {
         let catalog = host.specs().await?;
         let spec = catalog.iter().find(|spec| spec.name == tool).unwrap();
@@ -131,6 +132,22 @@ async fn shell_profile_refuses_before_start_and_binds_one_unrestricted_attempt()
             denied.contains("workspace-write") && denied.contains("never started"),
             "{denied}"
         );
+        let cause = denied
+            .lines()
+            .last()
+            .and_then(|line| line.strip_suffix(" · command never started"))
+            .filter(|reason| !reason.is_empty())
+            .context("missing reason for shell setup refusal")?;
+        assert_eq!(
+            refusal.get_or_insert_with(|| cause.to_owned()).as_str(),
+            cause
+        );
+        #[cfg(windows)]
+        {
+            assert!(cause.contains("Windows") && cause.contains("hard links"));
+            assert!(spec.description.contains(cause));
+            assert!(!spec.description.contains("No access to private state"));
+        }
         let mut forged = args.clone();
         forged["profile"] = json!("unrestricted");
         assert!(
@@ -139,6 +156,7 @@ async fn shell_profile_refuses_before_start_and_binds_one_unrestricted_attempt()
                 .is_err()
         );
     }
+    let refusal = refusal.context("no shell request examined")?;
     assert!(jobs.list().is_empty() && !marker.exists() && !missing.exists());
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     let sender = ApprovalSender::new(tx);
@@ -167,6 +185,11 @@ async fn shell_profile_refuses_before_start_and_binds_one_unrestricted_attempt()
             Some(offer)=rx.recv() => offer,
         };
         assert!(!offer.display.rememberable && offer.display.label.contains("never started"));
+        assert!(
+            offer.display.label.contains(&refusal),
+            "reason missing: {}",
+            offer.display.label
+        );
         assert!(offer.display.preview.contains(command));
         if stale {
             permissions.set_shell_profile(ShellProfile::Unrestricted)?;
@@ -206,6 +229,7 @@ async fn shell_profile_refuses_before_start_and_binds_one_unrestricted_attempt()
         Some(offer)=rx.recv() => offer,
     };
     assert!(offer.display.label.contains("Unrestricted once"));
+    assert!(offer.display.label.contains(&refusal));
     offer.reply.send(ApprovalAnswer::Once).unwrap();
     let info: Value = serde_json::from_str(&start.await.result?)?;
     assert_eq!(info["kuru_shell"], "unrestricted once");

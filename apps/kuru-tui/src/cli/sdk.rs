@@ -1,6 +1,6 @@
 //! Host one in-process conversation in an async Rust application.
 //!
-//! Call [dispatch_memory] first in the executable, then use [Builder] to
+//! Call [dispatch_child] first in the executable, then use [Builder] to
 //! inspect the workspace and start a [Session]. Await [Session::shutdown]
 //! before leaving the Tokio runtime. Only this documented module and its
 //! public event contract have the SDK compatibility promise.
@@ -16,20 +16,67 @@ use uuid::Uuid;
 mod launch;
 pub use launch::{Builder, Prepared};
 
-/// Handle the two reserved child invocations of the current executable.
+/// Call before starting any threads, runtime, input or GUI. If this returns
+/// a code, return it immediately from main. Ordinary startup gets None.
+/// This is the complete alternative to [dispatch_memory] for new hosts.
+pub fn dispatch_child() -> Result<Option<std::process::ExitCode>> {
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    if let Some(code) = kuru_platform::unix::confinement::dispatch() {
+        return Ok(Some(code));
+    }
+    let Some(entry) = memory_invocation() else {
+        return Ok(None);
+    };
+    // Construct a runtime only in a reserved memory process. Keep its
+    // synchronous entry and worker stack independent of the embedding.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(8 * 1024 * 1024)
+        .build()?;
+    runtime.block_on(runtime.spawn(Box::pin(memory_child(entry))))??;
+    Ok(Some(std::process::ExitCode::SUCCESS))
+}
+
+enum MemoryInvocation {
+    Supervisor,
+    Service,
+}
+
+fn memory_invocation() -> Option<MemoryInvocation> {
+    match std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(OsStr::to_str)
+    {
+        Some("--internal-dolt-supervisor") => Some(MemoryInvocation::Supervisor),
+        Some("--internal-memory-service") => Some(MemoryInvocation::Service),
+        _ => None,
+    }
+}
+
+async fn memory_child(entry: MemoryInvocation) -> Result<()> {
+    match entry {
+        MemoryInvocation::Supervisor => kuru_memory::server::supervisor_entry().await,
+        MemoryInvocation::Service => {
+            // ArgsOs is thread-local. Hosts can run this future on Tokio workers.
+            let arguments = std::env::args_os().skip(2).collect::<Vec<_>>();
+            kuru_memory::service::service_entry(arguments).await
+        }
+    }
+}
+
+/// Handle only the two reserved memory child invocations. Existing hosts
+/// using this function cannot launch restricted Linux shells.
 /// Return from main immediately when this returns true. Never read stdin,
 /// start a GUI or launch a second conversation before checking this.
 pub async fn dispatch_memory() -> Result<bool> {
-    let entry = std::env::args_os().nth(1);
-    match entry.as_deref().and_then(OsStr::to_str) {
-        Some("--internal-dolt-supervisor") => kuru_memory::server::supervisor_entry().await?,
-        Some("--internal-memory-service") => {
-            // ArgsOs is thread-local. Hosts can run this future on Tokio workers.
-            let arguments = std::env::args_os().skip(2).collect::<Vec<_>>();
-            kuru_memory::service::service_entry(arguments).await?
-        }
-        _ => return Ok(false),
-    }
+    let Some(entry) = memory_invocation() else {
+        return Ok(false);
+    };
+    memory_child(entry).await?;
     Ok(true)
 }
 

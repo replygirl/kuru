@@ -45,11 +45,14 @@ The sample feature only builds the example executable. Prepare the verified
 database and speech inputs before building and keep the checkout’s dependency
 pins. The host launches its own verified copy of the database engine.
 
-1. Start a multithreaded Tokio runtime with I/O and timers enabled. The sample
-   uses 8 MiB worker stacks. Call `kuru::sdk::dispatch_memory().await?` before
-   parsing arguments, reading stdin or starting application work. **Return
-   immediately if it returns true.** Kuru starts this same executable with
-   reserved arguments for the private memory service and its supervisor.
+1. Call `kuru::sdk::dispatch_child()?` from synchronous `main` before starting
+   threads, parsing arguments or reading input. **Return the exit code
+   immediately if the call returns `Some(code)`.** This handles Kuru's private
+   memory processes and the restricted Linux shell launch in this executable.
+   On `None`, start a multithreaded Tokio runtime with I/O and timers enabled.
+   The sample uses 8 MiB worker stacks. Existing hosts that keep only
+   `dispatch_memory().await?` continue to handle memory processes. A restricted
+   Linux shell request in such a host is refused before launching another copy.
 2. Use `Builder::new(project, data)`. Keep the data base directory outside the
    tool root. Without a pin, preparation uses the terminal's remembered
    [local user](/concepts/data-privacy#local-user-profiles), falling back to
