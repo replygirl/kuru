@@ -30,6 +30,7 @@ mod rpc;
 mod shell_diagnostic;
 #[cfg(any(test, feature = "test-support"))]
 pub mod shell_warmup;
+pub mod speech;
 mod tool_output;
 mod tool_result;
 mod tools;

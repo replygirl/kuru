@@ -1073,15 +1073,8 @@ async fn run_archive(
     Ok(())
 }
 
-pub async fn run(binary: &Path) -> Result<()> {
-    ensure!(
-        binary.is_absolute(),
-        "mise acceptance requires an absolute actual Kuru binary"
-    );
-    let root = tempfile::tempdir()?;
-    let archive = archive::package(binary, *TARGET, VERSION, root.path())?;
-    let bytes = fs::read(archive)?;
-    let expected = archive::digest(&fs::read(binary)?);
+pub async fn run(cargo: &Path, explicit: Option<&Path>) -> Result<()> {
+    let (bytes, expected) = archive::mise_fixture::package(cargo, explicit, *TARGET, VERSION)?;
     run_archive(bytes, expected, None).await
 }
 

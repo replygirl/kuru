@@ -1,13 +1,25 @@
 //! Native fixture executable; never a product entrypoint.
 
-#[cfg(not(any(
-    windows,
-    all(
+#[cfg(unix)]
+mod attached;
+
+#[cfg(unix)]
+fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
+    #[cfg(all(
         feature = "linux-proof",
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64")
-    )
-)))]
+    ))]
+    if matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("enter" | "exercise" | "probe" | "thread")
+    ) {
+        return linux_fixture();
+    }
+    attached::run()
+}
+
+#[cfg(not(any(unix, windows)))]
 fn main() {}
 
 #[cfg(all(
@@ -15,7 +27,7 @@ fn main() {}
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
+fn linux_fixture() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
     use kuru_platform::unix::linux_proof;
     let mut args = std::env::args().skip(1);
     let code = match args.next().as_deref() {

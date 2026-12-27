@@ -38,6 +38,13 @@ name = "kuru-slow-git-fixture"
 path = "tests/fixtures/slow_git.rs"
 required-features = ["test-support"]
 
+[build-dependencies]
+anyhow.workspace = true
+kuru-platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
 [dependencies]
 kuru-delivery.workspace = true
 anyhow.workspace = true

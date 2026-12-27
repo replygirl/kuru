@@ -1,0 +1,45 @@
+# local-speech Specification
+
+## Purpose
+
+Translate bounded speech recordings to draft text and public passages to speech using verified local engines. Keep device access, network activity and turn submission outside these processors.
+
+## Requirements
+
+### Requirement: Explicit local recognition
+
+The connector SHALL accept only bounded mono recordings and an exact verified local model. It SHALL keep audio and text in memory and SHALL NOT access a provider, microphone, permission choice or conversation.
+
+#### Scenario: A recording and a valid model
+- **WHEN** the caller supplies a supported clip and the pinned model
+- **THEN** the connector SHALL return a bounded transcript without persisting the clip or dispatching a turn
+
+#### Scenario: Invalid input or cancellation
+- **WHEN** the clip is silent, empty or oversized, the model is unavailable or damaged, or the caller cancels
+- **THEN** the connector SHALL return an actionable failure without a partial transcript or a new source
+
+### Requirement: Local speech synthesis
+
+The connector SHALL synthesize only a caller-supplied bounded passage under an explicit local voice and stop producing output after cancellation.
+
+#### Scenario: Distinct voices
+- **WHEN** the caller supplies the same short text to each voice
+- **THEN** each SHALL return bounded non-silent audio and the two results SHALL be distinct
+
+#### Scenario: Cancelled playback
+- **WHEN** cancellation is observed before completion
+- **THEN** the caller SHALL receive no additional speech from that operation
+
+### Requirement: Installed offline speech check
+
+Kuru SHALL provide an explicit check for its embedded recognition model and synthesis support and display the corresponding notices. Both operations SHALL be available without workspace trust, a microphone, a speaker, an account, a configured provider or network access.
+
+#### Scenario: Check a new installation
+
+- **WHEN** the person runs the voice check before configuring Kuru
+- **THEN** the application verifies and loads the embedded model and reports the local sources without playing or storing a recording
+
+#### Scenario: Inspect bundled licences
+
+- **WHEN** the person requests voice licences
+- **THEN** the application shows the notices for recognition, synthesis and the bundled model

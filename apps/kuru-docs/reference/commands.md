@@ -594,6 +594,14 @@ For a running memory service with a newer project schema, `kuru doctor --json`
 reports that condition on the memory check, the action `upgrade_kuru` and
 `versions` with `schema`, `found` and `supported`. Doctor exits with code 3.
 
+## Check offline speech
+
+Run `kuru voice check` to load the built-in Whisper tiny.en English recognizer
+and the Flite speech engine. The check never opens a microphone or speaker,
+activates your workspace, or contacts a provider. Read the bundled notices
+with `kuru voice licenses`. If the check fails, you can keep typing while
+you repair or reinstall Kuru.
+
 ## Headless input and output
 
 `kuru run` executes one turn. It does not start a batch loop or a control server.
