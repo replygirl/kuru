@@ -54,6 +54,7 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Record<'_>>, &'static str> {
                 | "wait_parent_exit"
                 | "parent_still_alive_cleanup_pending"
                 | "cleanup_after_parent_exit"
+                | "old_image_cleanup_pending"
                 | "complete"
         ) {
             return Err("unknown helper trace phase");

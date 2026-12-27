@@ -15,7 +15,11 @@ fn helper_trace_accepts_complete_interruption_prefixes_and_finished_paths() {
             elapsed_ms: 12
         }
     );
-    for final_phase in ["complete", "parent_still_alive_cleanup_pending"] {
+    for final_phase in [
+        "complete",
+        "parent_still_alive_cleanup_pending",
+        "old_image_cleanup_pending",
+    ] {
         let finished =
             format!("{partial}trusted update helper: phase={final_phase} elapsed_ms=12\n");
         assert_eq!(
@@ -35,6 +39,7 @@ fn helper_trace_rejects_actual_errors_unknown_phases_and_extra_text() {
     for invalid in [
         "Error: publication failed; recovery receipt retained\n",
         "trusted update helper: phase=unexpected elapsed_ms=1\n",
+        "trusted update helper: phase=old_image_cleanup_pending_extra elapsed_ms=1\n",
         "trusted update helper: phase=complete elapsed_ms=1 error=failed\n",
         "trusted update helper: phase=complete elapsed_ms=1\nError: broken pipe\n",
         "prefix trusted update helper: phase=complete elapsed_ms=1\n",

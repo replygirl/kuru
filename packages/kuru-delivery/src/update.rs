@@ -1056,7 +1056,11 @@ async fn run_helper_observed(
     {
         directory.remove_file(OsStr::new(RECEIPT), record)?;
     }
-    trace.at("complete");
+    trace.at(if receipt.phase == Phase::CleanupPending {
+        "old_image_cleanup_pending"
+    } else {
+        "complete"
+    });
     Ok(())
 }
 
