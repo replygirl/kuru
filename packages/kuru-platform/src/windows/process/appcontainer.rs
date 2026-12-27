@@ -32,6 +32,9 @@ use windows_sys::Win32::{
     },
 };
 
+#[cfg(test)]
+mod tests;
+
 struct Local(*mut c_void);
 
 impl Drop for Local {

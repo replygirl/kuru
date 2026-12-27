@@ -192,9 +192,9 @@ impl Workspace {
         if matches!(profile, Profile::ReadOnly | Profile::WorkspaceWrite) {
             spec.security = Some(setup(&self.policy(profile, internet)?)?);
         }
-        // Restricted launches need this order to be owned at all. Ordinary
-        // cancellation uses it too, so every host checks it.
-        spec.suspended = cancel || spec.security.is_some();
+        // AppContainer starts suspended with the Job already assigned.
+        // Only the older probe and its control join after creation.
+        spec.suspended = spec.security.is_some() || (cancel && profile == Profile::Control);
         let mut storage = None;
         let mut local = self.scratch.clone();
         if profile == Profile::AppContainer {
@@ -593,6 +593,31 @@ async fn observe_native_path_and_endpoint_controls_in_the_owned_job() -> io::Res
         "PSEC fixture {} checked explicit paths, listeners, descendants and cancellation",
         std::env::consts::ARCH
     )
+}
+
+#[tokio::test]
+async fn a_denied_descendant_marker_cannot_confirm_readiness() -> io::Result<()> {
+    let fixture = Workspace::new()?;
+    for profile in [Profile::Control, Profile::AppContainer] {
+        assert_eq!(
+            fixture.policy(profile, false).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    // The ordinary cancellation test observes the marker before stopping
+    // the Job. This time the child cannot write the marker and exits.
+    let failure = fixture
+        .run(Profile::AppContainer, false, true, absent)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        failure.contains("child exited before cancellation marker"),
+        "{failure}"
+    );
+    assert!(failure.contains("descendant-write-denied"), "{failure}");
+    assert!(!fixture.work.join("running").try_exists()?);
+    Ok(())
 }
 
 #[tokio::test]
