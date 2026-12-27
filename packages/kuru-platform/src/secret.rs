@@ -304,7 +304,7 @@ impl NativeSecretStore {
     fn open_desktop(service: Service) -> Result<Option<Self>, NativeSecretError> {
         #[cfg(target_os = "linux")]
         let backend = {
-            let Some(desktop) = linux::Desktop::open(service)? else {
+            let Some(desktop) = zbus::block_on(linux::Desktop::open(service))? else {
                 return Ok(None);
             };
             PlatformBackend {
@@ -462,6 +462,26 @@ struct PlatformBackend {
     desktop: Option<Box<linux::Desktop>>,
 }
 
+// Share the native connection across entries without changing the process-wide
+// keyring default. Service and account names must match existing credentials.
+fn native_entry(service: &str, account: &str) -> keyring_core::Result<keyring_core::Entry> {
+    use std::sync::{Arc, LazyLock};
+
+    #[cfg(target_os = "macos")]
+    use apple_native_keyring_store::keychain::Store;
+    #[cfg(windows)]
+    use windows_native_keyring_store::Store;
+    #[cfg(target_os = "linux")]
+    use zbus_secret_service_keyring_store::Store;
+
+    static STORE: LazyLock<keyring_core::Result<Arc<keyring_core::CredentialStore>>> =
+        LazyLock::new(|| Ok(Store::new()?));
+    let store = STORE
+        .as_ref()
+        .map_err(|_| keyring_core::Error::NoDefaultStore)?;
+    keyring_core::Entry::new_in_store(store, service, account)
+}
+
 impl PlatformBackend {
     const fn new(service: Service) -> Self {
         Self {
@@ -486,10 +506,10 @@ impl PlatformBackend {
     fn access<T>(
         &self,
         account: &NativeSecretAccount,
-        run: impl FnOnce(&keyring::Entry) -> keyring::Result<T>,
+        run: impl FnOnce(&keyring_core::Entry) -> keyring_core::Result<T>,
     ) -> Result<T, NativeSecretError> {
         exclusive(|| {
-            let operation = || run(&keyring::Entry::new(self.service.name(), account.as_str())?);
+            let operation = || run(&native_entry(self.service.name(), account.as_str())?);
             #[cfg(target_os = "macos")]
             return macos::access(self.service, operation);
             #[cfg(not(target_os = "macos"))]
@@ -514,9 +534,9 @@ impl Backend for PlatformBackend {
     fn get(&self, account: &NativeSecretAccount) -> Result<Vec<u8>, NativeSecretError> {
         #[cfg(target_os = "linux")]
         if let Some(desktop) = self.desktop()? {
-            return desktop.get(account);
+            return zbus::block_on(desktop.get(account));
         }
-        self.access(account, keyring::Entry::get_secret)
+        self.access(account, keyring_core::Entry::get_secret)
     }
 
     fn set(
@@ -527,7 +547,7 @@ impl Backend for PlatformBackend {
     ) -> Result<(), NativeSecretError> {
         #[cfg(target_os = "linux")]
         if let Some(desktop) = self.desktop()? {
-            return desktop.set(account, previous, bytes);
+            return zbus::block_on(desktop.set(account, previous, bytes));
         }
         #[cfg(not(target_os = "linux"))]
         let _ = previous;
@@ -541,21 +561,25 @@ impl Backend for PlatformBackend {
     ) -> Result<(), NativeSecretError> {
         #[cfg(target_os = "linux")]
         if let Some(desktop) = self.desktop()? {
-            return desktop.delete(account, previous);
+            return zbus::block_on(desktop.delete(account, previous));
         }
         #[cfg(not(target_os = "linux"))]
         let _ = previous;
-        self.access(account, keyring::Entry::delete_credential)
+        self.access(account, keyring_core::Entry::delete_credential)
     }
 }
 
 #[cfg(windows)]
-fn windows_noninteractive_error(error: keyring::Error) -> NativeSecretError {
+fn windows_noninteractive_error(error: keyring_core::Error) -> NativeSecretError {
     // windows-native-keyring-store 1.1.0 maps NO_SUCH_LOGON_SESSION alone
     // to NoStorageAccess. Its other Win32 codes have a private wrapper.
     match &error {
-        keyring::Error::NoStorageAccess(_) => NativeSecretError::new(NativeSecretErrorKind::Locked),
-        keyring::Error::PlatformFailure(code) if code.to_string() == "Windows error code 5" => {
+        keyring_core::Error::NoStorageAccess(_) => {
+            NativeSecretError::new(NativeSecretErrorKind::Locked)
+        }
+        keyring_core::Error::PlatformFailure(code)
+            if code.to_string() == "Windows error code 5" =>
+        {
             NativeSecretError::new(NativeSecretErrorKind::Denied)
         }
         _ => map_keyring_error(error),
@@ -573,8 +597,8 @@ fn exclusive<T>(call: impl FnOnce() -> T) -> Result<T, NativeSecretError> {
     Ok(call())
 }
 
-fn map_keyring_error(error: keyring::Error) -> NativeSecretError {
-    use keyring::Error;
+fn map_keyring_error(error: keyring_core::Error) -> NativeSecretError {
+    use keyring_core::Error;
 
     let kind = match error {
         Error::NoEntry => NativeSecretErrorKind::NotFound,
@@ -741,8 +765,7 @@ mod tests {
                     let _ = store.delete(account, record.generation());
                 }
             }
-            if let Ok(foreign) =
-                keyring::Entry::new(&self.foreign_service, self.foreign_account.as_str())
+            if let Ok(foreign) = native_entry(&self.foreign_service, self.foreign_account.as_str())
             {
                 let _ = exclusive(|| foreign.delete_credential());
             }
@@ -884,9 +907,9 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_subscription_discriminates_an_unavailable_session_and_an_access_refusal() {
-        let no_session = keyring::Error::NoStorageAccess("unavailable session".into());
-        let denied = keyring::Error::PlatformFailure("Windows error code 5".into());
-        let other = keyring::Error::PlatformFailure("private data".into());
+        let no_session = keyring_core::Error::NoStorageAccess("unavailable session".into());
+        let denied = keyring_core::Error::PlatformFailure("Windows error code 5".into());
+        let other = keyring_core::Error::PlatformFailure("private data".into());
         assert_eq!(
             windows_noninteractive_error(no_session).kind(),
             NativeSecretErrorKind::Locked
@@ -1198,7 +1221,7 @@ mod tests {
 
     #[test]
     fn native_secret_errors_are_typed_and_do_not_disclose_backend_payloads() {
-        use keyring::Error;
+        use keyring_core::Error;
         let cases = [
             (Error::NoEntry, NativeSecretErrorKind::NotFound),
             (
@@ -1256,7 +1279,7 @@ mod tests {
             foreign_service: foreign_service.clone(),
             foreign_account: account.clone(),
         };
-        let foreign = keyring::Entry::new(&foreign_service, account.as_str()).unwrap();
+        let foreign = native_entry(&foreign_service, account.as_str()).unwrap();
         exclusive(|| foreign.set_secret(b"foreign-recognizable-secret"))
             .unwrap()
             .unwrap();

@@ -1159,8 +1159,10 @@ authorization. No Codex executable or app-server is required.
 Kuru keeps ChatGPT tokens in macOS Keychain, Windows Credential Manager or
 Linux Secret Service. The private `auth/openai` folder in the
 [data directory](#storage-and-authority) holds the binding, or the tokens
-themselves when the host lacks a credential facility. Use the same
-`--data-dir` or `KURU_DATA_DIR` for login and subsequent commands. Workspace
+themselves when the host lacks a credential facility. On Linux, a missing
+default session bus socket indicates absence. A broken or unreachable
+`DBUS_SESSION_BUS_ADDRESS` stops sign-in. Use the same `--data-dir` or
+`KURU_DATA_DIR` for login and subsequent commands. Workspace
 file tools exclude this directory. An approved shell command or another
 process running as you may still request credentials from the operating
 system. Kuru never imports another application's credentials.

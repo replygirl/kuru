@@ -3,11 +3,10 @@
 //! search, create and delete helpers can themselves execute a returned prompt.
 use std::{collections::HashMap, io::ErrorKind, time::Duration};
 
-use secret_service::{EncryptionType, blocking::SecretService};
+use secret_service::{EncryptionType, SecretService};
 use zbus::{
-    blocking::{Connection, Proxy, connection::Builder, fdo::DBusProxy},
-    names::BusName,
-    zvariant::{Dict, OwnedObjectPath, OwnedValue, Value},
+    Connection, Dict, OwnedObjectPath, OwnedVariant, Proxy, Variant, connection::Builder,
+    fdo::DBusProxy, names::BusName,
 };
 use zeroize::Zeroizing;
 
@@ -20,7 +19,7 @@ const NAME: &str = "org.freedesktop.secrets";
 const SERVICE: &str = "org.freedesktop.Secret.Service";
 const COLLECTION: &str = "org.freedesktop.Secret.Collection";
 const ROOT: &str = "/org/freedesktop/secrets";
-// A single blocking D-Bus method has no progress signal before its reply.
+// A single D-Bus method has no progress signal before its reply.
 // A stalled bus fails as unavailable and never elects the file fallback.
 const REPLY_WAIT: Duration = Duration::from_secs(30);
 
@@ -30,25 +29,27 @@ pub(super) struct Desktop {
     encrypted: SecretService<'static>,
 }
 
+// Only a missing default socket proves the host has no bus. A configured
+// address or an I/O failure after connecting cannot authorize file storage.
+fn missing_default_bus(error: &zbus::Error, configured: bool) -> bool {
+    !configured
+        && matches!(error, zbus::Error::Connection(cause, _) if cause.kind() == ErrorKind::NotFound)
+}
+
 impl Desktop {
-    pub(super) fn open(usage: Service) -> Result<Option<Box<Self>>, Error> {
-        let bus = match Builder::session()
-            .and_then(|builder| builder.method_timeout(REPLY_WAIT).build())
-        {
+    pub(super) async fn open(usage: Service) -> Result<Option<Box<Self>>, Error> {
+        let configured = std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some();
+        let bus = match Builder::session().method_timeout(REPLY_WAIT).build().await {
             Ok(bus) => bus,
-            Err(zbus::Error::InputOutput(error))
-                if error.kind() == ErrorKind::NotFound
-                    && std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() =>
-            {
-                return Ok(None);
-            }
+            Err(error) if missing_default_bus(&error, configured) => return Ok(None),
             Err(error) => return Err(map_bus(error)),
         };
-        let daemon = DBusProxy::new(&bus).map_err(map_bus)?;
+        let daemon = DBusProxy::new(&bus).await.map_err(map_bus)?;
         let name = BusName::try_from(NAME).map_err(|_| Error::new(Kind::Unavailable))?;
-        if !daemon.name_has_owner(name).map_err(map_daemon)?
+        if !daemon.name_has_owner(name).await.map_err(map_daemon)?
             && !daemon
                 .list_activatable_names()
+                .await
                 .map_err(map_daemon)?
                 .iter()
                 .any(|item| item.as_str() == NAME)
@@ -57,24 +58,29 @@ impl Desktop {
         }
         drop(daemon);
         let encrypted = SecretService::connect_with_existing(EncryptionType::Dh, bus.clone())
+            .await
             .map_err(map_service)?;
         let desktop = Box::new(Self {
             usage,
             bus,
             encrypted,
         });
-        desktop.unlocked_collection()?;
+        desktop.unlocked_collection().await?;
         Ok(Some(desktop))
     }
 
-    fn service(&self) -> Result<Proxy<'_>, Error> {
-        Proxy::new(&self.bus, NAME, ROOT, SERVICE).map_err(map_bus)
+    async fn service(&self) -> Result<Proxy<'_>, Error> {
+        Proxy::new(&self.bus, NAME, ROOT, SERVICE)
+            .await
+            .map_err(map_bus)
     }
 
-    fn unlocked_collection(&self) -> Result<OwnedObjectPath, Error> {
+    async fn unlocked_collection(&self) -> Result<OwnedObjectPath, Error> {
         let collection: OwnedObjectPath = self
-            .service()?
+            .service()
+            .await?
             .call("ReadAlias", &("default",))
+            .await
             .map_err(map_bus)?;
         if collection.as_str() == "/" {
             // A running service with a missing login collection can be
@@ -82,8 +88,10 @@ impl Desktop {
             return Err(Error::new(Kind::Unavailable));
         }
         let locked: bool = Proxy::new(&self.bus, NAME, &*collection, COLLECTION)
+            .await
             .map_err(map_bus)?
             .get_property("Locked")
+            .await
             .map_err(map_bus)?;
         if locked {
             return Err(Error::new(Kind::Locked));
@@ -91,28 +99,34 @@ impl Desktop {
         Ok(collection)
     }
 
-    fn lookup(&self, account: &Account) -> Result<Option<OwnedObjectPath>, Error> {
-        self.unlocked_collection()?;
+    async fn lookup(&self, account: &Account) -> Result<Option<OwnedObjectPath>, Error> {
+        self.unlocked_collection().await?;
         let (mut found, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = self
-            .service()?
+            .service()
+            .await?
             .call("SearchItems", &(attributes(self.usage, account),))
+            .await
             .map_err(map_bus)?;
         check_matches(found.len(), locked.len())?;
         Ok(found.pop())
     }
 
-    fn value(&self, path: OwnedObjectPath) -> Result<Vec<u8>, Error> {
+    async fn value(&self, path: OwnedObjectPath) -> Result<Vec<u8>, Error> {
         self.encrypted
             .get_item_by_path(path)
-            .and_then(|item| item.get_secret())
+            .await
+            .map_err(map_service)?
+            .get_secret()
+            .await
             .map_err(map_service)
     }
 
-    pub(super) fn get(&self, account: &Account) -> Result<Vec<u8>, Error> {
+    pub(super) async fn get(&self, account: &Account) -> Result<Vec<u8>, Error> {
         let path = self
-            .lookup(account)?
+            .lookup(account)
+            .await?
             .ok_or_else(|| Error::new(Kind::NotFound))?;
-        let bytes = self.value(path)?;
+        let bytes = self.value(path).await?;
         if bytes == reservation(self.usage, account) {
             // No payload was published. Existing bindings still require
             // their complete generation and reject any missing item.
@@ -124,23 +138,28 @@ impl Desktop {
     // CreateItem may return a prompt. Never execute it. Its plain session
     // carries only a public reservation, so no token or generation is sent
     // until the item is checked and SetSecret can use the encrypted session.
-    fn reserve(&self, account: &Account) -> Result<OwnedObjectPath, Error> {
-        let collection = self.unlocked_collection()?;
-        let (_, session): (OwnedValue, OwnedObjectPath) = self
-            .service()?
-            .call("OpenSession", &("plain", Value::from("")))
+    async fn reserve(&self, account: &Account) -> Result<OwnedObjectPath, Error> {
+        let collection = self.unlocked_collection().await?;
+        let (_, session): (OwnedVariant, OwnedObjectPath) = self
+            .service()
+            .await?
+            .call("OpenSession", &("plain", Variant::from("")))
+            .await
             .map_err(map_bus)?;
         let attrs: Dict<'_, '_> = attributes(self.usage, account).into();
         let properties = HashMap::from([
             (
                 "org.freedesktop.Secret.Item.Label",
-                Value::from(if self.usage.is_gateway() {
+                Variant::from(if self.usage.is_gateway() {
                     "Kuru messaging"
                 } else {
                     "Kuru ChatGPT"
                 }),
             ),
-            ("org.freedesktop.Secret.Item.Attributes", Value::from(attrs)),
+            (
+                "org.freedesktop.Secret.Item.Attributes",
+                Variant::from(attrs),
+            ),
         ]);
         let placeholder = (
             &*session,
@@ -149,49 +168,63 @@ impl Desktop {
             "application/octet-stream",
         );
         let result = Proxy::new(&self.bus, NAME, collection, COLLECTION)
+            .await
             .map_err(map_bus)?
-            .call("CreateItem", &(properties, placeholder, false));
+            .call("CreateItem", &(properties, placeholder, false))
+            .await;
         Proxy::new(&self.bus, NAME, session, "org.freedesktop.Secret.Session")
+            .await
             .map_err(map_bus)?
             .call::<_, _, ()>("Close", &())
+            .await
             .map_err(map_bus)?;
         let (path, prompt): (OwnedObjectPath, OwnedObjectPath) = result.map_err(map_bus)?;
         no_prompt(&prompt)?;
-        if path.as_str() == "/" || self.lookup(account)?.as_ref() != Some(&path) {
+        if path.as_str() == "/" || self.lookup(account).await?.as_ref() != Some(&path) {
             return Err(Error::new(Kind::Stale));
         }
         Ok(path)
     }
 
-    pub(super) fn set(
+    pub(super) async fn set(
         &self,
         account: &Account,
         previous: Option<Generation>,
         bytes: &[u8],
     ) -> Result<(), Error> {
-        let path = match self.lookup(account)? {
+        let path = match self.lookup(account).await? {
             Some(path) => path,
-            None if previous.is_none() => self.reserve(account)?,
+            None if previous.is_none() => self.reserve(account).await?,
             None => return Err(Error::new(Kind::Stale)),
         };
-        let current = Zeroizing::new(self.value(path.clone())?);
+        let current = Zeroizing::new(self.value(path.clone()).await?);
         check_previous(self.usage, account, previous, &current)?;
         self.encrypted
             .get_item_by_path(path)
-            .and_then(|item| item.set_secret(bytes, "application/octet-stream"))
+            .await
+            .map_err(map_service)?
+            .set_secret(bytes, "application/octet-stream")
+            .await
             .map_err(map_service)
     }
 
-    pub(super) fn delete(&self, account: &Account, previous: Generation) -> Result<(), Error> {
+    pub(super) async fn delete(
+        &self,
+        account: &Account,
+        previous: Generation,
+    ) -> Result<(), Error> {
         let path = self
-            .lookup(account)?
+            .lookup(account)
+            .await?
             .ok_or_else(|| Error::new(Kind::Stale))?;
-        let current = Zeroizing::new(self.value(path.clone())?);
+        let current = Zeroizing::new(self.value(path.clone()).await?);
         check_previous(self.usage, account, Some(previous), &current)?;
         let prompt: OwnedObjectPath =
             Proxy::new(&self.bus, NAME, path, "org.freedesktop.Secret.Item")
+                .await
                 .map_err(map_bus)?
                 .call("Delete", &())
+                .await
                 .map_err(map_bus)?;
         no_prompt(&prompt)
     }
@@ -271,6 +304,23 @@ fn map_bus(error: zbus::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_missing_default_socket_indicates_an_absent_bus() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let path = dir.path().join("bus");
+        let connect = || {
+            let address = format!("unix:path={}", path.display());
+            zbus::block_on(Builder::address(address.as_str()).build()).unwrap_err()
+        };
+        let missing = connect();
+        assert!(missing_default_bus(&missing, false));
+        assert!(!missing_default_bus(&missing, true));
+        std::fs::write(&path, []).unwrap();
+        assert!(!missing_default_bus(&connect(), false));
+        let later = zbus::Error::InputOutput(std::io::Error::from(ErrorKind::NotFound).into());
+        assert!(!missing_default_bus(&later, false));
+    }
 
     #[test]
     fn a_busy_or_inaccessible_service_cannot_authorize_fallback_or_unlock() {
