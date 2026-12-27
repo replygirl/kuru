@@ -35,6 +35,12 @@ const ACCESS: &str = "access.json";
 const WINDOW: &str = "deliveries.json";
 const OPERATION: &str = "access.lock";
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum ReportCheck {
+    Size,
+    Identity,
+}
+
 pub(super) struct Store {
     data: Arc<Directory>,
     directory: Directory,
@@ -74,12 +80,12 @@ impl Store {
     }
 
     pub(super) fn status(&self) -> Result<String> {
-        self.status_with(|_| Ok(()))
+        self.status_with(|_, _| Ok(()))
     }
 
     pub(super) fn status_with(
         &self,
-        mut before_verify: impl FnMut(Channel) -> Result<()>,
+        mut before: impl FnMut(Channel, ReportCheck) -> Result<()>,
     ) -> Result<String> {
         let file = self.directory.lock_file(OsStr::new(RECEIVER))?;
         let reports = match file.try_lock() {
@@ -94,8 +100,11 @@ impl Store {
         let mut output = String::new();
         for &channel in Gateway::ENABLED {
             let state = if let Some(directory) = &reports {
-                let mut read =
-                    || self.read_from(directory, status_name(channel), || before_verify(channel));
+                let mut read = || {
+                    self.read_from(directory, status_name(channel), |check| {
+                        before(channel, check)
+                    })
+                };
                 // A report can change while we hold its predecessor. Discard
                 // those bytes and check one fresh snapshot, only for status.
                 let bytes = match read() {
@@ -139,14 +148,14 @@ impl Store {
     }
 
     fn read(&self, name: &str) -> Result<Option<Vec<u8>>> {
-        self.read_from(&self.directory, name, || Ok(()))
+        self.read_from(&self.directory, name, |_| Ok(()))
     }
 
     fn read_from(
         &self,
         directory: &Directory,
         name: &str,
-        before_verify: impl FnOnce() -> Result<()>,
+        mut before: impl FnMut(ReportCheck) -> Result<()>,
     ) -> Result<Option<Vec<u8>>> {
         self.data.revalidate()?;
         directory.revalidate()?;
@@ -156,6 +165,7 @@ impl Store {
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
             Err(err) => return Err(err.into()),
         };
+        before(ReportCheck::Size)?;
         let length = regular_file_info(&file)?.len;
         ensure!(
             length <= MAX_RECORD_BYTES as u64,
@@ -169,7 +179,7 @@ impl Store {
             bytes.len() as u64 == length,
             "gateway record changed while reading"
         );
-        before_verify()?;
+        before(ReportCheck::Identity)?;
         directory.verify(name, &file)?;
         Ok(Some(bytes))
     }

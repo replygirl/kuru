@@ -1,6 +1,7 @@
 use super::*;
 use kuru_gateway::{Conversation, Decision};
 use std::{ffi::OsStr, fs, io::Write};
+use store::ReportCheck;
 use tempfile::tempdir;
 
 pub(super) fn area(path: &std::path::Path) -> Result<Store> {
@@ -40,13 +41,22 @@ fn receiver_ownership_and_stale_status_are_distinct_from_credential_writes() -> 
 
 #[test]
 fn live_status_follows_a_checked_publication() -> Result<()> {
+    follow_status_publication(ReportCheck::Identity)
+}
+
+#[test]
+fn live_status_refreshes_a_report_replaced_before_sizing() -> Result<()> {
+    follow_status_publication(ReportCheck::Size)
+}
+
+fn follow_status_publication(at: ReportCheck) -> Result<()> {
     let root = tempdir()?;
     let observer = area(root.path())?;
     let receiver = Receiver::open(area(root.path())?)?;
     receiver.report(Channel::Slack, store::State::Working)?;
     let mut reads = 0;
-    let states = observer.status_with(|channel| {
-        if channel == Channel::Slack {
+    let states = observer.status_with(|channel, check| {
+        if channel == Channel::Slack && check == at {
             reads += 1;
             if reads == 1 {
                 receiver.report(channel, store::State::Connected)?;
@@ -65,8 +75,8 @@ fn live_status_bounds_refresh_and_checks_the_successor() -> Result<()> {
     let observer = area(root.path())?;
     let receiver = Receiver::open(area(root.path())?)?;
     let mut reads = 0;
-    let churn = observer.status_with(|channel| {
-        if channel == Channel::Slack {
+    let churn = observer.status_with(|channel, check| {
+        if channel == Channel::Slack && check == ReportCheck::Identity {
             reads += 1;
             ensure!(reads <= 2);
             receiver.report(channel, store::State::Working)?;
@@ -83,8 +93,8 @@ fn live_status_bounds_refresh_and_checks_the_successor() -> Result<()> {
     )?;
     let name = OsStr::new("slack-status.json");
     let mut changed = false;
-    let invalid = observer.status_with(|channel| {
-        if channel == Channel::Slack && !changed {
+    let invalid = observer.status_with(|channel, check| {
+        if channel == Channel::Slack && check == ReportCheck::Identity && !changed {
             changed = true;
             crate::trust::publish(&directory, name, b"{broken")?;
         }
@@ -108,8 +118,8 @@ fn live_status_checks_linked_replacements_and_the_receiver_lock() -> Result<()> 
     let base = root.path().join("private/gateway");
     let report = base.join("slack-status.json");
     let mut moved = false;
-    let states = observer.status_with(|channel| {
-        if channel == Channel::Slack && !moved {
+    let states = observer.status_with(|channel, check| {
+        if channel == Channel::Slack && check == ReportCheck::Identity && !moved {
             moved = true;
             fs::rename(&report, base.join("previous"))?;
             receiver.report(channel, store::State::Connected)?;
@@ -121,8 +131,8 @@ fn live_status_checks_linked_replacements_and_the_receiver_lock() -> Result<()> 
     fs::hard_link(&report, &alias)?;
     assert!(observer.status().is_err());
     fs::remove_file(alias)?;
-    let displaced = observer.status_with(|channel| {
-        if channel == Channel::Slack {
+    let displaced = observer.status_with(|channel, check| {
+        if channel == Channel::Slack && check == ReportCheck::Identity {
             fs::rename(base.join("receiver.lock"), base.join("displaced"))?;
         }
         Ok(())
