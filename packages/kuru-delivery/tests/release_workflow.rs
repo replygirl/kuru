@@ -2689,6 +2689,10 @@ fn native_workflow_installs_and_accepts_the_previous_release_update_on_every_os(
     assert!(pr.contains("pr-checks.sh HEAD^1 HEAD"));
     assert!(pr.contains("os: ${{ fromJSON(needs.plan.outputs.hosts) }}"));
     assert!(pr.contains("batch: ${{ fromJSON(needs.plan.outputs.batches) }}"));
+    assert!(pr.contains("include: ${{ steps.plan.outputs.include }}"));
+    assert!(pr.contains("include: ${{ fromJSON(needs.plan.outputs.include || '[]') }}"));
+    assert!(pr.contains("matrix.os == 'windows-11-arm' && 'rust'"));
+    assert!(pr.contains("test \"$(rustc --print host-tuple)\" = aarch64-pc-windows-msvc"));
     assert!(pr.contains("TESTS: ${{ matrix.batch.tests }}"));
     assert!(pr.contains(
         "Run selected static checks\n        if: runner.os == 'Linux' && matrix.batch.id == 1"
