@@ -13,6 +13,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod native;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) use native::Reservation;
+#[cfg(windows)]
+pub(crate) mod windows;
+#[cfg(windows)]
+use windows as native;
 
 /// Owned by one foreground dispatch. Cancellation may collect a completed
 /// result, but must never advance an approval or launch a second process.
@@ -54,7 +58,7 @@ pub(crate) enum Launch {
     Unrestricted,
     Once,
     Retry,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     Restricted(Box<native::Boundary>),
 }
 
@@ -64,7 +68,7 @@ impl Launch {
             Self::Unrestricted => None,
             Self::Once => Some("unrestricted once"),
             Self::Retry => Some("unrestricted once after possible effects"),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             Self::Restricted(boundary) => Some(boundary.selected.profile.name()),
         }
     }
@@ -72,7 +76,7 @@ impl Launch {
     pub(crate) fn confined(&self) -> bool {
         match self {
             Self::Unrestricted | Self::Once | Self::Retry => false,
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             Self::Restricted(_) => true,
         }
     }
@@ -84,6 +88,10 @@ fn possible_denial(result: &Value) -> bool {
             let message = message.to_ascii_lowercase();
             [
                 "permission denied",
+                #[cfg(windows)]
+                "access is denied",
+                #[cfg(windows)]
+                "unauthorizedaccessexception",
                 "operation not permitted",
                 "read-only file system",
             ]
@@ -118,15 +126,11 @@ impl ToolHost {
         if !selected.profile.restricted() {
             return Ok(Launch::Unrestricted);
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         {
             native::Boundary::checked(self, selected)
                 .map(Box::new)
                 .map(Launch::Restricted)
-        }
-        #[cfg(windows)]
-        {
-            Err(SetupRefused(crate::permissions::WINDOWS_SHELL_REFUSAL).into())
         }
         #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         Err(SetupRefused("OS enforcement unavailable").into())

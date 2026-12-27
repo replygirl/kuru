@@ -1002,12 +1002,48 @@ loopback and local service access remain unavailable.
 
 #### Restrictive profiles on Windows
 
-On Windows, Kuru refuses `read-only` and `workspace-write` before running a
-command or starting a background job, even with networking enabled. The
-tested Windows Server environment lacked the required native support. In
-a Windows 11 test, a command and its child could read a mock sign-in file
-through a hard link. With workspace writes enabled they could also open
-protected files through other names and create a nested `.git/config`.
+On Windows x64 and Arm64, a restricted command starts in stock Windows
+PowerShell with a fresh [less privileged AppContainer](https://learn.microsoft.com/windows/win32/secauthz/implementing-an-appcontainer).
+Windows applies the restrictions to the shell and its descendants. Kuru
+checks the process token and Job, loads the standard Management and Utility
+modules and checks the file channel before sending your command. If setup
+fails, Kuru refuses the command. This also applies to background jobs.
+
+**Working with files.** Use literal paths in the initial PowerShell session.
+For example, `Get-Content -LiteralPath 'notes [draft].txt' -Raw` reads a
+UTF-8 file in the workspace. With `workspace-write`, you can also run
+`'done' | Set-Content -LiteralPath 'result.txt'`. Kuru checks each operation
+against the live directories. It never grants a program direct access to
+the project. Native programs, .NET file methods, module-qualified commands
+and child shells do not get these file commands.
+
+| Operation | Supported commands |
+| --- | --- |
+| Inspect a directory or file | `Get-Location`, `Set-Location`, `Get-ChildItem`, `Get-Item`, `Test-Path` |
+| Read text | `Get-Content` with optional `-Raw` |
+| Write UTF-8 text | `Set-Content`, `Add-Content`, `Out-File` with optional `-Append` |
+| Create a file or directory, remove a file | `New-Item`, `Remove-Item` |
+
+These commands use a logical working directory (`$PWD`). Use one path at a
+time. Wildcard expansion and recursive operations are unavailable. Each
+request handles up to 1 MiB of data, 32 path components below a root and
+4,096 entries in a listing. Larger requests fail. A write changes the
+live file and can survive a later failure or cancellation.
+
+**File boundaries.** Use existing directories on fixed local drives.
+`read-only` allows workspace reads and no writes. `workspace-write` adds
+writes in the workspace, access to the configured extra directories and
+a private `$env:TEMP` that Kuru removes after the Job exits. The
+[protected names](#restrictive-profiles-on-macos) apply across these roots,
+apart from the macOS-specific `Keychains` directory. Kuru withholds its
+whole data tree, checks expanded short names and refuses reparse points
+and multiply linked files. Keep private files out of locations explicitly
+shared with Windows apps. Windows can still expose system programs,
+libraries and resources made available to restricted apps.
+
+**Network.** Neither profile grants network access by default. Enabling
+`network` adds Windows' outbound internet capability. It does not grant
+loopback, access to private local services or a per-host exception.
 
 The default `unrestricted` shell and any approved unrestricted attempt run
 with your account's file and network access. A Windows Job manages process

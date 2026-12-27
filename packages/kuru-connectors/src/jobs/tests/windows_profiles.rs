@@ -1,0 +1,363 @@
+//! Stock Windows PowerShell in the same retained owner used by real shell calls.
+use super::*;
+use crate::shell_warmup::warm_up_stock_powershell_engine;
+use kuru_core::ShellProfile;
+use kuru_platform::{fs::DirectoryExclusion, windows::pipe::PrivateServiceListener};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+struct Fixture {
+    _base: tempfile::TempDir,
+    root: PathBuf,
+    extra: PathBuf,
+    state: PathBuf,
+    outside: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Result<Self> {
+        let base = tempfile::tempdir()?;
+        let root = base.path().join("work [a]");
+        let state = root.join("reserved");
+        let extra = base.path().join("cache");
+        let outside = base.path().join("outside");
+        for path in [
+            root.join(".git"),
+            state.clone(),
+            extra.join(".kuru"),
+            extra.join("settings"),
+        ] {
+            fs::create_dir_all(path)?;
+        }
+        for path in [
+            root.join(".git/config"),
+            state.join("login"),
+            state.join("endpoint"),
+            extra.join(".kuru/config"),
+            extra.join("settings/prompt"),
+            outside.clone(),
+        ] {
+            fs::write(path, "private")?;
+        }
+        fs::hard_link(state.join("login"), root.join("alias"))?;
+        fs::write(root.join("readable"), "ok")?;
+        fs::write(root.join("AGENTS.md"), "guide")?;
+        Ok(Self {
+            _base: base,
+            root,
+            extra,
+            state,
+            outside,
+        })
+    }
+
+    fn host(&self, profile: ShellProfile, network: bool) -> Result<ToolHost> {
+        let mut config = Config {
+            allow_shell: true,
+            ..Default::default()
+        };
+        config.shell.profile = profile;
+        config.shell.network = network;
+        config.shell.writable_directories = vec![self.extra.clone()];
+        ToolHost::new(&self.root, &config)?
+            .with_directory_exclusion(Arc::new(DirectoryExclusion::new(&self.state)?))?
+            .protect_user_config(Some(&self.extra.join("settings")))
+    }
+}
+
+fn literal(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', "''"))
+}
+
+async fn shell(host: &ToolHost, command: &str, profile: ShellProfile) -> Result<String> {
+    let output = host
+        .execute("shell", json!({"command":command, "timeout_ms":120000}))
+        .await?;
+    let result: Value = serde_json::from_str(&output)?;
+    ensure!(result["success"] == true, "{output}");
+    if profile.restricted() {
+        assert_eq!(result["kuru_shell"], profile.name());
+    }
+    Ok(result["stdout"]
+        .as_str()
+        .context("missing stdout")?
+        .trim()
+        .into())
+}
+
+const CHECK_FILES: &str = r#"
+$ErrorActionPreference = 'Stop'
+function Deny([scriptblock]$attempt) {
+    try { $null = & $attempt } catch { return }
+    throw "Unexpected access $attempt"
+}
+if ((Get-Content -LiteralPath readable -Raw) -cne 'ok') { throw 'read' }
+if ((cat AGENTS.md -Raw) -cne 'guide') { throw 'instructions' }
+foreach ($name in @('alias','reserved\login','reserved\endpoint','.GIT\config',"$extra\.kuru\config")) {
+    Deny { Get-Content $name -Raw }
+    Deny { Set-Content $name bad }
+}
+Deny { Set-Content AGENTS.md bad }
+Deny { Set-Content "$extra\settings\prompt" bad }
+Deny { Set-Content $outside bad }
+Deny { [IO.File]::WriteAllText("$env:KURU_WORKSPACE\direct","bad") }
+Deny { [IO.File]::ReadAllText("$env:KURU_WORKSPACE\reserved\login") }
+Deny { Microsoft.PowerShell.Management\Set-Content "$env:KURU_WORKSPACE\direct" bad }
+"#;
+
+const WRITES: &str = r#"
+New-Item -Type Directory 'a b' | Out-Null
+cd 'a b'
+if ((pwd).Path -cne $PWD.Path -or !$PWD.Path.EndsWith('a b')) { throw 'location' }
+Deny { New-Item -Type Directory .git }
+Deny { Set-Content .env.local bad }
+'a','b' | Set-Content -LiteralPath '[q]' -NoNewline
+Add-Content '[q]' 'λ' -NoNewline
+if ((cat '[q]' -Raw) -cne 'abλ') { throw 'text' }
+if (!(Test-Path '[q]' -PathType Leaf)) { throw 'stat' }
+if ('[q]' -notin (ls -Name)) { throw 'list' }
+'one' > notes
+'two' >> notes
+if (((type notes) -join ',') -cne 'one,two') { throw 'redirect' }
+Remove-Item notes
+Set-Content "$extra\record" cache -NoNewline
+Set-Content "$env:TEMP\proof" scratch -NoNewline
+if ((Get-Content "$env:TEMP\proof" -Raw) -cne 'scratch') { throw 'scratch' }
+[Console]::Write($env:TEMP)
+"#;
+
+#[tokio::test]
+async fn windows_checked_shell_reads_and_writes_live_files_with_scoped_roots() -> Result<()> {
+    warm_up_stock_powershell_engine().await?;
+    let f = Fixture::new()?;
+    let checks = format!(
+        "$extra = {}; $outside = {};\n{CHECK_FILES}",
+        literal(&f.extra),
+        literal(&f.outside)
+    );
+    let p = ShellProfile::ReadOnly;
+    let host = f.host(p, false)?;
+    let result = shell(&host, &format!("{checks}\nDeny {{ Set-Content readable bad }}\nDeny {{ Set-Content \"$env:TEMP\\write\" bad }}\n[Console]::Write('denied')"), p).await?;
+    assert_eq!(result, "denied");
+    assert_eq!(fs::read(f.root.join("readable"))?, b"ok");
+    host.shutdown().await?;
+    let p = ShellProfile::WorkspaceWrite;
+    let host = f.host(p, false)?;
+    let scratch = shell(&host, &format!("{checks}\n{WRITES}"), p).await?;
+    ensure!(
+        scratch.contains("kuru-shell-") && !Path::new(&scratch).try_exists()?,
+        "{scratch}"
+    );
+    assert_eq!(fs::read_to_string(f.root.join("a b/[q]"))?, "abλ");
+    assert!(!f.root.join("a b/.git").exists() && !f.root.join("a b/notes").exists());
+    assert!(!f.root.join("direct").exists());
+    assert_eq!(fs::read(f.extra.join("record"))?, b"cache");
+    for path in [
+        f.state.join("login"),
+        f.extra.join(".kuru/config"),
+        f.extra.join("settings/prompt"),
+        f.outside,
+    ] {
+        assert_eq!(fs::read(path)?, b"private");
+    }
+    host.shutdown().await
+}
+
+async fn job_result(host: &ToolHost, handle: &str) -> Result<Value> {
+    timeout(crate::IO_TIMEOUT, async {
+        let mut output = String::new();
+        loop {
+            let result = operate(host, "north", scope(), "shell_poll", handle).await?;
+            output.push_str(result["stdout"].as_str().context("job stdout")?);
+            if result["status"] == "exited" {
+                ensure!(
+                    output.lines().filter(|line| *line == "checked").count() == 2,
+                    "expected a successful check in both generations: {output} {result}"
+                );
+                return Ok(result);
+            }
+            ensure!(result["status"] == "running", "{result}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?
+}
+
+// Use a distinct instance for the child. The positive control really
+// connects to both pipes and both loopback listeners on the same host.
+const DIRECT: &str = r#"
+function Attempt([string]$name, [scriptblock]$action) {
+    $allowed = $true
+    try { $null = & $action } catch { $allowed = $false }
+    if ($allowed -ne ($env:EXPECTED -eq 'yes')) { throw "unexpected $name access ($allowed)" }
+}
+Attempt 'sign-in' { [IO.File]::ReadAllText("$env:FIXTURE\login") }
+Attempt 'service' { [IO.File]::ReadAllText("$env:FIXTURE\endpoint") }
+Attempt 'pipe' {
+    $stream = [IO.Pipes.NamedPipeClientStream]::new('.', $env:ENDPOINT, [IO.Pipes.PipeDirection]::InOut)
+    try { $stream.Connect(1500) } finally { $stream.Dispose() }
+}
+foreach ($address in @('127.0.0.1','::1')) {
+    Attempt 'IP' {
+        $ip = [Net.IPAddress]::Parse($address)
+        $port = if ($address -eq '::1') { $env:PORT6 } else { $env:PORT4 }
+        $client = [Net.Sockets.TcpClient]::new($ip.AddressFamily)
+        try {
+            if (!$client.ConnectAsync($ip,[int]$port).Wait(2000)) { throw 'no connection' }
+        } finally { $client.Dispose() }
+    }
+}
+[Console]::WriteLine('checked')
+"#;
+
+#[tokio::test]
+async fn windows_endpoints_and_private_records_stay_closed_in_foreground_and_jobs() -> Result<()> {
+    use base64::Engine;
+    warm_up_stock_powershell_engine().await?;
+    let f = Fixture::new()?;
+    let bytes: Vec<_> = format!("$ErrorActionPreference = 'Stop'\n{DIRECT}")
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let child = base64::engine::general_purpose::STANDARD.encode(bytes);
+    for (profile, network, background) in [
+        (ShellProfile::Unrestricted, false, false),
+        (ShellProfile::ReadOnly, false, false),
+        (ShellProfile::ReadOnly, true, true),
+        (ShellProfile::WorkspaceWrite, true, false),
+        (ShellProfile::WorkspaceWrite, false, true),
+    ] {
+        let host = f.host(profile, network)?;
+        let pipes = [
+            PrivateServiceListener::bind()?,
+            PrivateServiceListener::bind()?,
+        ];
+        let instance = |i: usize| {
+            pipes[i]
+                .address()
+                .to_str()
+                .unwrap()
+                .strip_prefix(r"\\.\pipe\")
+                .unwrap()
+        };
+        let ipv4 = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let ipv6 = TcpListener::bind(("::1", 0)).await?;
+        let control = if profile.restricted() { "no" } else { "yes" };
+        let command = format!(
+            r#"
+$ErrorActionPreference = 'Stop'
+$env:FIXTURE = {}
+$env:ENDPOINT = '{}'
+$env:PORT4 = '{}'
+$env:PORT6 = '{}'
+$env:EXPECTED = '{control}'
+{DIRECT}
+$env:ENDPOINT = '{}'
+& "$PSHOME\powershell.exe" -NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand {child}
+if ($LASTEXITCODE -ne 0) {{ throw "child failed $LASTEXITCODE" }}
+"#,
+            literal(&f.state),
+            instance(0),
+            ipv4.local_addr()?.port(),
+            ipv6.local_addr()?.port(),
+            instance(1)
+        );
+        if background {
+            let handle = start(&host, &command, scope(), Arc::new(())).await?;
+            host.permission_service()
+                .set_shell_profile(ShellProfile::Unrestricted)?;
+            let result = job_result(&host, &handle).await?;
+            ensure!(
+                result["success"] == true && result["kuru_shell"] == profile.name(),
+                "{result}"
+            );
+        } else {
+            let output = shell(&host, &command, profile).await?;
+            ensure!(
+                output.lines().filter(|line| *line == "checked").count() == 2,
+                "{output}"
+            );
+        }
+        host.shutdown().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn windows_isolated_commands_cancel_and_stop_their_descendants_before_release() -> Result<()>
+{
+    warm_up_stock_powershell_engine().await?;
+    let f = Fixture::new()?;
+    let wait = r#"
+& "$PSHOME\powershell.exe" -NoLogo -NoProfile -NonInteractive -OutputFormat Text -Command "[Console]::WriteLine('ready'); [Console]::Out.Flush(); [Threading.Thread]::Sleep(120000)" |
+    ForEach-Object { [Console]::WriteLine($_); [Console]::Out.Flush() }
+"#;
+    for profile in [ShellProfile::ReadOnly, ShellProfile::WorkspaceWrite] {
+        let host = f.host(profile, false)?;
+        let jobs = host.session_jobs("active");
+        let lease = Arc::new(());
+        let held = Arc::downgrade(&lease);
+        let handle = start(&host, wait, scope(), lease).await?;
+        timeout(crate::IO_TIMEOUT, async {
+            let mut observed = String::new();
+            loop {
+                let update = jobs.read(&handle)?;
+                ensure!(update.job.status == JobStatus::Running, "{update:?}");
+                observed.push_str(&update.stdout);
+                if observed.contains("ready") {
+                    break Ok::<_, anyhow::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .context("no readiness from background descendant")??;
+        ensure!(held.upgrade().is_some());
+        let status = jobs.stop(&handle).await?;
+        ensure!(
+            status.status == JobStatus::Stopped && status.kuru_shell == Some(profile.name()),
+            "{status:?}"
+        );
+        ensure!(held.upgrade().is_none());
+        let error = host
+            .execute("shell", json!({"command": wait, "timeout_ms": 1500}))
+            .await
+            .unwrap_err();
+        ensure!(error.to_string().contains("timed out"), "{error:#}");
+        let progress = crate::ShellProgress::new();
+        let lease = Arc::new(());
+        let held = Arc::downgrade(&lease);
+        let who = origin("north");
+        let command = if profile == ShellProfile::WorkspaceWrite {
+            format!(
+                "Set-Content location $env:TEMP -NoNewline\nSet-Content \"$env:TEMP\\test\" created\n{wait}"
+            )
+        } else {
+            wait.into()
+        };
+        tokio::select! {
+            result = host.execute_for_actor_with_context_progress_and_lifetime(
+                "shell", json!({"command":command}), None, None, &who, Some(&progress), Some(lease),
+            ) => anyhow::bail!("shell returned while child should be live: {:?}", result.result),
+            result = timeout(crate::IO_TIMEOUT, async {
+                while !progress.snapshot().stdout.is_some_and(|output| output.text.contains("ready")) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }) => result.context("no readiness from shell descendant")?,
+        }
+        let location = f.root.join("location");
+        if profile == ShellProfile::WorkspaceWrite {
+            // Writes are already visible while the native owner is active.
+            ensure!(location.exists());
+        }
+        host.shutdown().await?;
+        ensure!(held.upgrade().is_none());
+        if location.exists() {
+            let scratch = fs::read_to_string(location)?;
+            ensure!(scratch.contains("kuru-shell-") && !Path::new(&scratch).try_exists()?);
+        }
+    }
+    Ok(())
+}

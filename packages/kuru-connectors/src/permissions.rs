@@ -24,10 +24,6 @@ use tokio::sync::{mpsc, oneshot};
 const MAX_GRANTS: usize = 128;
 const MAX_DISPLAY_BYTES: usize = 512;
 
-#[cfg(windows)]
-pub(crate) const WINDOWS_SHELL_REFUSAL: &str =
-    "Windows shell profiles cannot protect private files reached through hard links";
-
 /// The authorization preview must cover the same brief the worker receives.
 pub(crate) fn worker_brief(arguments: &Value) -> Option<&str> {
     let fields = arguments.as_object()?;
@@ -641,8 +637,9 @@ impl PermissionService {
         }
         #[cfg(windows)]
         if selected.profile.restricted() {
-            description.push_str(" · unavailable · ");
-            description.push_str(WINDOWS_SHELL_REFUSAL);
+            description.push_str(
+                " · Windows · checked PowerShell file commands only · no direct project grant or local services",
+            );
         }
         description
     }
@@ -650,7 +647,7 @@ impl PermissionService {
     pub(crate) fn shell_description(&self) -> Result<String> {
         let selected = self.shell_selection()?;
         let mut text = self.describe(selected, false);
-        if selected.profile.restricted() && !cfg!(windows) {
+        if selected.profile.restricted() {
             text.push_str(match selected.profile {
                 ShellProfile::ReadOnly => " · no filesystem writes",
                 ShellProfile::WorkspaceWrite => {
@@ -658,7 +655,11 @@ impl PermissionService {
                 }
                 ShellProfile::Unrestricted => "",
             });
-            text.push_str(". No access to private state or protected file contents. Instruction and build controls are read-only. Existing public aliases can expose shared data");
+            text.push_str(". No access to private state or protected file contents. Instruction and build controls are read-only");
+            #[cfg(not(windows))]
+            text.push_str(". Existing public aliases can expose shared data");
+            #[cfg(windows)]
+            text.push_str(". Use Get-Content, Set-Content, Add-Content and Get-ChildItem with literal paths. Only the initial shell gets these operations. No links, wildcards or recursive operations. The call is refused if Windows isolation is unavailable");
             #[cfg(target_os = "macos")]
             text.push_str(". macOS blocks local services, posix_spawn and developer launchers such as git, make and python3. Exclude protected entries such as .git from recursive searches");
             #[cfg(target_os = "linux")]
@@ -667,7 +668,7 @@ impl PermissionService {
         Ok(text)
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     pub(crate) fn shell_config(&self) -> &ShellConfig {
         &self.config.shell
     }

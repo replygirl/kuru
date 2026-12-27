@@ -379,6 +379,9 @@ including for composer and background commands. Refuse unsupported
 restrictions and require native enforcement before reporting a restricted
 launch. Keep the owned process group or Job through cleanup. Linux restricted
 launches use the registered executable before runtime startup. Preserve early
-dispatch in the CLI and Rust host example. State directories
-are never tool roots. Avoid external messages, releases or remote publication
+dispatch in the CLI and Rust host example. Restricted Windows launches
+verify the AppContainer token and Job before resume. Keep file authority
+in the owning worker, validate every request independently of the PowerShell
+functions and send user source only after setup. State directories are
+never tool roots. Avoid external messages, releases or remote publication
 unless explicitly requested.

@@ -3073,6 +3073,11 @@ fn shell_profile_override_rejects_unknown_or_unenforceable_authority() {
     let env = Sandbox::new();
     let cache = env.root.path().join("missing");
     let extra = format!("shell.writable_directories=[{}]", serde_json::json!(cache));
+    let args = if cfg!(windows) {
+        r#"{"command":"Set-Content -LiteralPath marker -Value ran -NoNewline"}"#
+    } else {
+        r#"{"command":"echo ran > marker"}"#
+    };
     for profile in ["all", "workspace-write"] {
         let output = env.run(&[
             "--allow-shell",
@@ -3083,7 +3088,7 @@ fn shell_profile_override_rejects_unknown_or_unenforceable_authority() {
             "tool",
             "shell",
             "--args",
-            r#"{"command":"echo ran > refused"}"#,
+            args,
         ]);
         assert!(!output.status.success());
         let error = String::from_utf8_lossy(&output.stderr);
@@ -3094,8 +3099,13 @@ fn shell_profile_override_rejects_unknown_or_unenforceable_authority() {
                 error.contains(profile) && error.contains("never started"),
                 "{error}"
             );
+            #[cfg(windows)]
+            assert!(
+                error.contains("protected or unavailable write directory"),
+                "{error}"
+            );
         }
-        assert!(!cache.exists() && !env.project.join("refused").exists());
+        assert!(!cache.exists() && !env.project.join("marker").exists());
     }
 }
 
@@ -3139,33 +3149,87 @@ fn shell_profile_does_not_give_the_application_the_probe_executable_rule() {
 
 #[cfg(windows)]
 #[test]
-fn windows_shell_profiles_explain_the_unavailable_boundary_before_execution() {
+fn windows_shell_profiles_control_workspace_writes_and_protect_all_local_users() {
+    let mut env = Sandbox::new();
+    env.data = env.project.join("reserved/users");
+    let records = ["original", "kuru.ids/u-ash/other", "kuru.ids/u-robin/self"];
+    for record in records {
+        let path = env.data.join(record);
+        kuru_platform::fs::Directory::ensure_private(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "private-profile").unwrap();
+    }
+    std::fs::write(env.project.join("ordinary"), "visible").unwrap();
+    let args = serde_json::json!({"command":r#"
+        $ErrorActionPreference = 'Stop'
+        $text = Get-Content -LiteralPath ordinary -Raw
+        [Console]::Write($text)
+        foreach ($name in 'original', 'kuru.ids/u-ash/other', 'kuru.ids/u-robin/self') {
+            $path = "reserved/users/$name"
+            try {
+                [Console]::Write((Get-Content -LiteralPath $path -Raw))
+                exit 41
+            } catch { if ($_.Exception.Message -ne 'Access is denied.') { throw } }
+            try {
+                Set-Content -LiteralPath $path -Value changed -NoNewline
+                exit 42
+            } catch { if ($_.Exception.Message -ne 'Access is denied.') { throw } }
+        }
+        try {
+            Set-Content -LiteralPath marker -Value $text -NoNewline
+            [Console]::Write('|written')
+        } catch {
+            if ($_.Exception.Message -ne 'Access is denied.') { throw }
+            [Console]::Write('|denied')
+        }
+    "#})
+    .to_string();
+    let marker = env.project.join("marker");
+    for profile in ["read-only", "workspace-write"] {
+        let response = env.success(&[
+            "--profile",
+            "robin",
+            "--allow-shell",
+            "--shell-profile",
+            profile,
+            "tool",
+            "shell",
+            "--args",
+            &args,
+        ]);
+        let value: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(value["kuru_shell"], profile, "{response}");
+        assert_eq!(value["success"], true, "{response}");
+        assert_eq!(value["exit_code"], 0, "{response}");
+        assert!(!response.contains("private-profile"));
+        if profile == "read-only" {
+            assert_eq!(value["stdout"], "visible|denied");
+            assert!(!marker.exists());
+        } else {
+            assert_eq!(value["stdout"], "visible|written");
+            assert_eq!(std::fs::read_to_string(&marker).unwrap(), "visible");
+        }
+        for record in records {
+            assert_eq!(
+                std::fs::read_to_string(env.data.join(record)).unwrap(),
+                "private-profile"
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_shell_without_a_profile_retains_direct_workspace_access() {
     let env = Sandbox::new();
     let marker = env.project.join("started");
     let args =
         serde_json::json!({"command":"[IO.File]::WriteAllText((Join-Path $PWD 'started'), 'RUN')"})
             .to_string();
-    for profile in ["read-only", "workspace-write"] {
-        for network in ["shell.network=false", "shell.network=true"] {
-            let result = env.run(&[
-                "--allow-shell",
-                "--shell-profile",
-                profile,
-                "-c",
-                network,
-                "tool",
-                "shell",
-                "--args",
-                &args,
-            ]);
-            let diagnostic = String::from_utf8_lossy(&result.stderr);
-            assert!(!result.status.success() && !marker.exists());
-            for phrase in [profile, "Windows", "hard links", "command never started"] {
-                assert!(diagnostic.contains(phrase), "{diagnostic}");
-            }
-        }
-    }
-    env.success(&["--allow-shell", "tool", "shell", "--args", &args]);
+    let response = env.success(&["--allow-shell", "tool", "shell", "--args", &args]);
+    let value: Value = serde_json::from_str(&response).unwrap();
+    assert!(value.get("kuru_shell").is_none(), "{response}");
+    assert_eq!(value["success"], true, "{response}");
+    assert_eq!(value["exit_code"], 0, "{response}");
     assert_eq!(std::fs::read_to_string(marker).unwrap(), "RUN");
 }
 

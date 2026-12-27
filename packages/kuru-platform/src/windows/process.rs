@@ -7,14 +7,15 @@
 
 use super::pipe;
 use super::pipe::Pipe;
-#[cfg(test)]
 mod appcontainer;
+pub use appcontainer::BootstrapStorage;
 mod command;
 mod image;
 #[cfg(test)]
 mod security_probe;
 pub use command::{
-    configured_command, environment_key_eq, merge_environment, resolve_executable, system_directory,
+    configured_command, environment_key_eq, fixed_drive, merge_environment, resolve_executable,
+    system_directory,
 };
 pub use image::{CurrentImage, current_image};
 use std::{
@@ -169,7 +170,6 @@ pub enum CommandSyntax {
 pub struct NativeSpawnSpec {
     #[cfg(test)]
     security: Option<security_probe::Environment>,
-    #[cfg(test)]
     appcontainer: Option<appcontainer::Identity>,
     /// Join the owned Job after a suspended creation, before any child code.
     #[cfg(test)]
@@ -192,7 +192,6 @@ impl NativeSpawnSpec {
         Self {
             #[cfg(test)]
             security: None,
-            #[cfg(test)]
             appcontainer: None,
             #[cfg(test)]
             suspended: false,
@@ -208,6 +207,44 @@ impl NativeSpawnSpec {
             console: Console::Inherit,
             syntax: CommandSyntax::Argv,
         }
+    }
+
+    /// Start a process with a fresh, verified package identity, no project
+    /// permissions, a private console and two additional inherited channels.
+    /// The caller supplies the trusted program, arguments and environment.
+    /// Only fixed startup code may run until the bootstrap reports ready
+    /// and the caller has successfully retired its package storage.
+    /// The returned pipes carry requests from the child and replies to it.
+    pub async fn spawn_isolated(
+        mut self,
+        internet: bool,
+    ) -> io::Result<(NativeChild, Pipe, Pipe, BootstrapStorage)> {
+        if self.lifetime != Lifetime::OwnedJob
+            || !matches!(self.syntax, CommandSyntax::Argv)
+            || !self.inherited.is_empty()
+            || !matches!(self.stdin, Stdio::Null)
+            || !matches!(self.stdout, Stdio::Pipe)
+            || !matches!(self.stderr, Stdio::Pipe)
+        {
+            return Err(invalid("isolated launch requires owned pipes and Job"));
+        }
+        let (requests, writer) = pipe::stdio(false).await?;
+        let (replies, reader) = pipe::stdio(true).await?;
+        for (name, handle) in [("KURU_REQUEST", writer), ("KURU_REPLY", reader)] {
+            self.environment.push((
+                name.into(),
+                (handle.as_raw_handle() as usize).to_string().into(),
+            ));
+            self.inherited.push(handle);
+        }
+        self.console = Console::PrivateHidden;
+        let (identity, storage) = appcontainer::Identity::create(internet)?;
+        self.environment.push((
+            "LOCALAPPDATA".into(),
+            storage.local_app_data()?.as_os_str().into(),
+        ));
+        self.appcontainer = Some(identity);
+        Ok((self.spawn().await?, requests, replies, storage))
     }
 
     pub async fn spawn(self) -> io::Result<NativeChild> {
@@ -283,15 +320,14 @@ impl NativeSpawnSpec {
         #[cfg(test)]
         let listed = listed.filter(|_| !self.suspended);
         let count = if listed.is_some() { 2 } else { 1 };
-        #[cfg(test)]
         let container = self
             .appcontainer
             .map(appcontainer::Identity::prepare)
             .transpose()?;
+        let count = count + 2 * u32::from(container.is_some());
         #[cfg(test)]
-        let count = count + u32::from(self.security.is_some()) + 2 * u32::from(container.is_some());
+        let count = count + u32::from(self.security.is_some());
         let attributes = Attributes::new(count)?;
-        #[cfg(test)]
         if let Some(container) = &container {
             container.bind(&attributes)?;
         }
@@ -325,8 +361,11 @@ impl NativeSpawnSpec {
         if self.lifetime == Lifetime::IndependentService {
             flags |= CREATE_BREAKAWAY_FROM_JOB;
         }
+        if container.is_some() {
+            flags |= windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+        }
         #[cfg(test)]
-        if self.suspended || container.is_some() {
+        if self.suspended {
             flags |= security_probe::SUSPENDED;
         }
         match self.console {
@@ -392,15 +431,16 @@ impl NativeSpawnSpec {
         let process_handle = unsafe { OwnedHandle::from_raw_handle(process.hProcess) };
         // SAFETY: same transfer of the primary thread handle.
         let thread = unsafe { OwnedHandle::from_raw_handle(process.hThread) };
-        #[cfg(test)]
         if let Some(container) = &container {
             container.resume(&process_handle, &thread, job.as_ref())?;
-        } else if self.suspended {
+        }
+        #[cfg(test)]
+        if self.suspended && container.is_none() {
             security_probe::own(&process_handle, &thread, job.as_ref())?;
         }
         drop(thread);
-        // No await or fallible operation occurs after creation before the owner
-        // is returned. Closing inherited parent endpoints permits genuine EOF.
+        // Creation and any suspended verification are synchronous. Closing
+        // inherited parent endpoints permits genuine EOF.
         drop(inherited);
         Ok(NativeChild {
             #[cfg(test)]
