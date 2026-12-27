@@ -867,6 +867,50 @@ goes first, then the oldest. The next message in a retired thread gets a
 new notice and a fresh session. Direct and room bindings are never retired
 this way.
 
+### Local administration
+
+Use `kuru gateway list` to inspect installation IDs, pending codes and
+pairings without accessing credentials. A busy access record means another
+operation may still be publishing. Retry the list. If delivery checks are
+unavailable, Kuru can still show the access record but blocks dispatch.
+Pipe a token from a secret manager
+to `kuru gateway add PLATFORM`, where `PLATFORM` is `telegram`, `discord`
+or `slack`. Supply a single bot token line, plus one app token line for
+Slack. Terminal input and invalid credentials are refused before any
+credential service operation. Keep tokens out of arguments, repositories,
+session memory and diagnostic logs.
+
+Each data directory names one native credential per platform. Repeating
+`add` rotates it. Removing it with `kuru gateway remove PLATFORM` retains
+the account book. Stop the receiver for either change. Keep using the same
+private `--data-dir`. Moving to a newly created directory requires new
+credentials. Keep the delivery records beside the account book. An
+unavailable or corrupt record blocks dispatch. You can still revoke
+accounts with a damaged delivery record.
+
+Pair only with a project whose approved tools and shared memory the
+sender can use. Allowed commands can affect the host. Replies may draw
+on project files or shared notes even when the session is new.
+
+1. Verify the platform, installation and sender ID in `gateway list`.
+2. Run `kuru -C PROJECT gateway pair CODE` once before expiry. Add `--own`
+   only for your account and `--approve` only if you intend to answer
+   requests through its private chat. That option needs a code issued in
+   the direct chat. Let an outstanding group code expire first. Guests
+   never use your saved grants.
+3. To allow a specific group, use `kuru gateway group enable PLATFORM INSTALLATION ROOM`.
+   For example, `kuru gateway group enable telegram 12345 -67890` admits
+   addressed messages in that group. Replace `enable` with `disable` to
+   stop them and retire the group's bindings.
+4. For a disclosed conversation, `kuru -C PROJECT gateway bind BINDING SESSION`
+   shows the account, room, destination, workspace and audience. Confirm
+   only when the operator and everyone receiving replies may see facts
+   from the existing conversation. Repeat the review if its destination
+   or binding changes. The command requires a local terminal.
+5. Run `kuru gateway revoke PAIRING` to remove that sender's access,
+   including all bindings. Stored conversations and messages the platform
+   already has remain until removed separately.
+
 ### Platform payloads
 
 Use the authenticated bot account as the installation identity. For Slack,
@@ -885,6 +929,37 @@ accept its authenticated `url_private` when `url_private_download` is absent.
 A different file kind must produce an unsupported outcome. A response can acknowledge a send only
 for the expected room and thread. An explicit rate limit can carry a retry interval.
 Treat an ambiguous send as uncertain and report it instead of repeating it.
+
+### Discord transport
+
+The Discord client uses [Gateway v10](https://docs.discord.com/developers/events/gateway)
+for events and the [HTTP API](https://docs.discord.com/developers/reference)
+for delivery. Use a bot account. Give it [permission](https://docs.discord.com/developers/topics/permissions)
+to view the intended channel and send messages there. Thread replies require permission to send
+messages in threads. File replies also need permission to attach files.
+Kuru requests only direct messages and guild messages. A direct message
+or a message mentioning the bot is available without enabling the privileged
+[message content intent](https://docs.discord.com/developers/events/gateway#message-content-intent).
+In a server, put the mention first. Kuru verifies the recipient of a direct
+message with Discord before classifying it as private.
+
+The client runs one Gateway session. It sends heartbeats during long turns.
+It can queue eight messages and hold one more while disconnected. When
+space returns it tries to [resume](https://docs.discord.com/developers/events/gateway#resuming)
+from the retained sequence. Connection failures back off and retry that
+sequence. A temporary failure to check a DM's recipient keeps the message
+pending and private. If Discord expires the session, the adapter reports
+expiry separately so its caller can reconnect. Messages sent during that
+gap can be lost. Kuru does not save the socket token, sequence or resume
+address in conversation memory.
+
+Only the selected bot can post a reply. Each text part carries a nonce.
+Discord can report a [retry delay](https://docs.discord.com/developers/topics/rate-limits)
+for a refused request. A missing acknowledgement leaves delivery uncertain.
+The client never automatically repeats that POST. An authorized download
+uses a matching Discord attachment URL with no bot authorization header.
+Downloads are limited to 20 MiB or the caller's smaller limit. An optional
+audio reply goes back to the same channel as `reply.wav`, up to 8 MiB.
 
 ### Telegram transport
 

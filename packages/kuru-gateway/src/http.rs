@@ -12,6 +12,7 @@ pub enum ConnectionIssue {
     Credentials,
     Unavailable,
     Conflict,
+    Expired,
     RateLimited(Option<Duration>),
     Invalid,
     TooLarge,
@@ -26,6 +27,7 @@ impl fmt::Display for ConnectionIssue {
         f.write_str(match self {
             Self::Credentials => "messaging credentials rejected",
             Self::Unavailable => "messaging service unavailable",
+            Self::Expired => "messaging session expired",
             Self::Conflict => "another receiver is active for this bot",
             Self::RateLimited(_) => "messaging service rate limited this request",
             Self::Invalid => "invalid messaging response",
@@ -77,6 +79,48 @@ async fn collect(
             event.notify_one();
         }
         data.extend_from_slice(&chunk);
+    }
+    Ok(data)
+}
+
+/// Bounds for a complete private file. Callers have already verified the
+/// destination and selected whether this request may carry credentials.
+pub(super) async fn download(
+    request: RequestBuilder,
+    declared: Option<u64>,
+    limit: usize,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let limit = limit.min(20 * 1024 * 1024);
+    if limit == 0 || declared.is_some_and(|n| n > limit as u64) {
+        return Err(ConnectionIssue::TooLarge);
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|_| ConnectionIssue::Unavailable)?;
+    match response.status().as_u16() {
+        429 => {
+            return Err(ConnectionIssue::RateLimited(crate::wire::retry_delay(
+                response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok()),
+                &Value::Null,
+            )));
+        }
+        500..=599 => return Err(ConnectionIssue::Unavailable),
+        _ => (),
+    }
+    if response.status() != reqwest::StatusCode::OK
+        || response
+            .headers()
+            .contains_key(reqwest::header::CONTENT_RANGE)
+    {
+        return Err(ConnectionIssue::Invalid);
+    }
+    let data = bytes(response, limit).await?;
+    if data.is_empty() || declared.is_some_and(|n| n != data.len() as u64) {
+        return Err(ConnectionIssue::Invalid);
     }
     Ok(data)
 }

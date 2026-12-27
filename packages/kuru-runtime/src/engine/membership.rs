@@ -196,7 +196,7 @@ impl Harness {
         let keys = checked_state_keys(&self.scope, &self.profile)?;
         let key = offer_key(&keys, event, changes, sender, &self.topology)?;
         self.tool_batches
-            .serial_effect(sender)
+            .serial_effect(sender)?
             .store(true, Ordering::Release);
         let memory = super::writers::by(&self.memory, &self.tool_writer(sender)?)?;
         if let Err(error) = memory.put(&key, &json!(text)).await {

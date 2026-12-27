@@ -641,7 +641,7 @@ async fn steering_retires_the_receipt_without_renewing_the_allowance() -> Result
             )
             .await?;
         assert!(matches!(
-            current.take_outcomes().as_slice(),
+            current.take_outcomes().unwrap().as_slice(),
             [InputOutcome::Added(_)]
         ));
         assert_eq!(

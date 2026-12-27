@@ -190,7 +190,7 @@ impl Harness {
             serde_json::to_string(envelope)?
         );
         self.tool_batches
-            .serial_effect(sender)
+            .serial_effect(sender)?
             .store(true, Ordering::Release);
         if let Err(error) = source.hold_mail(&target, &text).await {
             self.resolve_cognitive_write(error).await?;
@@ -334,7 +334,7 @@ impl Harness {
             let target = target.as_ref().context("missing carrier")?;
             owner = sender.into();
             self.tool_batches
-                .serial_effect(sender)
+                .serial_effect(sender)?
                 .store(true, Ordering::Release);
             (
                 TransferStatus::Carried,
@@ -364,7 +364,7 @@ impl Harness {
                 Self::ungated(&original, &recipient)?;
             }
             self.tool_batches
-                .serial_effect(sender)
+                .serial_effect(sender)?
                 .store(true, Ordering::Release);
             (
                 if release {

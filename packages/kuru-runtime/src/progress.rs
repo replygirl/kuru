@@ -151,7 +151,12 @@ impl ProgressTurn {
     }
 
     pub(crate) fn finish(&self) {
-        let mut shared = self.shared.lock().expect("progress mutex poisoned");
+        // Only full, replaceable snapshots are observable. Skipped sequence
+        // values are harmless and retirement must still clear the previous one.
+        let mut shared = self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         shared.active = false;
         shared.sender.send_replace(None);
     }
@@ -185,7 +190,10 @@ impl ProgressDescriptor {
         activity: &str,
         activity_truncated: bool,
     ) {
-        let mut shared = self.shared.lock().expect("progress mutex poisoned");
+        let mut shared = self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !shared.active {
             return;
         }
@@ -303,6 +311,19 @@ fn push_tail(tail: &mut String, fragment: &str, limit: usize, truncated: &mut bo
 mod tests {
     use super::*;
     use kuru_connectors::ProviderReasoningSummary;
+
+    #[test]
+    fn poisoned_progress_still_retires_the_last_snapshot() {
+        let (sender, receiver) = watch::channel(None);
+        let turn = ProgressTurn::new(sender, "turn".into());
+        let mut observer = turn.round(1).observer();
+        observer.text("prefix");
+        assert!(receiver.borrow().is_some());
+        crate::poison(&turn.shared);
+        drop(turn);
+        observer.text("late");
+        assert!(receiver.borrow().is_none());
+    }
 
     #[test]
     fn preview_tail_is_utf8_bounded_and_terminally_fenced() {

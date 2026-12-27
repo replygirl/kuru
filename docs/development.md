@@ -84,10 +84,16 @@ workflows. The cache key includes them even when only one profile is built.
 A PR never saves to those caches. Each runner prepares its own private Dolt
 bundle directory.
 
-The ordinary `kuru-core` and `kuru-memory` test tasks turn off optimization
-for the package under test. This shortens the rebuild after a source edit.
-The override applies to that Cargo command only. The application, coverage
-partitions and update checks retain their size-conscious build settings.
+Package test tasks can speed up rebuilds by turning off optimization for
+the package under test. The TUI test and embedded-runtime tasks also
+build `kuru-runtime` without optimization on macOS and Windows. Linux
+keeps the workspace settings for the instrumented CLI. These choices
+apply to the test commands only.
+
+A [complete Windows app run](https://github.com/replygirl/kuru/actions/runs/52038706446/job/160903813849)
+reached an hour with eight terminal cases remaining. Windows PR batches
+containing the app tests allow up to 75 minutes. The other batches retain
+the 60-minute limit.
 
 After cache lookup the Ubuntu app worker uses the Linux coverage test
 debug setting. Otherwise line tables can push the unstripped executable

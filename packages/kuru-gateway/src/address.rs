@@ -20,7 +20,7 @@ impl Channel {
         }
     }
 
-    fn operator(self) -> &'static str {
+    pub fn operator(self) -> &'static str {
         match self {
             Self::Telegram => "Telegram",
             Self::Discord => "Discord",

@@ -28,6 +28,7 @@ impl Harness {
         // Every start, including a hook refusal, spends its slot before
         // any sibling can ask for more work. Check permissions in order.
         let mut proposals = Vec::with_capacity(group.len());
+        let mut failure = None;
         for (hook, started) in group {
             if turn.cancellation.is_cancelled() {
                 break;
@@ -38,7 +39,14 @@ impl Harness {
             };
             turn.used += 1;
             let (card, mcp) =
-                self.admit_tool_card(actor, invocation, turn.turn_id, &call, true, started);
+                match self.admit_tool_card(actor, invocation, turn.turn_id, &call, true, started) {
+                    Ok(binding) => binding,
+                    Err(error) => {
+                        failure = Some(error);
+                        turn.cancellation.cancel();
+                        break;
+                    }
+                };
             self.emit_event(Event::ToolStarted {
                 actor: actor.into(),
                 call_id: call.id.clone(),
@@ -71,7 +79,6 @@ impl Harness {
             .collect();
         let mut ready = VecDeque::new();
         let mut receipts = Vec::with_capacity(proposals.len());
-        let mut failure = None;
         for Proposal {
             call,
             started,
@@ -104,21 +111,22 @@ impl Harness {
             };
             // An unknown checkpoint must be reconciled by the existing
             // batch recovery. Drain every sibling before giving up the turn.
-            if let Err(error) = &result {
-                if fatal(error) {
+            let result = match result {
+                Err(error) if fatal(&error) => {
                     turn.cancellation.cancel();
-                    failure.get_or_insert(result.unwrap_err());
+                    failure.get_or_insert(error);
                     continue;
                 }
-                if turn_was_cancelled(error) {
-                    turn.cancellation.cancel();
-                }
+                result => result,
+            };
+            if result.as_ref().is_err_and(turn_was_cancelled) {
+                turn.cancellation.cancel();
             }
             if failure.is_some() {
                 continue;
             }
             trace_settled_admission(&call, &result, started);
-            let (receipt, settled, post) = self.record_tool(
+            let (receipt, settled, post) = match self.record_tool(
                 actor,
                 &call,
                 (
@@ -129,7 +137,14 @@ impl Harness {
                 started,
                 ResultOrigin::Runtime,
                 card.as_ref(),
-            );
+            ) {
+                Ok(receipt) => receipt,
+                Err(error) => {
+                    failure = Some(error);
+                    turn.cancellation.cancel();
+                    continue;
+                }
+            };
             self.emit_event(settled);
             let save = async {
                 self.tool_batches.flush(&self.memory, actor).await?;

@@ -59,16 +59,7 @@ impl Telegram {
 
     async fn open(token: Zeroizing<String>, origin: String, silence: Duration) -> Result<Self> {
         // Reject URL syntax, whitespace and controls before constructing a request.
-        let (id, secret) = token.split_once(':').ok_or(Issue::Credentials)?;
-        if !id
-            .parse::<u64>()
-            .is_ok_and(|n| n > 0 && n.to_string() == id)
-            || secret.is_empty()
-            || token.len() > 1024
-            || !secret
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-        {
+        if !crate::credentials::telegram_token(&token) {
             return Err(Issue::Credentials);
         }
         let client = http::client(origin == API, silence)?;

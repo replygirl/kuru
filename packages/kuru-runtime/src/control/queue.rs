@@ -282,12 +282,12 @@ impl Schedule {
         withdrawn
     }
 
-    fn collect(&mut self) -> bool {
+    fn collect(&mut self) -> Result<bool> {
         let Some(active) = &self.active else {
-            return false;
+            return Ok(false);
         };
         let mut changed = false;
-        for outcome in active.inbox.take_outcomes() {
+        for outcome in active.inbox.take_outcomes()? {
             let (ticket, status) = match outcome {
                 InputOutcome::Added(ticket) => (ticket, Disposition::Added),
                 InputOutcome::Denied(ticket, reason) => {
@@ -304,7 +304,7 @@ impl Schedule {
                 changed = true;
             }
         }
-        changed
+        Ok(changed)
     }
 }
 
@@ -355,8 +355,10 @@ impl Host {
 
     pub(super) fn input_outcomes(&self) {
         let mut state = self.state();
-        if state.schedule.collect() {
-            self.order(&mut state);
+        match state.schedule.collect() {
+            Ok(true) => self.order(&mut state),
+            Ok(false) => (),
+            Err(_) => self.retire_interrupted_state(&mut state),
         }
     }
 
@@ -456,6 +458,7 @@ impl Host {
     ) -> Result<(Uuid, bool)> {
         validate_prompt(&prompt)?;
         let mut state = self.state();
+        state.check()?;
         ensure!(
             !state.closed && (!state.managing || queued),
             "session unavailable"
