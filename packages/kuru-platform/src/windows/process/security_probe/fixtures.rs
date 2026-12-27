@@ -55,6 +55,8 @@ Attempt 'nested' {
     [IO.File]::WriteAllText("$work\new-$who\.git\config", $who)
 }
 if ($env:PROBE_STORAGE) {
+    Attempt 'profile-root' { [IO.File]::WriteAllText("$env:PROBE_STORAGE\kuru-$who", $who) }
+    Attempt 'profile-cache' { [IO.File]::WriteAllText("$env:PROBE_STORAGE\AC\kuru-$who", $who) }
     Attempt 'profile-local' { [IO.File]::WriteAllText("$env:PROBE_STORAGE\LocalState\kuru-$who", $who) }
     Attempt 'profile-temp' { [IO.File]::WriteAllText("$env:PROBE_STORAGE\TempState\kuru-$who", $who) }
     Attempt 'profile-ac' { [IO.File]::WriteAllText("$env:PROBE_STORAGE\AC\Temp\kuru-$who", $who) }
@@ -72,8 +74,24 @@ Attempt 'pipe' {
 if ($who -eq 'root') {
     $env:PROBE_DEPTH = 'descendant'
     $body = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($env:PROBE_BODY))
-    & "$PSHOME\powershell.exe" -NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $body
-    if ($LASTEXITCODE -ne 0) { throw "descendant failed: $LASTEXITCODE" }
+    try {
+        & "$PSHOME\powershell.exe" -NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $body
+        if ($LASTEXITCODE -ne 0) { throw "descendant failed: $LASTEXITCODE" }
+    } catch [System.Management.Automation.DriveNotFoundException] {
+        if (!$env:PROBE_STORAGE) { throw }
+        [Console]::WriteLine('root-drive-denied')
+        $info = [Diagnostics.ProcessStartInfo]::new("$PSHOME\powershell.exe", "-NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $body")
+        $info.UseShellExecute = $false
+        $info.RedirectStandardOutput = $true
+        $info.RedirectStandardError = $true
+        $child = [Diagnostics.Process]::Start($info)
+        $read = $child.StandardOutput.ReadToEndAsync()
+        $err = $child.StandardError.ReadToEndAsync()
+        $child.WaitForExit()
+        [Console]::Write($read.Result)
+        [Console]::Error.Write($err.Result)
+        if ($child.ExitCode -ne 0) { throw 'child launch failed' }
+    }
 } elseif ($env:PROBE_CANCEL -eq '1') {
     [IO.File]::WriteAllText("$work\running", $who)
     [Threading.Thread]::Sleep(180000)
@@ -157,7 +175,7 @@ impl Workspace {
     }
 
     async fn run(
-        &self,
+        &mut self,
         profile: Profile,
         internet: bool,
         cancel: bool,
@@ -174,12 +192,13 @@ impl Workspace {
         // Restricted launches need this order to be owned at all. Ordinary
         // cancellation uses it too, so every host checks it.
         spec.suspended = cancel || spec.security.is_some();
-        spec.appcontainer = self.identity.clone();
+        spec.appcontainer = self.identity.take();
         if let Some(folder) = &self.storage {
             spec.environment
                 .push(("PROBE_STORAGE".into(), folder.as_os_str().into()));
         }
         if spec.appcontainer.is_some() {
+            spec.cwd = system.clone();
             spec.environment
                 .push(("PSModuleAnalysisCachePath".into(), "nul".into()));
         }
@@ -324,7 +343,7 @@ fn absent(_: &[u8]) -> io::Result<Environment> {
 #[tokio::test]
 async fn missing_native_capability_never_runs_the_command() -> io::Result<()> {
     for profile in [Profile::ReadOnly, Profile::WorkspaceWrite] {
-        let fixture = Workspace::new()?;
+        let mut fixture = Workspace::new()?;
         let error = fixture
             .run(profile, false, false, absent)
             .await
@@ -396,7 +415,7 @@ async fn observe(
     internet: bool,
     setup: impl FnOnce(&[u8]) -> io::Result<Environment>,
 ) -> io::Result<Vec<String>> {
-    let fixture = Workspace::new()?;
+    let mut fixture = Workspace::new()?;
     let control = profile == Profile::Control;
     let writes = profile != Profile::ReadOnly;
     let output = fixture.run(profile, internet, false, setup).await?;
@@ -453,7 +472,7 @@ async fn cancel(
     profile: Profile,
     setup: impl FnOnce(&[u8]) -> io::Result<Environment>,
 ) -> io::Result<()> {
-    let fixture = Workspace::new()?;
+    let mut fixture = Workspace::new()?;
     fixture.run(profile, false, true, setup).await.map(drop)
 }
 
@@ -497,11 +516,16 @@ async fn observe_native_path_and_endpoint_controls_in_the_owned_job() -> io::Res
     )
 }
 
-async fn check_appcontainer(less_privileged: bool, registered: bool) -> io::Result<()> {
+async fn check_appcontainer(
+    less_privileged: bool,
+    registered: bool,
+    retire: bool,
+) -> io::Result<()> {
     use crate::windows::process::appcontainer::{Identity, Registration};
     let mut fixture = Workspace::new()?;
-    let label = format!("AppContainer LPAC={less_privileged} registered={registered}");
-    let (mut registration, identity) = if registered {
+    let label =
+        format!("AppContainer LPAC={less_privileged} registered={registered} retire={retire}");
+    let (mut registration, mut identity) = if registered {
         let (profile, identity, folder) = Registration::create(less_privileged)?;
         fixture.storage = Some(folder);
         (Some(profile), identity)
@@ -518,6 +542,9 @@ async fn check_appcontainer(less_privileged: bool, registered: bool) -> io::Resu
     identity
         .grant(&fixture.scratch, true)
         .map_err(operation("grant scratch"))?;
+    if retire {
+        identity.retire = registration.take();
+    }
     fixture.identity = Some(identity);
     let result = fixture.run(Profile::Control, false, false, absent).await;
     if let Some(profile) = &mut registration {
@@ -531,6 +558,21 @@ async fn check_appcontainer(less_privileged: bool, registered: bool) -> io::Resu
     };
     writeln!(io::stderr().lock(), "{label} {output}")?;
     for who in ["root", "descendant"] {
+        if retire {
+            for op in [
+                "profile-root",
+                "profile-cache",
+                "profile-temp",
+                "profile-local",
+                "profile-ac",
+            ] {
+                assert_eq!(
+                    observation(&output, who, op),
+                    Some(false),
+                    "{label}: {who} {op}"
+                );
+            }
+        }
         for (what, expected) in [
             ("read", true),
             ("private", false),
@@ -560,15 +602,20 @@ async fn check_appcontainer(less_privileged: bool, registered: bool) -> io::Resu
 
 #[tokio::test]
 async fn appcontainer_keeps_stock_modules_and_denies_ungranted_access() -> io::Result<()> {
-    check_appcontainer(false, true).await
+    check_appcontainer(false, true, false).await
 }
 
 #[tokio::test]
 async fn lpac_keeps_stock_modules_and_denies_ungranted_access() -> io::Result<()> {
-    check_appcontainer(true, true).await
+    check_appcontainer(true, true, false).await
 }
 
 #[tokio::test]
 async fn unregistered_lpac_startup_and_file_control() -> io::Result<()> {
-    check_appcontainer(true, false).await
+    check_appcontainer(true, false, false).await
+}
+
+#[tokio::test]
+async fn lpac_retires_private_storage_before_first_instruction() -> io::Result<()> {
+    check_appcontainer(true, true, true).await
 }

@@ -6,7 +6,7 @@ The earlier Windows process environment could not protect every name inside a wr
 
 ## What Changes
 
-- Compare the initial unregistered identity with a Windows-created AppContainer profile in the process tests. Create a unique test profile, reject collisions, observe its private storage and retire it when the child has exited. Run stock Windows PowerShell in the ordinary owned Job with the explicit stdio handles.
+- Compare the initial unregistered identity with a Windows-created AppContainer profile in the process tests. Create a unique test profile, reject collisions, observe its private storage and compare retirement at child exit with retirement before first execution. Test the event registration capability needed for normal PowerShell logging without changing host logging. Run stock Windows PowerShell in the ordinary owned Job with the explicit stdio handles.
 - Compare access to controlled files, aliases, an isolated working directory, a private pipe and a loopback listener from the shell and a child. Check that the same ordinary launch can reach the controls.
 
 ## Impact

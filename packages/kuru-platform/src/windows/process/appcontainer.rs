@@ -1,26 +1,41 @@
-//! Test-only token and directory grants. The package identity is fresh for
-//! every launch. It has no installed profile and therefore no saved files.
+//! A launch-scoped Windows package token. No existing identity is reused.
+//! Testing alone grants this identity rights to any file.
 use super::{Attributes, invalid, wide};
-use crate::windows::security::current_user_sid;
-use std::{ffi::c_void, io, mem::size_of, path::Path, ptr};
+use crate::windows::security::bounded_sid;
+use std::{
+    ffi::c_void,
+    io,
+    mem::{offset_of, size_of},
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    ptr,
+};
 use windows_sys::Win32::{
     Foundation::LocalFree,
     Security::{
-        Authorization::{
-            ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
-            SDDL_REVISION_1,
-        },
-        DACL_SECURITY_INFORMATION, DeriveCapabilitySidsFromName, LABEL_SECURITY_INFORMATION,
-        PROTECTED_DACL_SECURITY_INFORMATION, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
-        SetFileSecurityW,
+        Authorization::ConvertStringSidToSidW, DeriveCapabilitySidsFromName, EqualSid,
+        GetTokenInformation, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
+        TOKEN_APPCONTAINER_INFORMATION, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_QUERY,
+        TokenAppContainerSid, TokenCapabilities, TokenIsAppContainer,
+        TokenIsLessPrivilegedAppContainer,
     },
     System::{
+        JobObjects::IsProcessInJob,
         SystemServices::SE_GROUP_ENABLED,
         Threading::{
-            PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
-            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+            OpenProcessToken, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, ResumeThread, TerminateProcess,
         },
         WindowsProgramming::PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT,
+    },
+};
+#[cfg(test)]
+use {
+    crate::windows::security::current_user_sid,
+    std::path::Path,
+    windows_sys::Win32::Security::{
+        Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
+        DACL_SECURITY_INFORMATION, LABEL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+        SetFileSecurityW,
     },
 };
 
@@ -130,16 +145,21 @@ impl Registration {
         // SAFETY: release the one allocation from GetAppContainerFolderPath.
         unsafe { CoTaskMemFree(folder.cast()) };
         let path = std::path::PathBuf::from(path?);
-        if !path.iter().any(|name| name.eq_ignore_ascii_case(&label)) {
-            return Err(invalid("unexpected test profile storage location"));
-        }
+        let root = path
+            .ancestors()
+            .find(|p| {
+                p.file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(&label))
+            })
+            .ok_or_else(|| invalid("unexpected test profile storage location"))?;
         Ok((
             registration,
             Identity {
                 sid: sid?,
+                retire: None,
                 less_privileged,
             },
-            path,
+            root.to_owned(),
         ))
     }
 
@@ -175,10 +195,10 @@ unsafe fn copy_string(start: *const u16) -> io::Result<String> {
     }
 }
 
-#[derive(Clone)]
 pub(super) struct Identity {
     sid: String,
     less_privileged: bool,
+    pub(super) retire: Option<Registration>,
 }
 
 impl Identity {
@@ -197,11 +217,13 @@ impl Identity {
         Self {
             sid,
             less_privileged,
+            retire: None,
         }
     }
 
     /// Grant only on controlled objects created by the test. No ACL
     /// inheritance changes reach the existing project or home directory.
+    #[cfg(test)]
     pub(super) fn grant(&self, target: &Path, write: bool) -> io::Result<()> {
         let user = current_user_sid()?;
         let access = if write { "OICI;FA" } else { ";FRFX" };
@@ -252,7 +274,10 @@ impl Identity {
         }
         let sid = Local(raw);
         let capabilities = if self.less_privileged {
-            vec![capability("registryRead")?, capability("lpacCom")?]
+            vec![
+                capability("registryRead")?,
+                capability("lpacInstrumentation")?,
+            ]
         } else {
             vec![]
         };
@@ -277,8 +302,8 @@ impl Identity {
             policy: self
                 .less_privileged
                 .then_some(PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT),
-            _sid: sid,
-            _capabilities: capabilities,
+            sid,
+            capabilities,
             _entries: entries,
         })
     }
@@ -288,12 +313,148 @@ impl Identity {
 pub(super) struct Launch {
     descriptor: SECURITY_CAPABILITIES,
     policy: Option<u32>,
-    _sid: Local,
-    _capabilities: Vec<Local>,
+    sid: Local,
+    capabilities: Vec<Local>,
     _entries: Vec<SID_AND_ATTRIBUTES>,
 }
 
 impl Launch {
+    /// The Job list is installed by CreateProcessW. Check both resulting
+    /// properties on the retained process before even the bootstrap can run.
+    pub(super) fn resume(
+        &self,
+        process: &OwnedHandle,
+        thread: &OwnedHandle,
+        job: Option<&OwnedHandle>,
+        retire: Option<Registration>,
+    ) -> io::Result<()> {
+        let checked = self.verify(process, job).and_then(|()| {
+            if let Some(mut profile) = retire {
+                profile.close()?;
+            }
+            // SAFETY: creation returned the suspended primary thread and we
+            // still own the handle. Require exactly one outstanding suspend.
+            if unsafe { ResumeThread(thread.as_raw_handle()) } == 1 {
+                Ok(())
+            } else {
+                Err(invalid("cannot resume isolated process"))
+            }
+        });
+        if checked.is_err() {
+            // SAFETY: this is the retained process from our own launch. No
+            // user source has been delivered. Dropping the Job also kills it.
+            unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+        }
+        checked
+    }
+
+    fn verify(&self, process: &OwnedHandle, job: Option<&OwnedHandle>) -> io::Result<()> {
+        let job = job.ok_or_else(|| invalid("isolated process needs an owned Job"))?;
+        let mut member = 0;
+        // SAFETY: the process and Job handles are live and member is writable.
+        if unsafe { IsProcessInJob(process.as_raw_handle(), job.as_raw_handle(), &mut member) } == 0
+            || member == 0
+        {
+            return Err(invalid("isolated process did not enter the owned Job"));
+        }
+        let mut raw = ptr::null_mut();
+        // SAFETY: the process is retained and raw is a writable token slot.
+        if unsafe { OpenProcessToken(process.as_raw_handle(), TOKEN_QUERY, &mut raw) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: successful OpenProcessToken transferred one new handle.
+        let token = unsafe { OwnedHandle::from_raw_handle(raw) };
+        // Fixed, pointer-aligned storage suffices for the short, fixed set of
+        // capabilities issued here. The query fails on a larger token. Never
+        // move the storage while any of its internal pointers are in use.
+        let mut data = [0usize; 256];
+        let read = |data: &mut [usize; 256], kind: TOKEN_INFORMATION_CLASS, minimum| {
+            let mut used = 0;
+            let size = std::mem::size_of_val(data) as u32;
+            // SAFETY: data points to size writable bytes, the token stays live
+            // and the returned length is checked before reading any fields.
+            if unsafe {
+                GetTokenInformation(
+                    token.as_raw_handle(),
+                    kind,
+                    data.as_mut_ptr().cast(),
+                    size,
+                    &mut used,
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            if used > size || (used as usize) < minimum {
+                return Err(invalid("invalid token information length"));
+            }
+            Ok(used as usize)
+        };
+        for (kind, expected) in [
+            (TokenIsAppContainer, true),
+            (TokenIsLessPrivilegedAppContainer, self.policy.is_some()),
+        ] {
+            read(&mut data, kind, size_of::<u32>())?;
+            // SAFETY: each query returned an aligned DWORD at the start.
+            let present = unsafe { *data.as_ptr().cast::<u32>() } != 0;
+            if present != expected {
+                return Err(invalid("unexpected Windows process isolation"));
+            }
+        }
+        let size = read(
+            &mut data,
+            TokenAppContainerSid,
+            size_of::<TOKEN_APPCONTAINER_INFORMATION>(),
+        )?;
+        // SAFETY: the aligned header and its SID are in this exact query result.
+        let sid =
+            unsafe { (*data.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer };
+        // SAFETY: data still owns the live buffer checked by read above.
+        unsafe { bounded_sid(sid, data.as_ptr().cast(), size)? };
+        // SAFETY: both SIDs were validated and are still retained.
+        if unsafe { EqualSid(sid, self.sid.0) } == 0 {
+            return Err(invalid("isolated process changed package identity"));
+        }
+
+        let start = offset_of!(TOKEN_GROUPS, Groups);
+        let count = self.capabilities.len();
+        let size = read(
+            &mut data,
+            TokenCapabilities,
+            start + count * size_of::<SID_AND_ATTRIBUTES>(),
+        )?;
+        // SAFETY: TOKEN_GROUPS starts with an aligned DWORD GroupCount. The
+        // validated size includes the entire expected variable-length array.
+        if unsafe { *data.as_ptr().cast::<u32>() } as usize != count {
+            return Err(invalid("unexpected number of process capabilities"));
+        }
+        // SAFETY: start is the native array offset and the query filled this
+        // entire range in aligned, retained storage.
+        let groups = unsafe {
+            std::slice::from_raw_parts(
+                data.as_ptr()
+                    .cast::<u8>()
+                    .add(start)
+                    .cast::<SID_AND_ATTRIBUTES>(),
+                count,
+            )
+        };
+        for group in groups {
+            // SAFETY: no new query can invalidate the backing storage here.
+            unsafe { bounded_sid(group.Sid, data.as_ptr().cast(), size)? };
+        }
+        for expected in &self.capabilities {
+            if !groups.iter().any(|group| {
+                group.Attributes & SE_GROUP_ENABLED as u32 != 0
+                    // SAFETY: the system SID and the checked token SID are live.
+                    && unsafe { EqualSid(expected.0, group.Sid) } != 0
+            }) {
+                return Err(invalid("missing requested process capability"));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn count(&self) -> u32 {
         1 + u32::from(self.policy.is_some())
     }

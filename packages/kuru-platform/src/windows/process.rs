@@ -329,7 +329,7 @@ impl NativeSpawnSpec {
             flags |= CREATE_BREAKAWAY_FROM_JOB;
         }
         #[cfg(test)]
-        if self.suspended {
+        if self.suspended || container.is_some() {
             flags |= security_probe::SUSPENDED;
         }
         match self.console {
@@ -396,7 +396,14 @@ impl NativeSpawnSpec {
         // SAFETY: same transfer of the primary thread handle.
         let thread = unsafe { OwnedHandle::from_raw_handle(process.hThread) };
         #[cfg(test)]
-        if self.suspended {
+        if let Some(container) = &container {
+            container.resume(
+                &process_handle,
+                &thread,
+                job.as_ref(),
+                self.appcontainer.and_then(|id| id.retire),
+            )?;
+        } else if self.suspended {
             security_probe::own(&process_handle, &thread, job.as_ref())?;
         }
         drop(thread);

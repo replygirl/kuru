@@ -156,7 +156,7 @@ impl CurrentUser {
 
 /// The caller must keep `buffer..buffer+bytes` allocated and readable. `sid`
 /// itself may be invalid; this routine validates its extent before reading it.
-unsafe fn bounded_sid(sid: PSID, buffer: *const u8, bytes: usize) -> io::Result<()> {
+pub(super) unsafe fn bounded_sid(sid: PSID, buffer: *const u8, bytes: usize) -> io::Result<()> {
     let start = buffer as usize;
     let end = start
         .checked_add(bytes)
