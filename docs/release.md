@@ -527,7 +527,9 @@ Drafts and prereleases are never inspected. The listing's pages are followed
 through GitHub's `Link: rel="next"` header only while no carrier has been found,
 and only to the exact next page on `api.github.com`; an unreadable page, an
 empty named page or more than 100 pages fails the check instead of concluding
-from a partial listing.
+from a partial listing. If the connection to a listing page times out, the
+resolver tries that same page once more. A second failure, an HTTP error or
+a stalled response ends the check.
 
 For the selected release, the resolver downloads its own `SHA256SUMS`, the host
 target's archive and, when the release publishes one, that target's
