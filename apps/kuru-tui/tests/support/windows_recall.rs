@@ -130,7 +130,12 @@ fn exercise_word_editing(terminal: &mut Terminal) -> Result<()> {
 fn settled_turn(terminal: &mut Terminal, count: usize) -> Result<()> {
     // The count comes from the refreshed durable runtime projection. A final
     // answer can appear in provisional preview before the turn is settled.
-    terminal.frame_text(&[&format!("{count} turns"), "↵ send"], READY)
+    let label = if count == 1 {
+        "1 turn".into()
+    } else {
+        format!("{count} turns")
+    };
+    terminal.frame_text(&[&label, "↵ send"], READY)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

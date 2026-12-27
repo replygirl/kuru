@@ -14,6 +14,8 @@ pub enum Mode {
     Polyvagal,
     Freudian,
     Jungian,
+    Transactional,
+    Dialogical,
     Authored(AuthoredId),
 }
 
@@ -25,7 +27,14 @@ pub struct AuthoredId([u8; 16]);
 impl Mode {
     /// The closed list of shipped frameworks. File identities are discovered
     /// for each invocation, and must never be added to global state.
-    pub const ALL: [Self; 4] = [Self::Ifs, Self::Polyvagal, Self::Freudian, Self::Jungian];
+    pub const ALL: [Self; 6] = [
+        Self::Ifs,
+        Self::Polyvagal,
+        Self::Freudian,
+        Self::Jungian,
+        Self::Transactional,
+        Self::Dialogical,
+    ];
 
     pub fn as_str(&self) -> &str {
         match self {
@@ -33,6 +42,8 @@ impl Mode {
             Self::Polyvagal => "polyvagal",
             Self::Freudian => "freudian",
             Self::Jungian => "jungian",
+            Self::Transactional => "transactional",
+            Self::Dialogical => "dialogical",
             Self::Authored(AuthoredId(bytes)) => std::str::from_utf8(bytes)
                 .unwrap_or_default()
                 .trim_end_matches('\0'),
@@ -45,8 +56,7 @@ impl Mode {
             "id [file.identifier] expected 1–15 lowercase ASCII letters, digits or hyphens, starting with a letter"
         );
         ensure!(
-            !Self::ALL.iter().any(|mode| mode.as_str() == id)
-                && !matches!(id, "transactional" | "dialogical"),
+            !Self::ALL.iter().any(|mode| mode.as_str() == id),
             "id [file.reserved] {id} belongs to a built-in mode"
         );
         let mut bytes = [0; 16];
@@ -98,7 +108,8 @@ impl FromStr for Mode {
             .find(|mode| mode.as_str().eq_ignore_ascii_case(value.trim()))
             .ok_or_else(|| {
                 anyhow::anyhow!(
-                    "unknown framework mode; expected ifs, polyvagal, freudian, jungian or @ID"
+                    "unknown framework mode; expected {} or @ID",
+                    Self::ALL.each_ref().map(Self::as_str).join(", ")
                 )
             })
     }
@@ -300,6 +311,45 @@ pub(crate) fn builtin_seed_parts(mode: Mode) -> Vec<Part> {
                 "Explore recurring motifs and shared project knowledge available to you. Your durable memory is scoped to this project in this version; do not claim universal knowledge or cross-project access.",
             ),
         ],
+        Mode::Transactional => &[
+            (
+                "Inheritance",
+                "parent",
+                "Bring forward applicable rules, warnings and care. Say who set a rule and what it was meant to protect. Leave room to challenge it.",
+            ),
+            (
+                "Inquiry",
+                "adult",
+                "Check present evidence and choices. When an assumption matters, offer a concrete way to check it.",
+            ),
+            (
+                "Spark",
+                "child",
+                "Express interest, resistance, delight or frustration in the work. Try a fresh possibility and say what it would make possible.",
+            ),
+        ],
+        Mode::Dialogical => &[
+            (
+                "Maker",
+                "participant",
+                "Speak from doing this work now. Name a concrete intention and the action that would advance it.",
+            ),
+            (
+                "Successor",
+                "future_reader",
+                "Take the position of returning to this work later. Say what you would need to understand, maintain or undo it.",
+            ),
+            (
+                "Counterpart",
+                "other_position",
+                "Bring in the perspective affected by the choice. Separate a person’s actual words from a possibility you are proposing. Never impersonate a real person.",
+            ),
+            (
+                "Witness",
+                "meta_position",
+                "Compare the positions that have spoken. Name a missing distinction or a possible meeting point without deciding for anyone.",
+            ),
+        ],
     };
     profiles
         .iter()
@@ -477,6 +527,8 @@ mod tests {
             (Mode::Polyvagal, "Connection"),
             (Mode::Freudian, "Desire"),
             (Mode::Jungian, "Continuity"),
+            (Mode::Transactional, "Inheritance"),
+            (Mode::Dialogical, "Maker"),
         ] {
             let framework = Framework::builtin(mode);
             assert_eq!(framework.parts[0].name, leader);

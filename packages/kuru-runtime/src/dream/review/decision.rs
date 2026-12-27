@@ -17,9 +17,19 @@ pub enum DreamOutcome {
     Rejected,
     Undone,
     Refused,
+    StalePosition,
     Conflict,
     Unresolved,
 }
+
+#[derive(Debug)]
+struct StalePosition;
+impl std::fmt::Display for StalePosition {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("public position replies are outside the current window")
+    }
+}
+impl std::error::Error for StalePosition {}
 
 impl Harness {
     pub fn review_pending(&self) -> bool {
@@ -87,6 +97,9 @@ impl Harness {
     fn finish_review(&mut self, result: Result<()>) -> Result<DreamOutcome> {
         let Some(outcome) = self.pending_review else {
             // Validation/admission failed before any action was dispatched.
+            if result.as_ref().is_err_and(|e| e.is::<StalePosition>()) {
+                return Ok(DreamOutcome::StalePosition);
+            }
             result?;
             return Ok(DreamOutcome::Refused);
         };
@@ -209,7 +222,7 @@ impl Harness {
         };
         let memory = candidate.view();
         let topology = self
-            .validate_staged_dream(&memory, &proof, &entry.report)
+            .validate_staged_dream(&memory, &proof, &entry.report, accept, cancellation)
             .await?;
         let actor_namespaces = prepared_actor_namespaces(&self.scope, &self.profile, &topology)?;
         ensure!(
@@ -254,6 +267,8 @@ impl Harness {
         memory: &MemoryStore,
         proof: &Completion,
         report: &DreamReport,
+        accept: bool,
+        cancellation: &CancellationToken,
     ) -> Result<Topology> {
         let keys = checked_state_keys(&self.scope, &self.profile)?;
         let snapshot = topology_state::load(memory, &keys, &self.profile, None, None).await?;
@@ -307,8 +322,8 @@ impl Harness {
             checked.rejected.is_empty(),
             "a reviewed proposal is no longer valid"
         );
-        // Revalidation allocates fresh UUIDs. Preserve the stored identities
-        // only for the new parts, checking every other field and exact order.
+        // Generic additions draw random UUIDs. A public position is instead
+        // derived from its verified origin and must keep that exact ID.
         for (added, stored) in expected
             .parts
             .iter_mut()
@@ -316,8 +331,22 @@ impl Harness {
             .skip(prior.parts.len())
         {
             Uuid::parse_str(&stored.id)?;
-            added.id.clone_from(&stored.id);
+            if self.profile.units.roster.public_origin.is_some() {
+                ensure!(added.id == stored.id, "public position identity changed");
+            } else {
+                added.id.clone_from(&stored.id);
+            }
         }
+        let fresh = self.profile.units.roster.public_origin.is_none()
+            || Box::pin(self.recheck_origins(
+                memory,
+                &prior,
+                &mut expected,
+                (proof, report),
+                accept,
+                cancellation,
+            ))
+            .await?;
         Box::pin(self.validate_development(memory, &last, &prior, proof, before, &mut expected))
             .await?;
         ensure!(
@@ -326,6 +355,7 @@ impl Harness {
                 && expected.changes == staged.changes,
             "staged membership differs from the reviewed proposals or stage effects"
         );
+        ensure!(fresh, StalePosition);
         Ok(staged)
     }
 
@@ -398,7 +428,7 @@ impl Harness {
             &self.profile,
             observations,
             used.as_ref(),
-            self.profile.memory.consolidation_plan(&active),
+            self.profile.consolidation_plan(&active),
         )?;
         kuru_core::validate_consolidation_plan(&plan, &active.into_iter().collect())?;
         let mut stages = self.apply_stages(expected, proof.id, &initial.stages, &after.stages)?;

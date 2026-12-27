@@ -1,6 +1,6 @@
 //! Request cues rank an existing pool. They confer no access to a peer,
 //! source, or capability and cannot increase a limit.
-use crate::Part;
+use crate::{Part, TurnOrder, participation::Participation};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,6 +17,19 @@ pub struct Opening {
     /// On an undirected request, the first matching cue wins.
     #[serde(default)]
     pub cues: Vec<Cue>,
+    /// Offer one directed question during ordinary drafts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exchange: Option<Exchange>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Exchange {
+    /// Requested answer kind to an eligible responding role.
+    pub responders: BTreeMap<String, String>,
+    /// Allow the requester to repeat a crossed question once.
+    #[serde(default)]
+    pub repair: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,7 +95,29 @@ fn command(text: &str) -> &str {
 }
 
 impl Opening {
-    pub(super) fn validate(&self, peers: &[Part]) -> Result<()> {
+    pub(super) fn validate(
+        &self,
+        peers: &[Part],
+        order: TurnOrder,
+        participation: Option<&Participation>,
+    ) -> Result<()> {
+        if let Some(exchange) = &self.exchange {
+            ensure!(
+                peers.len() >= 2
+                    && order != TurnOrder::Direct
+                    && participation.is_none_or(Participation::has_drafts),
+                "an exchange needs voiced peers and a flow that permits deliberation"
+            );
+            ensure!(
+                (1..=16).contains(&exchange.responders.len())
+                    && exchange
+                        .responders
+                        .iter()
+                        .all(|(kind, role)| crate::framework::valid_identifier(kind, 32)
+                            && peers.iter().any(|p| p.role == *role)),
+                "map one to sixteen answer kinds to voiced seed roles"
+            );
+        }
         let check = |ids: &[String]| {
             let mut seen = BTreeSet::new();
             ensure!(

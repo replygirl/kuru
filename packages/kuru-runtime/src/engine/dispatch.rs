@@ -159,6 +159,10 @@ impl Harness {
             }
             _ => OfferedTools::Exact(&catalog),
         };
+        // Only a batch answering an open exchange can also settle the
+        // responder's bid. Other tools may still require a follow-up.
+        let replying = matches!(self.activation.exchange, exchange::State::Pending(_));
+        let mut reports = Vec::new();
         let mut inputs = Vec::new();
         let mut instructions_refreshed = proposed_at != turn.instruction_generation;
         let mut call_index = 0;
@@ -501,6 +505,7 @@ impl Harness {
                                 self.instructions = instructions;
                                 self.withdraw_joint_bids();
                                 self.activation.trials.clear();
+                                self.activation.exchange.invalidate();
                                 self.activation.batch = None;
                                 self.activation.task = None;
                                 turn.instruction_generation += 1;
@@ -537,7 +542,13 @@ impl Harness {
             if result.as_ref().is_err_and(turn_was_cancelled) {
                 return Err(result.unwrap_err());
             }
+            if replying && call.name == "state_report" && result.is_ok() {
+                reports.push(call.id);
+            }
             inputs.push(receipt);
+        }
+        if replying && let Some(settled) = &mut self.activation.settled_exchange {
+            settled.reports = reports;
         }
         Ok(inputs)
     }

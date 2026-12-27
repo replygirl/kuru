@@ -28,7 +28,7 @@ The demo provider is deterministic and works offline. Kuru includes its verified
 
 Kuru starts with a pool of equal peers. Each has its own role and persistent memory, can address another peer directly, and can participate in a temporary speaking relationship. A bounded runtime schedules their work and enforces permissions.
 
-Choose an IFS, polyvagal, Freudian, or Jungian framework. The choice changes the roles and starting membership; your model and tools remain independent. These are computational interpretations of psychological ideas, not claims of consciousness or clinical treatment.
+Choose IFS, polyvagal, Freudian, Jungian, Transactional Analysis or Dialogical Self. Each framework changes who takes part and how they respond to one another. You choose your model and tools separately. Kuru interprets psychological ideas in software and makes no claim of consciousness or clinical treatment.
 
 | Start with a question            | Find the answer                                                       |
 | -------------------------------- | --------------------------------------------------------------------- |

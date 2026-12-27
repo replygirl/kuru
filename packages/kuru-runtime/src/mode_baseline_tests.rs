@@ -682,7 +682,7 @@ impl Provider for DreamBaseline {
 }
 
 #[tokio::test]
-async fn all_four_modes_keep_builtin_dream_requests_and_own_memory_isolation() {
+async fn all_modes_keep_builtin_dream_requests_and_own_memory_isolation() {
     kuru_memory::test_support::closing(async {
         for mode in Mode::ALL {
             let project = tempfile::tempdir().unwrap();
@@ -753,6 +753,11 @@ async fn all_four_modes_keep_builtin_dream_requests_and_own_memory_isolation() {
                 ids.iter().cloned().collect(),
                 "{mode}: every active part dreams exactly once"
             );
+            let plan = harness.profile.consolidation_plan(&ids);
+            if ORIGINAL.contains(&mode) {
+                assert_eq!(plan.phase, BUILTIN_DREAM_PHASE);
+                assert_eq!(plan.prompt, BUILTIN_DREAM_PROMPT);
+            }
             for request in &requests {
                 let id = request.actor.rsplit('/').next().unwrap();
                 assert_eq!(
@@ -762,14 +767,24 @@ async fn all_four_modes_keep_builtin_dream_requests_and_own_memory_isolation() {
                 assert!(
                     request
                         .instructions
-                        .contains(&format!("Phase: {BUILTIN_DREAM_PHASE}"))
+                        .contains(&format!("Phase: {}", plan.phase))
                 );
-                assert!(request.instructions.contains("DREAM-PUBLIC-BASELINE"));
-                assert!(request.instructions.contains(&format!("OWN-NOTE-{id}")));
+                for (role, expected) in [
+                    ("public-transcript", "DREAM-PUBLIC-BASELINE".to_owned()),
+                    ("notes", format!("OWN-NOTE-{id}")),
+                ] {
+                    if mode == Mode::Dialogical {
+                        assert!(!request.instructions.contains(&expected));
+                        assert!(request.messages.iter().any(|message| message.role == role
+                            && message.plain_text().is_some_and(|t| t.contains(&expected))));
+                    } else {
+                        assert!(request.instructions.contains(&expected));
+                    }
+                }
                 assert_eq!(request.current_message_count, Some(1));
                 assert_eq!(
                     request.messages.last().unwrap().plain_text(),
-                    Some(BUILTIN_DREAM_PROMPT)
+                    Some(plan.prompt.as_str())
                 );
                 assert!(
                     request.messages.iter().any(|message| message.plain_text()
@@ -781,7 +796,11 @@ async fn all_four_modes_keep_builtin_dream_requests_and_own_memory_isolation() {
                         .iter()
                         .map(|tool| tool.name.as_str())
                         .collect::<Vec<_>>(),
-                    ["dream_suggest"]
+                    if mode == Mode::Transactional {
+                        vec![]
+                    } else {
+                        vec!["dream_suggest"]
+                    }
                 );
                 let serialized = serde_json::to_string(request).unwrap();
                 for other in &ids {

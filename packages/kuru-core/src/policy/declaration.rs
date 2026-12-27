@@ -201,8 +201,22 @@ impl Reader<'_> {
                 )),
             },
             Some(Statement::Value(value)) => {
+                if key == "units.roster"
+                    && (!value.is_object()
+                        || value
+                            .get("public_origin")
+                            .is_some_and(|rule| !rule.is_object()))
+                {
+                    self.errors.push(Refusal::new(
+                        key,
+                        "runtime.membership",
+                        "a roster and its public origin need named fields",
+                    ));
+                    return default;
+                }
                 if key == "flow.opening"
                     && (!value.is_object()
+                        || value.get("exchange").is_some_and(|rule| !rule.is_object())
                         || value
                             .get("cues")
                             .and_then(Value::as_array)
@@ -211,7 +225,7 @@ impl Reader<'_> {
                     self.errors.push(Refusal::new(
                         key,
                         "runtime.participation",
-                        "an opening and its cues need named fields",
+                        "an opening, its exchange and its cues need named fields",
                     ));
                     return default;
                 }
@@ -976,7 +990,7 @@ impl ModeDeclaration {
             Some(None),
         );
         if let Some(rule) = &opening
-            && let Err(error) = rule.validate(&peers)
+            && let Err(error) = rule.validate(&peers, work.order, participation.as_ref())
         {
             reader.errors.push(Refusal::new(
                 "flow.opening",

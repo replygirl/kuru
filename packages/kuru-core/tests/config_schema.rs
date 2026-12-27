@@ -64,6 +64,26 @@ fn published_schema_accepts_defaults_and_documented_configuration() {
 }
 
 #[test]
+fn built_in_modes_match_the_schema_diagnostic_and_profile_keys() {
+    use kuru_core::Mode;
+    let validator = schema();
+    let document: Value = serde_json::from_str(SCHEMA).unwrap();
+    let names = &document["$defs"]["mode"];
+    assert_eq!(names["default"], Mode::default().as_str());
+    assert_eq!(names["anyOf"][0]["enum"], serde_json::json!(Mode::ALL));
+    let diagnostic = "unknown".parse::<Mode>().unwrap_err().to_string();
+    for mode in Mode::ALL {
+        let text = format!("mode='{mode}'\n[codex_parts.{mode}.example]\nmodel='demo'");
+        assert!(validator.is_valid(&json_from_toml(&text)), "{mode}");
+        assert_eq!(parse_config(&text).unwrap().mode, mode);
+        assert!(diagnostic.contains(mode.as_str()), "{diagnostic}");
+        let reserved = format!("mode='@{mode}'");
+        assert!(!validator.is_valid(&json_from_toml(&reserved)));
+        assert!(parse_config(&reserved).is_err());
+    }
+}
+
+#[test]
 fn syntax_palette_roles_are_optional_and_share_the_exact_schema_and_parser_bounds() {
     let validator = schema();
     let schema: Value = serde_json::from_str(SCHEMA).unwrap();

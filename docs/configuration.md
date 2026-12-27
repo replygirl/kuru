@@ -216,7 +216,7 @@ project files and before local or explicit overrides. File entries stay in the
 file when you clear a saved pair. Managed model and effort constraints apply to
 every part, including relationships and choices supplied by a mode.
 
-Your pair takes priority over any pair declared by the mode. The four
+Your pair takes priority over any pair declared by the mode. The six
 built-in modes declare none. Otherwise the project choice applies, with
 one optional exception during deliberation.
 
@@ -264,7 +264,8 @@ api_base = "https://api.openai.com/v1"
 api_key_env = "OPENAI_API_KEY"
 ```
 
-`mode` is `ifs`, `polyvagal`, `freudian` or `jungian`. `provider` is `codex`,
+`mode` accepts `ifs`, `polyvagal`, `freudian`, `jungian`, `transactional`,
+`dialogical` or an available `@ID`. `provider` is `codex`,
 `responses` or `demo`. The optional `effort` field is a provider-advertised
 string, such as `effort = "high"`. Models and effort levels vary by account and
 provider; consult `kuru models` instead of relying on a hardcoded list.
@@ -428,6 +429,14 @@ observe or stop the already-validated selection. It cannot name another speaker
 or cause a second selection. `post_tool` and `post_turn` may observe or annotate
 settled work. A post failure does not change a tool effect, result, receipt,
 usage, answer, or durable conversation, and later post hooks still run.
+
+Directed `exchange` questions and reply receipts stay with their
+participants. Hooks for this action receive an empty argument object
+and the post hook gets only a private result marker and error status.
+A pre hook may still deny dispatch. A changed argument object fails
+admission. Free-form denial reasons and post annotations stay out of
+history.
+
 A rewritten `pre_turn` input replaces the original in every provider
 projection of that turn: its own requests, every later turn's
 public-transcript context for every part (including parts that did not take

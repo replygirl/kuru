@@ -12,6 +12,8 @@ pub(super) fn tailor(profile: &mut ModeDeclaration) {
         Mode::Polyvagal => polyvagal,
         Mode::Freudian => freudian,
         Mode::Jungian => jungian,
+        Mode::Transactional => transactional,
+        Mode::Dialogical => dialogical,
         Mode::Authored(_) => return,
     };
     // Bind the authored names to the original IDs without constructing a
@@ -285,6 +287,114 @@ fn jungian(profile: &mut ModeDeclaration, ids: &BTreeMap<&str, &str>) {
             },
             "alliance":{
                 "instruction":"Speak only from the contribution agreed by every member this turn. Explain the proposed reading and its test.",
+                "public_voice":"joint"
+            }
+        }),
+    );
+}
+
+fn transactional(profile: &mut ModeDeclaration, ids: &BTreeMap<&str, &str>) {
+    profile.claims.insert("roles.seeds".into(), Claim {
+        sources: vec!["https://ericberne.com/transactional-analysis/".into()],
+        disputed_because: Some("Ego states are an interpretive model. A change of stance can leave a question unanswered. It cannot reveal a hidden motive.".into()),
+        departure: Some(Departure {
+            rule: "runtime.equal_peers".into(),
+            reason: "Parent, Adult and Child describe the kinds of response a peer can request. The names imply no age, competence, personal relationship or rank.".into(),
+        }),
+    });
+    set(profile, "units.roster", json!({"set":"closed"}));
+    set(profile, "memory.proposals", json!(0));
+    let exchange = "Use exchange to ask one peer for evidence, precedent or an alternative. Name your stance. Answer the asker on the receipt. If the answer crosses the question, allow one repair. Report what it establishes and what remains open. Never invent a message or classify the person.";
+    set(
+        profile,
+        "roles.registers",
+        json!({
+            (ids["Inheritance"]): format!("Distinguish precedent from evidence of compliance. State the source and purpose of a rule. {exchange}"),
+            (ids["Inquiry"]): format!("Answer a factual question with current evidence. A customary practice alone cannot show that a specific check succeeded. {exchange}"),
+            (ids["Spark"]): format!("Offer a desired alternative and a practical way to try it. Distinguish your suggestion from the person's own words. {exchange}")
+        }),
+    );
+    set(
+        profile,
+        "flow.participation",
+        json!({"shape":{"shortlist":{"k":2,"scope":"initial","returns":{"after":1},"joins":"both"}}}),
+    );
+    set(
+        profile,
+        "flow.opening",
+        json!({
+            "direct_address":true,
+            "first":[ids["Inheritance"],ids["Inquiry"]],
+            "cues":[
+                {"phrases":["alternative","another way","what if"],"invite":[ids["Spark"],ids["Inquiry"]]},
+                {"phrases":["precedent","policy","allowed"],"invite":[ids["Inheritance"],ids["Spark"]]},
+                {"phrases":["evidence","verified","check whether"],"invite":[ids["Inquiry"],ids["Inheritance"]]}
+            ],
+            "exchange":{"responders":{"evidence":"adult","precedent":"parent","alternative":"child"},"repair":true}
+        }),
+    );
+}
+
+fn dialogical(profile: &mut ModeDeclaration, ids: &BTreeMap<&str, &str>) {
+    profile.claims.insert("roles.seeds".into(), Claim {
+        sources: vec![
+            "https://www.huberthermans.org/developed-concepts".into(),
+            "https://www.quadernsdepsicologia.cat/article/download/v22-n2-hermans/1641-pdf-en".into(),
+        ],
+        disputed_because: Some("A plural reading of identity is a theoretical lens. The four starting positions are Kuru's own choices. None replicates a real person.".into()),
+        departure: Some(Departure {
+            rule: "runtime.identity".into(),
+            reason: "A quoted perspective remains attributed to its source. No position can impersonate an absent speaker or compel a resolution.".into(),
+        }),
+    });
+    set(
+        profile,
+        "units.roster",
+        json!({"public_origin":{"role":"participant"}}),
+    );
+    let support = "A coalition speaks for this turn only. For a lasting position, two different speakers must independently quote the same proposal in public replies to different requests, for example “make it easy to hand off”. Only a requested dream can propose forming it.";
+    set(
+        profile,
+        "roles.registers",
+        json!({
+            (ids["Maker"]): format!("Describe your immediate intention and invite a response. Keep disagreement visible. {support}"),
+            (ids["Successor"]): format!("Test how someone could resume this work later. Identify the evidence for your concern. {support}"),
+            (ids["Counterpart"]): format!("Attribute a quotation to its source. Label an imagined response as a possibility. Never speak on an absent person's behalf. {support}"),
+            (ids["Witness"]): format!("Name the positions you heard and invite a missing one. A point in common leaves each free to disagree later. {support}")
+        }),
+    );
+    set(
+        profile,
+        "flow.participation",
+        json!({"shape":{"shortlist":{"k":2,"scope":"initial","returns":{"after":1},"joins":"both"}}}),
+    );
+    set(
+        profile,
+        "flow.opening",
+        json!({
+            "direct_address":true,
+            "first":[ids["Maker"],ids["Successor"]],
+            "cues":[
+                {"phrases":["disagree","still divided","missing view"],"invite":[ids["Witness"],ids["Counterpart"]]},
+                {"phrases":["affected","other perspective","their words"],"invite":[ids["Counterpart"],ids["Maker"]]}
+            ]
+        }),
+    );
+    set(
+        profile,
+        "peering.relationships",
+        json!({
+            "protection":{
+                "instruction":"Keep an affected position in view. Attribute shared words and preserve the limits on their use.",
+                "public_voice":"members_only"
+            },
+            "polarization":{
+                "instruction":"Ask for an unheard position. Preserve each source and the remaining disagreement.",
+                "public_voice":"members_only",
+                "activate":[{"report":{"at_least":0.5}}]
+            },
+            "alliance":{
+                "instruction":"Speak as a temporary coalition only on the proposal every member supported this turn. Members remain free to disagree.",
                 "public_voice":"joint"
             }
         }),

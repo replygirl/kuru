@@ -806,9 +806,10 @@ fn draw_header(frame: &mut Frame<'_>, view: &View, area: Rect) {
     let mut left = usize::from(area.width).saturating_sub(8);
     if area.width >= 62 {
         let label = format!(
-            "{}  ·  {} turns  ",
+            "{}  ·  {} {}  ",
             view.session.chars().take(8).collect::<String>(),
-            view.turns
+            view.turns,
+            if view.turns == 1 { "turn" } else { "turns" }
         );
         let width = label.width() as u16;
         if left >= profile.width() + usize::from(width) + 2 {
@@ -2559,7 +2560,9 @@ fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect) {
         rows[0],
     );
     let columns = if modes && inner.width >= 62 {
-        Layout::horizontal([Constraint::Length(21), Constraint::Min(0)])
+        // Leave enough room for the full built-in titles and a readable
+        // preview. Only compact terminals need to shorten a title.
+        Layout::horizontal([Constraint::Length(27), Constraint::Min(41)])
             .split(rows[1])
             .to_vec()
     } else {

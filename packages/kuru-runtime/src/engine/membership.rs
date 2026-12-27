@@ -16,6 +16,15 @@ pub struct UnitChange {
 }
 
 impl UnitChange {
+    pub(crate) fn from_public(revision: Uuid) -> Self {
+        Self {
+            revision,
+            cause: "public-origin".into(),
+            standing: Standing::Active,
+            received: true,
+        }
+    }
+
     pub(crate) fn from_stage(
         previous: Option<&Self>,
         revision: Uuid,
@@ -28,6 +37,11 @@ impl UnitChange {
             standing,
             received: previous.is_some_and(|change| change.received),
         }
+    }
+
+    /// This identity carries contributions stored under its own key.
+    pub(crate) fn received(&self) -> bool {
+        self.received
     }
 
     pub(crate) fn valid(&self) -> bool {
@@ -130,7 +144,7 @@ fn offer_key(
 }
 
 /// Named by the unit itself, because a new memory layout moves its history.
-fn received_key(scope: &str, mode: Mode, actor: &str) -> Result<String> {
+pub(crate) fn received_key(scope: &str, mode: Mode, actor: &str) -> Result<String> {
     let owner = serde_json::to_vec(&(scope, mode, actor))?;
     Ok(format!("unit-received/{}", fingerprint(&owner)))
 }
@@ -216,6 +230,9 @@ impl Harness {
             )?)
             .await?
             .context("missing selected unit contributions")?;
+        if value.is_object() {
+            return self.public_origin_notes(topology, access, serde_json::from_value(value)?);
+        }
         let texts: Vec<String> = serde_json::from_value(value)?;
         ensure!(texts.len() <= 2, "invalid unit contributions");
         texts

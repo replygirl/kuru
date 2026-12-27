@@ -84,6 +84,13 @@ impl Change {
     }
 }
 
+/// Require a recurring public proposal before forming a new position.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicOrigin {
+    pub role: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Roster {
@@ -91,6 +98,8 @@ pub struct Roster {
     pub set: Set,
     #[serde(default)]
     pub events: BTreeMap<String, Vec<Change>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_origin: Option<PublicOrigin>,
 }
 
 impl Roster {
@@ -122,6 +131,15 @@ impl Roster {
 impl Units {
     pub(crate) fn validate_roster(&self, seeds: &[Part], limit: usize) -> Result<()> {
         let roster = &self.roster;
+        if let Some(origin) = &roster.public_origin {
+            let voices = self.peers(seeds);
+            ensure!(
+                roster.set != Set::Closed
+                    && voices.len() >= 2
+                    && voices.iter().any(|p| p.role == origin.role),
+                "public origin needs a voiced role and two voices in a roster that permits additions"
+            );
+        }
         ensure!(roster.events.len() <= 64, "at most 64 named unit events");
         for (cause, changes) in &roster.events {
             ensure!(
@@ -143,6 +161,10 @@ impl Units {
                     ensure!(
                         roster.set != Set::Closed,
                         "{cause} cannot form a peer in a closed set"
+                    );
+                    ensure!(
+                        roster.public_origin.is_none(),
+                        "{cause} cannot form a position without its required public origin"
                     );
                     for id in change.origins() {
                         ensure!(
@@ -214,6 +236,57 @@ mod tests {
         mode.statements
             .insert("units.roster".into(), Statement::Value(value));
         mode
+    }
+
+    #[test]
+    fn public_origins_bind_a_real_role_and_exclude_alternate_additions() -> Result<()> {
+        let rule = json!({"role":"manager"});
+        let mode = declaration(json!({"public_origin":rule}));
+        let decoded: ModeDeclaration = serde_json::from_slice(&serde_json::to_vec(&mode)?)?;
+        let profile = decoded.resolve(16)?;
+        assert_eq!(
+            profile.units.roster.public_origin.as_ref().unwrap().role,
+            "manager"
+        );
+        let ordinary = declaration(json!({})).resolve(16)?;
+        assert_ne!(profile.version([0; 32]), ordinary.version([0; 32]));
+        assert!(
+            serde_json::to_value(ordinary.units.roster)?
+                .get("public_origin")
+                .is_none()
+        );
+        let addition = json!({"action":"form","peer":{"name":"Other","role":"manager","instruction":"Propose a check."}});
+        for value in [
+            json!({"public_origin":{"role":"unknown"}}),
+            json!({"public_origin":{"role":"manager","copy":"notes"}}),
+            json!({"public_origin":["manager"]}),
+            json!({"public_origin":null}),
+            json!(["open", {}, rule]),
+            json!({"set":"closed","public_origin":rule}),
+            json!({"public_origin":rule,"events":{"add":[addition]}}),
+        ] {
+            let err = declaration(value.clone()).resolve(16).err().unwrap();
+            assert!(
+                err.0.iter().any(|r| r.statement == "units.roster"),
+                "{value}"
+            );
+        }
+        let mut staged = mode;
+        staged.statements.insert(
+            "memory.development".into(),
+            Statement::Value(json!([{"name":"test","subject":{"kind":"mode"},"steps":[
+                {"when":{"kind":"completed-turns","minimum":2},"effects":[addition]}
+            ]}])),
+        );
+        assert!(
+            staged
+                .resolve(16)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("public origin")
+        );
+        Ok(())
     }
 
     #[test]

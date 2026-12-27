@@ -11,7 +11,9 @@ use kuru_core::{
 /// rules as a new offer, without storing arguments or replaying the call.
 pub(crate) fn tool_abilities(name: &str) -> &'static [Ability] {
     match name {
-        "peer_send" | "peer_work" | "ask_consent" | "withdraw_consent" => &[Ability::Message],
+        "peer_send" | "peer_work" | "exchange" | "ask_consent" | "withdraw_consent" => {
+            &[Ability::Message]
+        }
         "pass_carried" => &[Ability::Message, Ability::Remember],
         "release_carried" => &[Ability::Remember],
         "joint_bid" | "end_conflict" => &[Ability::Relate, Ability::Message],
@@ -431,6 +433,9 @@ impl Harness {
     ) -> std::borrow::Cow<'a, [ToolSpec]> {
         let mut offered = self.finding_tools(actor, catalog, false);
         if deliberating && let Some(tool) = self.joint_tool(actor) {
+            offered.to_mut().push(tool);
+        }
+        if deliberating && let Some(tool) = self.exchange_tool(actor) {
             offered.to_mut().push(tool);
         }
         if !self.profile.memory.carried().is_empty() && !self.is_carrier(actor) {

@@ -323,6 +323,15 @@ pub trait MemoryPolicy: Send + Sync {
     fn transcript_namespace(&self, scope: &str, session: &str) -> String;
     fn state_keys(&self, scope: &str, mode: Mode) -> StateKeys;
     fn consolidation_plan(&self, active_parts: &[String]) -> ConsolidationPlan;
+    /// Preserve a custom consolidation plan. Default prompts may reflect the
+    /// live roster's permitted actions without freezing its participant IDs.
+    fn consolidation_for(
+        &self,
+        active_parts: &[String],
+        _roster: &units::Roster,
+    ) -> ConsolidationPlan {
+        self.consolidation_plan(active_parts)
+    }
 }
 
 #[derive(Clone)]
@@ -350,6 +359,11 @@ pub struct ModeProfile {
 }
 
 impl ModeProfile {
+    pub fn consolidation_plan(&self, active_parts: &[String]) -> ConsolidationPlan {
+        self.memory
+            .consolidation_for(active_parts, &self.units.roster)
+    }
+
     pub fn builtin(mode: Mode) -> Self {
         declaration::builtin(mode)
     }
@@ -371,7 +385,7 @@ impl ModeProfile {
         let peers = self.units.peers(&seeds);
         opening::check_registers(self.roles.registers(), &peers)?;
         if let Some(rule) = self.flow.opening() {
-            rule.validate(&peers)?;
+            rule.validate(&peers, self.work.order, self.flow.participation())?;
         }
         if let Some(quantity) = &self.conditions.quantity {
             quantity.validate()?;
@@ -444,7 +458,7 @@ impl ModeProfile {
         );
         let active = peers.iter().map(|part| part.id.clone()).collect::<Vec<_>>();
         let active_set = active.iter().cloned().collect::<BTreeSet<_>>();
-        validate_consolidation_plan(&self.memory.consolidation_plan(&active), &active_set)?;
+        validate_consolidation_plan(&self.consolidation_plan(&active), &active_set)?;
         if let Some(policy) = self.memory.digests() {
             policy.validate()?;
         }
@@ -988,16 +1002,35 @@ impl MemoryPolicy for DeclaredMemory {
         StateKeys::for_mode(scope, mode)
     }
     fn consolidation_plan(&self, active_parts: &[String]) -> ConsolidationPlan {
+        self.consolidation_for(active_parts, &units::Roster::default())
+    }
+    fn consolidation_for(
+        &self,
+        active_parts: &[String],
+        roster: &units::Roster,
+    ) -> ConsolidationPlan {
         if let Some(plan) = &self.consolidation {
             return plan.clone();
         }
         let proposals = self.proposal_limit.unwrap_or(MAX_PROPOSALS);
-        if proposals == 0 {
+        if proposals == 0 || roster.set == units::Set::Closed {
             return ConsolidationPlan {
                 participants: active_parts.to_vec(),
-                prompt: "Review your own history. Write a concise durable memory summary of useful facts and unresolved concerns. No membership suggestions or other tools are available.".into(),
+                prompt: if proposals == 0 {
+                    "Review your own history. Write a concise durable memory summary of useful facts and unresolved concerns. No membership suggestions or other tools are available."
+                } else {
+                    "Review your own history. Write a concise durable memory summary of useful facts and unresolved concerns. Membership is fixed."
+                }.into(),
                 phase: "dream: consolidate your own memory".into(),
-                max_proposals_per_part: 0,
+                max_proposals_per_part: proposals,
+            };
+        }
+        if roster.public_origin.is_some() {
+            return ConsolidationPlan {
+                participants: active_parts.to_vec(),
+                prompt: "Review your own history. Write a concise durable memory summary of useful facts and unresolved concerns. Use only the membership actions offered here. Forming a position requires an explicit dream and the same proposal in double quotes in two public replies from different speakers to different requests. For example, each might quote “make it easy to hand off”. A suggestion is optional.".into(),
+                phase: "dream: consolidate your own memory, optionally propose membership changes".into(),
+                max_proposals_per_part: proposals,
             };
         }
         ConsolidationPlan {

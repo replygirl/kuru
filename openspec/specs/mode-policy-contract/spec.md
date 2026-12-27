@@ -661,3 +661,75 @@ The Jungian built-in SHALL preserve the five established identities and their or
 - **WHEN** a member finds a recurring pattern or a possible shared preference
 - **THEN** its private source and any later digest retain their original audience
 - **AND** a role gives no additional cross-project access or direct profile write, and shared suggestions require human confirmation
+
+### Requirement: Recognizable built-in registrations
+
+Every shipped mode SHALL have a canonical identity across configuration, commands, selection, session storage, the service contract and the public references. The terminal MUST keep unknown identities distinct from all built-ins. An invocation override MUST leave the stored default intact.
+
+#### Scenario: A new built-in joins the inventory
+
+- **WHEN** the core registers a shipped mode
+- **THEN** the parser, schema, command choices, picker and wire inventory accept its name
+- **AND** the picker, framework guide, command reference and interface reference show its identity
+- **AND** a fresh session and its resumed replies use that mode's own members
+
+#### Scenario: Previewing a name the terminal cannot interpret
+
+- **WHEN** a noncanonical or unknown name reaches the view
+- **THEN** a neutral label and contour retain the known participants without using a shipped portrait
+- **AND** a valid file identity continues to show its own title or identifier
+
+#### Scenario: Inspecting session progress
+
+- **WHEN** the header has room to identify the current session
+- **THEN** it shows one turn in the singular and zero or several in the plural
+
+### Requirement: Declared directed questions
+
+A mode MAY choose an exchange on its opening. Its response kinds SHALL identify real answering roles. The declaration SHALL explicitly opt into allowing a repair. An omitted exchange SHALL have no effect on existing behavior, serialization or version identity.
+
+#### Scenario: Checked kinds and roles
+
+- **WHEN** a declaration contains invalid response kinds, no mapping, an unknown role, malformed options or a flow with no deliberation
+- **THEN** resolution rejects it before dispatch
+
+#### Scenario: Earlier modes remain compatible
+
+- **WHEN** the opening omits the exchange
+- **THEN** no exchange tool or extra request appears and the earlier profile retains its version
+
+### Requirement: Optional public origins for new positions
+
+A mode MAY require a public origin for roster additions. The rule SHALL select an existing voiced role and permit only formations with verified public support. Its absence SHALL preserve earlier mode behavior, declaration encoding and profile identity.
+
+#### Scenario: Incompatible roster
+
+- **WHEN** the declaration is malformed, uses an unavailable role, lacks a second voice, closes the roster or admits an unchecked addition
+- **THEN** resolution rejects it before any request
+
+#### Scenario: Ordinary roster
+
+- **WHEN** the rule is omitted
+- **THEN** the usual dream policies and live changes remain available and no new tool option is offered
+
+### Requirement: Exchange and situated-position built-ins
+
+Kuru SHALL offer Transactional Analysis and Dialogical Self as complete built-in modes through the same declarative profile path as the earlier modes. Their approved identity seeds SHALL be stable and distinct from one another and every existing role. Current bids, shared budgets, role coverage, ordinary permissions and private memory grants SHALL continue to bind all speakers.
+
+#### Scenario: Transactional Analysis
+
+- **WHEN** a question seeks evidence, a precedent or a desired alternative
+- **THEN** the selected exchange can reach Inquiry, Inheritance or Spark respectively and a crossed answer can receive one repair
+- **AND** a remaining gap stays open without classifying the person
+
+#### Scenario: Dialogical Self
+
+- **WHEN** Maker, Successor, Counterpart or Witness contribute a situated perspective
+- **THEN** a matching bid pair can speak as a temporary coalition
+- **AND** a durable position requires a requested dream with independently attributable recurring public examples
+
+#### Scenario: Registration and continuity
+
+- **WHEN** a person selects, configures, resumes or inspects a new mode
+- **THEN** its spelling, storage recognition, role names, portrait and behavior match its declaration
+- **AND** the earlier casts, their identity and behavior checks and the fresh IFS default remain unchanged

@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 mod digest;
 mod personal;
+mod public;
 pub(crate) mod review;
 pub(crate) use personal::Companion;
 
@@ -33,13 +34,29 @@ use crate::{
 #[cfg(test)]
 use crate::engine::read_topology;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// One named, completed public reply. No actor notes or turn text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PositionSource {
+    pub speaker: String,
+    pub reply: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DreamProposal {
     Add {
         name: String,
         role: String,
         instruction: String,
+    },
+    /// Created by the runtime after checking the proposer's own public window.
+    Position {
+        id: Uuid,
+        name: String,
+        role: String,
+        proposer: String,
+        sources: [PositionSource; 2],
     },
     Retire {
         id: String,
@@ -148,7 +165,6 @@ impl Harness {
         self.operation_id = format!("dream-{}", Uuid::new_v4());
         let hook_host = self.hook_host();
         let hook_budget = hook_host.budget();
-        let dream_tools = vec![dream_tool()];
         let (candidate, creation) = self.memory.begin_identified_candidate("dream").await?;
         #[cfg(test)]
         self.step_timings.mark("dream candidate begun");
@@ -166,12 +182,20 @@ impl Harness {
             self.prepare_parents(memory.clone(), &plan.participants, &[ActorPhase::Dream], cancellation).await?;
             self.emit_event(Event::Dream { actor: "pool".into(), detail: "parts are consolidating their own memories".into() });
             let ids = &plan.participants;
-            let offers = ids.iter().map(|id| self.finding_tools(id, &dream_tools, true)).collect::<Vec<_>>();
+            let suggestion = dream_tool(&self.profile.units.roster, trigger, plan.max_proposals_per_part);
+            let offers = ids.iter().map(|id| {
+                if plan.max_proposals_per_part == 0 {
+                    std::borrow::Cow::Borrowed(&[][..])
+                } else {
+                    self.finding_tools(id, suggestion.as_slice(), true)
+                }
+            }).collect::<Vec<_>>();
             let replies = join_all(ids.iter().zip(&offers).map(|(id,tools)| self.ask_in_controlled_with_invocation(&memory, &snapshot.topology, id,
                 vec![user(&plan.prompt)],
                 (&plan.phase, ActorPhase::Dream), tools.to_vec(), cancellation))).await;
             let mut report = DreamReport::default();
             let mut proposals = vec![];
+            let mut origins = vec![];
             for ((id, dream_tools), reply) in ids.iter().cloned().zip(offers).zip(replies) {
                 match reply {
                     Err(error) if stops_dream(&error) => return Err(error),
@@ -257,9 +281,21 @@ impl Harness {
                                 // Unreachable: admission settles unoffered calls above.
                                 Err(anyhow::anyhow!("tool is not offered in this phase"))
                             } else {
-                                serde_json::from_value::<DreamProposal>(call.arguments.clone())
-                                    .map(Some)
-                                    .map_err(Into::into)
+                                match Box::pin(self.decode_suggestion(
+                                    &access, &snapshot.topology, trigger, &call.arguments, cancellation,
+                                )).await {
+                                    Ok((proposal, origin)) => {
+                                        if let Some(origin) = origin {
+                                            origins.push((proposal.clone(), origin));
+                                        }
+                                        Ok(Some(proposal))
+                                    }
+                                    Err(error) if error.is::<crate::actor::MemoryFailure>() || turn_was_cancelled(&error) => {
+                                        measurement.finish(Outcome::failure(&error));
+                                        return Err(error);
+                                    }
+                                    Err(error) => Err(error),
+                                }
                             };
                             let (outcome, succeeded) = match result {
                                 Ok(None) => ("finding recorded".to_owned(), true),
@@ -331,7 +367,7 @@ impl Harness {
             let movements=development.as_ref().map_or(0,|change| {
                 change.after.stages.iter().filter(|(name, stage)|change.before.stages.get(*name)!=Some(*stage)).count()+change.adjustments.len()
             });
-            Box::pin(self.finish_dream((&candidate, creation), (&snapshot.topology, snapshot.expectation), topology, &report, development, cancellation))
+            Box::pin(self.finish_dream((&candidate, creation), (&snapshot.topology, snapshot.expectation), topology, (&report,&origins), development, cancellation))
                 .await?;
             self.emit_event(Event::Dream {
                 actor: "pool".into(),
@@ -360,6 +396,12 @@ impl Harness {
         &mut self,
         proposals: Vec<DreamProposal>,
     ) -> Result<DreamReport> {
+        ensure!(
+            !proposals
+                .iter()
+                .any(|proposal| matches!(proposal, DreamProposal::Position { .. })),
+            "a public position requires a checked dream suggestion"
+        );
         self.reconcile().await?;
         self.profile.validate(self.config.max_parts)?;
         let _dream_lease = self.memory.acquire_dream_lease().await?;
@@ -383,7 +425,7 @@ impl Harness {
                 (&candidate, creation),
                 (&snapshot.topology, snapshot.expectation),
                 topology,
-                &report,
+                (&report, &[]),
                 development,
                 &cancellation,
             ))
@@ -399,7 +441,7 @@ impl Harness {
         (candidate, creation): (&Candidate, Uuid),
         (original, expectation): (&Topology, StateExpectation),
         mut topology: Topology,
-        report: &DreamReport,
+        (report, origins): (&DreamReport, &[(DreamProposal, public::Origin)]),
         development: Option<Box<development::Advancement>>,
         cancellation: &CancellationToken,
     ) -> Result<()> {
@@ -422,6 +464,25 @@ impl Harness {
         topology_state::clear_inactive_focus(&mut topology);
         let actor_namespaces = prepared_actor_namespaces(&self.scope, &self.profile, &topology)?;
         let mut updates = vec![];
+        for proposal in &report.accepted {
+            if let DreamProposal::Position { id: position, .. } = proposal {
+                let actor = position.to_string();
+                actor_namespaces
+                    .get(&actor)
+                    .context("missing position namespace")?;
+                let (_, origin) = origins
+                    .iter()
+                    .find(|(checked, _)| checked == proposal)
+                    .context("missing original public proposal")?;
+                updates.push((
+                    crate::engine::received_key(&self.scope, self.profile.mode, &actor)?,
+                    serde_json::to_value(origin)?,
+                ));
+                topology
+                    .changes
+                    .insert(actor, crate::engine::UnitChange::from_public(id));
+            }
+        }
         let membership = membership_changed.then(|| MembershipRecord::from_topology(original));
         if let Some(change) = development {
             last["development"] = change.evidence;
@@ -891,7 +952,11 @@ impl Harness {
                     instruction,
                 } => {
                     let roster = &self.profile.units.roster;
-                    if roster.set == kuru_core::units::Set::Closed {
+                    if roster.public_origin.is_some() {
+                        Err(anyhow::anyhow!(
+                            "a new position needs two original public replies"
+                        ))
+                    } else if roster.set == kuru_core::units::Set::Closed {
                         Err(anyhow::anyhow!("cannot add a peer in a closed set"))
                     } else if let Err(error) = roster.screen_role(role, &candidate.parts) {
                         Err(error)
@@ -909,6 +974,13 @@ impl Harness {
                         )
                     }
                 }
+                DreamProposal::Position {
+                    id,
+                    name,
+                    role,
+                    proposer,
+                    ..
+                } => self.add_position(&mut candidate, *id, name, role, proposer),
                 DreamProposal::Retire { id } => {
                     if self.profile.units.roster.set == kuru_core::units::Set::Closed {
                         Err(anyhow::anyhow!("cannot retire a peer in a closed set"))
@@ -932,7 +1004,7 @@ impl Harness {
                 let result =
                     validate_topology_with_profile(&candidate, &self.config, &self.profile);
                 match &proposal {
-                    DreamProposal::Add { name, .. } => {
+                    DreamProposal::Add { name, .. } | DreamProposal::Position { name, .. } => {
                         result.with_context(|| format!("add {name}"))
                     }
                     DreamProposal::Retire { .. } => result,
@@ -1139,6 +1211,15 @@ fn restore_topology(mut previous: Topology, current: &Topology, dream: Option<Uu
                 .is_some_and(|file| file.supplied.contains(&part.id))
             {
                 retained.active = false;
+                // Only received evidence needs this record while archived. A
+                // stage must be able to form the same identity again.
+                if let Some(change) = current.changes.get(&part.id)
+                    && change.received()
+                {
+                    let mut archived = change.clone();
+                    archived.standing = kuru_core::units::Standing::Archived;
+                    previous.changes.insert(part.id.clone(), archived);
+                }
             }
             previous.parts.push(retained);
         }
@@ -1191,7 +1272,14 @@ fn take_pause(suspended: &mut BTreeSet<String>, current: &Topology, id: &str) {
     }
 }
 
-fn dream_tool() -> ToolSpec {
+fn dream_tool(
+    roster: &kuru_core::units::Roster,
+    trigger: DreamTrigger,
+    limit: usize,
+) -> Option<ToolSpec> {
+    if limit == 0 || roster.set == kuru_core::units::Set::Closed {
+        return None;
+    }
     // oneOf allows providers to preserve validation rather than using prose-only JSON.
     let mut tool = spec(
         "dream_suggest",
@@ -1203,7 +1291,69 @@ fn dream_tool() -> ToolSpec {
         {"type":"object","properties":{"action":{"const":"add","type":"string"},"name":{"type":"string"},"role":{"type":"string"},"instruction":{"type":"string"}},"required":["action","name","role","instruction"],"additionalProperties":false},
         {"type":"object","properties":{"action":{"const":"retire","type":"string"},"id":{"type":"string"}},"required":["action","id"],"additionalProperties":false}
     ]});
-    tool
+    if roster.public_origin.is_some() {
+        tool.description = "Suggest retiring yourself. Retain all histories.".into();
+        let retire = tool.parameters["oneOf"][1].take();
+        tool.parameters = if trigger == DreamTrigger::Explicit {
+            tool.description.push_str(" Or propose a durable position with a short display name and the exact phrase inside double quotes in two original public replies from distinct speakers to different requests. For example, replies that both quote “prepare the handoff” can support a position named Handover with proposal prepare the handoff. Recurrence does not imply agreement.");
+            json!({"type":"object","oneOf":[
+                {"type":"object","properties":{"action":{"const":"form","type":"string"},"name":{"type":"string"},"proposal":{"type":"string","minLength":8,"maxLength":256}},"required":["action","name","proposal"],"additionalProperties":false},
+                retire
+            ]})
+        } else {
+            retire
+        };
+    }
+    Some(tool)
+}
+
+#[test]
+fn dream_schemas_offer_only_operations_permitted_by_the_roster_and_trigger() {
+    for mode in Mode::ALL {
+        let profile = kuru_core::ModeProfile::builtin(mode);
+        let roster = &profile.units.roster;
+        let plan = profile.consolidation_plan(&profile.roles.authored_order());
+        for trigger in [
+            DreamTrigger::Explicit,
+            DreamTrigger::DuringTurn,
+            DreamTrigger::Exit,
+        ] {
+            assert!(dream_tool(roster, trigger, 0).is_none());
+            let tool = dream_tool(roster, trigger, plan.max_proposals_per_part);
+            if mode == Mode::Transactional {
+                assert!(tool.is_none());
+                assert!(dream_tool(roster, trigger, 2).is_none());
+                assert!(plan.prompt.contains("No membership suggestions"));
+                continue;
+            }
+            let tool = tool.unwrap();
+            assert_eq!(tool.name, "dream_suggest");
+            let schemas = tool.parameters["oneOf"]
+                .as_array()
+                .map_or(std::slice::from_ref(&tool.parameters), Vec::as_slice);
+            let actions = schemas
+                .iter()
+                .map(|schema| {
+                    assert_eq!(schema["additionalProperties"], false);
+                    schema["properties"]["action"]["const"].as_str().unwrap()
+                })
+                .collect::<Vec<_>>();
+            if mode == Mode::Dialogical {
+                assert!(plan.prompt.contains("“make it easy to hand off”"));
+                if trigger == DreamTrigger::Explicit {
+                    assert_eq!(actions, ["form", "retire"]);
+                    assert_eq!(
+                        schemas[0]["required"],
+                        json!(["action", "name", "proposal"])
+                    );
+                } else {
+                    assert_eq!(actions, ["retire"]);
+                }
+            } else {
+                assert_eq!(actions, ["add", "retire"]);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1738,7 +1888,7 @@ mod cancellation_tests {
                     (&candidate, creation),
                     (&harness.topology.clone(), StateExpectation::Absent),
                     harness.topology.clone(),
-                    &DreamReport::default(),
+                    (&DreamReport::default(), &[]),
                     None,
                     &cancellation,
                 )
@@ -1836,7 +1986,7 @@ mod cancellation_tests {
                         (&candidate, creation),
                         (&original, expectation),
                         topology,
-                        &report,
+                        (&report, &[]),
                         None,
                         &controlled,
                     )

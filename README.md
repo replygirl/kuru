@@ -5,9 +5,9 @@
 A Rust terminal chat harness whose native architecture is a pool of persistent
 peers. Each part has private memory, can address any other part, and can form a
 temporary relationship with its own speaking identity and durable history.
-Framework modes change the organization of the pool: IFS, polyvagal, Freudian,
-and Jungian. A mechanical scheduler enforces budgets; no model supervises the
-other models.
+Choose IFS, polyvagal, Freudian, Jungian, Transactional Analysis or Dialogical
+Self to change how the pool works. A mechanical scheduler enforces budgets.
+No model supervises the others.
 
 Kuru treats psychological frameworks as computational metaphors. It does not
 claim consciousness, reproduce a human nervous system, or provide therapy.
@@ -139,7 +139,8 @@ relationships. Protection, polarization and alliance groups contain two to four
 parts and can become the user-facing identity. Their memories are separate
 from both the shared conversation and each member's private history.
 
-Dreaming gathers bounded proposals that can add or retire parts. Retired
+Where a mode permits roster changes, dreaming gathers bounded proposals
+to add or retire parts. Retired
 histories remain stored, each framework role remains represented, and topology
 changes can be reversed. Sessions persist locally in versioned Dolt databases. Jungian collective
 memory is scoped to the project in this first version.

@@ -30,6 +30,8 @@ pub(super) struct TurnActivation {
     /// The matters of stored links that had no record when the turn began.
     /// Engaging a link opens its matter.
     pub(super) unopened: BTreeMap<String, kuru_core::interaction::Conflict>,
+    pub(super) exchange: exchange::State,
+    pub(super) settled_exchange: Option<Box<exchange::Settled>>,
     /// An unavailable draft is different from a deliberate choice not to ask.
     pub(super) failed_drafts: BTreeSet<String>,
     pub(super) changed: bool,

@@ -32,11 +32,21 @@ fn reference_profiles_keep_exact_seed_bytes_and_serialized_modes() {
             Mode::Jungian,
             "368596914fa17d5d63ca1be53556cf40c693486a0b676ccde01b0a09dbcf78bf",
         ),
+        (
+            Mode::Transactional,
+            "a21ef4efc92902116554d364871a162066b2b54090d9f9dd1da4543d740fb68b",
+        ),
+        (
+            Mode::Dialogical,
+            "35de3fd1bf8b8a48eb611164abb282c9ffc99987da6acbf35d71b41604824d07",
+        ),
     ];
+    assert_eq!(expected.map(|entry| entry.0), Mode::ALL);
     for (mode, digest) in expected {
         let profile = ModeProfile::builtin(mode);
         profile.validate(32).unwrap();
         let seeds = profile.roles.seeds();
+        profile.validate(seeds.len()).unwrap();
         assert_eq!(seeds, Framework::builtin(mode).parts);
         for seed in &seeds {
             assert_eq!(
@@ -194,9 +204,12 @@ fn reference_decisions_cover_peering_flow_facing_visibility_and_memory() {
             profile.memory.transcript_namespace("project/p", "session"),
             "project/p/transcript/session"
         );
-        let plan = profile.memory.consolidation_plan(&ids);
+        let plan = profile.consolidation_plan(&ids);
         assert_eq!(plan.participants, ids);
-        assert_eq!(plan.max_proposals_per_part, 2);
+        assert_eq!(
+            plan.max_proposals_per_part,
+            if mode == Mode::Transactional { 0 } else { 2 }
+        );
     }
 }
 

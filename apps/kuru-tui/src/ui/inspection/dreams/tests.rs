@@ -66,6 +66,9 @@ fn statuses_and_busy_review_guard_are_distinct() {
         Page::outcome(DreamOutcome::Conflict).title,
         "Dream conflict"
     );
+    let aged = Page::outcome(DreamOutcome::StalePosition);
+    assert_eq!(aged.title, "Position needs fresh examples");
+    assert!(aged.notice.contains("Reject") && aged.notice.contains("/dream"));
 }
 
 async fn prove_recovery(harness: &mut Harness, sibling: &MemoryStore) -> Result<()> {

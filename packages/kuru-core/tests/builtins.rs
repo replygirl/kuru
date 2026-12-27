@@ -361,3 +361,89 @@ fn jungian_counterposition_needs_a_check_to_settle_a_third_option() -> Result<()
         "121b8dbd1bf425b3b50b62579182e4021601097408cd02788e8da0f33604608b",
     )
 }
+
+#[test]
+fn transactional_keeps_a_peer_for_each_answer_with_one_repair() -> Result<()> {
+    let profile = ModeProfile::builtin(Mode::Transactional);
+    let seeds = profile.roles.seeds();
+    assert_eq!(
+        seeds
+            .iter()
+            .map(|p| (p.name.as_str(), p.role.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("Inheritance", "parent"),
+            ("Inquiry", "adult"),
+            ("Spark", "child")
+        ]
+    );
+    assert_eq!(profile.units.roster.set, kuru_core::units::Set::Closed);
+    assert!(profile.units.roster.public_origin.is_none());
+    let ids = profile.roles.authored_order();
+    let opening = profile.flow.opening().unwrap();
+    assert_eq!(opening.first, ids[..2]);
+    assert!(opening.invite("Choose.", true, false).direct);
+    assert_eq!(
+        opening.invite("Another way?", false, false).preferred[0],
+        ids[2]
+    );
+    let exchange = opening.exchange.as_ref().unwrap();
+    assert!(exchange.repair);
+    assert_eq!(exchange.responders.len(), 3);
+    for (kind, peer) in ["precedent", "evidence", "alternative"].iter().zip(seeds) {
+        assert_eq!(exchange.responders[*kind], peer.role);
+        assert!(profile.roles.registers()[&peer.id].contains("Never invent a message"));
+    }
+    approved(
+        Mode::Transactional,
+        "904e078e0b9d695d0abcd598662c3c567e4c0d9eb69e5f95c894330c5303c8fd",
+    )
+}
+
+#[test]
+fn dialogical_preserves_distinct_sources_and_separates_speech_from_formation() -> Result<()> {
+    let profile = ModeProfile::builtin(Mode::Dialogical);
+    let seeds = profile.roles.seeds();
+    assert_eq!(
+        seeds
+            .iter()
+            .map(|p| (p.name.as_str(), p.role.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("Maker", "participant"),
+            ("Successor", "future_reader"),
+            ("Counterpart", "other_position"),
+            ("Witness", "meta_position")
+        ]
+    );
+    let ids = profile.roles.authored_order();
+    let opening = profile.flow.opening().unwrap();
+    assert_eq!(opening.first, ids[..2]);
+    assert!(opening.invite("Choose.", true, false).direct);
+    assert!(opening.exchange.is_none());
+    assert_eq!(
+        opening.invite("We still disagree.", false, false).preferred,
+        [ids[3].clone(), ids[2].clone()]
+    );
+    assert_eq!(profile.units.roster.set, kuru_core::units::Set::KnownRoles);
+    assert_eq!(
+        profile.units.roster.public_origin.as_ref().unwrap().role,
+        "participant"
+    );
+    for peer in seeds {
+        assert!(profile.roles.registers()[&peer.id].contains("“make it easy to hand off”"));
+    }
+    let edges = profile.peering.edges();
+    assert_eq!(
+        edges.rule(RelationshipKind::Alliance)?.public_voice,
+        PublicVoice::Joint
+    );
+    assert_eq!(
+        edges.rule(RelationshipKind::Polarization)?.public_voice,
+        PublicVoice::MembersOnly
+    );
+    approved(
+        Mode::Dialogical,
+        "9950142772da7c626b9131785765832f6a6d830220620038d9346859fa09907b",
+    )
+}
