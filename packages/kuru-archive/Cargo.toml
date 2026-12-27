@@ -9,6 +9,7 @@ description = "Bounded archive codecs without filesystem or installation policy"
 
 [dependencies]
 anyhow.workspace = true
+tar.workspace = true
 zip.workspace = true
 flate2.workspace = true
 crc32fast.workspace = true

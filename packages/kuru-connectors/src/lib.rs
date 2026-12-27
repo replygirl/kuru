@@ -57,6 +57,7 @@ pub use hooks::{
     MAX_PRE_TURN_INPUT_BYTES, PostHookRun, PreHookOutcome, PreHookRun, PreToolValue, PreTurnValue,
     SpeakerHookOutcome, SpeakerHookRun,
 };
+pub use web_fetch::package::{MAX_PACKAGE_ARCHIVE_BYTES, PackageSource};
 /// Drop-only ownership captured for one invocation's retained native work.
 /// It conveys no tool capability, session identity or completion evidence.
 pub type InvocationHold = std::sync::Arc<dyn std::any::Any + Send + Sync>;

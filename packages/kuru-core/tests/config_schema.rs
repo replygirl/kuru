@@ -1612,3 +1612,26 @@ fn managed_default_effort_is_enforced_even_when_a_file_masks_an_edit() {
             .is_err()
     );
 }
+
+#[test]
+fn workspace_package_names_and_digests_are_bounded_data() {
+    let validator = schema();
+    let sha = "1f".repeat(32);
+    let valid = format!("[packages]\nfield-notes='{sha}'");
+    assert!(validator.is_valid(&json_from_toml(&valid)));
+    assert_eq!(parse_config(&valid).unwrap().packages["field-notes"], sha);
+    for input in [
+        format!("[packages]\n'field--notes'='{sha}'"),
+        format!("[packages]\n'_bad'='{sha}'"),
+        format!("[packages]\n{}='{sha}'", "x".repeat(65)),
+        format!("[packages]\nfield='{}'", sha.to_uppercase()),
+        format!("[packages]\nfield='{}'", &sha[1..]),
+        "[packages]\nfield='https://example.test/file'".into(),
+        (0..33)
+            .map(|i| format!("packages.field{i}='{sha}'\n"))
+            .collect(),
+    ] {
+        assert!(!validator.is_valid(&json_from_toml(&input)), "{input}");
+        assert!(parse_config(&input).is_err(), "{input}");
+    }
+}

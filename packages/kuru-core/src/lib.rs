@@ -9,6 +9,7 @@ pub mod authored;
 mod config;
 mod context;
 pub mod conversation;
+pub mod extensions;
 mod framework;
 mod model_catalog;
 mod permissions;

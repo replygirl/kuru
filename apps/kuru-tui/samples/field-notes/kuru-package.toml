@@ -1,0 +1,59 @@
+format = "1.0.0"
+name = "field-notes"
+version = "1.0.0"
+
+[skills.observation]
+document = '''
+---
+name: observation
+description: Separate direct observations from hypotheses in field notes.
+---
+Quote the observation, then give one alternative explanation.
+Use references/format.md for the final layout.
+'''
+
+[skills.observation.references]
+"references/format.md" = '''
+## Observed
+## Possible explanations
+## Smallest next check
+'''
+
+[commands]
+contrast = '''
+---
+name: contrast
+description: Compare two interpretations of the same event.
+---
+Give the strongest evidence for each explanation, then identify one
+observation that would distinguish them.
+'''
+
+[themes]
+camp = '''
+base = "ember"
+[palette]
+accent = "#ffa85c"
+'''
+
+[modes]
+field = '''
+version = 1
+id = "field"
+title = "Field notes"
+
+[[parts]]
+id = "observer"
+name = "Observer"
+role = "builder"
+instruction = "Identify what was seen firsthand."
+
+[[parts]]
+id = "analyst"
+name = "Analyst"
+role = "reviewer"
+instruction = "Compare plausible explanations against the evidence."
+
+[statements]
+"facing.eligible" = { value = { only = [{ role = "reviewer" }] } }
+'''

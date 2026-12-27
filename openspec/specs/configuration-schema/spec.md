@@ -441,3 +441,12 @@ The parser and published schema SHALL describe `memory.seal_new` as a boolean de
 #### Scenario: Existing plain project
 - **WHEN** a user turns the creation setting on after a project already exists
 - **THEN** opening that project leaves it unsealed without a native keychain request
+
+### Requirement: Package expectation schema
+
+The published configuration schema and parser SHALL accept a bounded map of package names to exact lowercase SHA-256 digests.
+
+#### Scenario: Invalid declaration
+
+- **WHEN** a package declaration contains a location, invalid name or noncanonical digest
+- **THEN** the declaration fails validation without fetching any content

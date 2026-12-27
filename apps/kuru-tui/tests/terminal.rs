@@ -293,6 +293,151 @@ async fn real_pty_theme_depth_and_no_color_preserve_the_completed_composer() -> 
 }
 
 #[test]
+fn terminal_package_review_activates_real_hooks_and_an_mcp_peer_only_after_install() -> Result<()> {
+    let sandbox = Sandbox::new()?;
+    let marker = sandbox.root.path().join("hook observed");
+    let peer = CatalogStdioPeer::new()?;
+    peer.plan(concat!(
+        "legacy-probe\n",
+        "read\n",
+        "write {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{}}}}\n",
+        "read\n",
+        "read\n",
+        "write {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"lookup\",\"description\":\"Local notes\",\"inputSchema\":{\"type\":\"object\",\"additionalProperties\":false}}]}}\n",
+        "eof\n",
+    ))?;
+    let hook = HookCommand {
+        command: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            r#"cat > "$1" && printf '%s' '{"decision":"allow"}'"#.into(),
+            "fixture".into(),
+            marker.to_string_lossy().into_owned(),
+        ],
+        ..Default::default()
+    };
+    let source = format!(
+        "format='1.0.0'\nname='notebook'\nversion='1.0.0'\n[[hooks.pre_turn]]\n{}\n[mcp.notes]\ncommand={}\n",
+        toml::to_string(&hook)?,
+        toml::Value::String(peer.command.to_string_lossy().into_owned())
+    );
+    std::fs::write(sandbox.project.join("kuru-package.toml"), &source)?;
+    let package = kuru_core::extensions::Package::prepare("fixture".into(), source, &[])?;
+    let run = |args: &[&str]| -> Result<Value> {
+        let output = sandbox.command("demo").args(args).output()?;
+        ensure!(
+            output.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if args[0] == "tools" {
+            return Ok(serde_json::from_slice(&output.stdout)?);
+        }
+        Ok(Value::Null)
+    };
+    run(&[
+        "package",
+        "install",
+        sandbox.project.to_str().unwrap(),
+        "--approve",
+        package.digest(),
+    ])?;
+    run(&["package", "inspect", "notebook"])?;
+    ensure!(!marker.exists() && peer.started()? == 0);
+    let tools = run(&["tools"])?;
+    assert_eq!(tools["mcp"][0]["alias"], "notes");
+    assert_eq!(tools["mcp"][0]["availability"], "live", "{tools}");
+    ensure!(peer.requests()?.contains("tools/list") && !marker.exists());
+    run(&["run", "known notebook prompt"])?;
+    let observed = std::fs::read_to_string(&marker)?;
+    ensure!(observed.contains("known notebook prompt"), "{observed}");
+    let starts = peer.started()?;
+    run(&["package", "disable", "notebook"])?;
+    let inactive = run(&["tools"])?;
+    assert_eq!(inactive["mcp"][0]["alias"], "notes");
+    assert_eq!(inactive["mcp"][0]["availability"], "disabled", "{inactive}");
+    ensure!(
+        inactive["mcp"][0]["tools"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
+    run(&["run", "after package disable"])?;
+    ensure!(peer.started()? == starts);
+    assert_eq!(std::fs::read_to_string(marker)?, observed);
+    Ok(())
+}
+
+#[test]
+fn terminal_package_review_requires_explicit_confirmation_before_publication() -> Result<()> {
+    let (sandbox, cache) = Sandbox::fresh_cache()?;
+    std::fs::write(
+        sandbox.project.join("kuru-package.toml"),
+        format!(
+            r#"{}
+[[hooks.pre_turn]]
+command="note-hook"
+args=["--review", "two words"]
+
+[mcp.index]
+command="note-index"
+args=["--stdio"]
+
+[mcp.guide]
+url="https://example.test/guide"
+"#,
+            include_str!("../samples/field-notes/kuru-package.toml")
+        ),
+    )?;
+    let inventory = sandbox
+        .root
+        .path()
+        .join("config/kuru/extensions/installed.json");
+    for (width, confirm) in [(80, false), (120, true)] {
+        let mut command = sandbox.command("demo");
+        command.args(["package", "install"]).arg(&sandbox.project);
+        let mut terminal = Terminal::spawn(command, 24, width)?;
+        terminal.wait_text(
+            &[
+                "field-notes 1.0.0",
+                "SHA-256",
+                "skill observation",
+                "command contrast",
+                "mode field",
+                "theme camp",
+                "note-hook",
+                "--review",
+                "two words",
+                "note-index",
+                "--stdio",
+                "https://example.test/guide",
+                "user authority",
+                "account's authority",
+                "beyond a declared endpoint",
+                "Type install",
+            ],
+            &["Enabled field-notes"],
+        )?;
+        ensure!(!inventory.exists());
+        if confirm {
+            // Publishing the reviewed copy must never read a newer source.
+            std::fs::write(sandbox.project.join("kuru-package.toml"), "not a package")?;
+            terminal.send(b"install\r")?;
+            terminal.wait_exit(EXIT_TIMEOUT)?;
+            ensure!(std::fs::read_to_string(&inventory)?.contains("Quote the observation"));
+        } else {
+            terminal.send(b"\r")?;
+            let error = terminal.wait_exit(EXIT_TIMEOUT).unwrap_err();
+            ensure!(error.to_string().contains("child failed"), "{error:?}");
+            ensure!(String::from_utf8_lossy(&terminal.output).contains("package declined"));
+            ensure!(!inventory.exists());
+        }
+        terminal.assert_restored()?;
+        ensure!(!sandbox.data.exists() && !cache.exists());
+    }
+    Ok(())
+}
+
+#[test]
 fn real_pty_config_set_reports_file_live_choice_and_picker_precedence() -> Result<()> {
     let sandbox = Sandbox::new()?;
     let local = sandbox.project.join(".kuru/config.local.toml");

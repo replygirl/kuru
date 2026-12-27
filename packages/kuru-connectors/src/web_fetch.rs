@@ -19,6 +19,8 @@ use tokio::time::timeout;
 
 use crate::MAX_BYTES;
 
+pub(crate) mod package;
+
 const MAX_REDIRECTS: usize = 5;
 const MAX_RETURNED_BYTES: usize = 64 * 1024;
 // DNS, initial response and subsequent body reads each report progress
@@ -208,15 +210,22 @@ fn public_address(address: IpAddr) -> bool {
 }
 
 async fn body(response: reqwest::Response) -> Result<Value> {
+    let body = bounded_bytes(response, MAX_BYTES).await?;
+    let text = String::from_utf8(body).context("web fetch response is not UTF-8")?;
+    project_text(text)
+}
+
+async fn bounded_bytes(response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
     ensure!(
         response
             .headers()
-            .get(header::CONTENT_ENCODING)
-            .is_none_or(|value| value == "identity"),
+            .get_all(header::CONTENT_ENCODING)
+            .iter()
+            .all(|value| value == "identity"),
         "web fetch response uses an unsupported content encoding"
     );
     ensure!(
-        response.content_length().unwrap_or(0) <= MAX_BYTES as u64,
+        response.content_length().unwrap_or(0) <= limit as u64,
         "web fetch response exceeds byte limit"
     );
     let mut body = Vec::new();
@@ -230,13 +239,12 @@ async fn body(response: reqwest::Response) -> Result<Value> {
             }
         })?;
         ensure!(
-            body.len() + chunk.len() <= MAX_BYTES,
+            chunk.len() <= limit - body.len(),
             "web fetch response exceeds decoded byte limit"
         );
         body.extend_from_slice(&chunk);
     }
-    let text = String::from_utf8(body).context("web fetch response is not UTF-8")?;
-    project_text(text)
+    Ok(body)
 }
 
 fn project_text(text: String) -> Result<Value> {
@@ -271,7 +279,7 @@ mod tests {
     const MAX_FIXTURE_REQUEST_BYTES: usize = 16 * 1024;
 
     #[derive(Default)]
-    struct FixtureResolver {
+    pub(super) struct FixtureResolver {
         routes: BTreeMap<String, SocketAddr>,
         rejected: BTreeSet<String>,
         calls: Arc<Mutex<Vec<String>>>,
@@ -279,7 +287,7 @@ mod tests {
     }
 
     impl FixtureResolver {
-        fn route(mut self, host: &str, address: SocketAddr) -> Self {
+        pub(super) fn route(mut self, host: &str, address: SocketAddr) -> Self {
             self.routes.insert(host.into(), address);
             self
         }
@@ -315,7 +323,7 @@ mod tests {
         }
     }
 
-    async fn serve_once(
+    pub(super) async fn serve_once(
         response: Vec<u8>,
         delay: Duration,
     ) -> (SocketAddr, tokio::task::JoinHandle<String>) {
@@ -388,7 +396,7 @@ mod tests {
 
     /// The fixture's deadline started when it first ran, before this wait;
     /// only its pre-reply `delay` falls outside that deadline.
-    async fn received(mut task: tokio::task::JoinHandle<String>) -> String {
+    pub(super) async fn received(mut task: tokio::task::JoinHandle<String>) -> String {
         match timeout(FIXTURE_TIMEOUT + MAX_FIXTURE_DELAY, &mut task).await {
             Ok(result) => result.expect("web fetch fixture task panicked"),
             Err(_) => {
@@ -458,7 +466,7 @@ mod tests {
         }
     }
 
-    fn response(status: &str, headers: &str, body: &str) -> Vec<u8> {
+    pub(super) fn response(status: &str, headers: &str, body: &str) -> Vec<u8> {
         format!(
             "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
             body.len()
@@ -592,6 +600,15 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("timed out resolving"));
         assert_eq!(started.elapsed(), FETCH_IDLE);
+
+        let url = Url::parse("https://unresolved.fixture/notes").unwrap();
+        assert!(
+            package::download(&url, &Stalled, 1024)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("timed out resolving")
+        );
     }
 
     #[tokio::test]
