@@ -176,7 +176,8 @@ and explicit readers and writers. Only writers see it as a `remember` destinatio
 Visibility rules can withdraw access for an interval of completed turns.
 Withheld input stays out of the read, the request and its fit estimate. Automatic
 and manual compaction both require authority over the actor's own history.
-Current input, required receipts and native continuation remain mandatory.
+Current input, required receipts and the live tool handshake remain mandatory.
+Earlier native reasoning is optional and requires its own history row.
 Withdrawal affects future access and preserves the original rows and information
 already received. It cannot scrub facts a peer includes in authorized prose.
 
@@ -864,12 +865,22 @@ stop metadata separately. Text displayed by the current CLI and TUI is a
 projection of that content, not a second mutable copy. The final `TurnOutput`
 remains authoritative, including when a completed turn is retried.
 
-Reasoning-summary and cache-boundary types establish a shared data contract.
-They do not enable visible token streaming, new reasoning history capture or
-prompt-cache optimization. Image blocks reach a model only through the
-[subscription connector](protocols.md#subscription-image-input). Native encrypted reasoning used
-to continue a tool round remains transient and scoped to its actor. It is not
-written into conversation memory or exposed by inspection.
+Image blocks reach a model only through the
+[subscription connector](protocols.md#subscription-image-input).
+
+The connector keeps OpenAI's encrypted reasoning outside content blocks.
+A private exchange on the invocation's accounting observer carries eligible
+history into the connector and settled material back to its actor. Only
+the request measurements and a fixed refusal notice can reach the interface.
+Workers, compaction and dreams do not take part.
+
+After successful usage settlement, a single private checkpoint writes the
+assistant row, its native attachment, links to the existing reasoning summaries
+and any proposed tool batch. The session driver reconciles a lost reply before
+tools can run. Ordinary readers never select the attachment. A history grant
+allows the actor to read its own unsummarised suffix and attachments together
+at one revision. The [native connector](protocols.md#saved-reasoning)
+checks each group again against the final messages and recipient.
 
 ## Extension boundaries
 

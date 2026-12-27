@@ -83,7 +83,7 @@ pub use permissions::{
 };
 pub use providers::{
     COMPLETION_TIMEOUT, CanaryReport, CanaryStage, CanaryState, CatalogObservation,
-    ContextDestination, ContextPrefixEstimate, DemoProvider, Provider, ProviderEvent,
+    ContextDestination, ContextPrefixEstimate, Continuity, DemoProvider, Provider, ProviderEvent,
     ProviderFailureKind, ProviderReasoningSummary, ProviderRetryOutcome, ProviderSink,
     ResponsesProvider, SubscriptionLogin, SubscriptionSession, TextDeltaSource, WebSearch,
     WebSearchFailure, collect_completion, collect_completion_for, discover_subscription_models,

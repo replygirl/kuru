@@ -17,7 +17,7 @@ silently discarded. The CLI returns a settled text answer; the TUI can display a
 provisional preview of the selected speaker's stream.
 
 `CompletionRequest.current_message_count` identifies the retained suffix from
-the current actor invocation. Native continuation matches only that suffix,
+the current actor invocation. The live tool handshake matches only that suffix,
 preserving earlier receipts as history even when a bounded projection omits an
 assistant record. Current peer messages may appear between receipts and remain
 in the native request. Direct callers that omit the boundary get a fresh request;
@@ -25,6 +25,39 @@ the connector does not infer a native continuation from historical content.
 A continuation belongs to the request's `actor` key. Consultations and
 compactions use separate keys, so neither one disturbs a part that is still
 waiting for its own tool results.
+
+## Saved reasoning
+
+The subscription and API-key Responses routes request
+[`reasoning.encrypted_content`](https://developers.openai.com/api/docs/guides/reasoning)
+with `store: false`. Only reconciled terminal output from a successful
+turn-bound deliberation, consultation or speaking call is eligible. Kuru
+retains encrypted items in provider order, including the ID when supplied.
+Visible assistant text, tool arguments, receipts and readable summaries keep
+their existing storage locations. Private item positions link those records
+without copying their bodies. Kuru never decrypts the reasoning.
+
+A later request can include the group only with that actor's own admitted
+history in the same session, on the same model, endpoint and login or API key.
+A bearer refresh under the same subscription login preserves the binding.
+The connector checks the original assistant, the ordered summary links and
+every matching typed tool receipt. A missing receipt, changed companion,
+hidden history or advanced compaction cursor leaves the group out. Replayed
+calls are input history and never authorize another tool execution.
+
+Whole groups compete for space after the current input and any live tool
+handshake. The final estimate counts the actual wire bytes, including
+resupplied items. The context report counts omitted groups. The normal text,
+media and context limits still apply. On an explicit
+`invalid_encrypted_content` rejection before output, Kuru reports the refusal
+and retries that request once without saved groups. The current tool results
+stay in place. A partial stream or uncertain transport failure cannot trigger
+this recovery. Each send uses the same request budget and usage ledger.
+
+Resuming or safely retrying a pre-dispatch interruption uses the same
+selection. A completed turn returns its stored answer without provider work.
+A possibly dispatched turn still refuses retry. See
+[project memory](memory.md#native-reasoning) for retention and exclusions.
 
 ## Subscription image input
 
@@ -266,10 +299,15 @@ The live preview is separate from semantic events, the turn journal and saved
 conversation. Only the selected speaking request exposes text and visible
 summaries, including when a relationship is the speaker. Private deliberation,
 consultations, dreams, tool fragments and raw or encrypted reasoning do not
-appear there. Visible summaries are transient and are not newly saved for replay.
+appear there. The visible preview clears with the turn. A successful
+completion may separately retain the provider's settled summary for the
+producing actor.
 
-Kuru may retry an explicitly rejected provider
-response only for HTTP 429, 500, or 503, with at most three provider sends and
+For ordinary retries Kuru resends an unchanged request only after an
+explicit HTTP 429, 500 or 503 rejection. The separate
+[saved reasoning recovery](#saved-reasoning) can change the request once
+when the provider refuses those items before output. Both use the
+same budget, with at most three provider sends and
 two delays. One operation makes at most four application HTTP sends in total,
 including at most one subscription credential rotation. Fallback delays use
 equal jitter in the ranges 250–500 milliseconds and then 500–1000 milliseconds. One

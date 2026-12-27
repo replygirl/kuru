@@ -242,7 +242,7 @@ header, unknown code/type, endpoint URL/query, or other remote diagnostic text.
 
 Responses API-key and native ChatGPT subscription catalog and completion
 operations SHALL use one private send and attempt budget across provider
-retries, rejected-401 credential rotation, bounded diagnostics, and backoff.
+retries, recovery from explicitly refused historical reasoning, rejected-401 credential rotation, bounded diagnostics, and backoff.
 
 #### Scenario: Recover from a provider error
 - **WHEN** the connector evaluates a failed attempt for retry or a change of credentials
@@ -260,21 +260,27 @@ retries, rejected-401 credential rotation, bounded diagnostics, and backoff.
 
 #### Scenario: Decide whether to retry
 - **WHEN** a provider request encounters a failure
-- **THEN** The application MAY replay only an explicit rejected provider HTTP response
+- **THEN** The application MAY repeat an unchanged request only after an explicit provider HTTP rejection
   with status 429, 500, or 503 before a successful JSON body or SSE stream is
   accepted.
 - **AND** Responses API quota or billing codes, all other statuses, ambiguous
   transport outcomes, malformed or incomplete bodies, accepted streams, partial
   completion output, and any provider error after response acceptance MUST remain
-  terminal and MUST NOT be replayed.
+  terminal and MUST NOT be replayed. A definite pre-output rejection of optional historical reasoning permits only the distinct replacement described below.
 - **AND** A received native subscription 401 MAY use
   the one logical rotation and replay only within the same operation budget; a
   second 401 is terminal. The route, account, session, request body, actor-local
   pending state, and tool-execution ordering MUST remain unchanged through retries
   until the ordinary update after one fully validated completion.
 - **AND** The request body
-  and actor-local protocol input MUST be built once and cloned for each provider
-  send; API-key environment resolution MUST occur once per operation.
+  and actor-local protocol input MUST be built once and cloned for each ordinary retry.
+  API-key environment resolution MUST occur once per operation.
+
+#### Scenario: Rejected historical reasoning can be left out once
+
+- **WHEN** a request includes optional saved items and the provider explicitly rejects them with `invalid_encrypted_content` in HTTP 400 or 422, or a terminal SSE error before any output or usage
+- **THEN** the connector may use the prepared plain input once within the same operation and send budget, preserving mandatory content, live continuation, actual tool results and recipient
+- **AND** Kuru reports the recovery, counts both attempts and never repeats a tool, retries the replacement or interprets error prose as authorization
 
 #### Scenario: Determine the next retry time
 - **WHEN** a provider response is eligible for retry within the remaining operation budget
@@ -707,19 +713,7 @@ Unix and Windows.
 
 ### Requirement: Typed native tool continuations
 
-The connector SHALL translate typed tool-use and tool-result blocks without
-re-parsing new receipt prose.
-
-#### Scenario: Continue a native tool exchange
-- **WHEN** a provider request follows a model response containing tool calls
-- **THEN** Live native continuation MUST validate call IDs,
-  retain pending call order and preserve current string versus JSON result encoding. Legacy tool receipt strings MAY be adapted only at the established pending-call
-  boundary with matching call identity; arbitrary historical JSON-looking text
-  MUST NOT become executable tool structure.
-- **AND** Native opaque reasoning continuation
-  MUST remain transient and scoped to its producing actor, never reconstructed
-  from durable history or shared with another actor. Completed text projection and
-  tool ordering MUST retain existing behavior across both native OpenAI routes.
+The connector SHALL translate typed tool-use and result blocks without parsing new receipt prose. Live pending calls MUST preserve ID checks, order and string versus JSON encoding. Historical text SHALL remain inert. Opaque reasoning MAY be resupplied only with its verified group from the producing part's own eligible history. Both native OpenAI routes SHALL retain completed text projection and tool order.
 
 #### Scenario: Multiple current receipts
 
@@ -735,6 +729,18 @@ re-parsing new receipt prose.
 
 - **WHEN** a new user turn follows a historical JSON-looking tool record without a live pending continuation
 - **THEN** the old record remains historical data and does not reconstruct opaque reasoning or authorize tool execution.
+
+#### Scenario: Legacy receipt for a pending call
+
+- **WHEN** a legacy string receipt arrives at the established live pending-call boundary
+- **THEN** a matching call identity is required before adaptation
+- **AND** arbitrary JSON-looking text elsewhere cannot become executable tool structure
+
+#### Scenario: A verified historical tool group
+
+- **WHEN** the connector has the native item, its exact typed calls and all settled matching receipts from the same authorised historical group
+- **THEN** the provider receives the ordered items with each result once and Kuru dispatches no tool from those records
+- **AND** no other part, session, model or account receives them
 
 ### Requirement: Canonical bounded provider streaming
 
@@ -865,16 +871,13 @@ An approval request SHALL bind the immutable tool identity, validated target, fu
 
 ### Requirement: Preflight the effective provider request
 
-The connector SHALL expose one pre-dispatch hook after the selected native input and actor-local pending continuation are assembled, while preserving private pending bytes behind its actor lock.
-
-#### Scenario: Check the request before network access
-- **WHEN** the connector prepares the final input for an inference call
-- **THEN** The hook SHALL receive bounded non-content source measurements and the selected model fit policy, and MAY return a typed `ContextTooLarge` refusal. It MUST check the final request at the same construction boundary before HTTP so a second request build or later tool loop cannot bypass fit.
-- **AND** It SHALL preserve current ordered call results, opaque continuation and the existing independent transport-byte cap.
+The connector SHALL expose one pre-dispatch hook after selected input, eligible historical items and actor-local pending continuation are assembled. It SHALL provide non-content measurements and the selected fit policy and MAY return a typed `ContextTooLarge` refusal. Check final fit at that construction boundary before HTTP on every attempt. Preserve actor-private pending bytes under lock, ordered results and the independent transport limit.
 
 #### Scenario: Two-call continuation
+
 - **WHEN** two tool results complete one pending native call batch containing opaque reasoning
-- **THEN** the preflight measures the exact continued request, rejects an oversized mandatory chain before HTTP, and never emits opaque content to runtime, trace, journal or UI.
+- **THEN** preflight measures the exact continued request and rejects an oversized mandatory chain before HTTP
+- **AND** no preflight measurement emits opaque content to runtime, trace, journal or UI
 
 ### Requirement: Ordered fallible usage observation
 

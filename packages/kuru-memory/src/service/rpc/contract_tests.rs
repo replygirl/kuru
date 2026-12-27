@@ -167,6 +167,15 @@ fn reasoning_summary() -> crate::ReasoningSummaryRecord {
     }
 }
 
+fn native_completion() -> crate::NativeCompletion {
+    crate::NativeCompletion {
+        turn_id: "turn".into(),
+        invocation_id: "invocation".into(),
+        material: "opaque".into(),
+        summaries: vec![reasoning_summary()],
+    }
+}
+
 fn invocation_start() -> kuru_core::InvocationStart {
     kuru_core::InvocationStart {
         session_id: "session".into(),
@@ -398,6 +407,21 @@ pub(super) fn view_operation_samples() -> Result<Vec<ViewOperation>> {
                 expected_mode: Mode::Ifs,
                 mode: Mode::Jungian,
             }),
+        },
+        ViewOperation::CheckpointNative {
+            write: Box::new(crate::store::continuation::Write {
+                namespace: "actor".into(),
+                session: "session".into(),
+                message: message(),
+                marker: values().pop(),
+                completion: native_completion(),
+            }),
+        },
+        ViewOperation::NativeHistory {
+            namespace: "actor".into(),
+            session_id: "session".into(),
+            after_exclusive: 0,
+            limit: 1,
         },
         ViewOperation::ReadMessages {
             scope: message_scope(),
@@ -1063,6 +1087,12 @@ const CLASSIFICATION: &[(&str, bool, Option<&str>)] = &[
         true,
         Some("view.checkpoint_session"),
     ),
+    (
+        "view.checkpoint_native",
+        true,
+        Some("view.checkpoint_native"),
+    ),
+    ("view.native_history", false, None),
     ("view.read_messages", false, None),
     ("view.candidate_record", false, None),
     ("view.history", false, None),
@@ -2361,6 +2391,26 @@ fn wire_surface() -> Result<String> {
                     base: "base".into(),
                     parent: "parent".into()
                 }),
+            })
+        ))?)
+    ));
+    lines.push(format!(
+        "reply native_window {}",
+        shape(&serde_json::to_value(ServiceValue::NativeWindow(
+            Box::new(crate::NativeWindow {
+                history: crate::SessionHistoryWindowAfter {
+                    namespace: "actor".into(),
+                    session_id: "session".into(),
+                    view: "main".into(),
+                    revision: "revision".into(),
+                    after_exclusive: 0,
+                    rows: vec![],
+                    total_rows: 1,
+                },
+                records: vec![crate::NativeRecord {
+                    sequence: 1,
+                    completion: Some(native_completion())
+                }],
             })
         ))?)
     ));
