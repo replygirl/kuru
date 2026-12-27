@@ -62,7 +62,11 @@ async fn terminal_checks(issuer: &Issuer, terminal: &mut Terminal) -> Result<()>
     prompt(terminal, "[No]")?;
     expect_calls(issuer, (4, 0))?;
     escape(terminal)?;
-    frame(terminal, &["sharing declined", "↵ send"], "")?;
+    frame(
+        terminal,
+        &["provider studio", "sharing declined", "↵ send"],
+        "",
+    )?;
     expect_calls(issuer, (4, 0))?;
 
     terminal.send(b"now use the alternative\r")?;

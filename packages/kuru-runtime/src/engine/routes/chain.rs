@@ -167,7 +167,7 @@ impl Harness {
                         &entry.choice,
                     )
                     .with_context(|| Blocked {
-                        actor: selection.id.clone(),
+                        actor: selection.name.clone(),
                         provider: entry.provider.clone(),
                     })?;
                 selection.provider.clone_from(&entry.provider);

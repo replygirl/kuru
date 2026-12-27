@@ -6203,7 +6203,7 @@ impl Harness {
                 .wait(Box::pin(self.actor_route(&selection)))
                 .await
                 .with_context(|| routes::Blocked {
-                    actor: id.to_owned(),
+                    actor: selection.name.clone(),
                     provider: selection.provider.clone(),
                 })?
         };
