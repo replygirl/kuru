@@ -548,6 +548,25 @@ async fn exercise_storage(project: &Path, memory: &MemoryStore, existing: bool) 
     let member = Mode::authored("workshop")?;
     let mut standalone = cfg.clone();
     standalone.mode = member;
+
+    // Keep the setup, composed turn and reopen checks in separate poll frames.
+    let (own, added) = Box::pin(seed_standalone(project, memory, &standalone)).await?;
+    let resume = Box::pin(review_and_retire(
+        project, memory, &cfg, member, existing, &own, &added,
+    ))
+    .await?;
+    Box::pin(check_standalone(project, memory, &standalone, existing)).await?;
+    Box::pin(undo_and_reopen(
+        project, memory, cfg, standalone, resume, added,
+    ))
+    .await
+}
+
+async fn seed_standalone(
+    project: &Path,
+    memory: &MemoryStore,
+    standalone: &Config,
+) -> Result<(String, String)> {
     let (mut single, _) = open(memory, project, standalone.clone(), None).await?;
     let own = single.profile.locations(&single.scope, READER)?.notes;
     memory.append(&own, "note", "the standalone note").await?;
@@ -564,19 +583,31 @@ async fn exercise_storage(project: &Path, memory: &MemoryStore, existing: bool) 
         .append(&added_ns, "note", "standalone addition")
         .await?;
     single.shutdown(false).await?;
+    Ok((own, added))
+}
+
+async fn review_and_retire(
+    project: &Path,
+    memory: &MemoryStore,
+    cfg: &Config,
+    member: Mode,
+    existing: bool,
+    own: &str,
+    added: &str,
+) -> Result<String> {
     let provider = Arc::new(Recorder::default());
     let mut h = Harness::new(cfg.clone(), project, memory.clone(), provider.clone(), None).await?;
     let notes = h.profile.locations(&h.scope, READER)?.notes;
     ensure!((notes == own) == existing);
     ensure!(h.notes_for(READER, 2).await?.notes.len() == usize::from(existing));
-    ensure!(part(&h, &added).is_ok() == existing);
+    ensure!(part(&h, added).is_ok() == existing);
     if existing {
-        ensure!(h.notes_for(&added, 2).await?.notes[0].content == "standalone addition");
+        ensure!(h.notes_for(added, 2).await?.notes[0].content == "standalone addition");
     }
     let before = memory.revision().await?;
     ensure!(h.run("Review a specific choice").await?.speaker == READER);
     Box::pin(check_receipts(
-        &h, project, &cfg, member, existing, &added, &before,
+        &h, project, cfg, member, existing, added, &before,
     ))
     .await?;
     for r in provider.0.lock().unwrap().iter() {
@@ -588,7 +619,7 @@ async fn exercise_storage(project: &Path, memory: &MemoryStore, existing: bool) 
         );
         ensure!(
             r.instructions.contains("standalone addition")
-                == (existing && r.actor.ends_with(&added)),
+                == (existing && r.actor.ends_with(added)),
             "wrong added reader {}",
             r.actor
         );
@@ -613,6 +644,15 @@ async fn exercise_storage(project: &Path, memory: &MemoryStore, existing: bool) 
     ensure!(part(&h, READER)?.active && !part(&h, MAKER)?.active);
     let resume = h.session.id.clone();
     h.shutdown(false).await?;
+    Ok(resume)
+}
+
+async fn check_standalone(
+    project: &Path,
+    memory: &MemoryStore,
+    standalone: &Config,
+    existing: bool,
+) -> Result<()> {
     let (mut single, _) = open(memory, project, standalone.clone(), None).await?;
     ensure!(part(&single, MAKER)?.active != existing);
     let seen = single.notes_for(READER, 10).await?;
@@ -627,7 +667,17 @@ async fn exercise_storage(project: &Path, memory: &MemoryStore, existing: bool) 
             .iter()
             .any(|n| n.content == "the standalone note")
     );
-    single.shutdown(false).await?;
+    single.shutdown(false).await
+}
+
+async fn undo_and_reopen(
+    project: &Path,
+    memory: &MemoryStore,
+    cfg: Config,
+    standalone: Config,
+    resume: String,
+    added: String,
+) -> Result<()> {
     let (mut active, _) = open(memory, project, cfg, Some(&resume)).await?;
     ensure!(!part(&active, MAKER)?.active);
     active.undo_dream().await?;
