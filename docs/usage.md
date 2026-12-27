@@ -804,6 +804,14 @@ not rewind private memories or topology. Existing legacy rows retain their
 original bytes. Where a historical speaker or turn cannot be proved, exports
 label the field as unknown instead of assigning the current part.
 
+When a stored message arrived through a channel, the terminal shows a label
+such as `via telegram · group:-10342` above the message. Copying it selects only
+the message body. Forks preserve that label. In both session export formats,
+`record.channel_source.channel` and `record.channel_source.conversation`
+carry the original coordinates. Local messages omit `channel_source`.
+There is no separate sender or delivery field. A private chat ID can identify
+the sender, so check the conversation ID before sharing an export.
+
 `kuru sessions export` writes one public transcript in chronological order,
 including typed content, settlement and fork provenance. Markdown is the default;
 JSONL has one manifest followed by transcript records. `--output` can replace a

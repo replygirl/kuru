@@ -31,6 +31,10 @@ pub(super) enum TurnOrigin<'a> {
         &'a kuru_connectors::images::Attachments,
         &'a crate::AnswerSchema,
     ),
+    Channel {
+        source: &'a kuru_memory::ChannelSource,
+        images: Option<&'a kuru_connectors::images::Attachments>,
+    },
     Retry(&'a LastLocalSubmission),
     Other,
     Agent(&'a AgentMessage),
@@ -51,12 +55,22 @@ impl<'a> TurnOrigin<'a> {
         }
     }
 
+    pub(super) fn channel(self) -> Option<&'a kuru_memory::ChannelSource> {
+        match self {
+            Self::Channel { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+
     pub(super) fn agent(self) -> Option<&'a AgentMessage> {
         match self {
             Self::Agent(message) => Some(message),
-            Self::Local | Self::Images(_) | Self::Checked(..) | Self::Retry(_) | Self::Other => {
-                None
-            }
+            Self::Local
+            | Self::Images(_)
+            | Self::Checked(..)
+            | Self::Retry(_)
+            | Self::Other
+            | Self::Channel { .. } => None,
         }
     }
 }

@@ -5,7 +5,85 @@
 use super::*;
 
 pub(super) const FORMAT: &str = "public_turn.v2";
+pub(super) const CHANNEL_FORMAT: &str = "public_turn.v3";
 pub const MAX_TURN_ADDITIONS: usize = MAX_SESSION_SOURCE_ROWS;
+
+/// Display coordinates of an inbound message. A room ID can itself identify
+/// a private chat participant. Keep separate sender IDs, authorization and
+/// provider delivery details out of the public session record.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelSource {
+    pub channel: String,
+    pub conversation: String,
+}
+
+impl ChannelSource {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.channel.len() <= 32
+                && self
+                    .channel
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_lowercase)
+                && self
+                    .channel
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
+            "invalid channel identifier"
+        );
+        ensure!(
+            self.conversation.len() <= 192
+                && self.conversation.bytes().any(|b| b.is_ascii_alphanumeric())
+                && self
+                    .conversation
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':')),
+            "invalid channel conversation identifier"
+        );
+        Ok(())
+    }
+}
+
+/// Keep the source with the immutable user entry. Even if the version tag
+/// changes, a legacy Message reader must reject the unfamiliar envelope.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ChannelEntry<S, M> {
+    source: S,
+    message: M,
+}
+
+pub(super) fn encode_user(message: &Message, source: Option<&ChannelSource>) -> Result<String> {
+    if let Some(source) = source {
+        source.validate()?;
+        Ok(serde_json::to_string(&ChannelEntry { source, message })?)
+    } else {
+        Ok(serde_json::to_string(message)?)
+    }
+}
+
+pub(super) fn decode_user(
+    format: &str,
+    entry: Option<&str>,
+) -> Result<(Option<Message>, Option<Box<ChannelSource>>)> {
+    if format == CHANNEL_FORMAT {
+        let ChannelEntry { source, message }: ChannelEntry<Box<ChannelSource>, Message> =
+            serde_json::from_str(entry.context("stored channel turn has no user entry")?)
+                .context("stored channel entry is malformed")?;
+        source.validate()?;
+        Ok((Some(message), Some(source)))
+    } else {
+        Ok((
+            entry
+                .map(serde_json::from_str)
+                .transpose()
+                .context("stored public user entry is malformed")?,
+            None,
+        ))
+    }
+}
 
 /// One-based, in provider request order within each phase.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -77,9 +155,9 @@ struct Body<A, T> {
 }
 
 pub(super) fn encode(record: &PublicTurnRecord) -> Result<String> {
-    if let Some(added_inputs) = &record.added_inputs {
+    if record.added_inputs.is_some() || record.channel_source.is_some() {
         Ok(serde_json::to_string(&Body {
-            added_inputs,
+            added_inputs: &record.added_inputs,
             terminal_entries: &record.terminal_entries,
         })?)
     } else {
@@ -107,22 +185,43 @@ pub(super) fn decode(
                 .context("stored public additions are malformed")?;
             Ok((Some(added_inputs), terminal_entries))
         }
+        CHANNEL_FORMAT => {
+            let Some(body) = body else {
+                return Ok((None, Vec::new()));
+            };
+            let Body {
+                added_inputs,
+                terminal_entries,
+            } = serde_json::from_str(body).context("stored channel turn result is malformed")?;
+            Ok((added_inputs, terminal_entries))
+        }
         _ => bail!("public turn format is unsupported"),
     }
 }
 
 pub(super) fn validate(record: &PublicTurnRecord) -> Result<()> {
-    let Some(group) = &record.added_inputs else {
+    let expected = if let Some(source) = &record.channel_source {
+        source.validate()?;
         ensure!(
-            record.record_format == PUBLIC_TURN_RECORD_FORMAT,
-            "public turn lacks additions"
+            record.kind == PublicTurnKind::Primary,
+            "channel source requires a primary user entry"
         );
+        CHANNEL_FORMAT
+    } else if record.added_inputs.is_some() {
+        FORMAT
+    } else {
+        PUBLIC_TURN_RECORD_FORMAT
+    };
+    ensure!(
+        record.record_format == expected,
+        "public turn format does not match its entries"
+    );
+    let Some(group) = &record.added_inputs else {
         return Ok(());
     };
     let prior = usize::from(group.after_terminal_entries);
     ensure!(
-        record.record_format == FORMAT
-            && record.kind != PublicTurnKind::ShellEvidence
+        record.kind != PublicTurnKind::ShellEvidence
             && (1..=MAX_TURN_ADDITIONS).contains(&group.entries.len())
             && prior <= 1
             && (prior == 0 || record.kind == PublicTurnKind::Primary)

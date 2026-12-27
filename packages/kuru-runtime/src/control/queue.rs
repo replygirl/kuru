@@ -2,6 +2,7 @@
 //! Only IDs and dispositions cross the public queue boundary.
 use super::*;
 use crate::{InputOutcome, InputTicket, TurnInbox};
+use kuru_memory::ChannelSource;
 use std::collections::{BTreeMap, VecDeque};
 use tokio::sync::mpsc;
 
@@ -122,7 +123,7 @@ impl Composer {
     }
 
     pub fn queue(&self, text: String, during: Option<Uuid>) -> Result<Uuid> {
-        let (id, _) = self.host.submit_for(self.owner, text, during, true)?;
+        let (id, _) = self.host.submit_for(self.owner, text, during, true, None)?;
         Ok(id)
     }
 
@@ -205,7 +206,7 @@ impl Composer {
             && let Some(entry) = state.schedule.waiting.pop_front()
         {
             self.host
-                .admit(&mut state, entry.finish(Disposition::Admitted));
+                .admit(&mut state, entry.finish(Disposition::Admitted), None);
             self.host.order(&mut state);
         }
         self.host.take_pending(&mut state)
@@ -227,7 +228,8 @@ impl Composer {
             turn: stored.id().parse().unwrap_or_else(|_| Uuid::new_v4()),
             prompt: stored.prompt().to_owned(),
         };
-        self.host.admit_recorded(&mut state, work, stored.id());
+        self.host
+            .admit_recorded(&mut state, work, stored.id(), None);
         let mut admitted = self
             .host
             .take_pending(&mut state)
@@ -307,18 +309,24 @@ impl Schedule {
 }
 
 impl Host {
-    fn admit(&self, state: &mut State, work: Work) {
+    fn admit(&self, state: &mut State, work: Work, source: Option<ChannelSource>) {
         let id = work.turn.to_string();
-        self.admit_recorded(state, work, &id);
+        self.admit_recorded(state, work, &id, source);
     }
 
     /// The local client uses a UUID even when retrying a user-chosen
     /// identifier. Drafts and question answers belong to the recorded ID.
-    fn admit_recorded(&self, state: &mut State, work: Work, recorded: &str) {
+    fn admit_recorded(
+        &self,
+        state: &mut State,
+        work: Work,
+        recorded: &str,
+        source: Option<ChannelSource>,
+    ) {
         let active = Active {
             turn: work.turn,
             client: work.client,
-            inbox: TurnInbox::new(self.session(), recorded),
+            inbox: TurnInbox::with_source(self.session(), recorded, source),
             stop: CancellationToken::new(),
         };
         state.schedule.active = Some(active);
@@ -367,7 +375,7 @@ impl Host {
             if state.terminal.is_none()
                 && let Some(entry) = schedule.waiting.pop_front()
             {
-                self.admit(state, entry.finish(Disposition::Admitted));
+                self.admit(state, entry.finish(Disposition::Admitted), None);
             }
         } else {
             for entry in schedule.waiting.drain(..) {
@@ -425,22 +433,28 @@ impl Client {
     /// Returns the proposed ID and whether its sender must retain a draft.
     /// Added input uses that same ID if it becomes the next ordinary turn.
     pub fn submit(&self, prompt: String, during: Option<Uuid>) -> Result<(Uuid, bool)> {
-        self.host.submit_for(self.id, prompt, during, false)
+        self.host.submit_for(self.id, prompt, during, false, None)
     }
 }
 
+pub(super) fn validate_prompt(prompt: &str) -> Result<()> {
+    ensure!(
+        !prompt.trim().is_empty() && prompt.len() <= kuru_memory::MAX_COMPOSER_INPUT_BYTES,
+        "invalid prompt"
+    );
+    Ok(())
+}
+
 impl Host {
-    fn submit_for(
+    pub(super) fn submit_for(
         &self,
         client: Uuid,
         prompt: String,
         during: Option<Uuid>,
         queued: bool,
+        channel: Option<(Uuid, ChannelSource)>,
     ) -> Result<(Uuid, bool)> {
-        ensure!(
-            !prompt.trim().is_empty() && prompt.len() <= kuru_memory::MAX_COMPOSER_INPUT_BYTES,
-            "invalid prompt"
-        );
+        validate_prompt(&prompt)?;
         let mut state = self.state();
         ensure!(
             !state.closed && (!state.managing || queued),
@@ -450,20 +464,28 @@ impl Host {
             !queued || state.terminal == Some(client),
             "terminal unavailable"
         );
+        ensure!(
+            channel.is_none() || (state.terminal.is_none() && !queued && during.is_none()),
+            "channel delivery requires a dedicated driver"
+        );
         let queue = &mut state.schedule;
         let Some(connection) = queue.clients.get(&client).filter(|c| c.drive) else {
             anyhow::bail!("drive access required")
         };
-        let turn = Uuid::new_v4();
+        let (turn, source) = channel.map_or_else(
+            || (Uuid::new_v4(), None),
+            |(turn, source)| (turn, Some(source)),
+        );
         let work = Work {
             turn,
             client,
             prompt,
         };
         if !queued && during.is_none() && queue.active.is_none() && queue.waiting.is_empty() {
-            self.admit(&mut state, work);
+            self.admit(&mut state, work, source);
             return Ok((turn, false));
         }
+        ensure!(source.is_none(), "channel driver is busy");
         ensure!(queue.waiting.len() < LIMIT, "waiting list full");
         let reply = connection
             .replies

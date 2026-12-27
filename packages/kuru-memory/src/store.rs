@@ -55,7 +55,9 @@ pub use session_claims::{
     LiveSessionDriver, SessionDriverOutcome, SessionDriverProof, SessionDriverRefusal,
     SessionDriverRejected, SessionDriverSelection, SessionDriverTarget,
 };
-pub use turn_inputs::{MAX_TURN_ADDITIONS, TurnAddition, TurnAdditions, TurnBoundary};
+pub use turn_inputs::{
+    ChannelSource, MAX_TURN_ADDITIONS, TurnAddition, TurnAdditions, TurnBoundary,
+};
 pub(crate) fn validate_reconciliation_heads(from: &str, live: &str) -> Result<()> {
     candidate_reconciliation::commit(from)?;
     candidate_reconciliation::commit(live)
@@ -851,6 +853,8 @@ pub enum SessionTurnCheckpoint {
         turn_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel_source: Option<Box<ChannelSource>>,
         /// Raw transcript row count observed before this admission. The store
         /// checks it inside the user/public/journal transaction.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -946,10 +950,13 @@ pub struct PublicTurnRecord {
     pub origin_session_id: String,
     pub turn_id: String,
     pub kind: PublicTurnKind,
-    pub continuation_of_node_id: Option<String>,
+    /// Immutable and absent from ordinary turns. No capacity field is needed.
+    pub continuation_of_node_id: Option<Box<str>>,
     pub predecessor_node_id: Option<String>,
     pub settlement: PublicTurnSettlement,
     pub user_entry: Option<Message>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_source: Option<Box<ChannelSource>>,
     pub speaker_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_inputs: Option<Box<TurnAdditions>>,
@@ -4984,7 +4991,7 @@ impl MemoryStore {
                     PublicTurnSettlement::Completed => "completed",
                     PublicTurnSettlement::Interrupted => "interrupted",
                 })
-                .bind(record.user_entry.as_ref().map(serde_json::to_string).transpose()?)
+                .bind(record.user_entry.as_ref().map(|entry| turn_inputs::encode_user(entry, record.channel_source.as_deref())).transpose()?)
                 .bind(record.speaker_id.as_deref().map(str::as_bytes))
                 .bind((!record.terminal_entries.is_empty() || record.added_inputs.is_some()).then(|| turn_inputs::encode(record)).transpose()?)
                 .bind(&record.record_format)
@@ -5337,6 +5344,7 @@ enum EncodedSessionTurnCheckpoint {
         expected_generation: u64,
         turn_id: String,
         shell_evidence: bool,
+        record_format: &'static str,
         label: Option<String>,
         expected_transcript_rows: Option<u64>,
         user_entry: String,
@@ -6183,6 +6191,7 @@ async fn apply_session_turn_checkpoint(
     match checkpoint {
         EncodedSessionTurnCheckpoint::Admit {
             shell_evidence,
+            record_format,
             label,
             expected_transcript_rows,
             user_entry,
@@ -6267,6 +6276,8 @@ async fn apply_session_turn_checkpoint(
                     Some(&node_id),
                 )
             };
+            let (user_entry_message, channel_source) =
+                turn_inputs::decode_user(record_format, Some(user_entry))?;
             let record = PublicTurnRecord {
                 node_id: node_id.clone(),
                 origin_session_id: session_id.into(),
@@ -6275,14 +6286,12 @@ async fn apply_session_turn_checkpoint(
                 continuation_of_node_id: None,
                 predecessor_node_id: predecessor_node_id.clone(),
                 settlement,
-                user_entry: Some(
-                    serde_json::from_str(user_entry)
-                        .context("encoded public user entry is malformed")?,
-                ),
+                user_entry: user_entry_message,
+                channel_source,
                 speaker_id: None,
                 added_inputs: None,
                 terminal_entries: vec![],
-                record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
+                record_format: (*record_format).into(),
             };
             validate_public_turn(&record)?;
             sqlx::query("INSERT INTO session_public_turns (node_id, origin_session_id, turn_id, record_kind, continuation_of_node_id, predecessor_node_id, settlement, user_entry, speaker_id, terminal_entries, record_format) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, NULL, NULL, ?)")
@@ -6363,7 +6372,7 @@ async fn apply_session_turn_checkpoint(
             validate_public_turn(&record)?;
             let updated = sqlx::query("UPDATE session_public_turns SET speaker_id = ?, terminal_entries = ? WHERE node_id = ? AND settlement = 'pending' AND speaker_id IS NULL AND terminal_entries IS NULL")
                 .bind(speaker_id.as_bytes())
-                .bind(codec.write(Cell::Terminal(&record.node_id),terminal_entries)?)
+                .bind(codec.write_owned(Cell::Terminal(&record.node_id), turn_inputs::encode(&record)?)?)
                 .bind(&record.node_id)
                 .execute(Observed(transaction))
                 .await?;
@@ -6403,7 +6412,7 @@ async fn apply_session_turn_checkpoint(
                         PublicTurnSettlement::Interrupted => Some((
                             public_turn_continuation_node_id(session_id, turn_id)?,
                             PublicTurnKind::Continuation,
-                            Some(primary.node_id),
+                            Some(primary.node_id.into_boxed_str()),
                         )),
                         PublicTurnSettlement::Completed => {
                             return Err(SessionTurnRejected(
@@ -6474,6 +6483,7 @@ async fn apply_session_turn_checkpoint(
                         settlement: PublicTurnSettlement::Pending,
                         user_entry: None,
                         speaker_id: None,
+                        channel_source: None,
                         added_inputs: None,
                         terminal_entries: vec![],
                         record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
@@ -6537,7 +6547,9 @@ async fn apply_session_turn_checkpoint(
                 })
                 .entries
                 .extend(inputs.iter().cloned());
-            record.record_format = turn_inputs::FORMAT.into();
+            if record.channel_source.is_none() {
+                record.record_format = turn_inputs::FORMAT.into();
+            }
             validate_public_turn(&record)?;
             let updated = sqlx::query("UPDATE session_public_turns SET terminal_entries = ?, record_format = ? WHERE node_id = ? AND settlement = 'pending'")
                 .bind(codec.write_owned(Cell::Terminal(&record.node_id), turn_inputs::encode(&record)?)?)
@@ -7028,7 +7040,7 @@ fn validate_public_turn_coordinates(record: &PublicTurnMetadata) -> Result<()> {
     ensure!(
         matches!(
             record.record_format.as_str(),
-            PUBLIC_TURN_RECORD_FORMAT | turn_inputs::FORMAT
+            PUBLIC_TURN_RECORD_FORMAT | turn_inputs::FORMAT | turn_inputs::CHANNEL_FORMAT
         ),
         "public turn format is unsupported"
     );
@@ -7347,7 +7359,7 @@ impl From<&PublicTurnRecord> for PublicTurnMetadata {
             origin_session_id: record.origin_session_id.clone(),
             turn_id: record.turn_id.clone(),
             kind: record.kind,
-            continuation_of_node_id: record.continuation_of_node_id.clone(),
+            continuation_of_node_id: record.continuation_of_node_id.as_deref().map(str::to_owned),
             predecessor_node_id: record.predecessor_node_id.clone(),
             settlement: record.settlement,
             has_user_entry: record.user_entry.is_some(),
@@ -7434,6 +7446,8 @@ fn decode_public_turn_row(codec: &Values, row: &sqlx::mysql::MySqlRow) -> Result
     let body = codec.optional(Cell::Terminal(&node_id), row.try_get("terminal_entries")?)?;
     let record_format: String = row.try_get("record_format")?;
     let (added_inputs, terminal_entries) = turn_inputs::decode(&record_format, body.as_deref())?;
+    let (user_entry, channel_source) =
+        turn_inputs::decode_user(&record_format, user_entry.as_deref())?;
     let record = PublicTurnRecord {
         node_id,
         origin_session_id: String::from_utf8(row.try_get::<Vec<u8>, _>("origin_session_id")?)
@@ -7441,13 +7455,13 @@ fn decode_public_turn_row(codec: &Values, row: &sqlx::mysql::MySqlRow) -> Result
         turn_id: String::from_utf8(row.try_get::<Vec<u8>, _>("turn_id")?)
             .context("stored public turn identity is not UTF-8")?,
         kind: decode_public_turn_kind(&record_kind)?,
-        continuation_of_node_id: row.try_get("continuation_of_node_id")?,
+        continuation_of_node_id: row
+            .try_get::<Option<String>, _>("continuation_of_node_id")?
+            .map(String::into_boxed_str),
         predecessor_node_id: row.try_get("predecessor_node_id")?,
         settlement: decode_public_turn_settlement(&settlement)?,
-        user_entry: user_entry
-            .map(|entry| serde_json::from_str(&entry))
-            .transpose()
-            .context("stored public user entry is malformed")?,
+        user_entry,
+        channel_source,
         speaker_id: row
             .try_get::<Option<Vec<u8>>, _>("speaker_id")?
             .map(String::from_utf8)
@@ -7858,9 +7872,13 @@ pub(crate) fn validate_session_turn_checkpoint(
         }
         SessionTurnCheckpoint::Admit {
             label,
+            channel_source,
             expected_transcript_rows,
             ..
         } => {
+            if let Some(source) = channel_source {
+                source.validate()?;
+            }
             if let Some(label) = label {
                 bounded_session_label("session admission label", label)?;
             }
@@ -7978,6 +7996,7 @@ fn encode_session_turn_checkpoint(
             expected_generation: *expected_generation,
             turn_id: occurrence_id.clone(),
             shell_evidence: true,
+            record_format: PUBLIC_TURN_RECORD_FORMAT,
             label: None,
             expected_transcript_rows: None,
             user_entry: serde_json::to_string(&messages[0])?,
@@ -7986,14 +8005,20 @@ fn encode_session_turn_checkpoint(
             expected_generation,
             turn_id,
             label,
+            channel_source,
             expected_transcript_rows,
         } => Ok(EncodedSessionTurnCheckpoint::Admit {
             expected_generation: *expected_generation,
             turn_id: turn_id.clone(),
             shell_evidence: false,
+            record_format: if channel_source.is_some() {
+                turn_inputs::CHANNEL_FORMAT
+            } else {
+                PUBLIC_TURN_RECORD_FORMAT
+            },
             label: label.clone(),
             expected_transcript_rows: *expected_transcript_rows,
-            user_entry: serde_json::to_string(&messages[0])?,
+            user_entry: turn_inputs::encode_user(&messages[0], channel_source.as_deref())?,
         }),
         SessionTurnCheckpoint::MarkRetryableInterruption {
             expected_generation,
@@ -9432,6 +9457,7 @@ mod tests {
             settlement: PublicTurnSettlement::Pending,
             user_entry: Some(Message::text("user", "hello")),
             speaker_id: None,
+            channel_source: None,
             added_inputs: None,
             terminal_entries: vec![],
             record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
@@ -9508,6 +9534,54 @@ mod tests {
             rewritten.push(true);
         }
         assert!(check(&q.messages("main"), &checkpoint).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn public_source_is_separate_from_prompt_and_refuses_downgrade() -> Result<()> {
+        let mut record = pending_public_turn();
+        let message = record.user_entry.as_ref().unwrap();
+        let mut source = ChannelSource {
+            channel: "checked-42".into(),
+            conversation: "C03:reply_21.7".into(),
+        };
+        let encoded = turn_inputs::encode_user(message, Some(&source))?;
+        let old = turn_inputs::encode_user(message, None)?;
+        assert_eq!(serde_json::to_string(message)?, old);
+        assert!(serde_json::from_str::<Message>(&encoded).is_err());
+        for old_format in [PUBLIC_TURN_RECORD_FORMAT, turn_inputs::FORMAT] {
+            assert!(turn_inputs::decode_user(old_format, Some(&encoded)).is_err());
+        }
+        let format = turn_inputs::CHANNEL_FORMAT;
+        assert!(turn_inputs::decode_user(format, None).is_err());
+        assert!(turn_inputs::decode_user(format, Some(&old)).is_err());
+        assert!(
+            turn_inputs::decode_user(format, Some(&encoded.replace("C03:", "unsafe/"))).is_err()
+        );
+        assert!(turn_inputs::decode(format, Some("[]")).is_err());
+        let (seen, marker) = turn_inputs::decode_user(format, Some(&encoded))?;
+        assert_eq!(seen, record.user_entry);
+        assert_eq!(marker.as_deref(), Some(&source));
+        record.channel_source = marker;
+        assert!(validate_public_turn(&record).is_err());
+        record.record_format = format.into();
+        validate_public_turn(&record)?;
+        record.kind = PublicTurnKind::ShellEvidence;
+        assert!(turn_inputs::validate(&record).is_err());
+        record.kind = PublicTurnKind::Primary;
+        record.channel_source = None;
+        assert!(validate_public_turn(&record).is_err());
+        for conversation in ["", "...", "A B", "A\rB", "A\u{202e}B", &"a".repeat(193)] {
+            source.conversation = conversation.into();
+            assert!(source.validate().is_err());
+        }
+        source.conversation = "a".repeat(192);
+        for name in ["", "Upper", "1test", "a.b", "a\n", &"a".repeat(33)] {
+            source.channel = name.into();
+            assert!(source.validate().is_err());
+        }
+        source.channel = "a".repeat(32);
+        source.validate()?;
         Ok(())
     }
 
@@ -9855,6 +9929,7 @@ mod tests {
             expected_generation: 0,
             turn_id: "exact-turn".into(),
             label: None,
+            channel_source: None,
             expected_transcript_rows: Some(0),
         };
         for wrong_namespace in [
@@ -9922,6 +9997,7 @@ mod tests {
             settlement: PublicTurnSettlement::Interrupted,
             user_entry: Some(Message::text("user", "second question")),
             speaker_id: Some("speaker-b".into()),
+            channel_source: None,
             added_inputs: None,
             terminal_entries: vec![Message::text("assistant", "interrupted answer")],
             record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
@@ -9937,6 +10013,7 @@ mod tests {
             settlement: PublicTurnSettlement::Pending,
             user_entry: Some(Message::text("user", "pending question")),
             speaker_id: None,
+            channel_source: None,
             added_inputs: None,
             terminal_entries: vec![],
             record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
@@ -10046,6 +10123,7 @@ mod tests {
                 settlement: PublicTurnSettlement::Completed,
                 user_entry: Some(Message::text("user", format!("question-{index:04}"))),
                 speaker_id: Some("speaker-a".into()),
+                channel_source: None,
                 added_inputs: None,
                 terminal_entries: vec![Message::text("assistant", format!("answer-{index:04}"))],
                 record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
@@ -10290,6 +10368,7 @@ mod tests {
                         expected_generation: 0,
                         turn_id: "other-turn".into(),
                         label: None,
+                        channel_source: None,
                         expected_transcript_rows: None,
                     },
                 ),
@@ -10362,6 +10441,7 @@ mod tests {
                     expected_generation: 0,
                     turn_id: "turn-after-capture".into(),
                     label: None,
+                    channel_source: None,
                     expected_transcript_rows: None,
                 },
             )
@@ -10423,6 +10503,7 @@ mod tests {
                     expected_generation: 0,
                     turn_id: "terminal-boundary".into(),
                     label: None,
+                    channel_source: None,
                     expected_transcript_rows: Some(0),
                 },
             )
@@ -10479,6 +10560,7 @@ mod tests {
                         expected_generation: 0,
                         turn_id: turn.into(),
                         label: None,
+                        channel_source: None,
                         expected_transcript_rows: Some(prior_rows),
                     },
                 )
@@ -10718,6 +10800,7 @@ mod tests {
                     expected_generation: 0,
                     turn_id: "shared-turn".into(),
                     label: None,
+                    channel_source: None,
                     expected_transcript_rows: None,
                 },
             )
@@ -10770,6 +10853,7 @@ mod tests {
                     expected_generation: 0,
                     turn_id: "later-parent-turn".into(),
                     label: None,
+                    channel_source: None,
                     expected_transcript_rows: None,
                 },
             )
@@ -10898,6 +10982,7 @@ mod tests {
                     expected_generation: 3,
                     turn_id: "pending-parent-turn".into(),
                     label: None,
+                    channel_source: None,
                     expected_transcript_rows: None,
                 },
             )
@@ -10981,6 +11066,7 @@ mod tests {
                     expected_generation: 0,
                     turn_id: "other-turn".into(),
                     label: None,
+                    channel_source: None,
                     expected_transcript_rows: Some(0),
                 },
             )
@@ -11057,6 +11143,7 @@ mod tests {
             expected_generation: 0,
             turn_id: "anchored-turn".into(),
             label: None,
+            channel_source: None,
             expected_transcript_rows: Some(1),
         };
         let journal = json!({"id": "anchored-turn", "admitted_transcript_row": 2});
@@ -11066,6 +11153,7 @@ mod tests {
             expected_generation: 0,
             turn_id: "anchored-turn".into(),
             label: None,
+            channel_source: None,
             expected_transcript_rows: Some(0),
         };
         let before = store.revision().await?;
@@ -11173,6 +11261,29 @@ mod tests {
     }
 
     async fn check_turn(store: MemoryStore) -> Result<()> {
+        check_turn_source(store, None).await
+    }
+
+    #[tokio::test]
+    async fn channel_source_survives_checkpoint_retry_additions_and_settlement() -> Result<()> {
+        kuru_memory::test_support::closing(async {
+            let source = ChannelSource {
+                channel: "service".into(),
+                conversation: "workspace:-101:thread.42".into(),
+            };
+            Box::pin(check_turn_source(
+                MemoryStore::temporary().await?,
+                Some(Box::new(source)),
+            ))
+            .await
+        })
+        .await
+    }
+
+    async fn check_turn_source(
+        store: MemoryStore,
+        source: Option<Box<ChannelSource>>,
+    ) -> Result<()> {
         let transcript = format!("{}/transcript/turn-session", store.history_scope());
         store
             .create_session_catalog("turn-session", Mode::Ifs, "")
@@ -11181,6 +11292,7 @@ mod tests {
             expected_generation: 0,
             turn_id: "turn-1".into(),
             label: Some("first question".into()),
+            channel_source: source.clone(),
             expected_transcript_rows: None,
         };
         let admission_id = Uuid::new_v4();
@@ -11216,6 +11328,7 @@ mod tests {
             Some(record)
                 if record.turn_id == "turn-1"
                     && record.settlement == PublicTurnSettlement::Pending
+                    && record.channel_source == source
                     && record.user_entry == Some(Message::text("user", "question"))
         ));
         assert_eq!(
@@ -11243,6 +11356,7 @@ mod tests {
             retryable.pending.as_ref(),
             Some(record)
                 if record.settlement == PublicTurnSettlement::Pending
+                    && record.channel_source == source
                     && record.speaker_id.as_deref() == Some("kuru-interruption")
                     && record.terminal_entries
                         == [Message::text("kuru-interruption", "interrupted")]
@@ -11324,6 +11438,7 @@ mod tests {
             [PublicTranscriptEntry::Turn { record }]
                 if record.turn_id == "turn-1"
                     && record.settlement == PublicTurnSettlement::Completed
+                    && record.channel_source == source
                     && record.speaker_id.as_deref() == Some("part-a")
                     && record.added_inputs.as_deref().is_some_and(|group| group.after_terminal_entries == 1)
                     && record.additions() == [TurnAddition {
@@ -11417,6 +11532,7 @@ mod tests {
                     expected_generation: 0,
                     turn_id: "old-turn".into(),
                     label: None,
+                    channel_source: None,
                     expected_transcript_rows: None,
                 },
             )
@@ -11445,6 +11561,7 @@ mod tests {
                     expected_generation: 0,
                     turn_id: "later-turn".into(),
                     label: None,
+                    channel_source: None,
                     expected_transcript_rows: None,
                 },
             )
@@ -11505,6 +11622,7 @@ mod tests {
                     expected_generation: 0,
                     turn_id: "newest-turn".into(),
                     label: None,
+                    channel_source: None,
                     expected_transcript_rows: None,
                 },
             )
@@ -15355,6 +15473,7 @@ mod tests {
             settlement: PublicTurnSettlement::Completed,
             user_entry: Some(Message::text("user", "backup question")),
             speaker_id: Some("part-a".into()),
+            channel_source: None,
             added_inputs: None,
             terminal_entries: vec![Message::text("assistant", "backup answer")],
             record_format: PUBLIC_TURN_RECORD_FORMAT.into(),
