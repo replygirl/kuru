@@ -463,7 +463,10 @@ UTF-8 file in the workspace. With `workspace-write`, you can also run
 `'done' | Set-Content -LiteralPath 'result.txt'`. Kuru checks each operation
 against the live directories. It never grants a program direct access to
 the project. Native programs, .NET file methods, module-qualified commands
-and child shells do not get these file commands.
+and child shells do not get these file commands. Windows may start child
+PowerShell sessions in `ConstrainedLanguage` mode because they have no
+directly writable temporary directory. Some .NET methods and types are
+unavailable there.
 
 | Operation                                 | Supported commands                                                       |
 | ----------------------------------------- | ------------------------------------------------------------------------ |

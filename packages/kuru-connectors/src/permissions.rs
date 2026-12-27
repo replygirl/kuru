@@ -659,7 +659,7 @@ impl PermissionService {
             #[cfg(not(windows))]
             text.push_str(". Existing public aliases can expose shared data");
             #[cfg(windows)]
-            text.push_str(". Use Get-Content, Set-Content, Add-Content and Get-ChildItem with literal paths. Only the initial shell gets these operations. No links, wildcards or recursive operations. The call is refused if Windows isolation is unavailable");
+            text.push_str(". Use Get-Content, Set-Content, Add-Content and Get-ChildItem with literal paths. Only the initial shell gets these operations. Child shells may run in ConstrainedLanguage mode. No links, wildcards or recursive operations. The call is refused if Windows isolation is unavailable");
             #[cfg(target_os = "macos")]
             text.push_str(". macOS blocks local services, posix_spawn and developer launchers such as git, make and python3. Exclude protected entries such as .git from recursive searches");
             #[cfg(target_os = "linux")]

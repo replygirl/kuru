@@ -2,7 +2,7 @@
 
 ## 1. Native authority and lifetime [critical]
 
-- [ ] 1.1 @integration (agent) run stock Windows PowerShell and a descendant on Windows x64 and Arm64 -> module imports, ordinary control, effective isolation and Job membership observed
+- [ ] 1.1 @integration (agent) run stock Windows PowerShell and a descendant on Windows x64 and Arm64 -> module imports, ordinary control, effective isolation, Job membership and removal of bootstrap storage before user code observed
 - [ ] 1.2 @integration (agent) compare synthetic private records and local listeners with and without network permission -> local connections and private reads fail for both restrictive profiles and their descendants
 - [ ] 1.3 @integration (agent) cancel or time out a running tree and stop a background command -> the owner observes termination and releases its scratch and reservations
 

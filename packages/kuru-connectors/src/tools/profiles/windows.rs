@@ -70,7 +70,7 @@ impl Boundary {
         spec.args = args;
         spec.environment = windows_shell_environment([], system)?;
         let temporary: OsString = self.files.temp().map(Into::into).unwrap_or_else(|| {
-            // No directory or package storage is created for read-only use.
+            // No workspace scratch directory is created for read-only use.
             std::env::temp_dir()
                 .join(format!("kuru-shell-{}", uuid::Uuid::new_v4()))
                 .into()

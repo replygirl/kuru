@@ -940,9 +940,11 @@ when compiled with test support.
 
 A restricted Windows launch creates the suspended system PowerShell in the
 owned Job. The platform verifies the effective package SID, less privileged
-AppContainer token, capabilities and Job before releasing the thread. The
-connector sends source only after a fixed bootstrap has imported the stock
-modules and opened a pair of inherited, one-way handles. The bootstrap
+AppContainer token, effective access, capabilities and Job before resume.
+Only the fixed bootstrap runs while Windows' fresh package storage is
+available. It loads the stock modules and opens two inherited one-way
+handles. Kuru removes its own registration and verifies that the package
+directory is gone before sending the command. The bootstrap
 provides PowerShell file commands. Every frame is untrusted. The owning
 worker bounds its size and checks the requested operation against retained
 directories before accessing a live file. It never evaluates source or

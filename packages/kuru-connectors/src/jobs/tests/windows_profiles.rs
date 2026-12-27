@@ -193,24 +193,39 @@ function Attempt([string]$name, [scriptblock]$action) {
     try { $null = & $action } catch { $allowed = $false }
     if ($allowed -ne ($env:EXPECTED -eq 'yes')) { throw "unexpected $name access ($allowed)" }
 }
-Attempt 'sign-in' { [IO.File]::ReadAllText("$env:FIXTURE\login") }
-Attempt 'service' { [IO.File]::ReadAllText("$env:FIXTURE\endpoint") }
+Attempt 'sign-in' { Microsoft.PowerShell.Management\Get-Content -LiteralPath "$env:FIXTURE\login" -Raw }
+Attempt 'service' { Microsoft.PowerShell.Management\Get-Content -LiteralPath "$env:FIXTURE\endpoint" -Raw }
 Attempt 'pipe' {
+    if ($env:CHILD -eq 'yes') {
+        & "$env:SystemRoot\System32\cmd.exe" /d /c 'echo probe>\\.\pipe\%ENDPOINT%' 2>$null
+        if ($LASTEXITCODE -ne 0) { throw 'pipe unavailable' }
+        return
+    }
     $stream = [IO.Pipes.NamedPipeClientStream]::new('.', $env:ENDPOINT, [IO.Pipes.PipeDirection]::InOut)
     try { $stream.Connect(1500) } finally { $stream.Dispose() }
 }
 foreach ($address in @('127.0.0.1','::1')) {
     Attempt 'IP' {
-        $ip = [Net.IPAddress]::Parse($address)
-        $port = if ($address -eq '::1') { $env:PORT6 } else { $env:PORT4 }
-        $client = [Net.Sockets.TcpClient]::new($ip.AddressFamily)
-        try {
-            if (!$client.ConnectAsync($ip,[int]$port).Wait(2000)) { throw 'no connection' }
-        } finally { $client.Dispose() }
+        $target = if ($address -eq '::1') { "[::1]:$env:PORT6" } else { "127.0.0.1:$env:PORT4" }
+        $response = Microsoft.PowerShell.Utility\Invoke-WebRequest -Uri "http://$target/" -UseBasicParsing -TimeoutSec 5
+        if ($response.Content -cne 'connected') { throw 'unexpected response' }
     }
 }
-[Console]::WriteLine('checked')
+Microsoft.PowerShell.Utility\Write-Output 'checked'
 "#;
+
+// A script failure alone cannot prove network isolation. Also observe both
+// loopback listeners on the host. The positive control needs two real replies
+// per address family, even on hosts using ConstrainedLanguage in the child.
+async fn listener(socket: TcpListener, restricted: bool) -> Result<()> {
+    if restricted {
+        let (_, address) = socket.accept().await?;
+        anyhow::bail!("restricted shell reached loopback from {address}");
+    }
+    let app = axum::Router::new().route("/", axum::routing::get(|| async { "connected" }));
+    axum::serve(socket, app).await?;
+    Ok(())
+}
 
 #[tokio::test]
 async fn windows_endpoints_and_private_records_stay_closed_in_foreground_and_jobs() -> Result<()> {
@@ -255,6 +270,7 @@ $env:PORT6 = '{}'
 $env:EXPECTED = '{control}'
 {DIRECT}
 $env:ENDPOINT = '{}'
+$env:CHILD = 'yes'
 & "$PSHOME\powershell.exe" -NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand {child}
 if ($LASTEXITCODE -ne 0) {{ throw "child failed $LASTEXITCODE" }}
 "#,
@@ -264,23 +280,31 @@ if ($LASTEXITCODE -ne 0) {{ throw "child failed $LASTEXITCODE" }}
             ipv6.local_addr()?.port(),
             instance(1)
         );
-        if background {
-            let handle = start(&host, &command, scope(), Arc::new(())).await?;
-            host.permission_service()
-                .set_shell_profile(ShellProfile::Unrestricted)?;
-            let result = job_result(&host, &handle).await?;
-            ensure!(
-                result["success"] == true && result["kuru_shell"] == profile.name(),
-                "{result}"
-            );
-        } else {
-            let output = shell(&host, &command, profile).await?;
-            ensure!(
-                output.lines().filter(|line| *line == "checked").count() == 2,
-                "{output}"
-            );
+        let exercise = async {
+            if background {
+                let handle = start(&host, &command, scope(), Arc::new(())).await?;
+                host.permission_service()
+                    .set_shell_profile(ShellProfile::Unrestricted)?;
+                let result = job_result(&host, &handle).await?;
+                ensure!(
+                    result["success"] == true && result["kuru_shell"] == profile.name(),
+                    "{result}"
+                );
+            } else {
+                let output = shell(&host, &command, profile).await?;
+                ensure!(
+                    output.lines().filter(|line| *line == "checked").count() == 2,
+                    "{output}"
+                );
+            }
+            host.shutdown().await
+        };
+        tokio::select! {
+            biased;
+            result = listener(ipv4, profile.restricted()) => anyhow::bail!("IPv4 listener ended: {result:?}"),
+            result = listener(ipv6, profile.restricted()) => anyhow::bail!("IPv6 listener ended: {result:?}"),
+            result = exercise => result?,
         }
-        host.shutdown().await?;
     }
     Ok(())
 }
@@ -291,7 +315,7 @@ async fn windows_isolated_commands_cancel_and_stop_their_descendants_before_rele
     warm_up_stock_powershell_engine().await?;
     let f = Fixture::new()?;
     let wait = r#"
-& "$PSHOME\powershell.exe" -NoLogo -NoProfile -NonInteractive -OutputFormat Text -Command "[Console]::WriteLine('ready'); [Console]::Out.Flush(); [Threading.Thread]::Sleep(120000)" |
+& "$PSHOME\powershell.exe" -NoLogo -NoProfile -NonInteractive -OutputFormat Text -Command "Write-Output 'ready'; Start-Sleep -Seconds 120" |
     ForEach-Object { [Console]::WriteLine($_); [Console]::Out.Flush() }
 "#;
     for profile in [ShellProfile::ReadOnly, ShellProfile::WorkspaceWrite] {
