@@ -1,0 +1,14 @@
+[tasks."build"]
+run = "cargo build -p kuru-gateway --all-features --locked"
+
+[tasks."build:release"]
+run = "cargo build -p kuru-gateway --release --all-features --locked"
+
+[tasks."test"]
+run = "cargo test -p kuru-gateway --all-targets --all-features --locked --no-fail-fast"
+
+[tasks."typecheck"]
+run = "cargo check -p kuru-gateway --all-targets --all-features --locked"
+
+[tasks."lint"]
+run = "cargo clippy -p kuru-gateway --all-targets --all-features --locked -- -D warnings"
