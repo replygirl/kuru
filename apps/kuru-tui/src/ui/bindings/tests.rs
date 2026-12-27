@@ -571,6 +571,33 @@ fn paint(view: &mut crate::ui::View, width: u16, height: u16) -> String {
 }
 
 #[test]
+fn argument_hint_tracks_the_action_that_handles_the_draft() -> anyhow::Result<()> {
+    let mut view = fixture();
+    view.keys
+        .configure("composer.send=['Ctrl+T']\npalette.accept=['Alt+T']")?;
+    let accept = press(alt(Char('t')));
+    let send = press(ctrl(Char('t')));
+    view.paste("/mode dia");
+    let screen = paint(&mut view, 80, 24);
+    assert!(screen.contains("Ctrl+T run as typed"), "{screen}");
+    assert!(!screen.contains("Alt+T accept"), "{screen}");
+    assert!(view.key(accept).is_none());
+    assert_eq!(view.input, "/mode dia");
+
+    view.key(press(plain(Down)));
+    let screen = paint(&mut view, 80, 24);
+    assert!(screen.contains("Alt+T accept"), "{screen}");
+    assert!(view.key(accept).is_none());
+    assert_eq!(view.input, "/mode dialogical");
+
+    view.key(press(plain(Tab)));
+    let screen = paint(&mut view, 80, 24);
+    assert!(screen.contains("Ctrl+T run as typed"), "{screen}");
+    assert_eq!(view.key(send).as_deref(), Some("/mode dialogical"));
+    Ok(())
+}
+
+#[test]
 fn a_blocked_clipboard_uses_the_persons_actual_mouse_release_action() -> anyhow::Result<()> {
     let mut view = fixture();
     view.keys.configure("global.mouse=['Alt+W']")?;

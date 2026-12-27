@@ -206,11 +206,19 @@ async fn native_palette_narrows_fills_and_runs_only_the_selected_command() -> Re
         press(&mut terminal, KeyCode::Esc)?;
         draft(&mut terminal, "/mode", &["↵ send"])?;
         terminal.send(b" po")?;
-        draft(&mut terminal, "/mode po", &["[NAME|@ID]", "0/1"])?;
+        draft(
+            &mut terminal,
+            "/mode po",
+            &["[NAME|@ID]", "0/1", "↵ run as typed"],
+        )?;
         press(&mut terminal, KeyCode::Down)?;
-        draft(&mut terminal, "/mode po", &["› polyvagal", "1/1"])?;
+        draft(
+            &mut terminal,
+            "/mode po",
+            &["› polyvagal", "1/1", "↵ accept"],
+        )?;
         press(&mut terminal, KeyCode::Enter)?;
-        draft(&mut terminal, "/mode polyvagal", &["0/1"])?;
+        draft(&mut terminal, "/mode polyvagal", &["0/1", "↵ run as typed"])?;
         ensure!(requests.is_empty(), "completion dispatched a prompt");
         for _ in 0.."/mode polyvagal".len() {
             press(&mut terminal, KeyCode::Backspace)?;

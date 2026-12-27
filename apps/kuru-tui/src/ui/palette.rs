@@ -36,6 +36,12 @@ impl CommandCompletion {
     pub fn values(&self) -> bool {
         self.token.start != 0
     }
+
+    pub fn accepts_selection(&self) -> bool {
+        // Tab retains the value's index for cycling, but the next submit
+        // belongs to the composer until the user moves the highlight.
+        self.selected.is_some() && (!self.values() || self.moved)
+    }
 }
 
 impl View {
@@ -179,16 +185,21 @@ impl View {
                 }
                 return self.fill_suggestion(false);
             }
-            KeyAction::PaletteAccept if list.selected.is_some() => {
-                if list.values() && !list.moved {
-                    return false;
-                }
+            KeyAction::PaletteAccept if list.accepts_selection() => {
                 if self.fill_suggestion(true) {
                     return true;
                 }
                 // The selected command owns the gesture even if the
                 // composer's independent Send action uses a different key.
                 *composer = KeyAction::Send;
+                return false;
+            }
+            KeyAction::PaletteAccept => {
+                // Preserve Send and other composer bindings, but keep an
+                // otherwise unused Alt shortcut out of the draft.
+                if *composer == KeyAction::Unbound {
+                    *composer = action;
+                }
                 return false;
             }
             _ => return false,

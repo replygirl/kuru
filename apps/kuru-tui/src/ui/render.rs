@@ -2312,7 +2312,9 @@ fn draw_footer(frame: &mut Frame<'_>, view: &View, mut area: Rect) {
     }
     if let Some(list) = view.palette().filter(|list| !list.hits.is_empty()) {
         let current = list.selected.map_or(0, |i| i + 1);
-        let keys = if area.width >= 56 {
+        let keys = if area.width >= 56 && !list.accepts_selection() {
+            legend!(view.keys, "", PalettePrevious/PaletteNext => "↑↓", " move · ", Fill => "Tab", " fill · ", Send => "↵", " run as typed · ", PaletteClose => "Esc", " close")
+        } else if area.width >= 56 {
             legend!(view.keys, "", PalettePrevious/PaletteNext => "↑↓", " select · ", Fill => "Tab", " fill · ", PaletteAccept => "↵", " accept · ", PaletteClose => "Esc", " close")
         } else if area.width >= 34 {
             legend!(view.keys, "", PalettePrevious/PaletteNext => "↑↓", " · ", Fill => "Tab", " fill · ", PaletteClose => "Esc", " close")
