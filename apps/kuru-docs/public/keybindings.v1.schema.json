@@ -31,7 +31,8 @@
           "history",
           "parts",
           "notes",
-          "images"
+          "images",
+          "dictate"
         ]
       },
       "additionalProperties": {

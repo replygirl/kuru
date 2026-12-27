@@ -15,6 +15,7 @@ pub(crate) enum CommandId {
     Auth,
     Clear,
     Clients,
+    Voice,
     Compact,
     Condition,
     Config,
@@ -467,6 +468,12 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
         summary: "Inspect standing and reverse changes",
     },
     CommandSpec {
+        id: CommandId::Voice,
+        name: "/voice",
+        usage: "/voice [local|chatgpt|read on|off|assign NAME kal|slt|stop|off]",
+        summary: "Choose dictation and read public replies aloud",
+    },
+    CommandSpec {
         id: CommandId::Workers,
         name: "/workers",
         usage: "/workers",
@@ -495,7 +502,7 @@ impl CommandRequest<'_> {
     pub(crate) fn while_busy(self) -> BusyAction {
         use CommandId::*;
         match self.id {
-            Theme | Clients | Jobs => BusyAction::Now,
+            Theme | Clients | Jobs | Voice => BusyAction::Now,
             Metrics if matches!(self.args, "" | "json") => BusyAction::Now,
             Metrics => BusyAction::Refuse("Usage: /metrics [json]"),
             Exercise if self.args == "exit" => BusyAction::Now,
@@ -628,6 +635,7 @@ impl Suggestion {
             self.id,
             Some(
                 Copy | Quit
+                    | Voice
                     | Keybindings
                     | Login
                     | Logout

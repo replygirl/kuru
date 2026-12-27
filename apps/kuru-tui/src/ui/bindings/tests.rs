@@ -44,10 +44,10 @@ fn held_shift_preserves_edits_and_explicit_bindings_win() -> anyhow::Result<()> 
 fn unavailable_alt_actions_never_type_into_the_draft() -> anyhow::Result<()> {
     let mut view = fixture();
     view.keys
-        .configure("composer.parts = ['Alt+V']\ncomposer.queue = ['Alt+M']")?;
+        .configure("composer.parts = ['Alt+X']\ncomposer.queue = ['Alt+M']")?;
     view.paste("keep this");
     view.busy = true;
-    assert!(view.key(press(alt(Char('v')))).is_none());
+    assert!(view.key(press(alt(Char('x')))).is_none());
     view.busy = false;
     assert!(view.key(press(alt(Char('m')))).is_none());
     assert_eq!(view.input, "keep this");
@@ -337,6 +337,7 @@ fn invalid_or_conflicting_keys_leave_the_original_mapping_intact() {
             "edit.up=['Ctrl+T']\nnavigation.model=['ctrl+t']",
             "navigation.model",
         ),
+        ("composer.parts=['Alt+V']", "composer.dictate"),
         ("palette.fill=['Ctrl+P']", "composer.parts"),
         ("note_edit.clear=['F2']", "note.confirm"),
         ("note.close=['g']", "note.close"),
@@ -453,7 +454,7 @@ fn explicit_editor_creates_once_and_never_changes_the_current_snapshot() -> anyh
 fn named_help_and_command_completion_follow_the_current_personal_source() -> anyhow::Result<()> {
     let mut view = fixture();
     let text = EXAMPLE.replace("[navigation]", "[navigation]\ntheme=['Alt+G']");
-    let text = text.replace("[composer]", "[composer]\nparts=['Alt+V']\nnotes=['Alt+U']");
+    let text = text.replace("[composer]", "[composer]\nparts=['Alt+X']\nnotes=['Alt+U']");
     view.keys.configure(&text)?;
     let help = view.command_registry.help_text(&view.keys);
     for label in [
@@ -461,7 +462,7 @@ fn named_help_and_command_completion_follow_the_current_personal_source() -> any
         "Ctrl+L models",
         "7/Alt+7 Once",
         "0/Alt+0 Deny",
-        "Alt+V",
+        "Alt+X",
         "Alt+U",
         "/keybindings",
     ] {
@@ -480,7 +481,7 @@ fn named_help_and_command_completion_follow_the_current_personal_source() -> any
     }
     assert!(help.contains("(Alt+G)") && !help.contains("(F1)"));
     let choices = view.command_registry.suggestions("/parts", &view.keys);
-    assert!(choices[0].summary.contains("Alt+V"));
+    assert!(choices[0].summary.contains("Alt+X"));
     let screen = paint(&mut view, 128, 40);
     assert!(
         screen.contains("Ctrl+T send") && !screen.contains("↵ send"),

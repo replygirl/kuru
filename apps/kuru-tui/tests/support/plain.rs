@@ -280,7 +280,7 @@ async fn native_plain_numbers_are_independent_of_approval_and_send_keys() -> Res
     .await
 }
 
-fn focus(term: &mut Terminal, gained: bool) -> Result<()> {
+pub(super) fn focus(term: &mut Terminal, gained: bool) -> Result<()> {
     #[cfg(unix)]
     return term.send(if gained { b"\x1b[I" } else { b"\x1b[O" });
     #[cfg(windows)]
@@ -355,6 +355,60 @@ async fn native_plain_personal_notifications_need_new_unfocused_work() -> Result
             }
         }
         Ok(())
+    })
+    .await
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_plain_voice_announces_changes_and_respects_the_personal_toggle() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = SERIAL.lock().await;
+        let sandbox = Sandbox::warmed().await?;
+        let (mut rx, _server) = scripted_provider(&sandbox, "").await?;
+        fs::write(
+            config(&sandbox).with_file_name("keybindings.toml"),
+            "composer.dictate=['Ctrl+T']",
+        )?;
+        let mut term = start(
+            &sandbox,
+            &[("KURU_TEST_VOICE", "draft")],
+            &["--plain"],
+            "--plain",
+        )?;
+        let mut pos = term.output.len();
+        term.send(b"/voice local\r")?;
+        pos = settled(&mut term, pos, &["Ctrl+T dictate"], "You>")?;
+        term.send(b"/voice read on\r")?;
+        pos = settled(&mut term, pos, &["Read aloud local"], "You>")?;
+        control(&mut term, 't')?;
+        pos = settled(&mut term, pos, &["Recording", "Ctrl+T finish"], "You>")?;
+        control(&mut term, 't')?;
+        pos = settled(&mut term, pos, &["Ctrl+T dictate"], "You> yes")?;
+        ensure!(rx.is_empty());
+        term.send(b" edited\r")?;
+        next(&mut term, &mut rx, "yes edited", "fixture")?
+            .send(Some("PUBLIC_VOICE_DONE"))
+            .unwrap();
+        pos = settled(&mut term, pos, &["PUBLIC_VOICE_DONE", "Esc stop"], "You>")?;
+        capture(&term, "voice")?;
+        // Plain mode normally translates Esc into the menu's cancel action.
+        term.send(b"review\r")?;
+        next(&mut term, &mut rx, "review", "fixture")?
+            .send(Some("write:REFUSED"))
+            .unwrap();
+        pos = settled(&mut term, pos, &["Tool approval", "4. Deny"], "Choice>")?;
+        palette::press(&mut term, crossterm::event::KeyCode::Esc)?;
+        pos = settled(&mut term, pos, &["Voice stopped"], "Choice>")?;
+        ensure!(rx.is_empty());
+        term.send(b"4\r")?;
+        next(&mut term, &mut rx, "review", "fixture")?
+            .send(Some("DENIED_DONE"))
+            .unwrap();
+        settled(&mut term, pos, &["DENIED_DONE"], "You>")?;
+        ensure!(!sandbox.project.join("queued.txt").exists());
+        quit(&mut term)
     })
     .await
 }

@@ -58,7 +58,7 @@ crossterm = { workspace = true, features = ["event-stream", "osc52", "use-dev-tt
 futures.workspace = true
 kuru-archive.workspace = true
 kuru-core.workspace = true
-kuru-platform.workspace = true
+kuru-platform = { workspace = true, features = ["audio"] }
 kuru-memory.workspace = true
 kuru-connectors.workspace = true
 kuru-runtime.workspace = true

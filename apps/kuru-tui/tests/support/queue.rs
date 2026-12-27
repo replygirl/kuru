@@ -356,6 +356,9 @@ mod themes;
 #[cfg(windows)]
 #[path = "typed_characters.rs"]
 mod typed_characters;
+#[cfg(feature = "test-support")]
+#[path = "voice.rs"]
+mod voice;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_help_keys_shows_local_defaults_at_two_widths() -> Result<()> {
