@@ -519,11 +519,15 @@ establish compatibility with every server release, model or chat template.
 | [vLLM](https://docs.vllm.ai/en/stable/features/tool_calling/) | Indexed parallel calls, argument fragments and a final usage-only chunk. Configure a parser that supports your model and automatic tool choice. |
 | [DeepSeek](https://api-docs.deepseek.com/guides/thinking_mode) | Private `reasoning_content` replay within a tool exchange and token counts on the final choice. Thinking mode can require reasoning from earlier assistant turns when tools are available. |
 
-No live server or hosted model has been checked for this adapter. To run the
-separate opt-in test, set `KURU_TEST_CHAT_URL` to a numeric loopback HTTP
+A separate live test on macOS arm64 passed with Ollama 0.35.1 and
+`qwen3:4b-instruct-2507-q4_K_M` (model digest `0edcdef34593`). Kuru streamed
+a turn over loopback, used `file_read` to read a fresh token from `proof.txt`
+in an isolated project and returned the token in the reply. This checks one
+local configuration. Hosted services remain unverified.
+
+To run the opt-in test, set `KURU_TEST_CHAT_URL` to a numeric loopback HTTP
 base such as `http://127.0.0.1:11434/v1` and `KURU_TEST_CHAT_MODEL` to a
-locally installed tool-capable model. The isolated project asks the model to
-read a fresh token from `proof.txt` and checks the reply for that token.
+locally installed tool-capable model.
 
 ```sh
 mise run //packages/kuru-memory:prefetch

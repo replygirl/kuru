@@ -336,11 +336,15 @@ the current part's private thinking back to that server during its tool
 rounds. It discards the thinking after the exchange. Servers requiring
 thinking from an earlier conversation may refuse a later request.
 
-Kuru's loopback tests cover [Ollama](https://docs.ollama.com/api/openai-compatibility)
+Kuru's protocol fixtures cover [Ollama](https://docs.ollama.com/api/openai-compatibility)
 without a key, [vLLM](https://docs.vllm.ai/en/stable/features/tool_calling/)
 with parallel calls and [DeepSeek](https://api-docs.deepseek.com/guides/thinking_mode)
-with private reasoning. These are protocol fixtures. No live deployment
-has been verified for this adapter.
+with private reasoning.
+
+In a separate live test on macOS arm64, Ollama 0.35.1 with
+`qwen3:4b-instruct-2507-q4_K_M` completed a streamed turn. The model used
+`file_read` to retrieve a fresh token and returned it in the reply. Other
+model and server combinations may handle tools differently.
 
 ## Try the pool offline
 
