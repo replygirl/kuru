@@ -242,6 +242,40 @@ fn an_opportunity_can_pass_skip_rest_and_return_by_completed_turn() -> Result<()
 }
 
 #[test]
+fn a_failed_recovery_tier_yields_to_the_earlier_tiers_it_was_resting() -> Result<()> {
+    let layout = resolved(&[(
+        "layout.order",
+        json!({
+            "tiers":[{"unit":"a"},{"unit":"b"},{"unit":"c"}],"return_after":3
+        }),
+    )])?;
+    let peers =
+        |ids: &[&str]| -> BTreeSet<String> { ids.iter().map(|id| (*id).to_owned()).collect() };
+    let reports = BTreeMap::new();
+    let (rest, _) = layout.settle(&Progress::default(), Some(1), &reports, None);
+    assert_eq!(
+        layout.opportunity(&rest, &peers(&["a", "b", "c"]), None),
+        Some((1, Reason::Recovering))
+    );
+    // A later tier still goes first. The resting one follows it.
+    assert_eq!(
+        layout.opportunity(&rest, &peers(&["a", "c"]), Some(1)),
+        Some((2, Reason::Failed))
+    );
+    assert_eq!(
+        layout.opportunity(&rest, &peers(&["a"]), Some(2)),
+        Some((0, Reason::Failed))
+    );
+    assert_eq!(layout.opportunity(&rest, &peers(&[]), Some(0)), None);
+    // Its answer ends the recovery, as it would on a later turn.
+    let (clear, _) = layout.settle(&rest, Some(0), &reports, None);
+    assert_eq!(clear, Progress::default());
+    // Outside a recovery, an earlier tier has already had its turn.
+    assert_eq!(layout.opportunity(&clear, &peers(&["a"]), Some(1)), None);
+    Ok(())
+}
+
+#[test]
 fn a_region_moves_once_per_completed_turn_and_only_in_its_own_direction() -> Result<()> {
     let layout = resolved(&[
         ("layout.regions", json!({"near":["a","b"]})),

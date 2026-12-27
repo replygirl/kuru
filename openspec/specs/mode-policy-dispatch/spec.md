@@ -191,6 +191,10 @@ The runtime SHALL keep wordless contributions distinct from attributed text. Eac
 - **WHEN** a checked pair speaks publicly
 - **THEN** the listener sees separately attributed public responses and neither private draft is used as a public response.
 
+#### Scenario: A second speaker who cannot answer
+- **WHEN** the second speaker of an exchange has no place in the turn, or fails after the first has answered
+- **THEN** a missing place stops the turn before either speaks, and a later failure keeps the first answer with a label that names who did not reply.
+
 ### Requirement: Isolated observation
 The observer SHALL receive only the process or public content permitted by the declaration. An observation SHALL NOT route work, publish a message to an actor, influence selection or execute a tool.
 

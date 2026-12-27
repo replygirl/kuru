@@ -210,9 +210,9 @@ impl Harness {
                     summary["settlement"] = json!(final_record);
                 }
             }
-            let line = format!("Recorded interaction (data): {summary}\n");
+            let line = prompts::recorded_interaction(&summary.to_string());
             if line.len() > remaining {
-                instructions.push_str("Additional interaction records omitted by size.\n");
+                instructions.push_str(prompts::OMITTED_INTERACTIONS);
                 break;
             }
             remaining -= line.len();
@@ -335,6 +335,9 @@ impl Harness {
                     .any(|part| part.active && part.id == *id)),
             "conflict participants changed"
         );
+        // The checked snapshot can hold another session's changes. Publishing
+        // for this relationship leaves the running turn's own roster in place.
+        let relation = relation.clone();
         self.tool_batches
             .serial_effect(sender)
             .store(true, Ordering::Release);
@@ -344,7 +347,7 @@ impl Harness {
                 snapshot.expectation,
                 vec![(key.clone(), serde_json::to_value(&next)?)],
                 false,
-                None,
+                Some(relation),
                 vec![(key, expected)],
             )
             .await

@@ -80,19 +80,23 @@ impl Harness {
             .activation(id, current, &self.topology.parts)
     }
 
+    /// Every draft in `sources` is evidence for a standing link. Only the
+    /// admitted parts can be its targets, and only they keep a level.
     fn activation_levels(
         &self,
-        candidates: &BTreeSet<String>,
+        sources: &BTreeSet<String>,
+        admitted: &BTreeSet<String>,
         record: bool,
     ) -> BTreeMap<String, f64> {
-        let mut levels = candidates
+        let mut levels = sources
             .iter()
             .filter_map(|id| {
                 self.current_activation(id, !self.activation.direct)
                     .map(|level| (id.clone(), level))
             })
             .collect();
-        self.influence(candidates, &mut levels, record);
+        self.influence(admitted, &mut levels, record);
+        levels.retain(|id, _| admitted.contains(id));
         if let Some(settings) = &self.activation.learned {
             // Include admitted outside signals and links. A missing signal
             // stays missing, and history cannot restore a withheld one.
@@ -124,6 +128,7 @@ impl Harness {
         let policy = self.profile.activation;
         let mut live = self.available_actors();
         let allowed = |id: &str| self.profile.eligible.allows(id, &self.topology.parts);
+        let drafts = candidates.intersection(&live).cloned().collect();
         let mut candidates = candidates
             .intersection(&live)
             .filter(|id| allowed(id))
@@ -136,7 +141,7 @@ impl Harness {
             .cloned()
             .collect::<BTreeSet<_>>();
         let drafted = !self.activation.direct;
-        let mut activation = self.activation_levels(&candidates, true);
+        let mut activation = self.activation_levels(&drafts, &candidates, true);
         let cue = self.current_cue();
         for (id, current) in &mut activation {
             // History records the original report. Only this selection
@@ -321,7 +326,7 @@ impl Harness {
                     },
                 );
             }
-            for (id, value) in self.activation_levels(candidates, false) {
+            for (id, value) in self.activation_levels(candidates, candidates, false) {
                 session.activation_history.insert(
                     id,
                     PriorActivation {

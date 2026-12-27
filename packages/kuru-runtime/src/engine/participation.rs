@@ -7,6 +7,8 @@ use kuru_core::participation::{Change, Reason, Selection, Shape};
 pub(super) struct Plan {
     pub(super) shape: Shape,
     pub(super) asked: BTreeSet<String>,
+    /// The second speaker of an exchange holds a place before it is asked.
+    reserved: Option<String>,
     previous_focus: Option<String>,
     task_candidates: Vec<String>,
 }
@@ -192,6 +194,7 @@ impl Harness {
         Ok(Plan {
             shape,
             asked,
+            reserved: None,
             previous_focus,
             task_candidates,
         })
@@ -200,7 +203,26 @@ impl Harness {
 
 impl Plan {
     pub(super) fn has_place(&self, id: &str) -> bool {
-        self.asked.contains(id) || self.shape.limit().is_none_or(|k| self.asked.len() < k)
+        let reserved = self
+            .reserved
+            .as_deref()
+            .filter(|held| !self.asked.contains(*held));
+        self.asked.contains(id)
+            || reserved == Some(id)
+            || self
+                .shape
+                .limit()
+                .is_none_or(|k| self.asked.len() + usize::from(reserved.is_some()) < k)
+    }
+
+    /// Replaces any earlier reservation, since a turn has one public voice.
+    pub(super) fn reserve(&mut self, id: Option<&str>) -> Result<()> {
+        self.reserved = None;
+        if let Some(id) = id {
+            ensure!(self.has_place(id), "turn shortlist is full");
+            self.reserved = Some(id.to_owned());
+        }
+        Ok(())
     }
 
     /// Repeated work for one actor uses the same place. A consultation is

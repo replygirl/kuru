@@ -5274,7 +5274,7 @@ impl Harness {
             if kind == ActorPhase::Speak
                 && let Some((matter, _)) = &self.activation.matter
             {
-                conflicts.push_str(&format!("Current internal matter: {matter}. Address it within your work. Do not ask the person to participate in a procedure.\n"));
+                conflicts.push_str(&prompts::internal_matter(matter));
             }
         }
         let (instructions, shared) = prompts::instructions(
@@ -6792,6 +6792,7 @@ impl Harness {
                 cancellation,
             )
             .await?;
+        self.reserve_exchange(&mut actions.participation)?;
         let mut inputs = current_request(&request);
 
         let mut response = None;
@@ -6821,6 +6822,7 @@ impl Harness {
                             cancellation,
                         )
                         .await?;
+                    self.reserve_exchange(&mut actions.participation)?;
                     inputs = current_request(&request);
                     response = None;
                 }
