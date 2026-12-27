@@ -1147,16 +1147,21 @@ impl ToolHost {
             .advertises(&PermissionSelector::native(NativeTool::Shell))
         {
             let authority = self.permissions.shell_description()?;
+            let location = if cfg!(windows) {
+                "for the project"
+            } else {
+                "in the project cwd"
+            };
             specs.push(spec(
                 "shell",
                 &format!(
-                    "Execute in the project cwd. Shell profile: {authority}. Restricted profiles require OS enforcement or the command is refused. Only the documented compatibility environment is inherited. Output is capped. The default stops after 30 seconds without bounded progress. Set timeout_ms for a total of up to 120 seconds."
+                    "Execute a command {location}. Shell profile: {authority}. Restricted profiles require OS enforcement or the command is refused. Only the documented compatibility environment is inherited. Output is capped. The default stops after 30 seconds without bounded progress. Set timeout_ms for a total of up to 120 seconds."
                 ),
                 &["command"],
                 &["command"],
             ));
             let background = format!(
-                "Start one command in the project cwd. Shell profile: {authority}. Restricted profiles require OS enforcement or the command is refused. It runs until exit, stop or session end, without a time limit. Save the returned handle."
+                "Start one command {location}. Shell profile: {authority}. Restricted profiles require OS enforcement or the command is refused. It runs until exit, stop or session end, without a time limit. Save the returned handle."
             );
             for (selector, name, description, field) in [
                 (

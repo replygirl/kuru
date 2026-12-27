@@ -158,13 +158,16 @@ impl Channel {
             storage
                 .retire()
                 .map_err(|_| SetupRefused("Windows bootstrap storage could not be retired"))?;
-            boundary.permissions.check_shell(boundary.selected)?;
             // blocking-review: The retained owner revalidates its pinned local directories.
             boundary
                 .files
                 .ready()
                 .map_err(|_| SetupRefused("Windows shell roots changed"))?;
-            Ok(())
+            boundary
+                .permissions
+                .check_shell(boundary.selected)
+                .map_err(|_| SetupRefused("Windows shell selection changed before execution"))?;
+            control.check_launch()
         };
         send_source(&mut self.requests, &mut self.replies, command, recheck).await
     }

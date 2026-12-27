@@ -8,6 +8,12 @@ function Invoke-KuruFile([byte]$Op, [string]$Path, [string]$Text = '', [switch]$
     if (!$Path -or ([IO.Path]::IsPathRooted($Path) -and $Path -notmatch '^[a-z]:[\\/]')) {
         throw 'Expected a literal relative path or an absolute drive path.'
     }
+    # .NET Framework may trim these before the host can check the spelling.
+    foreach ($part in ($Path -split '[\\/]')) {
+        if ($part -notin '.', '..' -and $part -match '[. ]$') {
+            throw 'A literal path component cannot end with a space or period.'
+        }
+    }
     $full = [IO.Path]::GetFullPath([IO.Path]::Combine($script:KuruLocation, $Path))
     if ($script:KuruUtf8.GetByteCount($full) -gt 32768 -or $script:KuruUtf8.GetByteCount($Text) -gt 1MB) {
         throw 'File request exceeds the supported size.'

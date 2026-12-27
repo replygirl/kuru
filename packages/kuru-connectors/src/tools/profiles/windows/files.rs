@@ -113,7 +113,9 @@ impl Files {
         let directory = Dir::open_ambient_dir(&root, ambient_authority())?;
         held.verify_handle(&directory.try_clone()?.into_std_file())?;
         self.roots.push(Root {
-            display: display(&root)?.to_owned(),
+            display: display(&root)?
+                .trim_end_matches(['\\', '/'])
+                .replace('/', "\\"),
             files: FileTools {
                 directory: Arc::new(directory),
                 root_guard: Arc::new(held),
@@ -219,7 +221,10 @@ impl Files {
             data.len() <= MAX_DATA && (data.is_empty() || matches!(op, 4..=6)),
             "invalid data"
         );
-        let (root, relative) = self.select(path)?;
+        let bare = path.trim_end_matches('\\');
+        let directory = bare != path;
+        ensure!(!directory || matches!(op, 1 | 2 | 7), "expected a file");
+        let (root, relative) = self.select(bare)?;
         ensure!(!write || relative != ".", "cannot replace a shell root");
         let (_, name, parent) = root.files.path(&relative, write)?;
         let path = if relative == "." {
@@ -240,7 +245,11 @@ impl Files {
         let name = name.as_os_str();
         active()?;
         match op {
-            1 => encode(&Item::checked(&path)?),
+            1 => {
+                let item = Item::checked(&path)?;
+                ensure!(!directory || item.directory, "expected a directory");
+                encode(&item)
+            }
             2 => list(&path, root, active),
             3 => {
                 let mut body = Vec::new();

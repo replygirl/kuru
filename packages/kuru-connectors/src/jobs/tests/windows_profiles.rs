@@ -100,6 +100,10 @@ foreach ($name in @('alias','reserved\login','reserved\endpoint','.GIT\config',"
     Deny { Set-Content $name bad }
 }
 Deny { Set-Content AGENTS.md bad }
+Deny { Set-Content 'readable.' bad }
+Deny { Set-Content 'readable ' bad }
+if ((Get-Content readable -Raw) -cne 'ok') { throw 'ambiguous path changed file' }
+if ('readable' -notin (Get-ChildItem '.\' -Name)) { throw 'directory spelling' }
 Deny { Set-Content "$extra\settings\prompt" bad }
 Deny { Set-Content $outside bad }
 Deny { [IO.File]::WriteAllText("$env:KURU_WORKSPACE\direct","bad") }

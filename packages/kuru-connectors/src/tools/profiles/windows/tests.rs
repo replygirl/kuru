@@ -125,7 +125,7 @@ async fn live_files_check_raw_requests_aliases_and_configuration_for_every_root(
         ..Default::default()
     };
     policy.shell.profile = ShellProfile::WorkspaceWrite;
-    policy.shell.writable_directories.push(extra.clone());
+    policy.shell.writable_directories.push(extra.join(""));
     let host = ToolHost::new(&root, &policy)?
         .with_directory_exclusion(Arc::new(DirectoryExclusion::covering(
             &state.join("users/second"),
@@ -140,6 +140,11 @@ async fn live_files_check_raw_requests_aliases_and_configuration_for_every_root(
     let entry = |leaf: &str| sub(Path::new(primary), leaf);
     assert_eq!(api.apply(3, &entry("AGENTS.md"), b"")?, b"guide");
     assert_eq!(api.apply(3, &entry("ordinary"), b"")?, b"old");
+    api.apply(1, &entry("nested\\"), &[])?;
+    api.apply(2, &format!("{primary}\\"), &[])?;
+    for op in [1, 3, 4, 5, 6, 8] {
+        assert!(api.apply(op, &entry("ordinary\\"), &[]).is_err());
+    }
     assert!(api.apply(4, &entry("AGENTS.md"), b"bad").is_err());
     assert!(api.apply(4, &sub(&config, "prompt"), b"bad").is_err());
     for path in [
