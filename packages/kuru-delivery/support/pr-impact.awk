@@ -22,11 +22,23 @@ function mark(symbol) {
         queue[++tail] = symbol
     }
 }
+# Keep a second set of edges for same-directory unit tests. These can
+# widen an existing selection when a shared name stops the package walk.
+function location(file) {
+    source_file = file
+    sub(/[^\/]+$/, "", file)
+    scope = "?" file SUBSEP
+}
 function mark_edit() {
     # A top-level function cannot be a receiver method. An indented
     # declaration might be one, including when its signature wraps.
     if (depth ? parent_indent[1] : indent) possible_method[name] = 1
     else free_edit[name] = 1
+    if (!workspace && !integration && !test_unit && indent && !depth && !data) {
+        touched[scope] = 1
+        local_edit[source_file, name] = 1
+        local_symbol[scope name] = name
+    }
     if (arm) mark(arm)
     if (qualified) mark(qualified)
     mark(name)
@@ -183,7 +195,7 @@ function field_types(line,    id, child) {
 function check_receiver(symbol, args) {
     if (args ~ /^ *(& *)?(mut +)?self *[,:)]/) method[symbol]++
 }
-function scan(line, edited,    id, token, rest, before, form) {
+function scan(line, edited,    id, token, rest, before, form, on_self, callee) {
     # Keep an additional path through Type::method, even if a second
     # fixture defines a method with the same name in a different file.
     if (test_unit && line ~ /^[^ ]/) {
@@ -284,10 +296,19 @@ function scan(line, edited,    id, token, rest, before, form) {
             # call cannot invoke a method requiring self.
             before = RSTART > 1 ? substr(rest, RSTART - 1, 1) : ""
             form = before == "." ? "." : before == ":" ? "" : "!"
+            on_self = form == "." && scope in touched && \
+                substr(rest, 1, RSTART - 1) ~ /(^|[^A-Za-z0-9_])self[.]$/
             token = substr(rest, RSTART, RLENGTH)
             rest = substr(rest, RSTART + RLENGTH)
             sub(/ *(\(|::<)$/, "", token)
             reference(token, form)
+            if (form == "." && scope in touched) {
+                callee = owner SUBSEP token
+                if (name in tests) edge(scope callee, name, "")
+                # Keep the caller of self.method() local to the edited file.
+                if (on_self && (source_file, callee) in local_edit)
+                    edge(scope callee, scope name, "")
+            }
             if (test_unit && token ~ /^[A-Z]/ && match(rest, /^::[A-Za-z_][A-Za-z0-9_]* *[(]/)) {
                 id = substr(rest, 1, RLENGTH - 1)
                 sub(/ *$/, "", id)
@@ -355,6 +376,7 @@ function binary(line,    fields) {
             implementation = container = ""
             ++unit
             sub(/^[^:]+:(apps|packages)\/[a-z0-9-]+\//, "")
+            location($0)
             cargo = $0 == "Cargo.toml"
             test_unit = index($0, "tests/") == 1
             fixture = executables[$0]
@@ -369,10 +391,9 @@ function binary(line,    fields) {
 }
 /^diff --git / {
     test_unit = !workspace && $3 ~ /^a\/(apps|packages)\/[a-z0-9-]+\/tests\//
-    if (test_unit) {
-        sub(/^a\/(apps|packages)\/[a-z0-9-]+\//, "", $3)
-        edited_file[$3] = 1
-    }
+    sub(/^a\/(apps|packages)\/[a-z0-9-]+\//, "", $3)
+    location($3)
+    if (test_unit) edited_file[$3] = 1
 }
 /^(@@|diff --git)/ { reset_scope(); implementation = ""; next }
 /^(--- |[+][+][+] )/ { next }
@@ -412,7 +433,10 @@ function walk(head,    symbol, pair, count, j, refs, crates, imported) {
         if (declarations[symbol] > 1 && !(symbol in encloses) &&
             !(possible_method[symbol] && method[symbol] == declarations[symbol]) &&
             !(free_edit[symbol] && standalone[symbol] == 1) &&
-            !(possible_method[symbol] && declarations[symbol] - standalone[symbol] == 1)) continue
+            !(possible_method[symbol] && declarations[symbol] - standalone[symbol] == 1)) {
+            ambiguous[symbol] = 1
+            continue
+        }
         count = split(callers[symbol], refs, " ")
         for (j = 1; j <= count; ++j) {
             if (sub(/^[.]/, "", refs[j]) && standalone[symbol] && !possible_method[symbol]) continue
@@ -444,6 +468,7 @@ END {
     # after the ordinary caller walk actually found a test.
     if (filtered || workspace) {
         first = tail + 1
+        for (key in local_symbol) if (local_symbol[key] in ambiguous) mark(key)
         for (child in member) if (child in affected) mark("~" child)
         walk(first)
     }
