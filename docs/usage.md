@@ -307,9 +307,12 @@ the highlight to it. Otherwise Enter only fills the name.
 
 After a space, the composer hints at the remaining arguments. For a known model,
 effort, mode or part, press Tab or move to a value and press Enter to fill just
-that argument. Press Enter again to submit. With no selection, Enter submits
-what you typed. Escape dismisses suggestions and keeps your text. A second
-Escape cancels active work.
+that argument. Press Enter again to submit. When the footer says
+`↵ run as typed`, Enter submits the draft even if a single longer value
+matches. For example, press Tab to complete `/mode dia` before submitting
+`/mode dialogical`. If you changed the Send key, the hint shows that key.
+Escape dismisses suggestions and keeps your text. A second Escape cancels
+active work.
 
 `/clear` drops rendered conversation rows in this terminal. A resumed
 session still has its stored history. `/status` reports the current local view,
