@@ -97,6 +97,11 @@ if (( ${#tests[@]} )) && { "$shared" || [[ -n $dependency_owners ]] || changed '
         packages/kuru-delivery/support/install.sh packages/kuru-delivery/support/install.ps1; }; then
     native=true
 fi
+windows_platform=
+if changed packages/kuru-platform/src/windows; then
+    native=true
+    windows_platform=//packages/kuru-platform:test
+fi
 hosts='["ubuntu-latest"]'
 if "$native"; then
     hosts='["ubuntu-latest","macos-latest","windows-latest"]'
@@ -109,14 +114,21 @@ printf 'tools=%s\nchecks=%s\n' "${tools[*]}" "${checks[*]}"
 # Let the runner estimate the same selection it will execute. Reuse the
 # workspace walk across owners. A large fallback needs its own worker too.
 small=()
-large=()
+dedicated=()
 for ((i=0; i<${#tests[@]}; i++)); do
     task=${tests[i]}
+    # Run Windows probes without waiting for the app. Only this task
+    # needs an extra Arm worker, with the same changed-line filters.
+    if [[ $task == "$windows_platform" ]]; then
+        dedicated+=("$task")
+        printf 'include=[{"os":"windows-11-arm","batch":{"id":1,"tests":"%s"}}]\n' "$task"
+        continue
+    fi
     count=$(bash "$(dirname "$0")/pr-tests.sh" "$base" "$head" "$task" --count <<< "$reach")
-    if ((count >= 200)); then large+=("$task"); else small+=("$task"); fi
+    if ((count >= 200)); then dedicated+=("$task"); else small+=("$task"); fi
 done
 groups=$(( (${#small[@]} + 3) / 4 ))
-workers=$(( groups + ${#large[@]} ))
+workers=$(( groups + ${#dedicated[@]} ))
 if ((workers == 0)) && ! "$package"; then workers=1; fi
 printf 'batches=['
 for ((i=0; i<workers; i++)); do
@@ -125,8 +137,8 @@ for ((i=0; i<workers; i++)); do
         for ((j=i; j<${#small[@]}; j+=groups)); do
             batch+=("${small[j]}")
         done
-    elif ((i - groups < ${#large[@]})); then
-        batch+=("${large[i-groups]}")
+    elif ((i - groups < ${#dedicated[@]})); then
+        batch+=("${dedicated[i-groups]}")
     fi
     if ((i)); then printf ','; fi
     # Only the validated task addresses above enter this string.

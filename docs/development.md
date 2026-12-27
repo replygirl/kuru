@@ -73,6 +73,9 @@ test declarations in the proposed tree. Platform-specific or ignored
 tests can still leave a filter empty at execution and trigger a full run.
 Other tasks share a worker in groups of up to four. The estimate affects
 scheduling only. The runner still computes the actual filters and fallbacks.
+Edits under `packages/kuru-platform/src/windows` give the platform tests
+their own worker on each host so they can run alongside the app build.
+Only that selected task also runs on Windows on Arm, using native Arm64 Rust.
 The first Ubuntu worker runs the static checks, even on a docs-only PR.
 The required `ci-gate` checks the plan and every worker on every host.
 

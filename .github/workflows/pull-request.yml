@@ -31,6 +31,7 @@ jobs:
       checks: ${{ steps.plan.outputs.checks }}
       batches: ${{ steps.plan.outputs.batches }}
       hosts: ${{ steps.plan.outputs.hosts }}
+      include: ${{ steps.plan.outputs.include }}
       shared: ${{ steps.plan.outputs.shared }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,6 +56,7 @@ jobs:
       matrix:
         os: ${{ fromJSON(needs.plan.outputs.hosts) }}
         batch: ${{ fromJSON(needs.plan.outputs.batches) }}
+        include: ${{ fromJSON(needs.plan.outputs.include || '[]') }}
     name: checks (${{ matrix.os }}, ${{ matrix.batch.id }})
     runs-on: ${{ matrix.os }}
     # A complete Windows app run reached 60 minutes with eight ConPTY cases left.
@@ -75,9 +77,15 @@ jobs:
         with:
           experimental: true
           version: 2026.9.18
-          install_args: ${{ runner.os == 'Linux' && matrix.batch.id == 1 && needs.plan.outputs.tools || 'rust github:aligned-team/cospec' }}
+          install_args: >-
+            ${{ matrix.os == 'windows-11-arm' && 'rust' ||
+                runner.os == 'Linux' && matrix.batch.id == 1 && needs.plan.outputs.tools ||
+                'rust github:aligned-team/cospec' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
+      - name: Verify the native Windows on Arm toolchain
+        if: matrix.os == 'windows-11-arm'
+        run: test "$(rustc --print host-tuple)" = aarch64-pc-windows-msvc
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         if: contains(needs.plan.outputs.tools, 'rust')
         with:

@@ -2037,6 +2037,33 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
         ["//packages/kuru-core:test"]
     );
 
+    // Windows platform probes run independently of app builds on x64,
+    // and only that task joins the matrix on Windows on Arm.
+    repo.write("packages/kuru-platform/Cargo.toml", "[package]\n");
+    let before = tree().await;
+    repo.write(root_test, "#[test]\nfn changed_app() {}\n");
+    repo.write("packages/kuru-platform/src/unix.rs", "fn local() {}\n");
+    let ordinary = plan(&before, &tree().await).await;
+    assert_eq!(
+        batches(&ordinary),
+        ["//apps/kuru-tui:test //packages/kuru-platform:test"]
+    );
+    assert!(!ordinary.contains("windows-11-arm"));
+    repo.write(
+        "packages/kuru-platform/src/windows/process/probe.rs",
+        "#[test]\nfn check_launch() {}\n",
+    );
+    let windows = tree().await;
+    for selection in [plan(&before, &windows).await, plan(&windows, &before).await] {
+        assert!(selection.starts_with(native), "{selection}");
+        assert_eq!(
+            batches(&selection),
+            ["//apps/kuru-tui:test", "//packages/kuru-platform:test"]
+        );
+        assert!(selection.lines().any(|line| line
+            == r#"include=[{"os":"windows-11-arm","batch":{"id":1,"tests":"//packages/kuru-platform:test"}}]"#));
+    }
+
     // Later changes in this checkout must never change the earlier plan.
     assert_eq!(
         plan(&docs, &docs).await,
