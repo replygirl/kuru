@@ -13,4 +13,4 @@
 
 ## 3. Delivery
 
-- [x] 3.1 @regression (agent) run focused memory regressions, formatting, lint, docs and CoSpec -> 21 focused memory tests passed on macOS with the package-prepared bundled engine. Core and memory formatting, host Clippy, typechecks, Windows-target memory Clippy, docs build and link checks, diff check and strict CoSpec validation passed. The shared cache reported stale predictions and compiled the current inputs. Native Windows and Linux execution and full workspace coverage remain with CI. No live account was used.
+- [x] 3.1 @regression (agent) run focused memory regressions, formatting, lint, docs and Cospec -> 21 focused memory tests passed on macOS with the package-prepared bundled engine. Core and memory formatting, host Clippy, typechecks, Windows-target memory Clippy, docs build and link checks, diff check and strict Cospec validation passed. The shared cache reported stale predictions and compiled the current inputs. Native Windows and Linux execution and full workspace coverage remain with CI. No live account was used.

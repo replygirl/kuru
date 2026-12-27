@@ -13,4 +13,4 @@
 
 ## 3. Delivery
 
-- [x] 3.1 @regression (agent) exercise selected registry and runtime regressions, formatting, lint, docs and CoSpec -> All 29 selected app tests, six macOS terminal tests and 50 runtime dream and development tests passed. Confirmed stage-only compensation, membership and report retention and earlier visibility policy. Host and Windows-target Clippy passed for runtime and TUI. Formatting, documentation build and links, strict validation and managed drift passed. Native Windows ConPTY and Linux results and workspace coverage remain for CI.
+- [x] 3.1 @regression (agent) exercise selected registry and runtime regressions, formatting, lint, docs and Cospec -> All 29 selected app tests, six macOS terminal tests and 50 runtime dream and development tests passed. Confirmed stage-only compensation, membership and report retention and earlier visibility policy. Host and Windows-target Clippy passed for runtime and TUI. Formatting, documentation build and links, strict validation and managed drift passed. Native Windows ConPTY and Linux results and workspace coverage remain for CI.

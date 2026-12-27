@@ -8,4 +8,4 @@
 ## 2. Verification
 
 - [x] 2.1 Document delivered behavior and run the focused MCP regression suite and docs build.
-- [x] 2.2 Check formatting, lint and locked typechecks and complete the CoSpec archive.
+- [x] 2.2 Check formatting, lint and locked typechecks and complete the Cospec archive.

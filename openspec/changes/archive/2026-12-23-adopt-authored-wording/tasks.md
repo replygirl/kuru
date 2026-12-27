@@ -9,4 +9,4 @@
 ## 2. Verify and document
 
 - [x] 2.1 Exercise concurrent generations, changed roster and stale membership against bundled Dolt. Document the launch behavior and recovery.
-- [x] 2.2 Verify reference prompts, static checks, docs and strict CoSpec before archival.
+- [x] 2.2 Verify reference prompts, static checks, docs and strict Cospec before archival.

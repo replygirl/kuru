@@ -12,4 +12,4 @@
 
 ## 3. Delivery
 
-- [x] 3.1 Document visibility limits and activity retention. Verify with focused native tests, formatting, host and Windows-target lint, docs and strict CoSpec checks.
+- [x] 3.1 Document visibility limits and activity retention. Verify with focused native tests, formatting, host and Windows-target lint, docs and strict Cospec checks.

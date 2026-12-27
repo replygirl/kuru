@@ -12,5 +12,5 @@
 
 ## 3. Document and verify
 
-- [x] 3.1 Document permissions, media and disclosures, verify CLI and terminal behavior, the schema and wire pin, repository checks and CoSpec.
+- [x] 3.1 Document permissions, media and disclosures, verify CLI and terminal behavior, the schema and wire pin, repository checks and Cospec.
 - [x] 3.2 Distinguish a direct image or language server tool's explicit refusal from a missing foreground grant in the headless JSON envelope.

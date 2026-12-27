@@ -24,4 +24,4 @@ All five native PTY cases passed. The fullscreen draft survived pointer traffic 
 
 The fixture devices provide a fixed draft and keep playback active until cancellation. Native terminal requests go to a loopback fixture, and the bindings editor operates only on a temporary personal directory. No live microphone, speaker, sign-in or hosted service participated. Windows ConPTY and Linux terminal execution remain native CI work on their own hosts.
 
-Application Clippy passed on the host and x86_64-pc-windows-msvc with all targets, all features, locked dependencies and warnings denied. The host check, tooling lint, code format, documentation checks and managed CoSpec check passed.
+Application Clippy passed on the host and x86_64-pc-windows-msvc with all targets, all features, locked dependencies and warnings denied. The host check, tooling lint, code format, documentation checks and managed Cospec check passed.

@@ -8,4 +8,4 @@
 ## 2. Native acceptance
 
 - [x] 2.1 Exercise real managed membership, reports, activity and notes in the terminal. Capture completed frames at both target sizes and verify the preserved draft.
-- [x] 2.2 Document the commands, sessions and visibility, then verify formatting, host and Windows-target lint, terminal regressions, docs and CoSpec.
+- [x] 2.2 Document the commands, sessions and visibility, then verify formatting, host and Windows-target lint, terminal regressions, docs and Cospec.

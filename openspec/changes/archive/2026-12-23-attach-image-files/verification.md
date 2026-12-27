@@ -17,7 +17,7 @@
 
 ## 4. Compatibility
 
-- [x] 4.1 @integration (agent) Run affected local tests and lint, docs and CoSpec checks -> Local macOS passed 7 connector checks, 21 headless, composer and shell-support units, and two real terminal and CLI image tests with a loopback issuer. Six queue and rendering regressions passed after adding an Alt+I reattachment reminder for withdrawn input. Package typechecks, Cargo format, host and Windows-target Clippy, repository checks, documentation format, build and links, and strict active CoSpec validation passed. Native Windows and Linux behavior await CI. Live subscription and coverage were not run in this worktree.
+- [x] 4.1 @integration (agent) Run affected local tests and lint, docs and Cospec checks -> Local macOS passed 7 connector checks, 21 headless, composer and shell-support units, and two real terminal and CLI image tests with a loopback issuer. Six queue and rendering regressions passed after adding an Alt+I reattachment reminder for withdrawn input. Package typechecks, Cargo format, host and Windows-target Clippy, repository checks, documentation format, build and links, and strict active Cospec validation passed. Native Windows and Linux behavior await CI. Live subscription and coverage were not run in this worktree.
 
 ## Integration checks on 2026-12-26
 

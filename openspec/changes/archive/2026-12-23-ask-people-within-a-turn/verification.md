@@ -17,7 +17,7 @@
 
 ## 4. Compatibility
 
-- [x] 4.1 @regression (agent) Run focused tests, schema, formatting, host and Windows lint, docs, repository and CoSpec checks -> The focused connector, API, schema, managed memory, runtime, macOS terminal and real headless cases passed. Formatting, all-target Clippy with all features for all five affected crates on macOS and the Windows target, the public docs build and link checks, repository metadata and strict change validation passed. Native Windows and Linux execution and workspace coverage remain CI checks. No live account was used.
+- [x] 4.1 @regression (agent) Run focused tests, schema, formatting, host and Windows lint, docs, repository and Cospec checks -> The focused connector, API, schema, managed memory, runtime, macOS terminal and real headless cases passed. Formatting, all-target Clippy with all features for all five affected crates on macOS and the Windows target, the public docs build and link checks, repository metadata and strict change validation passed. Native Windows and Linux execution and workspace coverage remain CI checks. No live account was used.
 
 ## Integration checks on 2026-12-26
 

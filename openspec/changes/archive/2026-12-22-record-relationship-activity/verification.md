@@ -14,4 +14,4 @@
 
 ## 3. Delivery
 
-- [x] 3.1 @regression (agent) run native runtime suites, format, Clippy on both targets, docs and strict CoSpec checks -> All 26 relationship and decision regressions passed on macOS with the prepared supervisor. Host and Windows-target runtime Clippy, workspace formatting, docs build and content, strict validation and managed drift passed. Native Windows and Linux behavior and workspace coverage remain for CI.
+- [x] 3.1 @regression (agent) run native runtime suites, format, Clippy on both targets, docs and strict Cospec checks -> All 26 relationship and decision regressions passed on macOS with the prepared supervisor. Host and Windows-target runtime Clippy, workspace formatting, docs build and content, strict validation and managed drift passed. Native Windows and Linux behavior and workspace coverage remain for CI.

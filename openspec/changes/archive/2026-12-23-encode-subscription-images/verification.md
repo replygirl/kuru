@@ -13,7 +13,7 @@
 
 ## 3. Compatibility and documentation
 
-- [x] 3.1 @integration (agent) run relevant regression tests, Clippy and typechecks, docs, format and CoSpec checks -> All nine focused media checks passed on macOS after adding EXIF orientation and exact aggregate budget coverage. The broader 105-case provider and codec pass, both release bundle key checks, connector native and Windows-target Clippy, core native Clippy, both typechecks, formatting and docs build, links and content checks passed. No live subscription request was made. Native Linux and Windows execution and coverage remain CI evidence. User attachment entry points and durable acceptance are separate follow-ups.
+- [x] 3.1 @integration (agent) run relevant regression tests, Clippy and typechecks, docs, format and Cospec checks -> All nine focused media checks passed on macOS after adding EXIF orientation and exact aggregate budget coverage. The broader 105-case provider and codec pass, both release bundle key checks, connector native and Windows-target Clippy, core native Clippy, both typechecks, formatting and docs build, links and content checks passed. No live subscription request was made. Native Linux and Windows execution and coverage remain CI evidence. User attachment entry points and durable acceptance are separate follow-ups.
 
 ## Integration checks on 2026-12-26
 

@@ -13,4 +13,4 @@
 ## 3. Present and verify
 
 - [x] 3.1 Render the local question with public disclosure, answer and dismissal controls. Verify real terminal frames, interruption and reopened history.
-- [x] 3.2 Publish tool and workflow documentation. Run focused host tests, cross-target checks, docs, repository and CoSpec checks, reporting anything outstanding.
+- [x] 3.2 Publish tool and workflow documentation. Run focused host tests, cross-target checks, docs, repository and Cospec checks, reporting anything outstanding.

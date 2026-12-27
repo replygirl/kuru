@@ -12,4 +12,4 @@
 
 ## 3. Delivery
 
-- [x] 3.1 @regression (agent) run focused regressions, formatting, lint, typechecks, docs and CoSpec -> The 14 distinct focused memory cases and both native CLI cases passed on macOS, including the additional in-flight candidate race. Formatting, host and Windows-target lint, and typechecks passed for memory, runtime and the terminal app. The docs build, content and links passed. Native Windows and Linux execution and workspace coverage remain with CI. No live account was used.
+- [x] 3.1 @regression (agent) run focused regressions, formatting, lint, typechecks, docs and Cospec -> The 14 distinct focused memory cases and both native CLI cases passed on macOS, including the additional in-flight candidate race. Formatting, host and Windows-target lint, and typechecks passed for memory, runtime and the terminal app. The docs build, content and links passed. Native Windows and Linux execution and workspace coverage remain with CI. No live account was used.

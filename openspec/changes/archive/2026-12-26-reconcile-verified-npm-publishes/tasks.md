@@ -11,4 +11,4 @@
 
 ## 3. Operator guidance
 
-- [x] 3.1 Document prerequisites and supported recovery, then verify the delivery contracts, docs, lint, type checking and managed CoSpec files.
+- [x] 3.1 Document prerequisites and supported recovery, then verify the delivery contracts, docs, lint, type checking and managed Cospec files.

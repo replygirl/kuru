@@ -12,4 +12,4 @@
 
 ## 3. Delivery
 
-- [x] 3.1 @regression (agent) verify registry, existing terminal flows, docs, format, target lint and CoSpec -> The native macOS PTY and all 25 selected registry, keyboard, queue, inspection and runtime tests passed. TUI Clippy passed on host and Windows targets, along with formatting, the docs build and content checks, strict validation and managed drift. Native Windows ConPTY and Linux behavior and workspace coverage remain for CI.
+- [x] 3.1 @regression (agent) verify registry, existing terminal flows, docs, format, target lint and Cospec -> The native macOS PTY and all 25 selected registry, keyboard, queue, inspection and runtime tests passed. TUI Clippy passed on host and Windows targets, along with formatting, the docs build and content checks, strict validation and managed drift. Native Windows ConPTY and Linux behavior and workspace coverage remain for CI.

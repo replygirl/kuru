@@ -13,4 +13,4 @@
 
 - [x] 3.1 Integrate managed operations and record the typed contract. Exercise real clients and a lost reply. Verify the pin without recording.
 - [x] 3.2 Enforce the runtime boundary, expose CLI origin, preview and confirmation, document the behavior and exercise real commands without a provider.
-- [x] 3.3 Verify focused tests, static quality, documentation, CoSpec validation and archival.
+- [x] 3.3 Verify focused tests, static quality, documentation, Cospec validation and archival.

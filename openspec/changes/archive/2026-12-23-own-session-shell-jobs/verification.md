@@ -18,7 +18,7 @@
 
 ## 4. Compatibility
 
-- [x] 4.1 @regression (agent) Run existing shell checks, formatting, host and Windows lint, configuration, docs, repository and CoSpec checks -> On macOS 18 foreground shell, preview and clock checks passed, alongside the native child fixtures, managed turns, real PTY and core schema checks above. Cargo formatting and Clippy with warnings denied on core, connectors, runtime and TUI passed for the host and Windows target. Documentation formatting, build, link and content checks, repository checks and strict change validation passed. Native Windows/Linux runs and combined coverage await CI. No real provider, account or external service was used. The branch uses existing shell authority, with separate confinement work to follow.
+- [x] 4.1 @regression (agent) Run existing shell checks, formatting, host and Windows lint, configuration, docs, repository and Cospec checks -> On macOS 18 foreground shell, preview and clock checks passed, alongside the native child fixtures, managed turns, real PTY and core schema checks above. Cargo formatting and Clippy with warnings denied on core, connectors, runtime and TUI passed for the host and Windows target. Documentation formatting, build, link and content checks, repository checks and strict change validation passed. Native Windows/Linux runs and combined coverage await CI. No real provider, account or external service was used. The branch uses existing shell authority, with separate confinement work to follow.
 
 ## Integration checks on 2026-12-26
 

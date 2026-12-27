@@ -9,4 +9,4 @@
 
 - [x] 2.1 Wire CLI history, wording comparison and TUI revision details. Render the picker caption and document controls.
 - [x] 2.2 Exercise isolated CLI and real terminal flows, including unchanged revision checks and malformed requests.
-- [x] 2.3 Verify static quality, docs, strict CoSpec, archival and managed files.
+- [x] 2.3 Verify static quality, docs, strict Cospec, archival and managed files.
