@@ -262,8 +262,14 @@ impl Bot {
             .sent
             .get(index)
             .with_context(|| format!("settled without expected bot message {index}"))?;
-        ensure!(row["chat_id"] == room, "wrong delivery for {index}");
         let text = row["text"].as_str().context("missing bot message")?;
+        ensure!(
+            row["chat_id"] == room,
+            "delivery {index} expected chat {room}, got {:?} (review={}, last offset {:?})",
+            row["chat_id"].as_i64(),
+            text.contains("Kuru tool review"),
+            state.polls.last(),
+        );
         for sentinel in [
             SYNTHETIC,
             "synthetic-canary-",
@@ -762,6 +768,9 @@ async fn gateway_requires_the_direct_pending_answer_and_reconciles_after_process
             changed["update_id"] = json!(21);
             changed["message"]["text"] = json!("different text");
             bot.expect(changed, 91, "couldn't confirm").await?;
+            // Only the next Telegram poll acknowledges this edit. Otherwise
+            // its replay can supply the expected rejection after restart.
+            bot.wait(|s| s.queue.is_empty()).await?;
             ensure!(fs::read_to_string(&path)? == "after first delivery");
             ensure!(contacts(&f) == original);
             Ok(())
@@ -784,7 +793,10 @@ async fn gateway_requires_the_direct_pending_answer_and_reconciles_after_process
             let mut command = env.command("responses");
             command
                 .args(["--resume", &session])
-                .env("KURU_FIXTURE_KEY", "fixture");
+                .env("KURU_FIXTURE_KEY", "fixture")
+                .env("NO_PROXY", "*")
+                .env_remove("OPENAI_API_KEY")
+                .env_remove("KURU_MANAGED_CONFIG");
             let mut terminal = Terminal::spawn(command, 35, 120)?;
             let frame = [
                 "via telegram · dm:91",
@@ -795,6 +807,10 @@ async fn gateway_requires_the_direct_pending_answer_and_reconciles_after_process
             terminal.wait_composer_frame(&frame, env.startup_timeout)?;
             terminal.resize(24, 80)?;
             terminal.wait_composer_frame(&frame, READY_TIMEOUT)?;
+            // An idle terminal accepts attached turns. Keep a local turn
+            // in flight while the gateway asks that driver for admission.
+            terminal.submit("local write")?;
+            terminal.wait_composer_frame(&["Permission request", "effect.txt"], READY_TIMEOUT)?;
             let used = contacts(&f);
             let busy = during(env, &bot, async {
                 bot.expect(
@@ -803,11 +819,15 @@ async fn gateway_requires_the_direct_pending_answer_and_reconciles_after_process
                     "couldn't confirm",
                 )
                 .await?;
+                bot.wait(|s| s.queue.is_empty()).await?;
                 ensure!(contacts(&f) == used);
                 Ok(())
             })
             .await;
-            terminal.send(b"/quit\r")?;
+            terminal.send(b"\x1b")?;
+            terminal.wait_text(&["↵ send"], &["Permission request"])?;
+            ensure!(fs::read_to_string(&path)? == "after first delivery");
+            terminal.submit("/quit")?;
             terminal.wait_exit(EXIT_TIMEOUT)?;
             terminal.assert_restored()?;
             busy?;
