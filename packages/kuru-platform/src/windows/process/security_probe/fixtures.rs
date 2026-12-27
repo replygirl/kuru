@@ -199,13 +199,12 @@ impl Workspace {
         let mut local = self.scratch.clone();
         if profile == Profile::AppContainer {
             let (identity, profile) =
-                crate::windows::process::appcontainer::Identity::create(internet)?;
+                crate::windows::process::appcontainer::Identity::create(internet, &mut storage)?;
             spec.cwd = system.clone();
             spec.stdin = Stdio::Pipe;
             local = profile.local_app_data()?.to_owned();
             spec.environment
-                .push(("PROBE_STORAGE".into(), profile.root.as_os_str().into()));
-            storage = Some(profile);
+                .push(("PROBE_STORAGE".into(), profile.root()?.as_os_str().into()));
             spec.environment
                 .push(("PSModuleAnalysisCachePath".into(), "nul".into()));
             spec.appcontainer = Some(identity);
@@ -485,7 +484,7 @@ async fn rejected_isolated_creation_retains_storage_and_any_created_process() ->
         }
         let mut profile = storage.unwrap();
         profile.retire()?;
-        assert!(!profile.root.try_exists()?);
+        assert!(!profile.root()?.try_exists()?);
     }
     Ok(())
 }

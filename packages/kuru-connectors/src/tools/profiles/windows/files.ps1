@@ -106,18 +106,25 @@ function Out-File {
         [Parameter(ValueFromPipeline)]$InputObject,
         [switch]$Append, [switch]$NoNewline, [ValidateSet('UTF8')][string]$Encoding
     )
-    begin { $body = [Text.StringBuilder]::new() }
+    # Windows PowerShell can skip the end block for expression redirection.
+    # Open even for an empty pipeline, then append each record as it arrives.
+    begin {
+        $op = if ($Append) { 5 } else { 4 }
+        Invoke-KuruFile $op $FilePath
+        $size = 0
+    }
     process {
+        $body = [Text.StringBuilder]::new()
         if ($InputObject -is [string]) {
             Add-KuruText $body $InputObject $NoNewline
         } else {
             Microsoft.PowerShell.Utility\Out-String -Stream -InputObject $InputObject -ErrorAction Stop |
                 ForEach-Object { Add-KuruText $body $_ $NoNewline }
         }
-    }
-    end {
-        $op = if ($Append) { 5 } else { 4 }
-        Invoke-KuruFile $op $FilePath $body.ToString()
+        $text = $body.ToString()
+        $size += $script:KuruUtf8.GetByteCount($text)
+        if ($size -gt 1MB) { throw 'File content exceeds 1 MiB.' }
+        Invoke-KuruFile 5 $FilePath $text
     }
 }
 

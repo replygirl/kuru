@@ -146,6 +146,7 @@ impl Channel {
         boundary: &mut Boundary,
         control: &Control,
         command: &str,
+        job: Option<&crate::jobs::Job>,
     ) -> Result<()> {
         let storage = boundary
             .bootstrap
@@ -169,7 +170,7 @@ impl Channel {
                 .map_err(|_| SetupRefused("Windows shell selection changed before execution"))?;
             control.check_launch()
         };
-        send_source(&mut self.requests, &mut self.replies, command, recheck).await
+        send_source(&mut self.requests, &mut self.replies, command, job, recheck).await
     }
 
     pub(crate) async fn serve(&mut self, boundary: &Boundary, control: &Control) -> Result<()> {
@@ -201,10 +202,11 @@ impl Channel {
     }
 }
 
-async fn send_source(
+pub(crate) async fn send_source(
     requests: &mut (impl AsyncRead + Unpin),
     replies: &mut (impl AsyncWrite + Unpin),
     command: &str,
+    job: Option<&crate::jobs::Job>,
     mut recheck: impl FnMut() -> Result<()>,
 ) -> Result<()> {
     let bootstrap = SetupRefused("Windows PowerShell isolation or module startup unavailable");
@@ -227,6 +229,9 @@ async fn send_source(
     recheck()?;
     // Beyond this point a failed write may still have released the
     // command. Never convert it into a pre-execution retry opportunity.
+    if let Some(job) = job {
+        job.releasing();
+    }
     replies.write_u8(1).await?;
     replies.flush().await?;
     Ok(())

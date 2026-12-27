@@ -1030,8 +1030,10 @@ unavailable there.
 These commands use a logical working directory (`$PWD`). Use one path at a
 time. Wildcard expansion and recursive operations are unavailable. Each
 request handles up to 1 MiB of data, 32 path components below a root and
-4,096 entries in a listing. Larger requests fail. A write changes the
-live file and can survive a later failure or cancellation.
+4,096 entries in a listing. Larger requests fail. `Out-File` and redirection
+(`>` and `>>`) open the file first, then write each record as it arrives.
+Use `Set-Content` to collect text into one checked write. Writes change live
+files and can survive a later failure or cancellation.
 
 **File boundaries.** Use existing directories on fixed local drives.
 `read-only` allows workspace reads and no writes. `workspace-write` adds

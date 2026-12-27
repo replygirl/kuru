@@ -100,6 +100,7 @@ foreach ($name in @('alias','reserved\login','reserved\endpoint','.GIT\config',"
     Deny { Set-Content $name bad }
 }
 Deny { Set-Content AGENTS.md bad }
+Deny { 'bad' > AGENTS.md }
 Deny { Set-Content 'readable.' bad }
 Deny { Set-Content 'readable ' bad }
 if ((Get-Content readable -Raw) -cne 'ok') { throw 'ambiguous path changed file' }
@@ -123,16 +124,21 @@ Add-Content '[q]' 'λ' -NoNewline
 if ((cat '[q]' -Raw) -cne 'abλ') { throw 'text' }
 if (!(Test-Path '[q]' -PathType Leaf)) { throw 'stat' }
 if ('[q]' -notin (ls -Name)) { throw 'list' }
-'one' > notes
-'two' >> notes
-if (((type notes) -join ',') -cne 'one,two') { throw 'redirect' }
+'one','two' > notes
+'three' >> notes
+if (((type notes) -join ',') -cne 'one,two,three') { throw 'redirect' }
+@() | Out-File notes
+if ((Get-Item notes).Length -ne 0) { throw 'truncate' }
+'start','end' | Out-File notes -NoNewline
+'!' | Out-File notes -NoNewline -Append
+if ((Get-Content notes -Raw) -cne 'startend!') { throw 'out-file' }
 Remove-Item notes
 Set-Content "$extra\record" cache -NoNewline
 Set-Content "$env:TEMP\proof" scratch -NoNewline
 if ((Get-Content "$env:TEMP\proof" -Raw) -cne 'scratch') { throw 'scratch' }
 [Console]::Write($env:TEMP)
 } catch {
-    throw ("workspace write failed at " + $_.ScriptStackTrace + " " + $_.Exception.Message)
+    throw ("workspace write failed " + $_.ScriptStackTrace + " " + $_.Exception.Message)
 }
 "#;
 
@@ -147,7 +153,7 @@ async fn windows_checked_shell_reads_and_writes_live_files_with_scoped_roots() -
     );
     let p = ShellProfile::ReadOnly;
     let host = f.host(p, false)?;
-    let result = shell(&host, &format!("{checks}\nDeny {{ Set-Content readable bad }}\nDeny {{ Set-Content \"$env:TEMP\\write\" bad }}\n[Console]::Write('denied')"), p).await?;
+    let result = shell(&host, &format!("{checks}\nDeny {{ Set-Content readable bad }}\nDeny {{ 'bad' > readable }}\nDeny {{ Set-Content \"$env:TEMP\\write\" bad }}\n[Console]::Write('denied')"), p).await?;
     assert_eq!(result, "denied");
     assert_eq!(fs::read(f.root.join("readable"))?, b"ok");
     host.shutdown().await?;
@@ -180,6 +186,42 @@ async fn windows_checked_shell_reads_and_writes_live_files_with_scoped_roots() -
         assert_eq!(fs::read(path)?, b"private");
     }
     host.shutdown().await
+}
+
+#[tokio::test]
+async fn failed_release_flush_preserves_possible_effects_after_job_cleanup() -> Result<()> {
+    use crate::tools::profiles::windows::send_source;
+    use tokio::io::BufWriter;
+
+    // The first flush sends the length and one source byte. The second
+    // flush sends only the release. Fail each separately on a settled owner.
+    for capacity in [4, 5] {
+        let jobs = Jobs::default();
+        let job = jobs.reserve(&origin("north"), &scope(), Some("workspace-write"))?;
+        let mut sink = [0u8; 5];
+        let mut writer = BufWriter::new(std::io::Cursor::new(&mut sink[..capacity]));
+        let error = send_source(&mut &[1][..], &mut writer, "x", Some(&job), || Ok(()))
+            .await
+            .unwrap_err();
+        let attempted = capacity == 5;
+        assert_eq!(error.is::<SetupRefused>(), !attempted);
+        assert!(matches!(job.status(), JobStatus::Starting));
+        if attempted {
+            assert_eq!(writer.buffer(), [1]);
+        }
+        job.settle(Err(error));
+        assert!(!job.owner.has_owners());
+        let effect = AtomicBool::new(!attempted);
+        let failed = jobs.confirm_start(&job, Some(&effect)).await.unwrap_err();
+        assert_eq!(effect.load(Ordering::Acquire), attempted);
+        assert_eq!(failed.is::<SetupRefused>(), !attempted);
+        assert_eq!(
+            failed.to_string().contains("may have had effects"),
+            attempted
+        );
+        assert!(job.info().kuru_shell.is_none());
+    }
+    Ok(())
 }
 
 async fn job_result(host: &ToolHost, handle: &str) -> Result<Value> {

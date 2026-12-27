@@ -3588,7 +3588,7 @@ pub(crate) async fn windows_shell_owned(
             },
             async {
                 if let Some((channel, boundary)) = &mut isolated {
-                    if let Err(error) = channel.start(boundary, control, command).await {
+                    if let Err(error) = channel.start(boundary, control, command, job).await {
                         refused = error.downcast_ref::<SetupRefused>().copied();
                         return Err(error);
                     }

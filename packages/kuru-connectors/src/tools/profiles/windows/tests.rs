@@ -50,13 +50,13 @@ async fn command_release_requires_readiness_and_a_final_authority_check() -> Res
     let mut sent = Vec::new();
     let large = "s".repeat(MAX_DATA + 1);
     for (mut ready, text) in [(&[][..], "x"), (&[0][..], "x"), (&[1][..], large.as_str())] {
-        let failure = send_source(&mut ready, &mut sent, text, || Ok(()))
+        let failure = send_source(&mut ready, &mut sent, text, None, || Ok(()))
             .await
             .unwrap_err();
         assert!(failure.is::<SetupRefused>() && sent.is_empty());
     }
     let mut calls = 0;
-    send_source(&mut &[1][..], &mut sent, "x", || {
+    send_source(&mut &[1][..], &mut sent, "x", None, || {
         calls += 1;
         ensure!(calls < 2, "reservation lost");
         Ok(())
@@ -65,7 +65,7 @@ async fn command_release_requires_readiness_and_a_final_authority_check() -> Res
     .unwrap_err();
     assert_eq!(sent, [1, 0, 0, 0, b'x']);
     sent.clear();
-    send_source(&mut &[1][..], &mut sent, "x", || Ok(())).await?;
+    send_source(&mut &[1][..], &mut sent, "x", None, || Ok(())).await?;
     assert_eq!(sent, [1, 0, 0, 0, b'x', 1]);
 
     // A short write before release is safe to retry. Once the worker tries
@@ -76,6 +76,7 @@ async fn command_release_requires_readiness_and_a_final_authority_check() -> Res
             &mut &[1][..],
             &mut std::io::Cursor::new(&mut output[..space]),
             "x",
+            None,
             || Ok(()),
         )
         .await

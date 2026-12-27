@@ -78,12 +78,6 @@ fn capability(name: &str) -> io::Result<Local> {
     Ok(result.remove(0))
 }
 
-/// Windows owns the storage layout and identity for this launch.
-/// Never adopt an existing profile, even on a name collision.
-struct Registration {
-    name: Vec<u16>,
-}
-
 fn hresult(operation: &str, code: i32) -> io::Result<()> {
     if code != 0 {
         return Err(io::Error::other(format!("{operation}: {code:#x}")));
@@ -94,13 +88,20 @@ fn hresult(operation: &str, code: i32) -> io::Result<()> {
 /// Initial package storage belongs only to the fixed PowerShell bootstrap.
 /// The owner must verify removal before sending user source.
 pub struct BootstrapStorage {
-    registration: Registration,
-    pub(super) root: std::path::PathBuf,
+    name: Vec<u16>,
+    // The caller owns the registration even if SID or folder lookup fails.
+    root: Option<std::path::PathBuf>,
 }
 
 impl BootstrapStorage {
-    pub(super) fn local_app_data(&self) -> io::Result<&std::path::Path> {
+    pub(super) fn root(&self) -> io::Result<&std::path::Path> {
         self.root
+            .as_deref()
+            .ok_or_else(|| invalid("Windows package folder unavailable"))
+    }
+
+    pub(super) fn local_app_data(&self) -> io::Result<&std::path::Path> {
+        self.root()?
             .parent()
             .filter(|p| {
                 p.file_name()
@@ -111,8 +112,10 @@ impl BootstrapStorage {
     }
 
     pub fn retire(&mut self) -> io::Result<()> {
-        self.registration.close()?;
-        if self.root.try_exists()? {
+        self.close()?;
+        if let Some(root) = &self.root
+            && root.try_exists()?
+        {
             return Err(invalid("Windows left the package storage available"));
         }
         Ok(())
@@ -125,7 +128,10 @@ pub(super) struct Identity {
 }
 
 impl Identity {
-    pub(super) fn create(internet: bool) -> io::Result<(Self, BootstrapStorage)> {
+    pub(super) fn create(
+        internet: bool,
+        owner: &mut Option<BootstrapStorage>,
+    ) -> io::Result<(Self, &BootstrapStorage)> {
         use windows_sys::Win32::{
             Security::{
                 Authorization::ConvertSidToStringSidW,
@@ -134,6 +140,9 @@ impl Identity {
             },
             System::Com::CoTaskMemFree,
         };
+        if owner.is_some() {
+            return Err(invalid("Windows package already registered"));
+        }
         let label = format!("kuru.shell.{}", uuid::Uuid::new_v4().simple());
         let name = wide(label.as_ref())?;
         let mut raw = ptr::null_mut();
@@ -149,7 +158,7 @@ impl Identity {
                 &mut raw,
             )
         })?;
-        let registration = Registration { name };
+        let storage = owner.insert(BootstrapStorage { name, root: None });
         let mut text = ptr::null_mut();
         // SAFETY: the fresh package SID is live throughout the conversion,
         // which transfers its own independent string on success.
@@ -179,20 +188,18 @@ impl Identity {
                     .is_some_and(|name| name.eq_ignore_ascii_case(&label))
             })
             .ok_or_else(|| invalid("unexpected Windows package storage location"))?;
+        storage.root = Some(root.to_owned());
         Ok((
             Self {
                 sid: sid?,
                 internet,
             },
-            BootstrapStorage {
-                registration,
-                root: root.to_owned(),
-            },
+            storage,
         ))
     }
 }
 
-impl Registration {
+impl BootstrapStorage {
     fn close(&mut self) -> io::Result<()> {
         if !self.name.is_empty() {
             // SAFETY: only a newly created profile can hold this name.
@@ -207,10 +214,25 @@ impl Registration {
     }
 }
 
-impl Drop for Registration {
+impl Drop for BootstrapStorage {
     fn drop(&mut self) {
         let _ = self.close();
     }
+}
+
+#[test]
+fn package_cleanup_keeps_the_registration_without_a_resolved_folder() -> io::Result<()> {
+    let mut owner = None;
+    Identity::create(false, &mut owner)?;
+    assert!(Identity::create(false, &mut owner).is_err());
+    let mut storage = owner.unwrap();
+    // Simulate the state before the folder query has succeeded, retaining
+    // the actual path outside the owner as an independent cleanup witness.
+    let path = storage.root.take().unwrap();
+    assert!(!storage.name.is_empty() && storage.local_app_data().is_err());
+    storage.retire()?;
+    assert!(storage.name.is_empty() && !path.try_exists()?);
+    Ok(())
 }
 
 unsafe fn copy_string(start: *const u16) -> io::Result<String> {

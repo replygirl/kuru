@@ -249,14 +249,10 @@ impl NativeSpawnSpec {
             self.inherited.push(handle);
         }
         self.console = Console::PrivateHidden;
-        let (identity, storage) = appcontainer::Identity::create(internet)?;
+        let (identity, storage) = appcontainer::Identity::create(internet, bootstrap)?;
         self.environment.push((
             "LOCALAPPDATA".into(),
-            bootstrap
-                .insert(storage)
-                .local_app_data()?
-                .as_os_str()
-                .into(),
+            storage.local_app_data()?.as_os_str().into(),
         ));
         self.appcontainer = Some(identity);
         let (child, verified) = self.spawn_retained().await?;
