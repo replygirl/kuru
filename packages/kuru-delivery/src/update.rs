@@ -6,8 +6,8 @@ use crate::update_budget::{CLEANUP, PUBLICATION, STARTUP};
 use crate::update_channel::{self, JSON_LIMIT, Reply, receive, receive_publication, send};
 use anyhow::{Context, Result, ensure};
 use kuru_platform::fs::{
-    Directory, NameRetention, Privacy, Publication, regular_file_info, seal_private,
-    validate_component,
+    Directory, NameRetention, Privacy, Publication, PublicationPhase, regular_file_info,
+    seal_private, validate_component,
 };
 use kuru_platform::windows::{
     pipe::{self, Pipe, PrivateListener},
@@ -23,7 +23,7 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     os::windows::io::AsRawHandle,
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use tokio::io::AsyncReadExt;
 
@@ -372,26 +372,71 @@ fn checked_parent(receipt: &Receipt) -> Result<Directory> {
     Ok(parent)
 }
 
-fn cleanup(directory: &Directory, receipt: &mut Receipt) -> Result<()> {
-    cleanup_observed(directory, receipt, &mut |_, _| Ok(())).map(drop)
+fn remove_displaced(parent: &Directory, receipt: &Receipt) -> Result<Option<PublicationPhase>> {
+    drop(verified(parent, &receipt.installed, &receipt.replacement)?);
+    if absent(parent, &receipt.displaced)? {
+        return Ok(None);
+    }
+    let old = verified(parent, &receipt.displaced, &receipt.original)?;
+    Ok(parent
+        .remove_file(OsStr::new(&receipt.displaced), old)
+        .err()
+        .map(|error| error.phase))
 }
 
-fn cleanup_observed(
+fn cleanup(directory: &Directory, receipt: &mut Receipt) -> Result<()> {
+    let parent = checked_parent(receipt)?;
+    let pending = remove_displaced(&parent, receipt)?.is_some();
+    record_cleanup(directory, receipt, pending, &mut |_, _| Ok(())).map(drop)
+}
+
+async fn cleanup_after_exit(
     directory: &Directory,
     receipt: &mut Receipt,
     observer: &mut Observer<'_>,
 ) -> Result<File> {
     let parent = checked_parent(receipt)?;
-    drop(verified(&parent, &receipt.installed, &receipt.replacement)?);
-    if !absent(&parent, &receipt.displaced)? {
-        let old = verified(&parent, &receipt.displaced, &receipt.original)?;
-        if parent
-            .remove_file(OsStr::new(&receipt.displaced), old)
-            .is_err()
-        {
-            receipt.phase = Phase::CleanupPending;
-            return save_held(directory, receipt);
+    let pending = match remove_displaced(&parent, receipt)? {
+        None => false,
+        Some(PublicationPhase::Rejected) => true,
+        Some(PublicationPhase::Uncertain) => !disappearance_confirmed(&parent, receipt).await?,
+    };
+    record_cleanup(directory, receipt, pending, observer)
+}
+
+// A reader sharing DELETE can outlive the parent. Windows denies new opens
+// until that reader closes. Observe only: a new occupant must never be deleted.
+async fn disappearance_confirmed(parent: &Directory, receipt: &Receipt) -> Result<bool> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        match parent.read(OsStr::new(&receipt.displaced)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                parent.revalidate()?;
+                drop(verified(parent, &receipt.installed, &receipt.replacement)?);
+                return absent(parent, &receipt.displaced);
+            }
+            Err(error)
+                if error.kind() == std::io::ErrorKind::PermissionDenied
+                    && error.raw_os_error().is_some() => {}
+            _ => return Ok(false),
         }
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return Ok(false);
+        }
+        tokio::time::sleep(left.min(Duration::from_millis(20))).await;
+    }
+}
+
+fn record_cleanup(
+    directory: &Directory,
+    receipt: &mut Receipt,
+    pending: bool,
+    observer: &mut Observer<'_>,
+) -> Result<File> {
+    if pending {
+        receipt.phase = Phase::CleanupPending;
+        return save_held(directory, receipt);
     }
     observer("old_removed_before_complete", receipt)?;
     if !absent(directory, &receipt.backup)? {
@@ -1065,7 +1110,7 @@ async fn run_helper_observed(
         return Ok(());
     }
     trace.at("cleanup_after_parent_exit");
-    let record = cleanup_observed(&directory, &mut receipt, &mut observer)?;
+    let record = cleanup_after_exit(&directory, &mut receipt, &mut observer).await?;
     // Older releases reopen the recorded helper even after cleanup. Only
     // retire our own completed record, under the installation lease. During
     // recovery the installer needs the record for its own verification.
@@ -1657,6 +1702,102 @@ mod tests {
                 assert!(absent(&fixture.state, &name).unwrap());
             }
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn post_exit_cleanup_observes_deletion_without_removing_a_new_occupant() -> Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        for case in ["release", "still held", "rebound", "changed installation"] {
+            let mut fixture = Fixture::new();
+            publish(&fixture.state, &mut fixture.receipt, &mut |_, _| Ok(()))?;
+            let displaced = fixture.receipt.displaced.clone();
+            // Permit deletion but keep the old file alive until we close this handle.
+            let mut reader = Some(
+                File::options()
+                    .read(true)
+                    .share_mode(7)
+                    .open(fixture.parent.path().join(&displaced))?,
+            );
+            let mut occupant = None;
+            let result = {
+                let mut observe = |_: &str, _: &Receipt| Ok(());
+                let mut cleanup = std::pin::pin!(cleanup_after_exit(
+                    &fixture.state,
+                    &mut fixture.receipt,
+                    &mut observe,
+                ));
+                ensure!(
+                    tokio::time::timeout(Duration::from_millis(1), cleanup.as_mut())
+                        .await
+                        .is_err(),
+                    "helper settled before the delete-sharing reader closed"
+                );
+                let recorded = load(&fixture.state)?.context("lost pending receipt")?;
+                drop(verified(
+                    &fixture.state,
+                    &recorded.backup,
+                    &recorded.rollback,
+                )?);
+                if case != "still held" {
+                    drop(reader.take());
+                }
+                if case == "rebound" {
+                    let (file, image) =
+                        write_new(&fixture.parent, &displaced, b"new occupant", false)?;
+                    drop(file);
+                    occupant = Some(image);
+                }
+                if case == "changed installation" {
+                    std::fs::write(fixture.parent.path().join("kuru.exe"), b"changed")?;
+                }
+                tokio::time::timeout(Duration::from_secs(3), cleanup)
+                    .await
+                    .context("deletion confirmation exceeded its budget")?
+            };
+            let recorded = load(&fixture.state)?.context("missing cleanup receipt")?;
+            assert_eq!(recorded.operation, fixture.receipt.operation);
+            if case == "changed installation" {
+                assert!(result.is_err());
+                assert_eq!(recorded.phase, Phase::Published);
+                drop(verified(
+                    &fixture.state,
+                    &recorded.backup,
+                    &recorded.rollback,
+                )?);
+                assert_eq!(
+                    std::fs::read(fixture.parent.path().join("kuru.exe"))?,
+                    b"changed"
+                );
+                continue;
+            }
+            drop(result?);
+            drop(verified(
+                &fixture.parent,
+                "kuru.exe",
+                &recorded.replacement,
+            )?);
+            if case == "release" {
+                assert_eq!(recorded.phase, Phase::Complete);
+                assert!(absent(&fixture.parent, &displaced)?);
+                assert!(absent(&fixture.state, &recorded.backup)?);
+            } else {
+                assert_eq!(recorded.phase, Phase::CleanupPending);
+                drop(verified(
+                    &fixture.state,
+                    &recorded.backup,
+                    &recorded.rollback,
+                )?);
+                if let Some(image) = occupant {
+                    drop(verified(&fixture.parent, &displaced, &image)?);
+                } else {
+                    drop(reader.take());
+                    recover(&fixture.state, &mut fixture.receipt)?;
+                    assert_eq!(fixture.receipt.phase, Phase::Complete);
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]
