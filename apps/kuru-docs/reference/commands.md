@@ -720,6 +720,11 @@ you can still inspect access, but Kuru blocks dispatch.
 
 | Command                                                 | Effect                                                            |
 | ------------------------------------------------------- | ----------------------------------------------------------------- |
+| `kuru gateway run`                                      | Connect saved Telegram, Discord and Slack bots.                   |
+| `kuru gateway run --token-stdin telegram`               | Read a token from a pipe for this run only.                       |
+| `kuru gateway run --token-stdin discord`                | Run only Discord with a token from a pipe.                        |
+| `kuru gateway run --token-stdin slack`                  | Run only Slack with two tokens from a pipe.                       |
+| `kuru gateway status`                                   | Check each adapter locally, even during an outage.                |
 | `kuru gateway add telegram`                             | Store or rotate a Telegram bot token.                             |
 | `kuru gateway add discord`                              | Store or rotate a Discord bot token.                              |
 | `kuru gateway add slack`                                | Store or rotate the Slack bot and app token together.             |
@@ -760,6 +765,60 @@ messages and attachments. Group members can see replies, including facts
 a reply draws from an earlier conversation after a redirect. Review that
 audience before confirming. Revoking access does not erase memory or copies
 the platform already holds.
+
+### Chat from Telegram
+
+1. Create a bot with [BotFather](https://core.telegram.org/bots/tutorial#obtain-your-bot-token), keep the token private and stop any existing polling or webhook for that bot. Store the token with `kuru gateway add telegram` or pipe it to `kuru gateway run --token-stdin telegram`.
+2. Run `kuru gateway run` if you stored the token. Send your bot a direct message. Compare its pairing code and your account ID with `kuru gateway list` in another terminal.
+3. Pair locally with `kuru -C PROJECT gateway pair CODE --own`. Add `--approve` only if you want to answer tool requests there. Send a new message after that second. In a locally enabled group, start a message with `/ask@YourBotName` or `@YourBotName`.
+4. Send `kuru status` in chat to repeat the retention and audience notice. Use `kuru gateway list` locally to find the session ID, then `kuru -C PROJECT --resume ID` to see the conversation and its source.
+5. Press Ctrl+C where the gateway runs to stop it. Check `kuru gateway status` after an interruption. If a reply is uncertain, inspect the session before sending a new message that could repeat an effect.
+
+### Chat from Discord
+
+1. Create a [Discord bot](https://docs.discord.com/developers/quick-start/getting-started), install it in the intended server and give it permission to view the channel and send messages there. For a thread, allow sending in threads. Kuru receives direct messages and messages that mention the bot without the privileged [message content intent](https://docs.discord.com/developers/events/gateway#message-content-intent).
+2. Pipe its bot token into `kuru gateway add discord` and start `kuru gateway run`. To use a single temporary credential, pipe the token into `kuru gateway run --token-stdin discord`.
+3. Send the bot a direct message. Verify the code, bot ID and sender ID with `kuru gateway list`. Run `kuru -C PROJECT gateway pair CODE --own`. Include `--approve` only if you want tool questions in that private conversation. Wait a second and send a fresh message.
+4. To use a shared conversation, run `kuru gateway group enable discord BOT_USER_ID CHANNEL_ID`. A thread has its own channel ID. Start the message with a mention of the bot. Anyone who can view that channel can see the reply.
+
+### Chat from Slack
+
+1. Set up a [Slack app with Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/) and an app token with `connections:write`. Subscribe to [`message.im`](https://docs.slack.dev/reference/events/message.im/) for direct messages and [`app_mention`](https://docs.slack.dev/reference/events/app_mention/) for channels. Enable messages to the app in its Messages tab.
+2. Give the bot `chat:write` and `im:history`, plus `app_mentions:read` for channels. For private attachments, also grant `files:read`. Install or reinstall the app in the intended workspace.
+3. Pipe two lines from your secret manager to `kuru gateway add slack`, the bot token (`xoxb-…`) first and app token (`xapp-…`) second. Run `kuru gateway run`. To use the pair only for this run, pipe both lines to `kuru gateway run --token-stdin slack` instead.
+4. Send a direct message. Check the installation and sender ID with `kuru gateway list`. Pair with `kuru -C PROJECT gateway pair CODE --own`. Add `--approve` only if you want to receive tool questions in that direct conversation. Wait a second before sending a new message.
+5. To use a shared channel, invite the app and run `kuru gateway group enable slack TEAM_ID.BOT_USER_ID CHANNEL_ID` with the installation shown in the list. Mention the bot first. Kuru replies in the same thread if you wrote in one. Other members of the channel can see the reply.
+
+Use one receiver for this Slack app. Socket Mode can deliver an event to
+any connected client. After an interruption, check the local session
+before resending a request. Messages sent while disconnected can be missed.
+
+### Connection status and permissions
+
+`kuru gateway status` reports each platform separately. If a token is
+rejected the other bots can continue. Press Ctrl+C in the receiver before
+replacing a token. Check the session before resending an uncertain turn.
+
+Each [local user](../concepts/data-privacy#local-user-profiles) has its own
+credentials, pairings and receiver. Add `--profile NAME` to a gateway
+command to work with another one.
+
+The bot treats conversation text literally. With a signed-in ChatGPT
+subscription and a model that accepts images, send one supported still
+image up to 20 MiB. Without a caption, Kuru asks for a description. The
+API-key and demo routes ask for text. Voice input is unavailable
+in this receiver. Authorize the project's exact
+workspace in Kuru before using any configured capabilities. An unavailable
+workspace, changed session or occupied driver keeps that message from
+starting a different conversation.
+
+Tool questions go privately to the designated approver. Use `kuru allow ID`
+or `kuru deny ID` with the complete request ID shown there. The answer
+covers one invocation. Session grants, saved grants and instruction review
+stay local. While a decision is pending, other senders may need to resend
+later. Replies include the public answer and any permission outcome.
+The platform operator can see messages, attachments and replies, including
+the question preview when you enable remote approvals.
 
 ## Headless input and output
 

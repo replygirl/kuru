@@ -2,20 +2,38 @@
 //! credential changes separate from active connections. Access decisions
 //! have their own short lock so a person can revoke access while connected.
 use super::*;
-use crate::trust::{check_state_directory, check_state_path, lock, private_child, publish};
-use kuru_gateway::{Book, DeliveryWindow, MAX_RECORD_BYTES};
+use crate::trust::{
+    check_state_directory, check_state_path, lock, movable_record_directory, private_child, publish,
+};
+use kuru_gateway::{Book, DeliveryWindow, Gateway, MAX_RECORD_BYTES};
 use kuru_platform::fs::{FileLock, regular_file_info};
 use std::{
     ffi::OsStr,
     io::{ErrorKind, Read},
 };
 
+const SERVICE: &str = "service.lock";
+const RECEIVER: &str = "receiver.lock";
+fn status_name(channel: Channel) -> &'static str {
+    match channel {
+        Channel::Telegram => "status.json",
+        Channel::Discord => "discord-status.json",
+        Channel::Slack => "slack-status.json",
+    }
+}
+
+fn displaced_report(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<io::Error>().is_some_and(|error| {
+        error.kind() == ErrorKind::NotFound || kuru_platform::fs::is_name_replaced(error)
+    })
+}
+
 const ACCESS: &str = "access.json";
 const WINDOW: &str = "deliveries.json";
 const OPERATION: &str = "access.lock";
 
 pub(super) struct Store {
-    data: Directory,
+    data: Arc<Directory>,
     directory: Directory,
 }
 
@@ -23,14 +41,56 @@ impl Store {
     pub(super) fn open(root: &Directory, exclusion: &DirectoryExclusion) -> Result<Self> {
         let path = exclusion.path();
         check_state_path(path, root, Some(exclusion))?;
-        let data = Directory::ensure_private(path)?;
+        let data = Arc::new(Directory::ensure_private(path)?);
         check_state_directory(&data, root, Some(exclusion))?;
         let directory = private_child(&data, OsStr::new("gateway"))?;
         Ok(Self { data, directory })
     }
 
+    pub(super) fn status(&self) -> Result<String> {
+        self.status_with(|_| Ok(()))
+    }
+
+    pub(super) fn status_with(
+        &self,
+        mut before_verify: impl FnMut(Channel) -> Result<()>,
+    ) -> Result<String> {
+        let file = self.directory.lock_file(OsStr::new(RECEIVER))?;
+        let reports = match file.try_lock() {
+            Ok(()) => None,
+            // A pinned report handle on Windows would prevent the receiver
+            // from publishing its next state. Keep the lock itself pinned.
+            Err(std::fs::TryLockError::WouldBlock) => {
+                Some(movable_record_directory(&self.directory)?)
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let mut output = String::new();
+        for &channel in Gateway::ENABLED {
+            let state = if let Some(directory) = &reports {
+                let mut read =
+                    || self.read_from(directory, status_name(channel), || before_verify(channel));
+                // A report can change while we hold its predecessor. Discard
+                // those bytes and check one fresh snapshot, only for status.
+                let bytes = match read() {
+                    Ok(None) => read()?,
+                    Err(error) if displaced_report(&error) => read()?,
+                    result => result?,
+                }
+                .context("status not yet available")?;
+                serde_json::from_slice::<State>(&bytes)
+                    .map_err(|_| anyhow::anyhow!("invalid gateway status"))?
+            } else {
+                State::Stopped
+            };
+            writeln!(output, "{} · {}", channel.operator(), state.label())?;
+        }
+        self.directory.verify(OsStr::new(RECEIVER), &file)?;
+        Ok(output)
+    }
+
     pub(super) fn service(&self) -> Result<FileLock> {
-        lock(&self.directory, OsStr::new("service.lock")).context(
+        lock(&self.directory, OsStr::new(SERVICE)).context(
             "stop the running gateway before changing its credentials or starting a second receiver",
         )
     }
@@ -53,10 +113,19 @@ impl Store {
     }
 
     fn read(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        self.read_from(&self.directory, name, || Ok(()))
+    }
+
+    fn read_from(
+        &self,
+        directory: &Directory,
+        name: &str,
+        before_verify: impl FnOnce() -> Result<()>,
+    ) -> Result<Option<Vec<u8>>> {
         self.data.revalidate()?;
-        self.directory.revalidate()?;
+        directory.revalidate()?;
         let name = OsStr::new(name);
-        let file = match self.directory.read(name) {
+        let file = match directory.read(name) {
             Ok(file) => file,
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
             Err(err) => return Err(err.into()),
@@ -74,7 +143,8 @@ impl Store {
             bytes.len() as u64 == length,
             "gateway record changed while reading"
         );
-        self.directory.verify(name, &file)?;
+        before_verify()?;
+        directory.verify(name, &file)?;
         Ok(Some(bytes))
     }
 
@@ -136,6 +206,41 @@ impl Store {
         Ok(result)
     }
 
+    fn window(&self) -> Result<DeliveryWindow> {
+        let bytes = self
+            .read(WINDOW)?
+            .context("gateway delivery record unavailable")?;
+        DeliveryWindow::decode(&bytes)
+    }
+
+    /// A previous admission restricts the launch to completed evidence.
+    pub(super) fn fresh(&self, target: &kuru_gateway::Target, id: Uuid, sent: u64) -> Result<bool> {
+        self.inspect(|book| self.window()?.check(book, target, id, sent, now()?))
+    }
+
+    /// Recheck the account, session and first-read disposition under the
+    /// same short lock immediately before submission.
+    pub(super) fn reserve(
+        &self,
+        target: &kuru_gateway::Target,
+        id: Uuid,
+        sent: u64,
+        fresh: bool,
+    ) -> Result<Option<kuru_gateway::Approver>> {
+        let guard = self.operation()?;
+        let book = self.book()?;
+        let mut window = self.window()?;
+        ensure!(
+            window.reserve(&book, target, id, sent, now()?)? == fresh,
+            "delivery changed during launch"
+        );
+        self.directory.verify(OsStr::new(OPERATION), guard.file())?;
+        if fresh {
+            self.write(WINDOW, &window.encode()?)?;
+        }
+        Ok(book.approver(target))
+    }
+
     // Read access and delivery evidence under one lock. Contention means
     // the snapshot is busy, not that dispatch has become unavailable.
     pub(super) fn listing(&self) -> Result<(Book, bool)> {
@@ -143,7 +248,6 @@ impl Store {
         Ok((self.book()?, self.check_window().is_ok()))
     }
 
-    #[cfg(test)]
     pub(super) fn check_deliveries(&self) -> Result<()> {
         let _lock = self.operation()?;
         self.check_window()
@@ -159,5 +263,118 @@ impl Store {
             );
         }
         Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum State {
+    Starting,
+    Connected,
+    Working,
+    Reviewing,
+    Stopped,
+    Missing,
+    Excluded,
+    Rejected,
+    Unreadable,
+    Offline,
+    Expired,
+    Conflict,
+    Throttled,
+    Uncertain,
+    Invalid,
+    Failed,
+}
+
+impl State {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::Connected => "connected",
+            Self::Working => "connected · turn in progress",
+            Self::Reviewing => "connected · awaiting a tool decision",
+            Self::Stopped => "stopped · receiver not running",
+            Self::Missing => "stopped · no saved credential",
+            Self::Excluded => "stopped · another adapter was selected",
+            Self::Unreadable => "degraded · cannot read local credential, stop and check storage",
+            Self::Rejected => "degraded · credentials rejected, stop and replace them",
+            Self::Expired => "degraded · session expired, reconnecting · check for missed messages",
+            Self::Offline => "degraded · connection unavailable, retrying",
+            Self::Conflict => "degraded · another receiver is using this bot",
+            Self::Throttled => "degraded · waiting for the service rate limit",
+            Self::Uncertain => "degraded · reply unconfirmed, inspect the session before resending",
+            Self::Invalid => "degraded · invalid platform data",
+            Self::Failed => "degraded · delivery unavailable, check access and project settings",
+        }
+    }
+}
+
+/// Keep a distinct receiver lock so a short credential update never
+/// makes an old status file appear live. Release it before the service lock.
+pub(super) struct Receiver {
+    live: FileLock,
+    exclusive: FileLock,
+    operation: std::sync::Mutex<()>,
+    pub store: Store,
+}
+
+impl Receiver {
+    pub(super) fn open(store: Store) -> Result<Self> {
+        let exclusive = store.service()?;
+        store.check_deliveries()?;
+        for &channel in Gateway::ENABLED {
+            store.write(status_name(channel), &serde_json::to_vec(&State::Starting)?)?;
+        }
+        let live = lock(&store.directory, OsStr::new(RECEIVER))?;
+        let receiver = Self {
+            live,
+            exclusive,
+            operation: std::sync::Mutex::new(()),
+            store,
+        };
+        receiver.check()?;
+        Ok(receiver)
+    }
+
+    pub(super) fn check(&self) -> Result<()> {
+        self.store.data.revalidate()?;
+        self.store.directory.revalidate()?;
+        self.store
+            .directory
+            .verify(OsStr::new(SERVICE), self.exclusive.file())?;
+        self.store
+            .directory
+            .verify(OsStr::new(RECEIVER), self.live.file())?;
+        Ok(())
+    }
+
+    pub(super) async fn access<R: Send + 'static>(
+        self: &Arc<Self>,
+        f: impl FnOnce(&Store) -> Result<R> + Send + 'static,
+    ) -> Result<R> {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || {
+            // Sibling connections can reach the book concurrently. Queue
+            // their local edits without changing the native cross-process lock.
+            let _guard = this
+                .operation
+                .lock()
+                .map_err(|_| anyhow::anyhow!("gateway operation interrupted"))?;
+            this.check()?;
+            f(&this.store)
+        })
+        .await?
+    }
+
+    pub(super) fn report(&self, channel: Channel, state: State) -> Result<()> {
+        self.check()?;
+        self.store
+            .write(status_name(channel), &serde_json::to_vec(&state)?)
+    }
+
+    pub(super) fn data(&self) -> Result<Arc<Directory>> {
+        self.check()?;
+        Ok(self.store.data.clone())
     }
 }
