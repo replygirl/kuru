@@ -57,7 +57,8 @@ jobs:
         batch: ${{ fromJSON(needs.plan.outputs.batches) }}
     name: checks (${{ matrix.os }}, ${{ matrix.batch.id }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # A complete Windows app run reached 60 minutes with eight ConPTY cases left.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && contains(matrix.batch.tests, '//apps/kuru-tui:test') && 75 || 60 }}
     defaults:
       run:
         shell: bash
