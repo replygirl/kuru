@@ -2480,6 +2480,49 @@ fn unrelated() { check(3); }
     let mixed = tree().await;
     assert_eq!(select(&before, &mixed, "ok", 0).await, [full]);
 
+    // A free function and two methods can share a name. Editing a test as
+    // well must not hide direct checks of the method or its local caller.
+    let mixed = r#"fn snapshot() { check(1); }
+impl Store {
+    pub(crate) fn snapshot(&self) { check(2); }
+    fn inspect_record(&self) { self.snapshot(); }
+    fn read_other(&self) { itself.snapshot(); }
+}
+impl Reader {
+    fn snapshot(&self) { check(3); }
+}
+#[test]
+fn other_receiver() { observer.read_other(); }
+#[test]
+fn via_store() { observer.inspect_record(); }
+#[test]
+fn free_record() { snapshot(); }
+#[test]
+fn edited() { check(4); }
+#[test]
+fn unrelated() { check(5); }
+"#;
+    repo.write(
+        "packages/kuru-core/src/records.rs",
+        "#[test]\nfn live_record() { observer.snapshot(); }\n",
+    );
+    repo.write(
+        "packages/kuru-core/src/other/tests.rs",
+        "#[test]\nfn outside_record() { observer.snapshot(); }\n",
+    );
+    repo.write(source, mixed);
+    let before = tree().await;
+    let changed = mixed.replace("check(2)", "check(6)");
+    repo.write(source, &changed);
+    let ambiguous = tree().await;
+    assert_eq!(select(&before, &ambiguous, "ok", 0).await, [full]);
+    repo.write(source, &changed.replace("check(4)", "check(7)"));
+    let both = tree().await;
+    assert_eq!(
+        select(&before, &both, "ok", 0).await,
+        [format!("{full} -- -- edited live_record via_store")]
+    );
+
     // A subprocess test drives a command by argv, without naming its
     // implementation. A different variant uses the same dispatcher.
     let routes = r#"fn dispatch(mode: FileCommand) {
