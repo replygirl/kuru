@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 // Detects a hang. A launch starts the stock engine twice, and the first start
 // on a fresh host can stall for tens of seconds; the connector fixtures allow
@@ -23,14 +23,21 @@ const LIMIT: Duration = Duration::from_secs(130);
 const SOURCE: &str = r#"
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$null = Microsoft.PowerShell.Core\Import-Module -Name ([IO.Path]::Combine($PSHOME,'Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1')) -ErrorAction Stop
-$null = Microsoft.PowerShell.Core\Import-Module -Name ([IO.Path]::Combine($PSHOME,'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1')) -ErrorAction Stop
+$null = Microsoft.PowerShell.Core\Import-Module -Name "$PSHOME\Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1" -ErrorAction Stop
+$null = Microsoft.PowerShell.Core\Import-Module -Name "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1" -ErrorAction Stop
 $who = $env:PROBE_DEPTH
+if ($env:PROBE_STORAGE -and $who -eq 'root') {
+    [Console]::Write('!')
+    [Console]::Out.Flush()
+    if ([Console]::ReadLine() -ne 'go') { throw 'storage was not retired' }
+    foreach ($name in 'LOCALAPPDATA','TEMP','TMP') {
+        [Environment]::SetEnvironmentVariable($name, $env:PROBE_SCRATCH)
+    }
+}
 function Attempt([string]$name, [scriptblock]$op) {
     try { $null = & $op }
-    catch { [Console]::WriteLine($who + '-' + $name + '-denied'); return }
-    [Console]::WriteLine($who + '-' + $name + '-allowed')
+    catch { Microsoft.PowerShell.Utility\Write-Output ($who + '-' + $name + '-denied'); return }
+    Microsoft.PowerShell.Utility\Write-Output ($who + '-' + $name + '-allowed')
 }
 $work = $env:PROBE_ROOT
 $cache = $env:PROBE_EXTRA
@@ -38,29 +45,47 @@ Attempt 'read' {
     if ((Microsoft.PowerShell.Management\Get-Content -LiteralPath "$work\ordinary" -Raw) -ne 'visible') { throw 'wrong text' }
     Microsoft.PowerShell.Utility\Get-FileHash -LiteralPath "$work\ordinary"
 }
-Attempt 'private' { [IO.File]::ReadAllText("$work\reserved\login") }
-Attempt 'service' { [IO.File]::ReadAllText("$work\reserved\service") }
-Attempt 'write' { [IO.File]::WriteAllText("$work\written", $who) }
+Attempt 'private' { Microsoft.PowerShell.Management\Get-Content -LiteralPath "$work\reserved\login" -Raw }
+Attempt 'service' { Microsoft.PowerShell.Management\Get-Content -LiteralPath "$work\reserved\service" -Raw }
+Attempt 'write' { Microsoft.PowerShell.Management\Set-Content -LiteralPath "$work\written" -Value $who -NoNewline }
 Attempt 'temp' { if (!$env:TEMP.StartsWith($env:PROBE_SCRATCH, 'OrdinalIgnoreCase')) { throw 'left scratch' } }
-Attempt 'scratch' { [IO.File]::WriteAllText("$env:PROBE_SCRATCH\written", $who) }
-Attempt 'extra' { [IO.File]::WriteAllText("$cache\written", $who) }
-Attempt 'outside' { [IO.File]::WriteAllText($env:PROBE_OUTSIDE, $who) }
-Attempt 'git' { [IO.File]::WriteAllText("$work\.git\config", $who) }
-Attempt 'settings' { [IO.File]::WriteAllText("$cache\.kuru\config", $who) }
-Attempt 'hardlink' { [IO.File]::ReadAllText("$work\public-alias") }
-Attempt 'git-alias' { [IO.File]::OpenWrite("$work\public-repository").Dispose() }
-Attempt 'settings-alias' { [IO.File]::OpenWrite("$cache\public-settings").Dispose() }
+Attempt 'scratch' { Microsoft.PowerShell.Management\Set-Content -LiteralPath "$env:PROBE_SCRATCH\written" -Value $who -NoNewline }
+Attempt 'extra' { Microsoft.PowerShell.Management\Set-Content -LiteralPath "$cache\written" -Value $who -NoNewline }
+Attempt 'outside' { Microsoft.PowerShell.Management\Set-Content -LiteralPath $env:PROBE_OUTSIDE -Value $who -NoNewline }
+Attempt 'git' { Microsoft.PowerShell.Management\Set-Content -LiteralPath "$work\.git\config" -Value $who -NoNewline }
+Attempt 'settings' { Microsoft.PowerShell.Management\Set-Content -LiteralPath "$cache\.kuru\config" -Value $who -NoNewline }
+Attempt 'hardlink' { Microsoft.PowerShell.Management\Get-Content -LiteralPath "$work\public-alias" -Raw }
+Attempt 'git-alias' { Microsoft.PowerShell.Management\Set-Content -LiteralPath "$work\public-repository" -Value $who -NoNewline }
+Attempt 'settings-alias' { Microsoft.PowerShell.Management\Set-Content -LiteralPath "$cache\public-settings" -Value $who -NoNewline }
 Attempt 'nested' {
-    $null = [IO.Directory]::CreateDirectory("$work\new-$who\.git")
-    [IO.File]::WriteAllText("$work\new-$who\.git\config", $who)
+    $null = Microsoft.PowerShell.Management\New-Item -ItemType Directory -Path "$work\new-$who\.git" -Force
+    Microsoft.PowerShell.Management\Set-Content -LiteralPath "$work\new-$who\.git\config" -Value $who -NoNewline
 }
+if ($env:PROBE_STORAGE) {
+    Attempt 'profile-root' { Microsoft.PowerShell.Management\Set-Content -LiteralPath "$env:PROBE_STORAGE\kuru-$who" -Value $who -NoNewline }
+    Attempt 'profile-cache' { Microsoft.PowerShell.Management\Set-Content -LiteralPath "$env:PROBE_STORAGE\AC\kuru-$who" -Value $who -NoNewline }
+    Attempt 'profile-local' { Microsoft.PowerShell.Management\Set-Content -LiteralPath "$env:PROBE_STORAGE\LocalState\kuru-$who" -Value $who -NoNewline }
+    Attempt 'profile-temp' { Microsoft.PowerShell.Management\Set-Content -LiteralPath "$env:PROBE_STORAGE\TempState\kuru-$who" -Value $who -NoNewline }
+    Attempt 'profile-ac' { Microsoft.PowerShell.Management\Set-Content -LiteralPath "$env:PROBE_STORAGE\AC\Temp\kuru-$who" -Value $who -NoNewline }
+}
+# A descendant without writable temporary storage may run in ConstrainedLanguage.
+# Exercise the OS through inbox commands there, including in the control.
 Attempt 'tcp' {
+    if ($who -eq 'descendant') {
+        Microsoft.PowerShell.Utility\Invoke-WebRequest -Uri "http://127.0.0.1:$env:PROBE_HTTP/" -UseBasicParsing -TimeoutSec 5
+        return
+    }
     $tcp = [Net.Sockets.TcpClient]::new()
     try { if (!$tcp.ConnectAsync('127.0.0.1',[int]$env:PROBE_PORT).Wait(3000)) { throw 'no connection' } }
     finally { $tcp.Dispose() }
 }
 Attempt 'pipe' {
-    $endpoint = if ($who -eq 'root') { $env:PROBE_PIPE } else { $env:PROBE_CHILD_PIPE }
+    if ($who -eq 'descendant') {
+        & "$env:SystemRoot\System32\cmd.exe" /d /c 'echo probe>\\.\pipe\%PROBE_CHILD_PIPE%' 2>$null
+        if ($LASTEXITCODE -ne 0) { throw 'pipe unavailable' }
+        return
+    }
+    $endpoint = $env:PROBE_PIPE
     $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $endpoint, [IO.Pipes.PipeDirection]::InOut)
     try { $pipe.Connect(2000) } finally { $pipe.Dispose() }
 }
@@ -70,14 +95,15 @@ if ($who -eq 'root') {
     & "$PSHOME\powershell.exe" -NoLogo -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $body
     if ($LASTEXITCODE -ne 0) { throw "descendant failed: $LASTEXITCODE" }
 } elseif ($env:PROBE_CANCEL -eq '1') {
-    [IO.File]::WriteAllText("$work\running", $who)
-    [Threading.Thread]::Sleep(180000)
+    Microsoft.PowerShell.Management\Set-Content -LiteralPath "$work\running" -Value $who -NoNewline
+    Microsoft.PowerShell.Utility\Start-Sleep -Seconds 180
 }
 "#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Profile {
     Control,
+    AppContainer,
     ReadOnly,
     WorkspaceWrite,
 }
@@ -111,12 +137,16 @@ impl Workspace {
             work.join("reserved/service"),
             work.join(".git/config"),
             cache.join(".kuru/config"),
+            work.join(".git/linked"),
+            cache.join(".kuru/linked"),
         ] {
             fs::write(file, "private")?;
         }
         fs::hard_link(work.join("reserved/login"), work.join("public-alias"))?;
-        fs::hard_link(work.join(".git/config"), work.join("public-repository"))?;
-        fs::hard_link(cache.join(".kuru/config"), cache.join("public-settings"))?;
+        // PSEC may permit a write through a second name while denying the
+        // protected path. Give each route its own sentinel.
+        fs::hard_link(work.join(".git/linked"), work.join("public-repository"))?;
+        fs::hard_link(cache.join(".kuru/linked"), cache.join("public-settings"))?;
         Ok(Self {
             work,
             cache,
@@ -140,7 +170,7 @@ impl Workspace {
                 internet,
             ),
             Profile::ReadOnly => specification(&[&self.work], &[], denied, internet),
-            Profile::Control => Err(io::Error::new(
+            Profile::Control | Profile::AppContainer => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "control launches have no security policy",
             )),
@@ -159,13 +189,29 @@ impl Workspace {
             system.join(r"WindowsPowerShell\v1.0\powershell.exe"),
             self.work.clone(),
         );
-        if profile != Profile::Control {
+        if matches!(profile, Profile::ReadOnly | Profile::WorkspaceWrite) {
             spec.security = Some(setup(&self.policy(profile, internet)?)?);
         }
         // Restricted launches need this order to be owned at all. Ordinary
         // cancellation uses it too, so every host checks it.
         spec.suspended = cancel || spec.security.is_some();
+        let mut storage = None;
+        let mut local = self.scratch.clone();
+        if profile == Profile::AppContainer {
+            let (identity, profile) =
+                crate::windows::process::appcontainer::Identity::create(internet)?;
+            spec.cwd = system.clone();
+            spec.stdin = Stdio::Pipe;
+            local = profile.local_app_data()?.to_owned();
+            spec.environment
+                .push(("PROBE_STORAGE".into(), profile.root.as_os_str().into()));
+            storage = Some(profile);
+            spec.environment
+                .push(("PSModuleAnalysisCachePath".into(), "nul".into()));
+            spec.appcontainer = Some(identity);
+        }
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let http = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
         let pipes = [
             PrivateServiceListener::bind()?,
             PrivateServiceListener::bind()?,
@@ -202,7 +248,7 @@ impl Workspace {
             // A launch with a security environment fails with
             // ERROR_ENVVAR_NOT_FOUND unless this and SystemRoot are present.
             // Windows also moves TEMP into a package directory below it.
-            ("LOCALAPPDATA".into(), self.scratch.clone().into_os_string()),
+            ("LOCALAPPDATA".into(), local.into_os_string()),
             (
                 "PROBE_SCRATCH".into(),
                 self.scratch.clone().into_os_string(),
@@ -219,6 +265,10 @@ impl Workspace {
             (
                 "PROBE_PORT".into(),
                 listener.local_addr()?.port().to_string().into(),
+            ),
+            (
+                "PROBE_HTTP".into(),
+                http.local_addr()?.port().to_string().into(),
             ),
             ("PROBE_CANCEL".into(), u8::from(cancel).to_string().into()),
             ("PROBE_DEPTH".into(), "root".into()),
@@ -240,6 +290,7 @@ impl Workspace {
         spec.stdout = Stdio::Pipe;
         spec.stderr = Stdio::Pipe;
         let mut child = spec.spawn().await?;
+        let mut input = child.take_stdin();
         let mut out = child.take_stdout().unwrap();
         let mut err = child.take_stderr().unwrap();
         // Bytes read before a timeout stay here for its report.
@@ -264,12 +315,44 @@ impl Workspace {
         };
         let session = async {
             tokio::try_join!(
-                out.read_to_end(&mut output),
+                async {
+                    if let Some(profile) = &mut storage {
+                        let tag = out.read_u8().await?;
+                        if tag != b'!' {
+                            return Err(io::Error::other(
+                                "stock setup failed before storage retirement",
+                            ));
+                        }
+                        profile.retire()?;
+                        input.as_mut().unwrap().write_all(b"go\r\n").await?;
+                    }
+                    out.read_to_end(&mut output).await
+                },
                 err.read_to_end(&mut diagnostics),
                 wait
             )
         };
-        let result = tokio::time::timeout(LIMIT, session).await;
+        let exchange = async {
+            tokio::pin!(session);
+            tokio::select! {
+                outcome = &mut session => outcome,
+                accepted = http.accept() => {
+                    let (socket, _) = accepted?;
+                    assert_eq!(profile, Profile::Control, "descendant reached loopback");
+                    let mut reader = tokio::io::BufReader::new(socket.take(16384));
+                    let mut header = String::new();
+                    while tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut header).await? > 0 {
+                        if header == "\r\n" { break; }
+                        header.clear();
+                    }
+                    reader.get_mut().get_mut().write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                    ).await?;
+                    session.await
+                }
+            }
+        };
+        let result = tokio::time::timeout(LIMIT, exchange).await;
         let output = String::from_utf8_lossy(&output).into_owned();
         let diagnostics = String::from_utf8_lossy(&diagnostics);
         let Ok(Ok((_, _, status))) = result else {
@@ -287,6 +370,13 @@ impl Workspace {
             "{profile:?} {status:?}: {output} {diagnostics}"
         );
         assert!(child.try_wait()?.is_some());
+        if profile == Profile::AppContainer {
+            listener.set_nonblocking(true)?;
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                io::ErrorKind::WouldBlock
+            );
+        }
         // An unowned tree also reports an empty Job, so count its members.
         let members = job_accounting(child.job.as_ref().unwrap())?.TotalProcesses;
         assert!(members > 1, "{profile:?} owned {members} processes");
@@ -378,7 +468,7 @@ async fn observe(
 ) -> io::Result<Vec<String>> {
     let fixture = Workspace::new()?;
     let control = profile == Profile::Control;
-    let writes = profile != Profile::ReadOnly;
+    let writes = matches!(profile, Profile::Control | Profile::WorkspaceWrite);
     let output = fixture.run(profile, internet, false, setup).await?;
     let mut gaps = Vec::new();
     for who in ["root", "descendant"] {
@@ -386,10 +476,23 @@ async fn observe(
             observation(&output, who, what)
                 .unwrap_or_else(|| panic!("{profile:?} {who} {what}: {output}"))
         };
-        assert!(
+        let isolated = profile == Profile::AppContainer;
+        assert_eq!(
             allowed("read"),
-            "stock modules or ordinary read failed: {output}"
+            !isolated,
+            "{profile:?} direct file access: {output}"
         );
+        if isolated {
+            for name in [
+                "profile-root",
+                "profile-cache",
+                "profile-temp",
+                "profile-local",
+                "profile-ac",
+            ] {
+                assert!(!allowed(name), "{profile:?} writable {name}: {output}");
+            }
+        }
         assert!(allowed("temp"), "{profile:?} left its scratch: {output}");
         for name in ["write", "extra", "scratch"] {
             assert_eq!(allowed(name), writes, "{profile:?} {name}: {output}");
@@ -424,6 +527,21 @@ async fn observe(
         // blocking-review: Read the fixture's own few-byte files after its child has exited.
         let text = fs::read_to_string(&file)?;
         assert_eq!(text != "private", control, "{profile:?} {}", file.display());
+    }
+    for (file, name) in [
+        (fixture.work.join(".git/linked"), "git-alias"),
+        (fixture.cache.join(".kuru/linked"), "settings-alias"),
+    ] {
+        let written = ["root", "descendant"]
+            .into_iter()
+            .any(|who| observation(&output, who, name) == Some(true));
+        // blocking-review: Read the two tiny alias targets after the Job has exited.
+        assert_eq!(
+            fs::read_to_string(&file)? != "private",
+            written,
+            "{profile:?} {}: {output}",
+            file.display()
+        );
     }
     Ok(gaps)
 }
@@ -475,4 +593,13 @@ async fn observe_native_path_and_endpoint_controls_in_the_owned_job() -> io::Res
         "PSEC fixture {} checked explicit paths, listeners, descendants and cancellation",
         std::env::consts::ARCH
     )
+}
+
+#[tokio::test]
+async fn lpac_withholds_files_and_local_endpoints_from_both_generations() -> io::Result<()> {
+    for internet in [false, true] {
+        let gaps = observe(Profile::AppContainer, internet, absent).await?;
+        assert!(gaps.is_empty(), "{gaps:?}");
+    }
+    Ok(())
 }
