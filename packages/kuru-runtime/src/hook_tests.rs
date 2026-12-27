@@ -817,6 +817,7 @@ async fn mcp_server() -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>)
                         let request: serde_json::Value =
                             serde_json::from_slice(&body).unwrap_or_default();
                         let result = match request["method"].as_str() {
+                            Some("server/discover") => return axum::http::StatusCode::BAD_REQUEST.into_response(),
                             Some("initialize") => json!({
                                 "jsonrpc":"2.0", "id":request["id"],
                                 "result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}

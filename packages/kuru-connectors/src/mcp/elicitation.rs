@@ -1,4 +1,4 @@
-//! Associate an elicitation with one negotiated tools/call exchange.
+//! Private question validation shared by both forms of MCP elicitation.
 use std::{collections::BTreeSet, sync::Arc};
 
 use serde_json::{Value, json};
@@ -10,7 +10,7 @@ use crate::{
     redaction::{json_size, sensitive_json_key},
 };
 
-const MAX_QUESTIONS: usize = 8;
+pub(super) const MAX_QUESTIONS: usize = 8;
 const MAX_FIELDS: usize = 16;
 const MAX_FORM_BYTES: usize = 16 * 1024;
 /// The server refuses a request until a person completes the listed links.
@@ -66,25 +66,15 @@ impl Call {
             return invalid();
         }
         self.seen.push(id.clone());
+        // Only handshaken URL requests need an elicitation ID. The
+        // stateless revision associates the link through an input key.
+        if params["mode"] == "url" && params["elicitationId"].as_str().and_then(label).is_none() {
+            return invalid();
+        }
         let Some(question) = question(&self.alias, self.links, params) else {
             return invalid();
         };
-        let mut result = json!({"action":"cancel"});
-        let question = Arc::new(question);
-        let answer = self.ask(question.clone()).await;
-        let waited = answer.is_some();
-        match answer {
-            Some(Answer::Accept(edits)) => {
-                if let Ok(values) = question.input.validate(&edits) {
-                    result["action"] = json!("accept");
-                    if let Some(fields) = values {
-                        result["content"] = Value::Object(fields);
-                    }
-                }
-            }
-            Some(Answer::Decline) => result["action"] = json!("decline"),
-            Some(Answer::Cancel) | None => {}
-        }
+        let (result, waited) = ask(self.sender.as_ref(), question).await;
         (json!({"jsonrpc":"2.0","id":id,"result":result}), waited)
     }
 
@@ -173,11 +163,42 @@ impl LinkRequired {
     }
 }
 
+pub(super) async fn ask(sender: Option<&Sender>, question: Question) -> (Value, bool) {
+    let mut waited = false;
+    let mut result = json!({"action":"cancel"});
+    if let Some(sender) = sender {
+        let (reply, receive) = oneshot::channel();
+        let question = Arc::new(question);
+        if sender
+            .try_send(Request {
+                question: question.clone(),
+                reply,
+            })
+            .is_ok()
+        {
+            waited = true;
+            match receive.await {
+                Ok(Answer::Accept(edits)) => {
+                    if let Ok(values) = question.input.validate(&edits) {
+                        result["action"] = json!("accept");
+                        if let Some(fields) = values {
+                            result["content"] = Value::Object(fields);
+                        }
+                    }
+                }
+                Ok(Answer::Decline) => result["action"] = json!("decline"),
+                Ok(Answer::Cancel) | Err(_) => {}
+            }
+        }
+    }
+    (result, waited)
+}
+
 fn label(text: &str) -> Option<&str> {
     (!text.trim().is_empty() && text.len() <= 1024 && safe_text(text)).then_some(text)
 }
 
-fn question(alias: &str, links: bool, params: &Value) -> Option<Question> {
+pub(super) fn question(alias: &str, links: bool, params: &Value) -> Option<Question> {
     (json_size(params).ok()? <= MAX_FORM_BYTES).then_some(())?;
     // The protocol sets no length or line rule for a message. It never shares
     // a row with other text, so only the size of the whole request limits it.
@@ -186,7 +207,6 @@ fn question(alias: &str, links: bool, params: &Value) -> Option<Question> {
     let input = match params.get("mode").map_or(Some("form"), Value::as_str)? {
         "form" if params.get("url").is_none() => form(&params["requestedSchema"])?,
         "url" if links && params.get("requestedSchema").is_none() => {
-            label(params["elicitationId"].as_str()?)?;
             let raw = params["url"].as_str()?;
             if raw.len() > 2048
                 || !raw

@@ -16,7 +16,7 @@ fn listing(names: &[&str]) -> Reply {
 
 #[tokio::test]
 async fn expired_listing_renews_once_and_discards_partial_pages() {
-    let peer = HttpFixture::new(vec![
+    let peer = HttpFixture::legacy_mcp(vec![
         initialized(),
         ack(),
         listing(&["old"]),
@@ -55,7 +55,7 @@ async fn expired_listing_renews_once_and_discards_partial_pages() {
 
 #[tokio::test]
 async fn expired_call_fails_once_and_rechecks_queued_routes_against_the_filtered_catalog() {
-    let peer = HttpFixture::new(vec![
+    let peer = HttpFixture::legacy_mcp(vec![
         initialized(),
         ack(),
         listing(&["keep", "retire"]),
@@ -117,7 +117,7 @@ async fn expired_call_fails_once_and_rechecks_queued_routes_against_the_filtered
 
 #[tokio::test]
 async fn missing_session_and_refused_renewal_do_not_retry() {
-    let peer = HttpFixture::new(vec![expired()]).await;
+    let peer = HttpFixture::legacy_mcp(vec![expired()]).await;
     let hosts = McpHosts::new(Path::new("."), &http_config(&peer.url)).unwrap();
     assert!(!hosts.catalog().await.unwrap().statuses[0].available());
     hosts.shutdown().await.unwrap();
@@ -127,7 +127,7 @@ async fn missing_session_and_refused_renewal_do_not_retry() {
         let mut replies = vec![initialized(), ack(), listing(&["old"]), expired()];
         replies.extend(replacement);
         let expected = replies.len();
-        let peer = HttpFixture::new(replies).await;
+        let peer = HttpFixture::legacy_mcp(replies).await;
         let hosts = McpHosts::new(Path::new("."), &http_config(&peer.url)).unwrap();
         let old = hosts.specs().await.unwrap();
         for _ in 0..2 {
@@ -177,7 +177,7 @@ async fn progress_on_sse_is_current_monotone_and_absent_from_settled_content() {
     }
     body.push_str("data: {\"id\":77,\"method\":\"sampling/createMessage\"}\n\n");
     body.push_str(&format!("data: {}\n\n", json!({"id":3,"result":result})));
-    let peer = HttpFixture::new(vec![
+    let peer = HttpFixture::legacy_mcp(vec![
         initialized(),
         ack(),
         listing(&["inspect"]),
@@ -389,7 +389,7 @@ async fn resumed_initialize_can_assign_the_session_without_leaking_its_cursor() 
         })
     ));
     result.session = true;
-    let peer = HttpFixture::new(vec![
+    let peer = HttpFixture::legacy_mcp(vec![
         stream("id: init\ndata:\n\n"),
         result,
         ack(),
@@ -508,7 +508,7 @@ async fn only_an_advancing_cursor_resets_stalled_gets_and_the_byte_bound_never_r
 
 #[tokio::test]
 async fn session_expiration_during_get_renews_without_replaying_the_call() {
-    let peer = HttpFixture::new(vec![
+    let peer = HttpFixture::legacy_mcp(vec![
         initialized(),
         ack(),
         listing(&["read"]),
@@ -554,6 +554,9 @@ async fn a_broken_body_resumes_but_never_redirects_or_outlives_cancellation() {
             let ping = ping.clone();
             let resumed = resumed.clone();
             async move {
+                if message["method"] == "server/discover" {
+                    return StatusCode::BAD_REQUEST.into_response();
+                }
                 if message["method"].is_null() {
                     match message["id"].as_u64() {
                         Some(90) => ping.notify_one(),

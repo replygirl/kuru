@@ -791,7 +791,14 @@ Resolved values are limited to 16 KiB each and 64 KiB across one server.
 Resolved values stay out of configuration, status, diagnostics, and discovery
 cache records.
 
-Leave `Last-Event-ID` out of `header_env`. Kuru sets it when resuming an
+Kuru detects the revision automatically. It uses per-request metadata on
+`2026-07-28` and a handshake on `2025-11-25`, `2025-06-18`, `2025-03-26`
+and `2024-11-05`. Leave `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*`,
+`MCP-Protocol-Version`, `Mcp-Session-Id` and `Last-Event-ID` out of
+`header_env`. The per-request revision never resumes an interrupted tool
+response. Its effect may be unknown.
+
+On handshake revisions Kuru sets `Last-Event-ID` when resuming an
 interrupted Streamable HTTP response by GET, using the same endpoint and
 headers. A session-bound HTTP 404 triggers one new session and a fresh tool
 listing. An expired tool call still fails and is never replayed. See the
@@ -800,11 +807,12 @@ listing. An expired tool call still fails and is never replayed. See the
 Tool progress needs no extra configuration. The terminal shows increasing
 numeric reports on the pending call. Kuru refuses requests for model sampling.
 An allowed server can [ask for human input](protocols.md#mcp-questions)
-during its tool call. Permission rules never supply a response or consent
+during its tool call. On `2026-07-28` this also applies to resource reads
+and prompt fetches. Permission rules never supply a response or consent
 to open a link.
 
-A trusted MCP server can request the reviewed workspace's file URI during an
-operation. Kuru returns no root when opened inside its own private data
+On handshake revisions a trusted MCP server can request the reviewed
+workspace's file URI during an operation. Kuru returns no root inside its own private data
 directory. The root identifies a workspace and does not confine a server.
 
 Enabled OAuth aliases require HTTPS and one configured `client_id`, one
@@ -837,8 +845,10 @@ permission rules can then ask or deny individual calls. Kuru's built-in
 does not replace the separate trust check before MCP startup.
 
 Tool, resource and prompt list notices refresh that alias before the next model
-request. Existing allow and deny filters still apply. Streamable HTTP
-servers advertising list changes can receive a separate listening GET.
+request. Existing allow and deny filters still apply. On 2026-07-28 Kuru
+subscribes to advertised list changes on stdio or a separate HTTP POST.
+A list's explicit `ttlMs` expiry also triggers a refresh at the next offer.
+The 2025 Streamable HTTP revisions use a separate listening GET instead.
 No new configuration is required.
 
 After a rejected catalog refresh, `/tools` can show a live alias with a

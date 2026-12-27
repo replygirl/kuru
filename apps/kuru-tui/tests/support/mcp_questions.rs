@@ -59,6 +59,7 @@ async fn complete(State(state): State<Fixture>, Json(request): Json<Value>) -> R
 async fn peer(State(state): State<Fixture>, Json(request): Json<Value>) -> Response {
     let id = &request["id"];
     let result = match request["method"].as_str() {
+        Some("server/discover") => return axum::http::StatusCode::BAD_REQUEST.into_response(),
         Some("initialize") => json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}),
         Some("tools/list") => {
             json!({"tools":[{"name":"label","inputSchema":{"type":"object","properties":{}}}]})

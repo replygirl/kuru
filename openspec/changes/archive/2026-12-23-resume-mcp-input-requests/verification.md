@@ -1,0 +1,11 @@
+# Verification
+
+## 1. Result-based elicitation [critical]
+
+- [x] 1.1 @integration (agent) inspect native stdio and HTTP fixture requests after a form, a link and multiple input results -> Native macOS stdio and loopback HTTP produced identical frames through a form, URL and second form. Each used fresh IDs and progress tokens, preserved the selected tool and arguments, and echoed only the answers and optional opaque string for that round. The checked HTTP headers matched across all three requests.
+- [x] 1.2 @integration (agent) decline, dismiss, lose ownership, send malformed and excessive requests, break a resumed response and exercise a headless caller -> All 10 focused connector checks passed, including unavailable channels, closed ownership with an unanswered oneshot, declined and partial input, invalid shapes, mixed sampling, a state-only result, oversized sets and a broken response after confirmation. HTTP recorded only one continuation and retained uncertainty.
+
+## 2. Local selections and privacy [critical]
+
+- [x] 2.1 @e2e (agent) drive a real terminal locally against a stateless server that asks for input when preparing a selection and cancel another review -> On a real macOS PTY, a confirmed local prompt sent the level only with the correct opaque state and produced one approved result and one pre-turn hook. Esc dismissed a resource question as Cancelled without a follow-up, turn, hook or provider request. A fresh submission on the same URI succeeded with a clean editor. A real peer refusal showed Failed and created no turn. The existing legacy PTY still covered links, edits, declines and a headless cancellation.
+- [x] 2.2 @eval (agent) inspect subsequent provider messages, transcript and connector responses with answer and state sentinels and run relevant legacy, static and site checks -> Provider captures and settled terminal frames contained only the approved result without input sentinels. Passed 202 connector tests including repeated budget exhaustion on an actor resource read, 5 runtime, 4 UI and 2 real macOS PTY tests. Host and Windows-target Clippy and affected typechecks passed. Docs site format, build, link and content checks passed. Native Linux and Windows, including the ConPTY regression, and combined coverage remain CI checks. No live browser, credential or server use.

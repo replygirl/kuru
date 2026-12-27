@@ -64,8 +64,8 @@ async fn idle_stdio_coalesces_changes_and_refreshes_only_that_alias_at_offer_bou
         Step::Write(json!({"id":5,"result":{"content":[]}})),
         Step::Eof,
     ]);
-    let script = StdioFixture::new(steps);
-    let sibling = HttpFixture::new(vec![
+    let script = StdioFixture::legacy_mcp(steps);
+    let sibling = HttpFixture::legacy_mcp(vec![
         initialized(),
         Reply::json(json!({})),
         Reply::rpc(json!({"tools":[tool("constant")]})),
@@ -150,6 +150,9 @@ async fn standalone_peer(
     body: Bytes,
 ) -> Response {
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    if body["method"] == "server/discover" {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     let mut log = state.requests.lock().await;
     log.push(crate::test_support::Recorded {
         method: method.clone(),
@@ -314,7 +317,7 @@ async fn no_standing_get_before_streamable_http_or_without_list_changes() {
         let mut init =
             Reply::rpc(json!({"protocolVersion":version,"capabilities":{"tools":tools}}));
         init.session = true;
-        let peer = HttpFixture::new(vec![
+        let peer = HttpFixture::legacy_mcp(vec![
             init,
             Reply::json(json!({})),
             Reply::rpc(json!({"tools":[tool("normal")]})),
@@ -365,7 +368,7 @@ async fn a_session_renewed_inside_a_call_still_owes_the_turn_a_new_offer() {
         }
         replies.push(ack());
         let expected = replies.len();
-        let peer = HttpFixture::new(replies).await;
+        let peer = HttpFixture::legacy_mcp(replies).await;
         let mut config = Config {
             mcp: http_config(&peer.url),
             ..Default::default()

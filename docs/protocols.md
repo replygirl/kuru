@@ -835,13 +835,39 @@ with up to 4 KiB per supplied text field and 256 KiB of field data overall.
 
 ### Connect to external servers
 
-Both stdio and Streamable HTTP transports initialize the server, send
-`notifications/initialized`, discover each advertised list and call `tools/call`.
-The preferred protocol version is `2025-11-25`; the adapter also accepts
-`2025-06-18`, `2025-03-26` and `2024-11-05`. HTTP sessions preserve the negotiated
-session ID and version headers and are closed when possible. Stdio subprocesses
-have an independent native owner which continuously drains stderr and retains
-process and pipe ownership through bounded cleanup.
+Kuru detects the [protocol revision](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning)
+on the admitted stdio or Streamable HTTP transport. It probes with
+[`server/discover`](https://modelcontextprotocol.io/specification/2026-07-28/server/discover)
+and reuses the answer on that connection. An older stdio server can reject
+the probe, exit, or stay silent until the ordinary I/O inactivity limit. If
+it exits, Kuru starts the same command once more and begins with the
+handshake. Kuru
+ignores one answer that arrives after that. On HTTP
+any client error except 401 and 403 can select the handshake. Kuru checks
+its body for a modern error before falling back. A server that answers the
+probe but offers only handshake revisions gets the handshake too. If no
+revision matches, the alias diagnostic lists the offered version dates.
+
+- With `2026-07-28`, each request carries the protocol version, client identity
+  and capabilities. No handshake, roots, sampling, session ID or DELETE is
+  used. Cancellation closes an HTTP response or sends
+  [a stdio cancellation](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio)
+  for that request ID. A broken tool response has an unknown outcome. Check
+  its effect before deciding whether to call it again. A new listing is safe.
+- With `2025-11-25`, `2025-06-18`, `2025-03-26` or `2024-11-05`, the client
+  sends `initialize` and `notifications/initialized`. HTTP retains the
+  negotiated session ID and version headers and closes sessions when possible.
+
+Both forms discover each advertised list and use `tools/call`. Stdio keeps
+an independent native owner for the process tree, pipes and stderr drain.
+The stateless [HTTP binding](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
+adds `MCP-Protocol-Version`, `Mcp-Method` and, for a tool, prompt or resource,
+`Mcp-Name`. Tool schemas can mark a string, boolean or safe integer along a
+chain of `properties` with `x-mcp-header`. Its value names a unique
+`Mcp-Param-*` header. Missing fields omit the header. Unsafe or ambiguous
+header values use the protocol's Base64 envelope. Generated values have
+the same 16 KiB individual and 64 KiB parameter-group bounds as static
+values. Invalid declarations omit the tool and produce a bounded diagnostic.
 
 In `kuru tools` and `/tools`, an MCP entry carries a unique `name` and
 an `mcp` object with `alias` and `original_name`. The terminal card shows
@@ -861,8 +887,8 @@ Each tool call supplies a
 Increasing `notifications/progress` values for that request can update its
 pending terminal card. The optional total is displayed when usable. Kuru
 discards free-form messages and omits progress from results, history and model
-requests. Stdio also drains notifications when idle. Both transports answer
-`ping` and reject `sampling/createMessage` as unsupported.
+requests. Stdio also drains notifications when idle. Handshake connections
+answer `ping` and refuse `sampling/createMessage`.
 
 An MCP [tool list change](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
 or the corresponding resource or prompt list change
@@ -872,6 +898,20 @@ once. A notice received during refresh waits for the following wave.
 A session that expires during a call sets the same pending refresh, so the
 next offer shows the tools of the new session.
 Already proposed calls keep their original names and hook selection.
+
+On 2026-07-28 Kuru opens a [subscription](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/subscriptions)
+for the lists the server advertises with `listChanged`. Kuru accepts only
+the acknowledged subset on that request's subscription ID. Stdio shares
+the process reader and cancels by request ID. Streamable HTTP uses a
+separate POST and closes its response to cancel. A broken stream can
+reopen with a fresh ID after backoff. It carries no session or event cursor.
+A completed subscription ends listening.
+
+The earliest explicit [`ttlMs`](https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching)
+expiry across list pages also prompts a refresh at the next offer.
+Zero or negative values mark the listing immediately stale. Kuru relies
+on change notices and ordinary discovery when this hint is absent. These
+hints cannot extend a permission or keep an old route alive.
 
 On Streamable HTTP versions from March through November 2025, a server
 advertising `tools.listChanged`, `resources.listChanged` or
@@ -888,7 +928,7 @@ stops the listener before DELETE.
 Listening alone never grants access to roots or other user data.
 
 The client advertises [roots](https://modelcontextprotocol.io/specification/2025-11-25/client/roots)
-on all four negotiated versions. A server may ask for `roots/list`
+on the four handshake revisions. A server may ask for `roots/list`
 [while handling a client request](https://modelcontextprotocol.io/seps/2260-Require-Server-requests-to-be-associated-with-Client-requests).
 The answer contains exactly the reviewed workspace as a file URI. It is
 empty inside Kuru's private state or when Kuru cannot revalidate the directory.
@@ -907,7 +947,7 @@ one second of silence stops a remaining stderr drain. At most 8 KiB of new
 diagnostic data can renew a close. If Kuru reports unconfirmed cleanup,
 the independent worker retains the process until it can verify settlement.
 
-For [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports),
+For [handshake-based Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports),
 an empty SSE event can prime the response. If the stream breaks or closes before
 the answer, Kuru waits the server's `retry` interval in milliseconds, then sends
 a GET to the same endpoint with the last complete event's `Last-Event-ID`,
@@ -1013,7 +1053,7 @@ literal. Kuru reads up to eight distinct resources per message.
 
 ### MCP questions
 
-The outbound client supports
+On handshake revisions the outbound client supports
 [form elicitation](https://modelcontextprotocol.io/specification/2025-06-18/client/elicitation)
 on the 2025-06-18 and 2025-11-25 revisions and
 [URL elicitation](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation)
@@ -1022,18 +1062,32 @@ on 2025-11-25. It accepts `elicitation/create` only during the originating
 request ID once. Waiting for a human pauses the inactivity check and leaves
 call cancellation available.
 
-Only a turn submitted by the original terminal can open a private question.
+On 2026-07-28, the client offers
+[forms and links](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation)
+on eligible `tools/call`, `resources/read` and `prompts/get` requests.
+An [input-required result](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr)
+can ask several questions. Kuru checks the set before displaying any of it.
+Once you confirm every answer, Kuru sends the original operation again
+to that server with a new ID, the current answers and the exact opaque
+`requestState` if supplied. It carries no state over to a later question.
+A decline, dismissal, unsupported set or state-only result ends the request
+without a continuation. The server stays connected and the outcome is not
+uncertain. A broken response never triggers another send.
+
+Only the original terminal can open a question during a local turn or
+while preparing an explicitly selected prompt or resource for that turn.
 No attached client, delegated reviewer, model, default value or approval
-can provide an answer. Headless calls and lost respondents return `cancel`.
-Kuru does not add private answers to model requests, transcripts or control
-events. Treat the remote tool like any recipient of your data.
+can provide an answer. Headless calls and lost respondents cancel a
+handshaken question and send no stateless continuation. Kuru keeps private
+answers and state out of model requests, transcripts and control events.
+The remote server can still include that data in a result.
 
 Review the displayed alias and fields. Tab moves to the next field and
 Shift+Tab to the previous field. Ctrl+U clears the field. The page follows the
 field being edited. PageDown and PageUp move through the rest. Once every page
 has been on screen, F9 on the last page sends the displayed response or opens
-the complete reviewed HTTPS URL through the desktop. Ctrl+D returns `decline` and Esc returns
-`cancel`. No URL prefetch, browser automation or credential handoff occurs.
+the complete reviewed HTTPS URL through the desktop. Ctrl+D declines and Esc dismisses.
+On handshake revisions these send `decline` and `cancel` respectively. No URL prefetch, browser automation or credential handoff occurs.
 
 On 2025-11-25 a server can also refuse a tool call with error `-32042` and
 list the links a person must open first. The server has not run the call.
@@ -1057,8 +1111,8 @@ and unsafe targets are refused. Links are at most 2 KiB.
 ### MCP authorization
 
 The client refuses sampling. For HTTP authorization,
-Kuru applies the MCP 2026-07-28 authorization contract over the existing
-negotiated transport without claiming full 2026 stateless-wire support. It
+Kuru applies the MCP 2026-07-28 authorization contract on both the
+per-request and handshake revisions. It
 validates protected-resource and authorization-server discovery, resource
 binding, PKCE, state, RFC 9207 issuer responses, challenge-authoritative scopes,
 configured/CIMD/DCR client registration and advertised device flow.

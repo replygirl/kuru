@@ -427,6 +427,7 @@ async fn held_http_mcp(
         return axum::Json(json!({})).into_response();
     }
     let result = match body["method"].as_str() {
+        Some("server/discover") => return axum::http::StatusCode::BAD_REQUEST.into_response(),
         Some("initialize") => {
             let mut response = axum::Json(json!({
                 "jsonrpc":"2.0",
@@ -1202,6 +1203,7 @@ async fn mcp_resource_tools_follow_live_offers_and_project_one_checked_read() {
             async move {
                 let id = &request["id"];
                 let result = match request["method"].as_str().unwrap() {
+                    "server/discover" => return axum::http::StatusCode::BAD_REQUEST.into_response(),
                     "initialize" => json!({"protocolVersion":"2025-11-25","capabilities":{"resources":{"listChanged":true},"prompts":{}}}),
                     "notifications/initialized" => return axum::http::StatusCode::ACCEPTED.into_response(),
                     "resources/list" if wire.load(Ordering::SeqCst) == 0 => json!({"resources":[
@@ -1263,32 +1265,89 @@ async fn mcp_resource_tools_follow_live_offers_and_project_one_checked_read() {
     }).await;
 }
 
+fn changes_during_call(
+    id: &Value,
+    begin: Arc<tokio::sync::Notify>,
+    closed: Arc<tokio::sync::Notify>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    use futures::StreamExt;
+    struct Guard(Arc<tokio::sync::Notify>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.notify_one();
+        }
+    }
+    let meta = json!({"io.modelcontextprotocol/subscriptionId":id,"private":"PRIVATE_CHANGE"});
+    let ack = json!({"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged",
+        "params":{"_meta":meta,"notifications":{"toolsListChanged":true}}});
+    let change = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed","params":{"_meta":meta}});
+    let end = json!({"jsonrpc":"2.0","id":id,"result":{"resultType":"complete","_meta":meta}});
+    let initial =
+        futures::stream::once(async move { Ok::<_, std::io::Error>(format!("data: {ack}\n\n")) });
+    let notice = futures::stream::once(async move {
+        begin.notified().await;
+        Ok(format!("data: {change}\n\ndata: {end}\n\n"))
+    });
+    // Release the first invocation only after the listener reads the
+    // subscription's terminal response and closes its own stream.
+    let guard = Guard(closed);
+    let idle = futures::stream::once(async move {
+        let _guard = guard;
+        std::future::pending().await
+    });
+    (
+        [("content-type", "text/event-stream")],
+        axum::body::Body::from_stream(initial.chain(notice).chain(idle)),
+    )
+        .into_response()
+}
+
 #[tokio::test]
 async fn changed_mcp_listing_reaches_the_next_offer_after_both_prior_calls_settle() {
     kuru_memory::test_support::closing(async {
         use axum::{Router, response::IntoResponse, routing::post};
+        for stateless in [false, true] {
+        let begin = Arc::new(tokio::sync::Notify::new());
+        let closed = Arc::new(tokio::sync::Notify::new());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let log = Arc::new(Mutex::new(Vec::<String>::new()));
         let wire = log.clone();
         let app = Router::new().route("/", post(move |axum::Json(request): axum::Json<Value>| {
             let wire = wire.clone();
+            let begin = begin.clone();
+            let closed = closed.clone();
             async move {
-                let mut log = wire.lock().unwrap();
                 let id = &request["id"];
                 let result = match request["method"].as_str().unwrap() {
+                    "server/discover" if stateless => json!({"supportedVersions":["2026-07-28"],"capabilities":{"tools":{"listChanged":true}}}),
+                    "subscriptions/listen" if stateless => return changes_during_call(id,begin,closed),
+                    "server/discover" => return axum::http::StatusCode::BAD_REQUEST.into_response(),
                     "initialize" => json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{"listChanged":true}}}),
                     "notifications/initialized" => return axum::http::StatusCode::ACCEPTED.into_response(),
                     "tools/list" => {
+                        let mut log = wire.lock().unwrap();
                         let name = if log.is_empty() { "old" } else { "new" };
                         log.push(format!("list {name}"));
-                        json!({"tools":[{"name":name,"inputSchema":{"type":"object"}}]})
+                        let mut page = json!({"tools":[{"name":name,"inputSchema":{"type":"object"}}]});
+                        if stateless { page["ttlMs"]=json!(3_600_000); }
+                        page
                     }
                     "tools/call" => {
                         let name = request["params"]["name"].as_str().unwrap();
-                        log.push(format!("call {name}"));
+                        let first = {
+                            let mut log = wire.lock().unwrap();
+                            log.push(format!("call {name}"));
+                            log.len()==2
+                        };
+                        if stateless && first {
+                            begin.notify_one();
+                            tokio::time::timeout(std::time::Duration::from_secs(30),closed.notified()).await
+                                .expect("client did not close the completed subscription");
+                        }
                         let result = json!({"content":[{"type":"text","text":"confirmed"}]});
-                        if name == "old" {
+                        if !stateless && name == "old" {
                             let notice = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed",
                                 "params":{"_meta":{"private":"PRIVATE_CHANGE"}}});
                             let reply = json!({"jsonrpc":"2.0","id":id,"result":result});
@@ -1331,6 +1390,7 @@ async fn changed_mcp_listing_reaches_the_next_offer_after_both_prior_calls_settl
         assert!(requests.contains("confirmed"));
         harness.shutdown(false).await.unwrap();
         server.abort();
+        }
     }).await;
 }
 
@@ -2056,6 +2116,7 @@ async fn unavailable_mcp_status_stays_out_of_provider_input_and_memory() {
             "/",
             post(|Json(request): Json<Value>| async move {
                 let result = match request["method"].as_str() {
+                    Some("server/discover") => return Json(json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32601,"message":"Initialize first"}})),
                     Some("initialize") => {
                         json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{}}})
                     }

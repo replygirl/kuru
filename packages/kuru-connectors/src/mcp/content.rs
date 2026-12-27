@@ -54,10 +54,18 @@ impl Surface {
 pub(super) struct Listing {
     pub(super) tools: Vec<Value>,
     pub(super) content: Content,
+    pub(super) recheck: Option<tokio::time::Instant>,
     argument_count: usize,
 }
 
 impl Listing {
+    pub(super) fn lifetime(&mut self, ttl: &Value) {
+        let received = tokio::time::Instant::now();
+        let duration = std::time::Duration::from_millis(ttl.as_u64().unwrap_or_default());
+        let at = received.checked_add(duration).unwrap_or(received);
+        self.recheck = Some(self.recheck.map_or(at, |previous| previous.min(at)));
+    }
+
     pub(super) fn append(&mut self, surface: Surface, page: Vec<Value>) -> Result<()> {
         let len = match surface {
             Surface::Tools => self.tools.len(),

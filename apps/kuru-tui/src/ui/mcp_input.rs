@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, ensure};
-use kuru_connectors::{ApprovalSender, McpInput};
+use kuru_connectors::{McpInput, ToolReviews};
 use kuru_core::PermissionSelector;
 use kuru_memory::MAX_COMPOSER_INPUT_BYTES;
 use kuru_runtime::{CancellationToken, Harness};
@@ -147,7 +147,7 @@ impl Selection {
         draft: String,
         harness: &Harness,
         cancellation: &CancellationToken,
-        approval: &ApprovalSender,
+        reviews: ToolReviews<'_>,
     ) -> Result<Option<Prepared>> {
         ensure!(
             draft.len() <= MAX_COMPOSER_INPUT_BYTES,
@@ -176,7 +176,7 @@ impl Selection {
         };
         for input in inputs {
             let Some(content) = harness
-                .fetch_mcp_input(input, cancellation, approval)
+                .fetch_mcp_input(input, cancellation, reviews)
                 .await?
             else {
                 return Ok(None);

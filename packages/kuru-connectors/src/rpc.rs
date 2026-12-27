@@ -22,6 +22,10 @@ use crate::{
     mcp::{
         Admission,
         notifications::{Changes, Request, client_reply, keeps_session},
+        stateless::{
+            Era, Refusal,
+            subscription::{Filter, Subscription},
+        },
     },
     native_cleanup::{self, IdleWindow, Owner, POLL},
     redaction::Scanner,
@@ -74,6 +78,12 @@ impl<T> HeldReply<T> {
 }
 
 enum Command {
+    Listen(
+        Filter,
+        Changes,
+        oneshot::Sender<HeldReply<()>>,
+        Option<crate::InvocationHold>,
+    ),
     Send(
         Value,
         oneshot::Sender<HeldReply<()>>,
@@ -257,6 +267,19 @@ impl Rpc {
         rx.await.context("JSON-RPC request was cancelled")?.finish()
     }
 
+    pub(crate) async fn listen(
+        &mut self,
+        filter: Filter,
+        changes: Changes,
+        hold: Option<crate::InvocationHold>,
+    ) -> Result<()> {
+        let (tx, rx) = oneshot::channel();
+        self.commands
+            .send(Command::Listen(filter, changes, tx, hold))
+            .map_err(|_| anyhow::anyhow!("JSON-RPC session is closed"))?;
+        rx.await.context("MCP subscription was cancelled")?.finish()
+    }
+
     pub(crate) fn stderr_diagnostic(&self) -> Option<String> {
         lock(&self.stderr).diagnostic()
     }
@@ -297,9 +320,11 @@ struct Session {
     completion: Arc<Completion>,
     _root_guard: Arc<Directory>,
     next_id: u64,
-    listening: bool,
+    listening: Option<Era>,
+    subscription: Option<Box<Subscription>>,
     changes: Option<Changes>,
     partial: Vec<u8>,
+    abandoned_probe: bool,
 }
 
 /// Release every accepted command before the worker exits.
@@ -373,6 +398,15 @@ async fn worker(
     // retain a prior session's drain barrier; each outstanding call owns its own.
     while let Some(command) = session.next_command(commands).await {
         let next = match command {
+            Command::Listen(filter, changes, mut reply, hold) => {
+                let id = Era::Stateless.id(&mut session.next_id);
+                session.changes = Some(changes.clone());
+                let (frame, subscription) = filter.open(id, changes);
+                session.listening = Some(Era::Stateless);
+                session.subscription = Some(Box::new(subscription));
+                let result = session.dispatch(frame, &mut reply).await;
+                settle(session, reply, result, hold).await
+            }
             Command::Send(value, mut reply, hold) => {
                 let result = session.dispatch(value, &mut reply).await;
                 settle(session, reply, result, hold).await
@@ -465,13 +499,17 @@ async fn settle<T>(
             }
         },
         Operation::CallerLost => {
-            session.finish(false).await;
+            session
+                .finish(session.listening == Some(Era::Stateless))
+                .await;
             drop(session);
             drop(hold);
             None
         }
         Operation::Stop(result) => {
-            let confirmed = session.cleanup(false).await;
+            let confirmed = session
+                .cleanup(session.listening == Some(Era::Stateless))
+                .await;
             if confirmed {
                 drop(session);
                 let _ = reply.send(HeldReply::new(result, hold));
@@ -625,9 +663,11 @@ impl Session {
             completion,
             _root_guard: root_guard,
             next_id: 0,
-            listening: false,
+            listening: None,
+            subscription: None,
             changes: None,
             partial: Vec::new(),
+            abandoned_probe: false,
         })
     }
 
@@ -635,7 +675,7 @@ impl Session {
         &mut self,
         commands: &mut mpsc::UnboundedReceiver<Command>,
     ) -> Option<Command> {
-        if !self.listening {
+        if self.listening.is_none() {
             return commands.recv().await;
         }
         // Between calls a healthy peer may remain silent indefinitely. Selecting
@@ -644,8 +684,25 @@ impl Session {
             let message = tokio::select! {
                 biased;
                 command = commands.recv() => return command,
-                message = self.read_wire(None) => message.ok()?,
+                message = self.read_wire(None) => match message {
+                    Ok(message)=>message,
+                    Err(_)=>{
+                        // A broken shared pipe loses both the subscribed
+                        // stream and every route attached to that process.
+                        if self.listening == Some(Era::Stateless) && let Some(changes)=&self.changes {
+                            changes.retire(false);
+                        }
+                        return None;
+                    }
+                },
             };
+            if self.listening == Some(Era::Stateless) {
+                self.receive_subscription(&message);
+                continue;
+            }
+            if self.late_probe_reply(&message) {
+                continue;
+            }
             if let Some(reply) = client_reply(&message, None).await {
                 self.send_wire(reply, crate::IO_TIMEOUT).await.ok()?;
             } else if message.get("id").is_some() {
@@ -656,13 +713,36 @@ impl Session {
         }
     }
 
+    /// A server can still answer the probe after its silence selected the
+    /// handshake. Accept that one reply. No handshake request has its ID.
+    fn late_probe_reply(&mut self, message: &Value) -> bool {
+        let late = self.abandoned_probe
+            && message.get("method").is_none()
+            && message.get("id") == Some(&json!(0));
+        self.abandoned_probe &= !late;
+        late
+    }
+
+    fn receive_subscription(&mut self, message: &Value) -> bool {
+        if self
+            .subscription
+            .as_mut()
+            .is_some_and(|s| s.receive(message))
+        {
+            self.subscription = None;
+            true
+        } else {
+            false
+        }
+    }
+
     async fn dispatch(
         &mut self,
         message: Value,
         reply: &mut oneshot::Sender<HeldReply<()>>,
     ) -> Operation<()> {
         if message["method"] == "notifications/initialized" {
-            self.listening = true;
+            self.listening = Some(Era::Handshake);
         }
         let operation = self.send_wire(message, crate::IO_TIMEOUT);
         tokio::pin!(operation);
@@ -696,35 +776,78 @@ impl Session {
         duration: Duration,
         reply: &mut oneshot::Sender<HeldReply<Value>>,
     ) -> Operation<Value> {
-        self.next_id = self.next_id.saturating_add(1);
+        let era = request.era;
+        let id = era.id(&mut self.next_id);
+        if era.stateless() {
+            self.listening = Some(Era::Stateless);
+        }
         let refusable = request.refusable();
         self.changes.clone_from(&request.changes);
-        let operation = self.request_wire(json!(self.next_id), request, duration);
-        tokio::pin!(operation);
-        tokio::select! {
-            biased;
-            _ = reply.closed() => Operation::CallerLost,
-            result = &mut operation => match result {
-                Ok(value) => Operation::Complete(Ok(value)),
-                Err(error) if keeps_session(refusable, &error) => {
-                    Operation::Complete(Err(error))
-                }
-                Err(error) if error.is::<tokio::time::error::Elapsed>() => {
-                    Operation::Stop(Err(anyhow::anyhow!("JSON-RPC request timed out")))
-                }
-                Err(_) => Operation::Stop(Err(anyhow::anyhow!("JSON-RPC protocol failure"))),
-            },
+        let mut sent = false;
+        let result = {
+            let operation = self.request_wire(&id, request, duration, &mut sent);
+            tokio::pin!(operation);
+            tokio::select! {
+                biased;
+                _ = reply.closed() => Operation::CallerLost,
+                result = &mut operation => match result {
+                    Ok(value) => Operation::Complete(Ok(value)),
+                    Err(error) if keeps_session(refusable, &error) => {
+                        Operation::Complete(Err(error))
+                    }
+                    Err(error) if error.is::<Refusal>() || error.is::<ExitedOnProbe>() => {
+                        Operation::Stop(Err(error))
+                    }
+                    Err(error) if error.is::<tokio::time::error::Elapsed>() => {
+                        Operation::Stop(Err(anyhow::anyhow!("JSON-RPC request timed out")))
+                    }
+                    Err(_) => Operation::Stop(Err(anyhow::anyhow!("JSON-RPC protocol failure"))),
+                },
+            }
+        };
+        if sent && era.stateless() && !matches!(result, Operation::Complete(_)) {
+            let cancel = json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}});
+            let _ = self.send_wire(cancel, duration).await;
         }
+        result
     }
 
-    async fn request_wire(&mut self, id: Value, request: Request, idle: Duration) -> Result<Value> {
-        let (frame, mut notifications) = request.frame(&id);
+    async fn request_wire(
+        &mut self,
+        id: &Value,
+        request: Request,
+        idle: Duration,
+        sent: &mut bool,
+    ) -> Result<Value> {
+        let (frame, mut notifications) = request.frame(id);
         self.send_wire(frame, idle).await?;
+        *sent = true;
         let mut side_messages = 0;
         loop {
-            let message = self.read_wire(Some(idle)).await?;
-            if message.get("id") == Some(&id) && message.get("method").is_none() {
-                return notifications.settle(message, &id);
+            let message = match self.read_wire(Some(idle)).await {
+                Err(error)
+                    if notifications.era == Era::Probe
+                        && self.partial.is_empty()
+                        && error.is::<tokio::time::error::Elapsed>() =>
+                {
+                    self.abandoned_probe = true;
+                    return Ok(Value::Null);
+                }
+                Err(error)
+                    if notifications.era == Era::Probe
+                        && self.partial.is_empty()
+                        && error.is::<ClosedOutput>() =>
+                {
+                    return Err(ExitedOnProbe.into());
+                }
+                result => result?,
+            };
+            if self.late_probe_reply(&message) {
+                continue;
+            }
+            if message.get("id") == Some(id) && message.get("method").is_none() {
+                *sent = false;
+                return notifications.settle(message, id);
             }
             if notifications.receive(&message)? {
                 side_messages = 0;
@@ -732,7 +855,12 @@ impl Session {
             }
             ensure!(side_messages < MAX_SIDE_MESSAGES, "too many side messages");
             side_messages += 1;
-            if let Some(reply) = client_reply(&message, Some(&mut notifications)).await {
+            if notifications.era != Era::Handshake {
+                ensure!(
+                    self.receive_subscription(&message) || message.get("id").is_none(),
+                    "unexpected MCP server request"
+                );
+            } else if let Some(reply) = client_reply(&message, Some(&mut notifications)).await {
                 self.send_wire(reply, idle).await?;
             } else {
                 ensure!(message.get("id").is_none(), "unexpected response ID");
@@ -766,6 +894,11 @@ impl Session {
     }
 
     async fn cleanup(&mut self, graceful: bool) -> bool {
+        if graceful && let Some(subscription) = self.subscription.take() {
+            let _ = self
+                .send_wire(subscription.cancel(), crate::IO_TIMEOUT)
+                .await;
+        }
         if self.input.take().is_some() {
             self.completion.phase.send_replace(Phase::Closing);
         }
@@ -832,6 +965,30 @@ async fn finish_stderr(
     }
 }
 
+#[derive(Debug)]
+struct ClosedOutput;
+
+impl std::fmt::Display for ClosedOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("closed output")
+    }
+}
+
+impl std::error::Error for ClosedOutput {}
+
+/// The server ended without answering the version probe. Some older servers
+/// exit when their first message is not `initialize`.
+#[derive(Debug)]
+pub(crate) struct ExitedOnProbe;
+
+impl std::fmt::Display for ExitedOnProbe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the server exited before answering the version probe")
+    }
+}
+
+impl std::error::Error for ExitedOnProbe {}
+
 async fn read_frame(
     output: &mut (impl AsyncBufRead + Unpin),
     bytes: &mut Vec<u8>,
@@ -843,7 +1000,9 @@ async fn read_frame(
             None => output.fill_buf().await?,
         };
         if available.is_empty() {
-            ensure!(!bytes.is_empty(), "closed output");
+            if bytes.is_empty() {
+                return Err(ClosedOutput.into());
+            }
             break;
         }
         let newline = available.iter().position(|byte| *byte == b'\n');
@@ -1054,6 +1213,102 @@ mod tests {
     fn root_guard() -> Arc<Directory> {
         let root = Path::new(".").canonicalize().unwrap();
         Arc::new(Directory::open(&root, Privacy::Inherited, NameRetention::Pinned).unwrap())
+    }
+
+    #[tokio::test]
+    async fn silent_pre_handshake_probe_uses_the_reader_idle_clock_on_the_same_stdio_peer() {
+        let late = || {
+            Step::Write(json!({"jsonrpc":"2.0","id":0,"error":{"code":-32601,"message":"late"}}))
+        };
+        let initialized = json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}});
+        let script = StdioFixture::new([
+            Step::Read,
+            Step::Read,
+            // One late reply can still arrive. A second is a protocol error.
+            late(),
+            Step::Write(initialized),
+            Step::Read,
+            late(),
+            Step::Eof,
+        ]);
+        let Startup::Ready(mut session) = Session::spawn(
+            script.command(),
+            &[],
+            &BTreeMap::new(),
+            Path::new("."),
+            root_guard(),
+            Arc::new(Admission::new()),
+            Arc::default(),
+            Arc::default(),
+        )
+        .await
+        else {
+            panic!("native peer did not start");
+        };
+        let (mut reply, _receive) = oneshot::channel();
+        {
+            let probe = session.request(Request::probe(), IO_TIMEOUT, &mut reply);
+            tokio::pin!(probe);
+            tokio::select! {
+                _ = script.wait_for_requests(1) => (),
+                _ = &mut probe => panic!("probe did not wait for peer"),
+            }
+            tokio::time::pause();
+            tokio::time::advance(IO_TIMEOUT).await;
+            assert!(matches!(probe.await, Operation::Complete(Ok(Value::Null))));
+            tokio::time::resume();
+        }
+        let init = Request::new("initialize", json!({"protocolVersion":"2025-11-25"}));
+        let Operation::Complete(Ok(value)) = session.request(init, IO_TIMEOUT, &mut reply).await
+        else {
+            panic!("silent server did not accept a legacy handshake");
+        };
+        assert_eq!(value["protocolVersion"], "2025-03-26");
+        let list = Request::new("tools/list", json!({}));
+        assert!(matches!(
+            session.request(list, IO_TIMEOUT, &mut reply).await,
+            Operation::Stop(Err(_))
+        ));
+        session.finish(true).await;
+        script.assert_completed(1);
+        let transcript = script.conversations().remove(0);
+        assert_eq!(transcript[0]["method"], "server/discover");
+        assert_eq!(transcript[1]["method"], "initialize");
+    }
+
+    #[tokio::test]
+    async fn a_late_probe_reply_between_calls_keeps_the_session() {
+        let script = StdioFixture::new([
+            Step::Write(json!({"jsonrpc":"2.0","id":0,"result":{"supportedVersions":[]}})),
+            Step::Write(json!({"jsonrpc":"2.0","id":"after","method":"ping"})),
+            Step::Read,
+            Step::Eof,
+        ]);
+        let Startup::Ready(mut session) = Session::spawn(
+            script.command(),
+            &[],
+            &BTreeMap::new(),
+            Path::new("."),
+            root_guard(),
+            Arc::new(Admission::new()),
+            Arc::default(),
+            Arc::default(),
+        )
+        .await
+        else {
+            panic!("native peer did not start");
+        };
+        session.listening = Some(Era::Handshake);
+        session.abandoned_probe = true;
+        let (_commands, mut receiver) = mpsc::unbounded_channel();
+        tokio::select! {
+            _ = session.next_command(&mut receiver) => panic!("the late reply ended the session"),
+            () = script.wait_for_requests(1) => (),
+        }
+        assert!(!session.abandoned_probe);
+        session.finish(true).await;
+        script.assert_completed(1);
+        assert_eq!(script.conversations()[0][0]["id"], "after");
     }
 
     #[tokio::test]
