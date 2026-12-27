@@ -1,0 +1,6 @@
+# Verification
+
+## 1. Windows process ownership [critical]
+
+- [x] 1.1 @equivalence (agent) run the existing Windows platform suite on x64 and the selected Arm64 process probes -> [Windows x64](https://github.com/replygirl/kuru/actions/runs/52179001538/job/161351991330) passed the platform suite and 95% line gate, including all ten Windows isolation controls. [Windows Arm64](https://github.com/replygirl/kuru/actions/runs/52179001538/job/161351991315) passed the same ten controls. The connector checks on [x64](https://github.com/replygirl/kuru/actions/runs/52179001538/job/161351991407) and [Arm64](https://github.com/replygirl/kuru/actions/runs/52179001538/job/161351991424) passed all nine Windows shell and job cases per host. The [x64 CLI](https://github.com/replygirl/kuru/actions/runs/52179001538/job/161351991341) passed the default and restricted profile cases.
+- [x] 1.2 @regression (agent) run the selected Windows x64 runtime tests with the default thread stack -> The earlier [x64 run](https://github.com/replygirl/kuru/actions/runs/52173034934/job/161333292638) exhausted the thread stack. The [Windows runtime job](https://github.com/replygirl/kuru/actions/runs/52179001538/job/161351991336) passed the IFS, Jungian, Freudian and Polyvagal reopens after this change and the separate fixture split. Neither changed thread stack limits.

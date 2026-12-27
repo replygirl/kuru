@@ -2,7 +2,7 @@
 
 ## Why
 
-The Windows isolated-shell implementation added a retained creation future inside every ordinary Windows launch. The size propagates even to callers that only open a memory service. The unoptimized x64 Windows runtime job also exhausted its thread stack during the IFS reopen test. A future size measures stored state, not peak stack usage, so check both independently.
+The Windows isolated-shell implementation added a retained creation future inside every ordinary Windows launch. The size propagates even to callers that only open a memory service. The unoptimized x64 Windows runtime job also exhausted its thread stack during the IFS reopen test. Measure retained state and check the failing reopen case independently.
 
 ## What Changes
 
@@ -10,7 +10,7 @@ Pin the nested creation future in a box when polling an ordinary Windows launch.
 
 ## Benchmarks
 
-Compare the same call sites with the pinned Clippy large_futures lint on x86_64-pc-windows-msvc, locked kuru-runtime library and tests with all features. Sizes in bytes are the compiler's measurements, not elapsed times.
+Compare the same call sites with the pinned Clippy large_futures lint on x86_64-pc-windows-msvc, locked kuru-runtime library and tests with all features. Clippy measures each future’s stored state in bytes.
 
 | Await site | Before isolation | With isolation | After optimization |
 | --- | ---: | ---: | ---: |
