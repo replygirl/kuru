@@ -1026,10 +1026,10 @@ async fn loaded_image_acknowledges_exact_new_bytes_while_old_process_is_still_al
         previous = elapsed;
     }
     assert!(
-        trace.iter().any(|record| matches!(
-            record.phase,
-            "complete" | "parent_still_alive_cleanup_pending"
-        )),
+        matches!(
+            trace.last().map(|record| record.phase),
+            Some("complete" | "parent_still_alive_cleanup_pending" | "old_image_cleanup_pending")
+        ),
         "helper did not report its actual bounded cleanup outcome: {trace:?}"
     );
     // The cached current-version image is deliberately persistent. A fresh
@@ -1076,6 +1076,8 @@ async fn large_local_helper_cannot_block_the_installed_releases_next_update() ->
                 .transpose()?;
             input.write_all(b"x").await?;
             input.flush().await?;
+            // The fixture owns the enclosing Job. Its wait includes the helper
+            // that cleans up after the old parent exits.
             ensure!(child.wait(TIMEOUT).await?.success(), "old parent failed");
 
             let state = fixture.directory.join(".kuru-update");
@@ -1091,10 +1093,16 @@ async fn large_local_helper_cannot_block_the_installed_releases_next_update() ->
                 drop(blocker);
                 recover(&fixture)?;
             }
-            ensure!(
-                !state.join("receipt.json").try_exists()?,
-                "older updater would reopen the oversized helper"
-            );
+            if state.join("receipt.json").try_exists()? {
+                let retained = read_receipt(&fixture)?;
+                anyhow::bail!(
+                    "older updater would reopen the oversized helper: phase={}, same operation={}, displaced={:?}, backup={:?}",
+                    retained["phase"],
+                    retained["operation"] == published["operation"],
+                    old.try_exists(),
+                    backup.try_exists()
+                );
+            }
             ensure!(!old.try_exists()? && !backup.try_exists()?);
             ensure!(file_identity(&fixture.current)? == receipt_image(&published, "replacement")?);
             ensure!(fs::read(&fixture.current)? == fixture.replacement);
@@ -1106,14 +1114,31 @@ async fn large_local_helper_cannot_block_the_installed_releases_next_update() ->
         .await;
         let cleanup = stop(&mut child, &mut input, &mut output).await;
         let errors = tokio::time::timeout(TIMEOUT, errors).await;
+        let trace = match &errors {
+            Ok(Ok(Ok(bytes))) => trace_records(bytes),
+            Err(_) => Err(anyhow::anyhow!("timed out reading helper stderr")),
+            _ => Err(anyhow::anyhow!("helper stderr capture failed: {errors:?}")),
+        };
         if let Err(failure) = result.and(cleanup) {
             let retained = fixture._root.keep();
             anyhow::bail!(
-                "large local update, blocked={block_cleanup}: {failure:#}; stderr={errors:?}; retained {}",
+                "large local update, blocked={block_cleanup}: {failure:#}; trace={trace:?}; retained {}",
                 retained.display()
             );
         }
-        trace_records(&errors.context("timed out reading helper stderr")???)?;
+        let trace = trace?;
+        let expected = if block_cleanup {
+            "old_image_cleanup_pending"
+        } else {
+            "complete"
+        };
+        ensure!(
+            matches!(
+                trace.as_slice(),
+                [.., cleanup, end] if cleanup.phase == "cleanup_after_parent_exit" && end.phase == expected
+            ),
+            "expected cleanup after parent exit then {expected}, blocked={block_cleanup}: {trace:?}"
+        );
     }
     Ok(())
 }
