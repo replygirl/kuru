@@ -351,87 +351,22 @@ async fn two_projects_require_independent_personal_choices_and_a_live_recipient(
             Box::pin(async {
                 let parts = profile().roles.seeds();
                 let owner = &parts[0].id;
-                let reader = &parts[1].id;
-                let peer = &parts[2].id;
                 let provider = Arc::new(Recorder::new()?);
                 let (mut active, memory, tree) =
                     open(&data, &a, first.clone(), provider.clone()).await?;
                 let selected = tree.prepare_personal(None).await?;
                 let on = PersonalChoice::On(selected.clone());
                 tree.set_personal(None, on.clone()).await?;
-                *provider.action.lock().unwrap() = Some(Action::Write);
-                let sent = asks(&mut active, &provider, owner, "write in project A").await?;
-                let speak = sent.iter().filter(|r| speaking(r)).collect::<Vec<_>>();
-                assert!(speak.len() >= 2);
-                let tools = &speak[0].tools;
-                let remember = tools.iter().find(|tool| tool.name == "remember").unwrap();
-                assert_eq!(
-                    remember.parameters["properties"]["scope"]["enum"],
-                    json!(["project", "personal"])
-                );
-                assert_eq!(
-                    remember.parameters["properties"]["store"]["enum"],
-                    json!(["habits"])
-                );
-                let followup = serde_json::to_string(&speak[1])?;
-                assert!(followup.contains("requires explicit personal scope"));
-                assert!(followup.contains("stored in the selected personal memory location"));
-                let access = active
-                    .actor_memory(&memory, owner, ActorPhase::Speak)
-                    .await?;
-                assert_eq!(
-                    memory
-                        .history_window(access.grant().notes_namespace(), 16)
-                        .await?
-                        .total_rows,
-                    0
-                );
-                // Project approval for a second recipient cannot carry the
-                // original recipient's personal notes or its old tool inputs.
-                let other = Arc::new(Recorder::new()?);
-                other.replace.store(true, Ordering::Release);
-                active.config.part_models = [(
-                    Mode::Ifs,
-                    [(
-                        owner.clone(),
-                        kuru_core::ProviderSelection {
-                            provider: "responses".into(),
-                            choice: kuru_core::ModelPreference {
-                                model: "other".into(),
-                                effort: None,
-                            },
-                        },
-                    )]
-                    .into(),
-                )]
-                .into();
-                active.use_provider_routes(Arc::new(Assigned(other.clone())));
-                let reassigned = asks(&mut active, &other, owner, "assigned elsewhere").await?;
-                withheld(&reassigned);
-                active.config.part_models.clear();
-                provider.take();
-
-                // Withdrawing access in the writing session must also hide
-                // prior tool arguments in the assistant's own conversation.
-                tree.set_personal(Some(on.clone()), PersonalChoice::Off)
-                    .await?;
-                *provider.action.lock().unwrap() = Some(Action::Profile(vec![ToolCall {
-                    id: "unoffered-search".into(),
-                    name: crate::tool_results::SEARCH.into(),
-                    arguments: json!({"query":"UNAPPROVED"}),
-                }]));
-                let off = asks(&mut active, &provider, owner, "switch off after writing").await?;
-                withheld(&off);
-                let mut visible = off.iter().filter(|request| speaking(request));
-                let first = visible.next().context("missing offer")?;
-                assert!(first.tools.iter().all(|tool| !matches!(
-                    tool.name.as_str(),
-                    "remember" | crate::tool_results::SEARCH
-                )));
-                let next = visible.next().context("missing refusal")?;
-                assert!(serde_json::to_string(&next.messages)?.contains("tool is not offered"));
-                tree.set_personal(Some(PersonalChoice::Off), on.clone())
-                    .await?;
+                // Keep each project’s turns out of the dream review stack frame.
+                let access = Box::pin(write_in_first_project(
+                    &mut active,
+                    &memory,
+                    &provider,
+                    &tree,
+                    &on,
+                    owner,
+                ))
+                .await?;
                 // Keep the prepared managed owner alive while borrowing its
                 // read-only inspection from this runtime test executable.
                 let observer = tree.open_personal(&selected).await?;
@@ -451,109 +386,28 @@ async fn two_projects_require_independent_personal_choices_and_a_live_recipient(
                 ))
                 .await?;
                 inspection.close().await?;
-                let project = memory
-                    .history_window(access.grant().namespace(), 128)
-                    .await?;
-                for private in ["PERSONAL-DREAM", "PERSONAL-DIGEST"] {
-                    assert!(
-                        !serde_json::to_string(&project.messages)?.contains(private),
-                        "private consolidation leaked into project conversation history"
-                    );
-                }
-                tree.set_personal(Some(on.clone()), PersonalChoice::Off)
-                    .await?;
-                withheld(&asks(&mut active, &provider, owner, "switch off after dreaming").await?);
-                tree.set_personal(Some(PersonalChoice::Off), on.clone())
-                    .await?;
-                assert_eq!(
-                    memory
-                        .history_window(access.grant().notes_namespace(), 16)
-                        .await?
-                        .total_rows,
-                    0
-                );
+                Box::pin(check_project_history(
+                    &mut active,
+                    &memory,
+                    &provider,
+                    &tree,
+                    &on,
+                    owner,
+                    &access,
+                ))
+                .await?;
                 active.shutdown(false).await?;
                 memory.close().await?;
                 drop((active, tree));
-                let (mut active, memory, tree) =
-                    open(&data, &b, second.clone(), provider.clone()).await?;
-                withheld(&asks(&mut active, &provider, owner, "unanswered project B").await?);
-                assert!(tree.personal_choice().await?.is_none());
-                assert!(
-                    active
-                        .personal_command(PersonalCommand::On {
-                            recipient_shown: true
-                        })
-                        .await
-                        .is_err()
-                );
-                tree.set_personal(None, on.clone()).await?;
-                let records = asks(
-                    &mut active,
-                    &provider,
-                    owner,
-                    "same person, another project",
-                )
-                .await?;
-                assert_eq!(active.personal_report().unwrap().state, PersonalState::On);
-                let private = &records.iter().find(|r| speaking(r)).unwrap().instructions;
-                assert!(private.contains("Personal note: PERSONAL-OWNER"));
-                assert!(private.contains("PERSONAL-DREAM"));
-                for marker in ["PROJECT-DREAM", "PERSONAL-HABITS", "UNSCOPED", "MISPLACED"] {
-                    assert!(!private.contains(marker));
-                }
-                let records = asks(&mut active, &provider, reader, "store reader").await?;
-                let shared = &records.iter().find(|r| speaking(r)).unwrap().instructions;
-                assert!(shared.contains("Personal store habits: PERSONAL-HABITS"));
-                assert!(!shared.contains("PERSONAL-OWNER"));
-                let records = asks(&mut active, &provider, peer, "unrelated").await?;
-                withheld(&records);
-                tree.set_personal(Some(on.clone()), PersonalChoice::Off)
-                    .await?;
-                withheld(&asks(&mut active, &provider, owner, "private switch off").await?);
-                tree.set_personal(Some(PersonalChoice::Off), on.clone())
-                    .await?;
-
-                for action in [
-                    Action::Revoke,
-                    Action::Replace,
-                    Action::Disable(Box::new((tree.clone(), on.clone()))),
-                ] {
-                    let disabled = matches!(action, Action::Disable(_));
-                    *provider.action.lock().unwrap() = Some(action);
-                    let _ = active
-                        .run_for("change before continuation", Some(owner))
-                        .await;
-                    let sent = provider.take();
-                    let speaks = sent.iter().filter(|r| speaking(r)).collect::<Vec<_>>();
-                    assert_eq!(speaks.len(), 1, "a stale continuation left the runtime");
-                    assert!(speaks[0].instructions.contains("PERSONAL-OWNER"));
-                    withheld(&asks(&mut active, &provider, owner, "unapproved destination").await?);
-                    let report = active.personal_report().unwrap().state;
-                    if disabled {
-                        assert_eq!(report, PersonalState::Off);
-                        tree.set_personal(Some(PersonalChoice::Off), on.clone())
-                            .await?;
-                    } else {
-                        assert_eq!(report, PersonalState::NeedsApproval);
-                    }
-                    provider.approved.store(true, Ordering::Release);
-                    provider.replace.store(false, Ordering::Release);
-                }
-                let records =
-                    asks(&mut active, &provider, owner, "read after grants return").await?;
-                let final_input = &records.iter().find(|r| speaking(r)).unwrap().instructions;
-                assert!(final_input.contains("PERSONAL-OWNER"));
-                assert!(!final_input.contains("UNAPPROVED"));
-                active.withhold_personal_context();
-                withheld(&asks(&mut active, &provider, owner, "third-party client").await?);
-                Box::pin(active.dream()).await?;
-                withheld(&provider.take());
-                assert!(!active.dream_history(None, 1).await?.dreams[0].includes_personal);
-                assert_eq!(tree.personal_choice().await?, Some(on));
-                active.shutdown(false).await?;
-                memory.close().await?;
-                Ok::<_, anyhow::Error>(())
+                Box::pin(read_in_second_project(
+                    &data,
+                    &b,
+                    second.clone(),
+                    provider,
+                    on,
+                    &parts,
+                ))
+                .await
             }),
         )
         .await
@@ -566,6 +420,215 @@ async fn two_projects_require_independent_personal_choices_and_a_live_recipient(
         state.release(body)
     })
     .await
+}
+
+async fn write_in_first_project(
+    active: &mut Harness,
+    memory: &MemoryStore,
+    provider: &Recorder,
+    tree: &ParentDirectories,
+    on: &PersonalChoice,
+    owner: &str,
+) -> Result<kuru_memory::ActorMemory> {
+    *provider.action.lock().unwrap() = Some(Action::Write);
+    let sent = asks(active, provider, owner, "write in project A").await?;
+    let speak = sent.iter().filter(|r| speaking(r)).collect::<Vec<_>>();
+    assert!(speak.len() >= 2);
+    let tools = &speak[0].tools;
+    let remember = tools.iter().find(|tool| tool.name == "remember").unwrap();
+    assert_eq!(
+        remember.parameters["properties"]["scope"]["enum"],
+        json!(["project", "personal"])
+    );
+    assert_eq!(
+        remember.parameters["properties"]["store"]["enum"],
+        json!(["habits"])
+    );
+    let followup = serde_json::to_string(&speak[1])?;
+    assert!(followup.contains("requires explicit personal scope"));
+    assert!(followup.contains("stored in the selected personal memory location"));
+    let access = active
+        .actor_memory(memory, owner, ActorPhase::Speak)
+        .await?;
+    assert_eq!(
+        memory
+            .history_window(access.grant().notes_namespace(), 16)
+            .await?
+            .total_rows,
+        0
+    );
+    // Project approval for a second recipient cannot carry the
+    // original recipient's personal notes or its old tool inputs.
+    let other = Arc::new(Recorder::new()?);
+    other.replace.store(true, Ordering::Release);
+    active.config.part_models = [(
+        Mode::Ifs,
+        [(
+            owner.to_owned(),
+            kuru_core::ProviderSelection {
+                provider: "responses".into(),
+                choice: kuru_core::ModelPreference {
+                    model: "other".into(),
+                    effort: None,
+                },
+            },
+        )]
+        .into(),
+    )]
+    .into();
+    active.use_provider_routes(Arc::new(Assigned(other.clone())));
+    let reassigned = asks(active, &other, owner, "assigned elsewhere").await?;
+    withheld(&reassigned);
+    active.config.part_models.clear();
+    provider.take();
+
+    // Withdrawing access in the writing session must also hide
+    // prior tool arguments in the assistant's own conversation.
+    tree.set_personal(Some(on.clone()), PersonalChoice::Off)
+        .await?;
+    *provider.action.lock().unwrap() = Some(Action::Profile(vec![ToolCall {
+        id: "unoffered-search".into(),
+        name: crate::tool_results::SEARCH.into(),
+        arguments: json!({"query":"UNAPPROVED"}),
+    }]));
+    let off = asks(active, provider, owner, "switch off after writing").await?;
+    withheld(&off);
+    let mut visible = off.iter().filter(|request| speaking(request));
+    let first = visible.next().context("missing offer")?;
+    assert!(
+        first
+            .tools
+            .iter()
+            .all(|tool| !matches!(tool.name.as_str(), "remember" | crate::tool_results::SEARCH))
+    );
+    let next = visible.next().context("missing refusal")?;
+    assert!(serde_json::to_string(&next.messages)?.contains("tool is not offered"));
+    tree.set_personal(Some(PersonalChoice::Off), on.clone())
+        .await?;
+    Ok(access)
+}
+
+async fn check_project_history(
+    active: &mut Harness,
+    memory: &MemoryStore,
+    provider: &Recorder,
+    tree: &ParentDirectories,
+    on: &PersonalChoice,
+    owner: &str,
+    access: &kuru_memory::ActorMemory,
+) -> Result<()> {
+    let project = memory
+        .history_window(access.grant().namespace(), 128)
+        .await?;
+    for private in ["PERSONAL-DREAM", "PERSONAL-DIGEST"] {
+        assert!(
+            !serde_json::to_string(&project.messages)?.contains(private),
+            "private consolidation leaked into project conversation history"
+        );
+    }
+    tree.set_personal(Some(on.clone()), PersonalChoice::Off)
+        .await?;
+    withheld(&asks(active, provider, owner, "switch off after dreaming").await?);
+    tree.set_personal(Some(PersonalChoice::Off), on.clone())
+        .await?;
+    assert_eq!(
+        memory
+            .history_window(access.grant().notes_namespace(), 16)
+            .await?
+            .total_rows,
+        0
+    );
+    Ok(())
+}
+
+async fn read_in_second_project(
+    data: &Arc<Directory>,
+    project: &Path,
+    options: OpenOptions,
+    provider: Arc<Recorder>,
+    on: PersonalChoice,
+    parts: &[kuru_core::Part],
+) -> Result<()> {
+    let owner = &parts[0].id;
+    let reader = &parts[1].id;
+    let peer = &parts[2].id;
+    let (mut active, memory, tree) = open(data, project, options, provider.clone()).await?;
+    withheld(&asks(&mut active, &provider, owner, "unanswered project B").await?);
+    assert!(tree.personal_choice().await?.is_none());
+    assert!(
+        active
+            .personal_command(PersonalCommand::On {
+                recipient_shown: true
+            })
+            .await
+            .is_err()
+    );
+    tree.set_personal(None, on.clone()).await?;
+    let records = asks(
+        &mut active,
+        &provider,
+        owner,
+        "same person, another project",
+    )
+    .await?;
+    assert_eq!(active.personal_report().unwrap().state, PersonalState::On);
+    let private = &records.iter().find(|r| speaking(r)).unwrap().instructions;
+    assert!(private.contains("Personal note: PERSONAL-OWNER"));
+    assert!(private.contains("PERSONAL-DREAM"));
+    for marker in ["PROJECT-DREAM", "PERSONAL-HABITS", "UNSCOPED", "MISPLACED"] {
+        assert!(!private.contains(marker));
+    }
+    let records = asks(&mut active, &provider, reader, "store reader").await?;
+    let shared = &records.iter().find(|r| speaking(r)).unwrap().instructions;
+    assert!(shared.contains("Personal store habits: PERSONAL-HABITS"));
+    assert!(!shared.contains("PERSONAL-OWNER"));
+    let records = asks(&mut active, &provider, peer, "unrelated").await?;
+    withheld(&records);
+    tree.set_personal(Some(on.clone()), PersonalChoice::Off)
+        .await?;
+    withheld(&asks(&mut active, &provider, owner, "private switch off").await?);
+    tree.set_personal(Some(PersonalChoice::Off), on.clone())
+        .await?;
+
+    for action in [
+        Action::Revoke,
+        Action::Replace,
+        Action::Disable(Box::new((tree.clone(), on.clone()))),
+    ] {
+        let disabled = matches!(action, Action::Disable(_));
+        *provider.action.lock().unwrap() = Some(action);
+        let _ = active
+            .run_for("change before continuation", Some(owner))
+            .await;
+        let sent = provider.take();
+        let speaks = sent.iter().filter(|r| speaking(r)).collect::<Vec<_>>();
+        assert_eq!(speaks.len(), 1, "a stale continuation left the runtime");
+        assert!(speaks[0].instructions.contains("PERSONAL-OWNER"));
+        withheld(&asks(&mut active, &provider, owner, "unapproved destination").await?);
+        let report = active.personal_report().unwrap().state;
+        if disabled {
+            assert_eq!(report, PersonalState::Off);
+            tree.set_personal(Some(PersonalChoice::Off), on.clone())
+                .await?;
+        } else {
+            assert_eq!(report, PersonalState::NeedsApproval);
+        }
+        provider.approved.store(true, Ordering::Release);
+        provider.replace.store(false, Ordering::Release);
+    }
+    let records = asks(&mut active, &provider, owner, "read after grants return").await?;
+    let final_input = &records.iter().find(|r| speaking(r)).unwrap().instructions;
+    assert!(final_input.contains("PERSONAL-OWNER"));
+    assert!(!final_input.contains("UNAPPROVED"));
+    active.withhold_personal_context();
+    withheld(&asks(&mut active, &provider, owner, "third-party client").await?);
+    Box::pin(active.dream()).await?;
+    withheld(&provider.take());
+    assert!(!active.dream_history(None, 1).await?.dreams[0].includes_personal);
+    assert_eq!(tree.personal_choice().await?, Some(on));
+    active.shutdown(false).await?;
+    memory.close().await?;
+    Ok(())
 }
 
 async fn reviewed_dreams(

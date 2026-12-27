@@ -4702,18 +4702,22 @@ impl Harness {
             .session_catalog_record(&self.session.id)
             .await?
             .context("selected session catalog disappeared after reclaim")?;
-        let mut session = match memory
-            .get(&format!("{}/session/{}", self.scope, self.session.id))
-            .await?
-        {
-            Some(value) => serde_json::from_value::<Session>(value)?,
+        let key = format!("{}/session/{}", self.scope, self.session.id);
+        let mut binding = self.session.agent_context.as_deref();
+        let mut session = match memory.get(&key).await? {
+            Some(value) => {
+                binding = binding.or_else(|| {
+                    self.staged_agent_binding(&key, &value, catalog.lifecycle_generation)
+                });
+                serde_json::from_value::<Session>(value)?
+            }
             None => session_from_catalog(&memory, catalog.clone()).await?,
         };
         ensure!(
             session.mode == catalog.mode,
             "reclaimed session catalog mode differs from runtime state"
         );
-        session.check_binding(self.session.agent_context.as_deref())?;
+        session.check_binding(binding)?;
         session.label = catalog.label;
         session.lifecycle_generation = catalog.lifecycle_generation;
         let mut config = self.config.clone();
@@ -4732,6 +4736,7 @@ impl Harness {
         .await?;
         validate_topology_with_profile(&snapshot.topology, &config, &profile)?;
         topology_state::bind(&mut profile, &snapshot.topology)?;
+        session.procedure = attention::load(&memory, &self.scope, &profile).await?;
         let namespaces = prepared_actor_namespaces(&self.scope, &profile, &snapshot.topology)?;
         self.tools.revalidate_root()?;
         self.tools.validate_permission_context(&config)?;
@@ -6704,6 +6709,9 @@ impl Harness {
         let driver_work = self.driver_work(cancellation)?;
         self.recover_aborted_turn().await?;
         self.reconcile_with_refresh(false).await?;
+        if let Some(message) = origin.agent() {
+            self.recover_pending_agent_turn(&message.context).await?;
+        }
         self.trace().clear();
         self.reported
             .get_mut()
@@ -7044,7 +7052,7 @@ impl Harness {
             .checked_user_input((&hook_host, &hook_budget), turn_id, prompt, cancellation)
             .await?;
         if self.personal.is_some() {
-            Box::pin(self.prepare_personal()).await?;
+            Box::pin(self.prepare_personal(cancellation)).await?;
             cancellation.check()?;
         }
         if self.parents.is_some() {

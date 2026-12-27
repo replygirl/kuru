@@ -359,6 +359,14 @@ async fn real_store(
         writer.reconcile_append().await? == Some(true),
         "expected a durable original receipt"
     );
+    // A second reconciliation during ordinary release must be a no-op.
+    ensure!(writer.reconcile_append().await?.is_none());
+    ensure!(
+        writer
+            .append(mode, notes, "session-a", "retired")
+            .await
+            .is_err()
+    );
     let successor = writer
         .reopen_after_checked_recovery()
         .await?

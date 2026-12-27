@@ -118,6 +118,52 @@ async fn a_lower_activation_wins_only_within_the_available_candidates() -> Resul
 }
 
 #[tokio::test]
+async fn owner_reclaim_restores_procedure_and_immediate_stop() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let root = tempfile::tempdir()?;
+        let project = root.path().canonicalize()?;
+        let data = kuru_memory::test_support::tempdir()?;
+        let options = kuru_memory::test_support::warmed_open_options(
+            data.path().to_owned(),
+            crate::project_scope(&project)?,
+        )
+        .await?;
+        let memory = MemoryStore::open_managed_observed(
+            options.clone(),
+            project,
+            options.supervisor.clone().unwrap(),
+        )
+        .1
+        .await?;
+        let provider = Fake::new(|_| answer("continue"));
+        let mode = profile(&[order(), program(8)])?;
+        let mut h = open(&root, &memory, mode, provider.clone(), None).await?;
+        h.run("step once").await?;
+        let id = h.session.id.clone();
+        let expected = h.session.running_procedure().unwrap().clone();
+        assert_eq!(expected.completed, 1);
+        take(&provider);
+        h.disconnect_driver_presence_for_test().await?;
+        h.memory.close_transport_for_test().await?;
+        memory.close_transport_for_test().await?;
+        kuru_memory::test_support::await_owner_release(&options).await?;
+        assert!(h.resume_or_redirect(&id).await?.is_none());
+        let observed = h.session.running_procedure().cloned();
+        h.stop_procedure().await?;
+        h.refresh_procedure().await?;
+        assert_eq!(cursor(&h).status, ExerciseStatus::Exited);
+        assert_eq!(cursor(&h).completed, 1);
+        assert!(take(&provider).is_empty());
+        h.shutdown(false).await?;
+        h.memory.close().await?;
+        kuru_memory::test_support::await_managed_quiescence(&options).await?;
+        assert_eq!(observed, Some(expected));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn shared_steps_resume_return_and_end_without_repeating_a_completed_turn() -> Result<()> {
     kuru_memory::test_support::closing(async {
         let root = tempfile::tempdir()?;

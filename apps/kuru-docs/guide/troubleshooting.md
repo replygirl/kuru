@@ -34,9 +34,10 @@ precedence over unverified checks.
   `kuru login` to sign in again. For `invalid`, restore the original data
   directory and credential store.
   See [sign-in storage](./authentication#where-your-sign-in-is-kept).
-- **The selected environment variable is absent or empty** (`route_key_absent`).
-  Set the variable for the process that starts Kuru. Keep keys out of
-  project files and diagnostic messages. See the
+- **The selected API key is missing or unusable** (`route_key_absent`).
+  Set the variable for the process that starts Kuru. Check that it contains
+  nonblank Unicode text without line breaks. For a key pool, check the first
+  variable. Keep keys out of project files and diagnostic messages. See the
   [Responses route](./authentication#use-the-responses-api),
   [Messages route](./authentication#use-anthropic-messages) or the selected
   [named connection](/reference/configuration#named-providers).

@@ -31,6 +31,12 @@ impl std::fmt::Display for StalePosition {
 }
 impl std::error::Error for StalePosition {}
 
+struct ReviewEvidence<'a> {
+    proof: &'a Completion,
+    report: &'a DreamReport,
+    rejection: Option<&'a CandidateRefStatus>,
+}
+
 impl Harness {
     pub fn review_pending(&self) -> bool {
         self.pending_review.is_some()
@@ -221,8 +227,13 @@ impl Harness {
                 .await?
         };
         let memory = candidate.view();
+        let review = ReviewEvidence {
+            proof: &proof,
+            report: &entry.report,
+            rejection: (!accept).then_some(&selected.status),
+        };
         let topology = self
-            .validate_staged_dream(&memory, &proof, &entry.report, accept, cancellation)
+            .validate_staged_dream(&memory, &review, cancellation)
             .await?;
         let actor_namespaces = prepared_actor_namespaces(&self.scope, &self.profile, &topology)?;
         ensure!(
@@ -265,11 +276,11 @@ impl Harness {
     async fn validate_staged_dream(
         &self,
         memory: &MemoryStore,
-        proof: &Completion,
-        report: &DreamReport,
-        accept: bool,
+        review: &ReviewEvidence<'_>,
         cancellation: &CancellationToken,
     ) -> Result<Topology> {
+        let proof = review.proof;
+        let report = review.report;
         let keys = checked_state_keys(&self.scope, &self.profile)?;
         let snapshot = topology_state::load(memory, &keys, &self.profile, None, None).await?;
         let staged = snapshot.topology;
@@ -349,11 +360,11 @@ impl Harness {
                 &prior,
                 &mut expected,
                 (proof, report),
-                accept,
+                review.rejection.is_none(),
                 cancellation,
             ))
             .await?;
-        Box::pin(self.validate_development(memory, &last, &prior, proof, before, &mut expected))
+        Box::pin(self.validate_development(memory, &last, &prior, review, before, &mut expected))
             .await?;
         ensure!(
             expected.parts == staged.parts
@@ -374,10 +385,11 @@ impl Harness {
         memory: &MemoryStore,
         last: &Value,
         prior: &Topology,
-        proof: &Completion,
+        review: &ReviewEvidence<'_>,
         before: Option<(development::Record, Option<development::Consumption>)>,
         expected: &mut Topology,
     ) -> Result<()> {
+        let proof = review.proof;
         let declared = !self.profile.memory.development().is_empty()
             || !self.profile.memory.experience().is_empty();
         let Some(evidence) = last.get("development") else {
@@ -385,6 +397,11 @@ impl Harness {
                 !declared
                     && proof.stages.is_empty()
                     && proof.adjustments.is_empty()
+                    && !review
+                        .report
+                        .rejected
+                        .iter()
+                        .any(|r| refused_track(r).is_some())
                     && before.is_none(),
                 "development evidence missing"
             );
@@ -401,8 +418,11 @@ impl Harness {
         let staged = self.development_record(memory).await?;
         let used: Option<development::Consumption> =
             serde_json::from_value(evidence["consumption"].clone())?;
+        let (original, cursor) = self
+            .reviewed_development(&proof.session, review.rejection)
+            .await?;
         let checked = self
-            .capture_fresh(memory, prior, &proof.session, Some(&self.memory))
+            .capture_fresh(memory, prior, &proof.session, Some(cursor))
             .await?
             .map(|(record, _)| record);
         ensure!(
@@ -425,7 +445,7 @@ impl Harness {
         // Only another dream may update this record. Even a report
         // claiming no changes cannot supply its own earlier values.
         ensure!(
-            initial == &self.development_record(&self.memory).await?,
+            initial == &original,
             "development changed since this dream started"
         );
         let active = prior
@@ -434,20 +454,31 @@ impl Harness {
             .filter(|p| p.active && self.profile.units.voiced(&p.id))
             .map(|p| p.id.clone())
             .collect::<Vec<_>>();
-        let (after, plan, adjustments) = initial.advance(
+        let (mut after, plan, adjustments) = initial.advance(
             &self.profile,
             observations,
             used.as_ref(),
             self.profile.consolidation_plan(&active),
         )?;
         kuru_core::validate_consolidation_plan(&plan, &active.into_iter().collect())?;
-        let mut stages = self.apply_stages(expected, proof.id, &initial.stages, &after.stages)?;
+        let (mut stages, refused) =
+            self.apply_stages(expected, proof.id, &initial.stages, &mut after.stages)?;
+        ensure!(
+            review
+                .report
+                .rejected
+                .iter()
+                .filter(|r| refused_track(r).is_some())
+                .eq(&refused),
+            "reviewed stage refusals changed"
+        );
         if evidence.get("format").is_none() {
             // Earlier reports carried stage indices in name order. They
             // never authorize the later roster or experience extensions.
             ensure!(
                 self.profile.memory.experience().is_empty()
                     && self.fresh_findings().next().is_none()
+                    && refused.is_empty()
                     && !changed_membership(&stages),
                 "earlier evidence cannot authorize stage effects"
             );

@@ -171,9 +171,20 @@ impl Entry {
     }
 }
 
+fn refused_track(raw: &str) -> Option<u8> {
+    raw.strip_prefix("development track ")?
+        .strip_suffix(": roster conflict")?
+        .parse::<u8>()
+        .ok()
+        .filter(|number| *number > 0)
+}
+
 // Errors in older reports may contain arbitrary provider or hook text.
 // Project recognized rules only, never a raw error or a substring of one.
 fn refusal(raw: &str) -> String {
+    if let Some(number) = refused_track(raw) {
+        return format!("Development track {number} · roster conflict");
+    }
     let Some((source, detail)) = raw.split_once(": ") else {
         return "Dream request failed".into();
     };

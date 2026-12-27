@@ -154,7 +154,7 @@ impl Harness {
             // Dreams never read the preference profile. A mode with only
             // project notes and stores still needs to settle prior writes.
             if self.profile.memory.personal().is_some() {
-                Box::pin(self.prepare_personal()).await?;
+                Box::pin(self.prepare_personal(cancellation)).await?;
             } else {
                 Box::pin(self.release_personal()).await?;
             }
@@ -366,11 +366,15 @@ impl Harness {
             let (topology, changes) = self.plan_dream(&snapshot.topology, proposals)?;
             report.accepted = changes.accepted;
             report.rejected.extend(changes.rejected);
-            let movements=development.as_ref().map_or(0,|change| {
-                change.after.stages.iter().filter(|(name, stage)|change.before.stages.get(*name)!=Some(*stage)).count()+change.adjustments.len()
-            });
-            Box::pin(self.finish_dream((&candidate, creation), (&snapshot.topology, snapshot.expectation), topology, (&report,&origins), development, cancellation))
-                .await?;
+            let (report, movements) = Box::pin(self.finish_dream(
+                (&candidate, creation),
+                (&snapshot.topology, snapshot.expectation),
+                topology,
+                (report, &origins),
+                development,
+                cancellation,
+            ))
+            .await?;
             self.emit_event(Event::Dream {
                 actor: "pool".into(),
                 detail: format!(
@@ -423,11 +427,11 @@ impl Harness {
             let (_, development) =
                 Box::pin(self.dream_plan(&candidate.view(), &snapshot.topology)).await?;
             let (topology, report) = self.plan_dream(&snapshot.topology, proposals)?;
-            Box::pin(self.finish_dream(
+            let (report, _) = Box::pin(self.finish_dream(
                 (&candidate, creation),
                 (&snapshot.topology, snapshot.expectation),
                 topology,
-                (&report, &[]),
+                (report, &[]),
                 development,
                 &cancellation,
             ))
@@ -443,24 +447,25 @@ impl Harness {
         (candidate, creation): (&Candidate, Uuid),
         (original, expectation): (&Topology, StateExpectation),
         mut topology: Topology,
-        (report, origins): (&DreamReport, &[(DreamProposal, public::Origin)]),
-        development: Option<Box<development::Advancement>>,
+        (mut report, origins): (DreamReport, &[(DreamProposal, public::Origin)]),
+        mut development: Option<Box<development::Advancement>>,
         cancellation: &CancellationToken,
-    ) -> Result<()> {
+    ) -> Result<(DreamReport, usize)> {
         cancellation.check()?;
         let memory = candidate.view();
         let keys = checked_state_keys(&self.scope, &self.profile)?;
         let id = Uuid::new_v4();
         let mut last = json!({"id":id, "base":candidate.base()});
-        let stages = match &development {
+        let (stages, refused) = match &mut development {
             Some(change) => self.apply_stages(
                 &mut topology,
                 id,
                 &change.before.stages,
-                &change.after.stages,
+                &mut change.after.stages,
             )?,
-            None => vec![],
+            None => Default::default(),
         };
+        report.rejected.extend(refused);
         let mut adjustments = vec![];
         let membership_changed = !report.accepted.is_empty() || review::changed_membership(&stages);
         topology_state::clear_inactive_focus(&mut topology);
@@ -538,6 +543,7 @@ impl Harness {
             memory.put_many(&updates).await?;
         }
         cancellation.check()?;
+        let movements = stages.len() + adjustments.len();
         let completion = review::Completion {
             id,
             creation,
@@ -551,7 +557,11 @@ impl Harness {
             adjustments,
         };
         memory
-            .append(&self.dream_log_name(), "dream", &completion.record(report)?)
+            .append(
+                &self.dream_log_name(),
+                "dream",
+                &completion.record(&report)?,
+            )
             .await?;
         cancellation.check()?;
         let target = memory.revision().await?;
@@ -577,7 +587,7 @@ impl Harness {
         #[cfg(test)]
         self.pause_after_memory_write().await?;
         self.publish_pending_dream().await?;
-        Ok(())
+        Ok((report, movements))
     }
 
     /// Continue only the already staged dream. The retained counter bounds live
@@ -1970,7 +1980,7 @@ mod cancellation_tests {
                     (&candidate, creation),
                     (&harness.topology.clone(), StateExpectation::Absent),
                     harness.topology.clone(),
-                    (&DreamReport::default(), &[]),
+                    (DreamReport::default(), &[]),
                     None,
                     &cancellation,
                 )
@@ -2068,7 +2078,7 @@ mod cancellation_tests {
                         (&candidate, creation),
                         (&original, expectation),
                         topology,
-                        (&report, &[]),
+                        (report, &[]),
                         None,
                         &controlled,
                     )

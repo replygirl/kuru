@@ -207,6 +207,18 @@ A changed development record SHALL be published only with the checked dream cand
 - **THEN** all affected data becomes visible only on checked promotion and inactive peers cannot participate
 - **AND** undo preserves conversations, later live revisions and archived identities, including when a stage is reached again.
 
+#### Scenario: A reached step no longer fits
+
+- **WHEN** a declared step would exceed the combined roster or disturb an independently changed identity
+- **THEN** Kuru MUST keep that track and its effects at their earlier state, record a screened refusal and preserve independent stages, learned values and summaries
+- **AND** checked publication consumes each fresh observation once, including one that also qualified a refused step.
+
+#### Scenario: Reject an older checked candidate
+
+- **WHEN** another dream or undo has moved the live development record or observation cursor
+- **THEN** rejection MUST still validate the earlier development and cursor against the original checked base of the exact staged completion
+- **AND** acceptance continues to require compatible live input while forged evidence or changed candidate identity blocks either decision.
+
 ### Requirement: Mode-owned private locations
 
 A validated memory declaration SHALL resolve one distinct history and notes pair per retained identity, including relationships. Grants, actor reads and writes, compaction, inspection and selected deletion MUST use the checked location. Layouts SHALL preserve project and mode scope, public transcript and bookkeeping keys, authorization and exact reference behavior.

@@ -388,6 +388,7 @@ the session and select the saved text.
 | `/condition`                                 | Inspect the [modeled condition](../concepts/frameworks#modeled-conditions), frame and pace                          |
 | `/condition signal NAME VALUE CONFIDENCE`    | Supply one declared signal while idle                                                                               |
 | `/condition frame NAME`                      | Choose an available frame while idle                                                                                |
+| `/condition reset`                           | Clear supplied signals and restore the initial frame in the current scope                                           |
 | `/parents [stop\|allow\|approve N]`          | Inspect [parent stores](../concepts/memory#parent-directories), set a private limit or approve a listed destination |
 | `/personal [on\|off\|approve\|profile]`      | Choose [personal memory](../concepts/memory#personal-identity), review its recipient or confirm profile entries     |
 | `/dream`                                     | Run consolidation and report the published counts                                                                   |
@@ -633,7 +634,9 @@ discards unresolved evidence without undoing the effect.
 
 `kuru serve --bind 127.0.0.1:7437 --token-env KURU_A2A_TOKEN` shows the
 default loopback address and the **name** of the variable holding the bearer
-token. For a native update, pass `--version VERSION --release-base LOCATION`
+token. Behind an authenticated HTTPS gateway, use `--advertise-url URL`
+to set the public address on the [agent cards](./a2a#start-local-ingress).
+For a native update, pass `--version VERSION --release-base LOCATION`
 with a release URL or local directory. To build from a trusted source checkout,
 use `--source PATH` on its own. See [installation](/guide/installation).
 
@@ -645,12 +648,12 @@ unchanged. For API-key access, set `OPENAI_API_KEY` and select
 
 `kuru doctor` reports fixed human or JSON observations without contacting a
 provider, refreshing credentials, starting memory, provisioning Dolt, or
-repairing data. A selected Responses environment variable is only checked for
-non-empty presence after applicable workspace authority is approved; the key
-is not validated. A valid cold memory store can remain unverified because the
-doctor only queries an already-published owner through a bounded read-only
-connection. See [Troubleshooting](/guide/troubleshooting) for states and exit
-codes.
+repairing data. After any required workspace review, it checks the selected
+API key variable for nonblank Unicode text suitable for a request header.
+Only the provider can confirm access. A cold memory store can remain unverified
+because the doctor only queries an already-published owner through a bounded
+read-only connection. See [Troubleshooting](/guide/troubleshooting) for states
+and exit codes.
 
 `kuru doctor --online` adds [two checks](/guide/troubleshooting#online-checks).
 It requests the selected provider's model catalog once when authorized and

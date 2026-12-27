@@ -102,12 +102,20 @@ fn spawn_service(
 /// Start one separately retained child with lifetime input/output pipes.
 /// Pipe creation and descriptor copying stay under the shared platform lock;
 /// the caller owns all waiting, lifetime closure and eventual reap.
-pub fn spawn_piped(mut command: Command) -> io::Result<Child> {
+pub fn spawn_piped(command: Command) -> io::Result<Child> {
+    spawn_piped_with_stderr(command, None)
+}
+
+/// Like [`spawn_piped`], with an optional caller-owned diagnostic file.
+pub fn spawn_piped_with_stderr(
+    mut command: Command,
+    stderr: Option<std::fs::File>,
+) -> io::Result<Child> {
     let spawning = spawn_lock();
     command.process_group(0);
     command.stdin(Stdio::piped());
     command.stdout(Stdio::piped());
-    command.stderr(Stdio::null());
+    command.stderr(stderr.map_or_else(Stdio::null, Stdio::from));
     let child = command.spawn();
     drop(command);
     drop(spawning);

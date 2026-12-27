@@ -14,6 +14,10 @@ struct ServedPool<'a> {
 
 #[async_trait::async_trait]
 impl mcp_server::Pool for ServedPool<'_> {
+    fn report_failure(&self, tool: kuru_core::ServedTool, error: &anyhow::Error) {
+        report(tool.name(), error);
+    }
+
     async fn pool_state(&self, cancelled: watch::Receiver<bool>) -> Result<kuru_core::PublicPool> {
         self.project.revalidate_async().await?;
         let root = self.project.workspace_root();
@@ -33,6 +37,11 @@ impl mcp_server::Pool for ServedPool<'_> {
         .await??;
         ensure!(!*cancelled.borrow(), "cancelled");
         if !present {
+            ensure!(
+                !legacy_present(self.exclusion.path()).await?,
+                "legacy memory needs import. Open this project once in Kuru before inspecting the pool"
+            );
+            self.project.revalidate_async().await?;
             let config = self.snapshot.finalize(&ProjectPreferences::default())?;
             return kuru_runtime::public_pool(None, &self.project, &config).await;
         }
@@ -82,7 +91,7 @@ impl mcp_server::Pool for ServedPool<'_> {
             let answer = harness
                 .run_controlled(&question.prompt, question.part.as_deref(), &turn, &stop)
                 .await;
-            let settled = finish(answer, harness.shutdown(false).await, "MCP turn")?;
+            let settled = after_cleanup(answer, harness.shutdown(false).await, "ask_pool cleanup")?;
             self.project.revalidate_async().await?;
             // Bound both the structured answer and the additional JSON-encoded
             // text content on the wire. The journal keeps the complete turn.
@@ -121,6 +130,46 @@ impl mcp_server::Pool for ServedPool<'_> {
             .await
         })
         .await
+    }
+}
+
+// A committed turn or confirmed delivery already has a public receipt.
+// Cleanup still runs under the lease, including on the failure path.
+fn after_cleanup<T>(result: Result<T>, cleanup: Result<()>, stage: &str) -> Result<T> {
+    if let Err(error) = cleanup {
+        report(stage, &error);
+    }
+    result
+}
+
+fn report(stage: &str, error: &anyhow::Error) {
+    use std::io::Write;
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "MCP {stage} failed. {}",
+        diagnosis(error)
+    );
+}
+
+// Dynamic error text may include a prompt, path, URL, or provider body.
+// Only local literals and types with screened displays can be quoted.
+fn diagnosis(error: &anyhow::Error) -> String {
+    if let Some(failure) = error.downcast_ref::<kuru_memory::InspectionFailure>() {
+        failure.to_string()
+    } else if let Some(refusal) = error.downcast_ref::<crate::headless::DestinationRefusal>() {
+        refusal.to_string()
+    } else if let Some(rejection) = error.downcast_ref::<kuru_connectors::ProviderRejection>() {
+        rejection.to_string()
+    } else if error.is::<kuru_memory::SessionDriverRejected>() {
+        "Session ownership changed or another instance is driving the session".into()
+    } else if kuru_connectors::is_permission_denied(error) {
+        "Permission denied. Check the project rules".into()
+    } else if let Some(literal) = error.downcast_ref::<&'static str>() {
+        literal.chars().take(256).collect()
+    } else if let Some(io) = error.downcast_ref::<std::io::Error>() {
+        format!("I/O failure ({})", io.kind())
+    } else {
+        "Check the project with kuru doctor and kuru trust status".into()
     }
 }
 
@@ -184,7 +233,7 @@ impl ServedPool<'_> {
                 perform(workspace, data, cold, stop.clone()).await
             }
             .await;
-            let settled = finish(result, memory.close().await, "MCP session");
+            let settled = after_cleanup(result, memory.close().await, "session cleanup");
             drop(lease);
             settled
         };
@@ -225,5 +274,24 @@ async fn shutdown() -> Result<()> {
     tokio::select! {
         result=ctrl_c_cancellation()=>result,
         _=terminate.recv()=>Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnostics_keep_only_screened_causes_and_never_replace_primary_errors() {
+        let private = anyhow::Error::msg(String::from("PRIVATE_REQUEST"));
+        assert!(!diagnosis(&private).contains("PRIVATE_REQUEST"));
+        let busy =
+            anyhow::Error::new(kuru_memory::InspectionFailure::Busy).context("PRIVATE_CONTEXT");
+        let diagnostic = diagnosis(&busy);
+        assert!(diagnostic.contains("busy") && !diagnostic.contains("PRIVATE_CONTEXT"));
+        let refused = crate::headless::DestinationRefusal::Account.error();
+        assert!(diagnosis(&refused).contains("ChatGPT"));
+        let refused = after_cleanup::<()>(Err(refused), Err(private), "turn cleanup").unwrap_err();
+        assert!(refused.is::<crate::headless::DestinationRefusal>());
     }
 }

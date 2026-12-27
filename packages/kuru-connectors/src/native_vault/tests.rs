@@ -124,6 +124,59 @@ fn vault(
 }
 
 #[test]
+fn logout_checks_every_surviving_chunk_before_retiring_a_partial_generation() -> Result<()> {
+    let mut items = SyntheticItems::default();
+    let seed = [4; 32];
+    let account = NativeSecretAccount::from_digest(seed);
+    let mut active = vault(items.clone(), &account, seed);
+    let owner = active.create(vec![7; MAX_NATIVE_SECRET_BYTES + 1])?;
+    let neighbor = NativeSecretAccount::from_digest([5; 32]);
+    let mut other = vault(items.clone(), &neighbor, [5; 32]);
+    let unaffected = other.create(b"neighbor".to_vec())?;
+    active.lose_first_chunk(owner)?;
+    assert!(active.read().is_err());
+    let partial = active.read_for_logout()?.unwrap();
+    assert!(partial.generation == owner && partial.secret.is_none());
+
+    let last = chunk_account(Family::Mcp, seed, owner, 1);
+    let owned = items.get(&last).unwrap().unwrap();
+    let foreign = NativeSecretRecord::new(native_generation()?, b"changed".to_vec()).unwrap();
+    items.replace(&last, owned.generation(), &foreign).unwrap();
+    assert!(active.read_for_logout().err().unwrap().is::<Changing>());
+    assert!(items.get(&last).unwrap().unwrap().generation() == foreign.generation());
+    items.replace(&last, foreign.generation(), &owned).unwrap();
+    active.delete(partial.generation)?;
+    assert!(active.read_for_logout()?.is_none());
+    assert!(other.read()?.unwrap().generation() == unaffected);
+    assert_eq!(items.count(), 2);
+    other.delete(unaffected)?;
+    assert_eq!(items.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn missing_items_are_distinct_from_changed_generations() {
+    for (kind, expected, description) in [
+        (
+            NativeSecretErrorKind::NotFound,
+            ItemError::Missing,
+            "missing",
+        ),
+        (NativeSecretErrorKind::Stale, ItemError::Stale, "changed"),
+    ] {
+        assert_eq!(item_error(kind), expected);
+        assert!(
+            AccessFailure {
+                family: Family::Mcp,
+                kind: expected
+            }
+            .to_string()
+            .ends_with(description)
+        );
+    }
+}
+
+#[test]
 fn native_store_denial_or_unavailability_never_falls_back_to_plaintext() {
     const SECRET: &[u8] = b"synthetic-private-token";
     for (failure, message) in [

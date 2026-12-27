@@ -85,7 +85,7 @@ impl Output {
             match self {
                 Self::Stdio(tx) => {
                     let (done, rx) = oneshot::channel();
-                    tx.send((bytes, done))
+                    tx.send((bytes, done, None))
                         .await
                         .map_err(|_| anyhow::anyhow!("control writer stopped"))?;
                     rx.await.context("control writer stopped")??;
