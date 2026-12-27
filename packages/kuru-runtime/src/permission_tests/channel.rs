@@ -120,3 +120,128 @@ async fn exercise(
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn channel_attachment_routes_only_one_reviewer_and_keeps_owner_grants() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        tokio::time::timeout(crate::tests::TURN_BUDGET, Box::pin(attach_live())).await?
+    })
+    .await
+}
+
+async fn attach_live() -> Result<()> {
+    use crate::control::{
+        Host,
+        channel::{Handoff, attach},
+    };
+    use anyhow::Context;
+    let (url, hits, server) = peer().await;
+    let project = tempfile::tempdir()?;
+    let config = config(url, Some(PermissionAction::Ask));
+    let model = provider(false);
+    let mut harness = Harness::new(
+        config.clone(),
+        project.path(),
+        MemoryStore::temporary().await?,
+        model.clone(),
+        None,
+    )
+    .await?;
+    let root = harness.workspace_project().workspace_root();
+    let service = harness.permission_service();
+    let args = json!({"agent":"reviewer","message":"one explicit request"});
+    let invocation = PermissionInvocation::new(PermissionSelector::a2a("reviewer")?, None, &args)?;
+    grant_session_for_test(&service, &invocation).await;
+    let (host, mut owner) = Host::new(&harness).await?;
+    let composer = owner.open_composer()?;
+    let request = |event, guest, fresh, prompt: &str| {
+        let binding = service.binding().clone();
+        let guest = if guest {
+            let permissions = PermissionService::guest(config.clone(), binding.clone())?;
+            Some(Arc::new(ToolHost::with_permission_service(
+                root.clone(),
+                &config,
+                Arc::new(permissions),
+            )?))
+        } else {
+            None
+        };
+        let data = Handoff {
+            binding,
+            images: Default::default(),
+            guest,
+            group: false,
+            fresh,
+        };
+        attach(
+            &host,
+            Delivery {
+                event,
+                ..delivery()
+            },
+            prompt.into(),
+            Some(4096),
+            data,
+            || async { Ok(()) },
+        )
+    };
+    let prompt = "/literal command";
+    let (mut remote, mut reviewer) = request("guest", true, true, prompt)?;
+    ensure!(request("other", false, true, prompt).is_err());
+    let active = composer.take_turn().context("guest unavailable")?;
+    let id = active.id();
+    ensure!(owner.submit("intruding addition".into(), Some(id)).is_err());
+    ensure!(owner.set_drive(active.sender(), true).is_err());
+    let mut pending = Box::pin(active.run(&mut harness, None));
+    let question = tokio::select! {
+        output=&mut pending=>{output?;anyhow::bail!("guest bypassed review")},
+        q=reviewer.next()=>match q {Some(ReviewEvent::Open(q))=>q,_=>anyhow::bail!("missing guest review")},
+    };
+    ensure!(question.choices == [Decision::Once, Decision::Deny]);
+    ensure!(!owner.decide(question.request, Decision::Once));
+    ensure!(!reviewer.decide(question.request, Decision::Session));
+    ensure!(reviewer.decide(question.request, Decision::Deny));
+    pending.await?;
+    ensure!(remote.result().await?.denied && hits.load(Ordering::SeqCst) == 0);
+    ensure!(Arc::ptr_eq(&harness.permission_service(), &service));
+    for (event, fresh, text, accepted) in [
+        ("owner", true, prompt, true),
+        ("owner", false, prompt, true),
+        ("owner", false, "changed", false),
+        ("missing", false, prompt, false),
+    ] {
+        *model.issued.lock().unwrap() = false;
+        let (mut remote, _reviewer) = request(event, false, fresh, text)?;
+        let turn = composer.take_turn().context("owner unavailable")?;
+        let result = Box::pin(turn.run(&mut harness, None)).await;
+        if accepted {
+            result?;
+            let settled = remote.result().await?;
+            ensure!(settled.reused != fresh && !settled.denied && !settled.permission_required);
+        } else {
+            ensure!(result.is_err() && remote.result().await.is_err());
+        }
+        ensure!(*model.issued.lock().unwrap() == fresh);
+        ensure!(hits.load(Ordering::SeqCst) == 2);
+    }
+    ensure!(service.authorize(&invocation, None).await? == PermissionOutcome::Authorized);
+    ensure!(
+        harness
+            .memory
+            .composer_history(&harness.session.id)
+            .await?
+            .prompts
+            .is_empty()
+    );
+    let (lost, _reviewer) = request("lost", true, true, prompt)?;
+    let turn = composer
+        .take_turn()
+        .context("pending delivery unavailable")?;
+    drop(lost);
+    ensure!(Box::pin(turn.run(&mut harness, None)).await.is_err());
+    ensure!(harness.channel_turn.is_none() && Arc::ptr_eq(&harness.permission_service(), &service));
+    harness.shutdown(false).await?;
+    harness.memory.close().await?;
+    server.abort();
+    Ok(())
+}

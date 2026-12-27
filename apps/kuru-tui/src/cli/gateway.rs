@@ -16,13 +16,17 @@ use uuid::Uuid;
 
 mod credentials;
 mod dispatch;
+mod exchange;
+pub(crate) use exchange::serve_delivery;
 mod launch;
 mod review;
 mod runner;
+mod speech;
 mod store;
 pub(super) use self::runner::run;
 use kuru_gateway::Target;
 use kuru_runtime::CancellationToken;
+pub use speech::VoiceMode;
 use store::{Receiver, Store};
 
 struct Service {
@@ -64,6 +68,9 @@ pub enum GatewayCommand {
         /// Read one installation's credentials from a pipe for this run only.
         #[arg(long, value_enum)]
         token_stdin: Option<Platform>,
+        /// Transcribe recordings locally, optionally reading replies aloud. Off by default.
+        #[arg(long, value_enum)]
+        voice: Option<VoiceMode>,
     },
     /// Inspect receiver status without contacting any messaging service.
     Status,
@@ -312,26 +319,12 @@ fn list(store: &Store, time: u64) -> Result<String> {
 }
 
 fn review(book: &Book, binding: Uuid, destination: String, project: &Project) -> Result<Review> {
-    let current = book
-        .bindings()
-        .iter()
-        .find(|b| b.id == binding)
-        .context("unknown gateway binding")?;
-    let owner = book
-        .pairings()
-        .iter()
-        .find(|p| p.id == current.pairing)
-        .context("gateway pairing no longer active")?;
+    let current = book.disclosed(binding)?;
     ensure!(
-        workspace(project)? == owner.workspace,
+        workspace(project)? == current.workspace,
         "select the paired project and checkout with -C"
     );
-    let address = Address {
-        installation: owner.installation.clone(),
-        sender: owner.sender.clone(),
-        conversation: current.conversation.clone(),
-    };
-    book.review(&address, destination)
+    book.review(&current.address, destination)
 }
 
 fn confirmation(review: &Review) -> Result<bool> {

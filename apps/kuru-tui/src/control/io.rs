@@ -12,15 +12,15 @@ use tokio::{
 
 use super::endpoint::Stream;
 
-pub(super) const LIMIT: usize = 512 * 1024;
+pub(crate) const LIMIT: usize = 512 * 1024;
 pub(super) const TIMEOUT: Duration = Duration::from_secs(10);
 
-pub(super) enum Input {
+pub(crate) enum Input {
     Stdio(mpsc::Receiver<std::io::Result<Vec<u8>>>),
     Local(Box<BufReader<ReadHalf<Stream>>>, Vec<u8>),
 }
 
-pub(super) enum Output {
+pub(crate) enum Output {
     Stdio(lines::Output),
     Local(WriteHalf<Stream>),
 }
@@ -41,7 +41,7 @@ pub(super) fn socket(stream: Stream) -> (Input, Output) {
 }
 
 impl Input {
-    pub(super) async fn read(&mut self) -> Result<Option<Vec<u8>>> {
+    pub(crate) async fn read(&mut self) -> Result<Option<Vec<u8>>> {
         match self {
             Self::Stdio(rx) => Ok(rx.recv().await.transpose()?),
             Self::Local(reader, bytes) => {
@@ -63,7 +63,7 @@ impl Input {
         }
     }
 
-    pub(super) async fn handshake(&mut self) -> Result<Value> {
+    pub(crate) async fn handshake(&mut self) -> Result<Value> {
         let bytes = timeout(TIMEOUT, self.read())
             .await
             .context("control handshake timed out")??
@@ -73,7 +73,7 @@ impl Input {
 }
 
 impl Output {
-    pub(super) async fn send(&mut self, value: &Value) -> Result<()> {
+    pub(crate) async fn send(&mut self, value: &Value) -> Result<()> {
         let mut bytes = serde_json::to_vec(value)?;
         bytes.push(b'\n');
         self.write(bytes).await

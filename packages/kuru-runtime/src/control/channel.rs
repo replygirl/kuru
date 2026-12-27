@@ -10,6 +10,10 @@ use kuru_connectors::images::Attachments;
 use kuru_memory::ChannelSource;
 use uuid::Uuid;
 
+mod live;
+pub(super) use live::Pending;
+pub use live::{Attached, ChannelInput, Handoff, attach};
+
 /// These are stable platform IDs. Only `source` becomes transcript data.
 /// They do not authenticate a sender or authorize a conversation.
 pub struct Delivery<'a> {
@@ -73,10 +77,14 @@ pub struct Reviewer(Client);
 
 /// The adapter may send this public text and summarize these outcomes.
 /// Errors from the local harness must be handled locally.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Reply {
     pub text: String,
     pub truncated: bool,
     pub reused: bool,
+    /// One-based roster position of a fresh speaker. No private names or actor IDs.
+    pub speaker_number: Option<usize>,
     pub permission_required: bool,
     pub denied: bool,
 }
@@ -99,24 +107,8 @@ fn admit(
     prompt: String,
     review_bytes: Option<usize>,
 ) -> Result<(Admitted, Reviewer)> {
-    let turn = delivery.turn()?;
-    let (host, mut client) = Host::start(session, State::default())?;
-    if let Some(bytes) = review_bytes {
-        client.configure_reviews(
-            ReviewAuthority {
-                tools: ToolReview::Once,
-                instructions: false,
-            },
-            bytes.min(TEXT_LIMIT),
-        )?;
-    }
-    host.submit_for(
-        client.id,
-        prompt,
-        None,
-        false,
-        Some((turn, delivery.source)),
-    )?;
+    let (host, client) = Host::start(session, State::default())?;
+    live::submit(&host, client.id, delivery, prompt, review_bytes, None)?;
     let admitted = host
         .take_pending(&mut host.state())
         .context("channel delivery unavailable")?;
@@ -133,32 +125,28 @@ impl Reviewer {
     }
 }
 
-/// A channel reply cannot draw on summaries from other conversations.
-/// Clear the restriction even if the host drops a cancelled future.
-struct ChannelScope<'a>(&'a mut Harness);
-
-impl Drop for ChannelScope<'_> {
-    fn drop(&mut self) {
-        self.0.channel_turn = false;
-    }
-}
-
 impl Turn<'_> {
     pub fn cancellation(&self) -> CancellationToken {
         self.admitted.cancellation()
     }
 
     pub async fn run(self, images: Option<&Attachments>) -> Result<Reply> {
-        let result = self.execute(images).await?;
-        Ok(reply(&result))
+        self.execute(images).await.map(|(reply, _)| reply)
     }
 
-    async fn execute(self, images: Option<&Attachments>) -> Result<crate::ControlledTurnOutput> {
-        self.harness.channel_turn = true;
-        let scope = ChannelScope(self.harness);
-        self.admitted
-            .run_with_attachments(scope.0, None, images, None)
-            .await
+    async fn execute(self, images: Option<&Attachments>) -> Result<(Reply, crate::TurnOutput)> {
+        let scope = crate::engine::channel::Scope::enter(
+            self.harness,
+            crate::engine::channel::Delivery::Fresh,
+            None,
+            false,
+        );
+        let result = self
+            .admitted
+            .run_with_attachments(scope.harness, None, images, None)
+            .await?;
+        let reply = reply(&result, &scope.harness.topology);
+        Ok((reply, result.output))
     }
 
     /// Tests compare the public projection and local actor behavior while
@@ -166,17 +154,27 @@ impl Turn<'_> {
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub async fn run_observed(self) -> Result<(Reply, crate::TurnOutput)> {
-        let result = self.execute(None).await?;
-        Ok((reply(&result), result.output))
+        self.execute(None).await
     }
 }
 
-fn reply(result: &crate::ControlledTurnOutput) -> Reply {
+pub(super) fn reply(result: &crate::ControlledTurnOutput, topology: &crate::Topology) -> Reply {
     let (text, truncated) = public_text(&result.output.text, TEXT_LIMIT);
     let mut reply = Reply {
         text,
         truncated,
         reused: result.reused,
+        speaker_number: if result.reused {
+            None
+        } else {
+            topology
+                .parts
+                .iter()
+                .map(|part| &part.id)
+                .chain(topology.relationships.iter().map(|pair| &pair.id))
+                .position(|id| id == &result.output.speaker)
+                .map(|index| index + 1)
+        },
         permission_required: false,
         denied: false,
     };

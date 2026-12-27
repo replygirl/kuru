@@ -714,9 +714,9 @@ you repair or reinstall Kuru.
 
 Use `kuru gateway list` on the machine where Kuru runs. You can inspect
 pending invitations, senders, permissions, enabled groups and session IDs
-without reading a token. Local setup does not start a receiver.
-If the record is busy, retry the list. If delivery checks are unavailable,
-you can still inspect access, but Kuru blocks dispatch.
+without reading a token. Local setup does not start a receiver. If the
+access record is busy, retry the list. If delivery checks are unavailable,
+Kuru still lists access and blocks dispatch until the history is usable.
 
 | Command                                                 | Effect                                                            |
 | ------------------------------------------------------- | ----------------------------------------------------------------- |
@@ -798,6 +798,8 @@ before resending a request. Messages sent while disconnected can be missed.
 `kuru gateway status` reports each platform separately. If a token is
 rejected the other bots can continue. Press Ctrl+C in the receiver before
 replacing a token. Check the session before resending an uncertain turn.
+Discord can resume a live session after a brief outage. If that session
+expires, check for messages missed during reconnection.
 
 Each [local user](../concepts/data-privacy#local-user-profiles) has its own
 credentials, pairings and receiver. Add `--profile NAME` to a gateway
@@ -806,11 +808,15 @@ command to work with another one.
 The bot treats conversation text literally. With a signed-in ChatGPT
 subscription and a model that accepts images, send one supported still
 image up to 20 MiB. Without a caption, Kuru asks for a description. The
-API-key and demo routes ask for text. Voice input is unavailable
-in this receiver. Authorize the project's exact
+API-key and demo routes ask for text. Authorize the project's exact
 workspace in Kuru before using any configured capabilities. An unavailable
-workspace, changed session or occupied driver keeps that message from
-starting a different conversation.
+workspace or changed session stops delivery.
+
+Leave the bound session open in your terminal or `kuru control host` to
+use it from the bot. Incoming messages show their source and preserve any
+unfinished draft. If the session is busy, check the transcript before
+resending. Pair only your own account with `--own`. It can use applicable
+temporary grants in that session. Guests cannot use those grants.
 
 Tool questions go privately to the designated approver. Use `kuru allow ID`
 or `kuru deny ID` with the complete request ID shown there. The answer
@@ -819,6 +825,26 @@ stay local. While a decision is pending, other senders may need to resend
 later. Replies include the public answer and any permission outcome.
 The platform operator can see messages, attachments and replies, including
 the question preview when you enable remote approvals.
+
+### Voice messages
+
+Start `kuru gateway run --voice input` to accept English voice messages.
+Once paired, send a short recording up to 8 MiB. Kuru transcribes it
+locally and submits the words immediately. Check the transcript in the
+session. For sensitive requests, type the message so you can review it
+before sending. Type all approval decisions. A recording and its caption
+cannot answer a tool question.
+
+Use `--voice both` to also receive a spoken copy of each new, complete
+public answer, including answers to typed messages. The text arrives
+first. Listen for the speaker number at the start of the recording. An
+answer can still arrive as text alone if it is too long or audio fails.
+
+Both settings use bundled speech models. The platform receives the
+recordings and can keep copies. Kuru discards audio after processing.
+The transcript follows the usual model, hook, history and export rules.
+Send `kuru status` to review the current setting. Stop the receiver and
+restart without `--voice` for text replies and no voice input.
 
 ## Headless input and output
 

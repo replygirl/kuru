@@ -309,8 +309,8 @@ fn replies_stay_in_the_addressed_room_and_escape_without_breaking_a_character() 
         let mut data = message(channel, true);
         let limit = match channel {
             Channel::Telegram => {
-                data["message"]["message_thread_id"] = json!(43);
                 data["message"]["is_topic_message"] = json!(true);
+                data["message"]["message_thread_id"] = json!(43);
                 4096
             }
             Channel::Discord => 2000,

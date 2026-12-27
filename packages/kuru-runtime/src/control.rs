@@ -28,6 +28,7 @@ struct Work {
     client: Uuid,
     turn: Uuid,
     prompt: String,
+    delivery: Option<Box<channel::Pending>>,
 }
 
 enum Dispatch {
@@ -128,7 +129,7 @@ impl Host {
             events: broadcast::channel(EVENT_DEPTH).0,
             wake: Notify::new(),
         }));
-        let client = host.client(true)?;
+        let client = host.client(true, false)?;
         Ok((host, client))
     }
 
@@ -174,10 +175,10 @@ impl Host {
     }
 
     pub fn attach(&self) -> Result<Client> {
-        self.client(false)
+        self.client(false, false)
     }
 
-    fn client(&self, initial: bool) -> Result<Client> {
+    fn client(&self, initial: bool, channel: bool) -> Result<Client> {
         let mut state = self.state();
         state.check()?;
         ensure!(
@@ -191,6 +192,7 @@ impl Host {
             id,
             queue::Connection {
                 drive: initial,
+                channel,
                 replies: tx,
                 reviewer: review::Reviewer {
                     notices,
@@ -257,8 +259,11 @@ impl Host {
         let mut detail = match result {
             Ok(turn) => {
                 let output = &turn.output;
-                state.answer = Some(answer(&output.text));
-                json!({"status":"completed","answer":state.answer,"input_tokens":output.input_tokens,
+                let public = answer(&output.text);
+                if !turn.reused {
+                    state.answer = Some(public.clone());
+                }
+                json!({"status":"completed","answer":public,"input_tokens":output.input_tokens,
                        "output_tokens":output.output_tokens,"limited":output.limited,"reused":turn.reused})
             }
             Err(error) => {
