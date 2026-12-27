@@ -1,0 +1,7 @@
+# Verification
+
+## 1. Documentation dependency checks [critical]
+
+- [x] 1.1 @regression (agent) inspect the locked package versions against the repository alerts -> The check failed on the original lockfile for Vite 8.2.2, minimatch 10.2.6 and markdown-it 14.3.1. The highest of the reported patched versions were 8.2.5, 11.0.8 and 14.3.3 respectively. Exactly one copy of each resolves in the new lockfile, at 8.4.6, 11.0.28 and 14.4.0. The same check passed before and after clean installation.
+- [x] 1.2 @integration (agent) use pinned npm to install the resulting lockfile, compare integrity and inspect the dependency tree -> Node 26.10.0 and npm 12.2.0 installed the locked tree in a clean app directory. npm ls showed vitepress-plugin-llms 1.16.0 consuming the updated minimatch and markdown-it, and the existing VitePress and Vue plug-in sharing Vite 8.4.6. All 37 updated package integrity values matched the registry, including optional platform binaries. No changed package added an install script. npm kept the optional fsevents script blocked.
+- [x] 1.3 @e2e (agent) run the docs checks against the refreshed dependencies and inspect the app outputs -> mise run docs:check passed with the new package tree, including formatting, lint, the VitePress production build and the repository content and link verifier. All 18 entries in llms.txt had both Markdown and HTML artifacts. The full text bundle was 353,082 bytes. The PR planner selected documentation, repository tooling and CoSpec checks. No publishing step ran.
