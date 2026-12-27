@@ -55,3 +55,12 @@ The speech connector SHALL normalize an explicitly supplied supported voice reco
 #### Scenario: Unsafe or ambiguous media
 - **WHEN** the input is too large, invalid, unsupported or ambiguous, or exceeds the duration, channel or rate limits while decoding
 - **THEN** Kuru SHALL refuse the recording without a partial result, logging attachment data or automatically sending it elsewhere
+
+### Requirement: macOS recording purpose and authority
+
+The macOS binary SHALL embed a microphone usage description. Its hardened runtime release signature SHALL grant audio input without authorizing background capture or additional unrelated resources.
+
+#### Scenario: Prepare the signed command
+
+- **WHEN** the macOS application is linked and signed for a release
+- **THEN** the application contains the description for explicit dictation and the hardened runtime signature carries the audio-input entitlement while retaining the existing publisher checks

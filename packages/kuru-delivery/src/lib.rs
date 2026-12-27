@@ -10,6 +10,8 @@ pub mod command;
 pub mod coverage;
 #[cfg(feature = "tooling")]
 pub mod docs;
+#[cfg(all(test, feature = "tooling"))]
+mod fixture_engine;
 #[cfg(feature = "tooling")]
 pub mod homebrew;
 pub mod notice;
@@ -61,3 +63,5 @@ mod update_channel;
 pub mod update_budget;
 #[cfg(all(windows, not(feature = "tooling")))]
 mod update_budget;
+#[cfg(feature = "tooling")]
+pub mod upstream;

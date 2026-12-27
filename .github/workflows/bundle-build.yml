@@ -20,6 +20,9 @@ on:
       artifact:
         description: Workflow artifact holding the pin-verified engine archive
         value: ${{ jobs.windows-arm64-input.outputs.artifact }}
+      origin:
+        description: Receipt written by the job that built the pin-verified bytes
+        value: ${{ jobs.windows-arm64-input.outputs.origin }}
   pull_request:
     paths:
       - .github/workflows/bundle-build.yml
@@ -182,6 +185,7 @@ jobs:
         zeroize_derive zip zlib-rs
     outputs:
       artifact: ${{ steps.input.outputs.artifact }}
+      origin: ${{ steps.input.outputs.origin }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -241,7 +245,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/bundle-input
-          key: bundle-input-${{ env.BUILT_TARGET }}-${{ steps.pin.outputs.sha256 }}-${{ hashFiles('packages/kuru-archive/src/zip.rs', 'packages/kuru-delivery/src/bundle.rs', 'packages/kuru-delivery/src/bundle/build.rs', 'packages/kuru-delivery/src/main.rs', 'packages/kuru-memory/support/dolt-assets.json') }}-${{ steps.crates.outputs.sha256 }}
+          key: bundle-input-v2-${{ env.BUILT_TARGET }}-${{ steps.pin.outputs.sha256 }}-${{ hashFiles('packages/kuru-archive/src/zip.rs', 'packages/kuru-delivery/src/bundle.rs', 'packages/kuru-delivery/src/bundle/build.rs', 'packages/kuru-delivery/src/main.rs', 'packages/kuru-memory/support/dolt-assets.json') }}-${{ steps.crates.outputs.sha256 }}
       - name: Verify restored bytes against the pin
         id: restored
         if: steps.restore.outputs.cache-hit == 'true'
@@ -251,13 +255,23 @@ jobs:
         run: |
           set -eu
           archive="$RUNNER_TEMP/bundle-input/$BUILT_ARCHIVE"
+          receipt="$RUNNER_TEMP/bundle-input/origin.json"
           if [ -f "$archive" ] && [ ! -L "$archive" ] \
             && [ "$(stat -c %s "$archive")" = "$PINNED_BYTES" ] \
-            && [ "$(sha256sum "$archive" | cut -d ' ' -f 1)" = "$PINNED_SHA256" ]; then
+            && [ "$(sha256sum "$archive" | cut -d ' ' -f 1)" = "$PINNED_SHA256" ] \
+            && [ -f "$receipt" ] && [ ! -L "$receipt" ] && [ "$(stat -c %s "$receipt")" -le 1024 ] \
+            && [ "$(jq -c . "$receipt")" = "$(cat "$receipt")" ] \
+            && jq -es --arg repo "$GITHUB_REPOSITORY" --arg sha "$PINNED_SHA256" '
+              length == 1 and (.[0] |
+                keys == ["archive_sha256","attempt","commit","repository","run"] and
+                .repository == $repo and .archive_sha256 == $sha and
+                (.commit | test("^[0-9a-f]{40}\\z")) and
+                ([.run,.attempt] | all(test("^[1-9][0-9]{0,18}\\z"))))
+            ' "$receipt" >/dev/null; then
             echo "Restored archive matches the committed pin $PINNED_SHA256 ($PINNED_BYTES bytes)"
             echo "verified=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::Restored archive differs from the committed pin; rebuilding"
+            echo "::warning::Restored archive or build receipt did not verify; rebuilding"
             rm -rf -- "$RUNNER_TEMP/bundle-input"
           fi
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
@@ -306,6 +320,13 @@ jobs:
             exit 1
           fi
           echo "Built archive matches the committed pin $PINNED_SHA256 ($PINNED_BYTES bytes)"
+          # Keep the compiling checkout and run, including on later cache hits.
+          commit="$(git rev-parse HEAD)"
+          jq -cn --arg repository "$GITHUB_REPOSITORY" --arg commit "$commit" \
+            --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg archive_sha256 "$observed" \
+            '{repository:$repository,commit:$commit,run:$run,attempt:$attempt,archive_sha256:$archive_sha256}' \
+            > "$RUNNER_TEMP/bundle-input/origin.json"
       - name: Require unchanged dependency locks
         if: steps.restored.outputs.verified != 'true'
         run: git diff --exit-code -- mise.lock packages/kuru-memory/mise.lock Cargo.lock
@@ -319,7 +340,11 @@ jobs:
           key: ${{ steps.restore.outputs.cache-primary-key }}
       - name: Select the input artifact
         id: input
-        run: printf 'artifact=bundle-input-%s\n' "$BUILT_TARGET" >> "$GITHUB_OUTPUT"
+        run: |
+          set -eu
+          receipt="$(jq -ce . "$RUNNER_TEMP/bundle-input/origin.json")"
+          printf 'origin=%s\n' "$receipt" >> "$GITHUB_OUTPUT"
+          printf 'artifact=bundle-input-%s\n' "$BUILT_TARGET" >> "$GITHUB_OUTPUT"
       - name: Upload the pin-verified archive
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
