@@ -202,8 +202,7 @@ jobs:
           KEYRING: ${{ steps.secrets.outcome }}
           INSTRUMENT: ${{ steps.instrument.outcome }}
         run: |
-          # Execute the existing selection once, with the Linux coverage
-          # build settings. Only main collects and gates coverage reports.
+          # Shared Cargo changes exercise the instrumented Linux app build.
           if [[ $INSTRUMENT == success ]]; then
             source "$RUNNER_TEMP/test-profile.sh"
           fi
@@ -213,6 +212,25 @@ jobs:
             runner=(bash packages/kuru-delivery/support/with-secret-service.sh)
           fi
           for task in "${tasks[@]}"; do
+            # The package can also be selected indirectly. Only direct edits
+            # replace its Windows x64 test run with main's 95% package gate.
+            if [[ $task == //packages/kuru-platform:test && $RUNNER_OS == Windows && $RUNNER_ARCH == X64 ]]; then
+              changed=$(git diff --name-only --no-ext-diff --no-renames HEAD^1 HEAD -- packages/kuru-platform)
+              if [[ -n $changed ]]; then
+                mise install aqua:taiki-e/cargo-llvm-cov
+                mise run //packages/kuru-platform:setup
+                CARGO_BUILD_TARGET=x86_64-pc-windows-msvc mise run //packages/kuru-platform:coverage || {
+                  status=$?
+                  report=target/kuru-platform-coverage.lcov
+                  if [[ -s $report ]]; then
+                    awk -F: '/^LF:/ { lines += $2 } /^LH:/ { hits += $2 }
+                      END { if (lines) printf "kuru-platform lines: %d/%d (%.2f%%)\n", hits, lines, 100 * hits / lines }' "$report"
+                  fi
+                  exit "$status"
+                }
+                continue
+              fi
+            fi
             "${runner[@]}" bash packages/kuru-delivery/support/pr-tests.sh HEAD^1 HEAD "$task"
           done
       - name: Package the native release after a build input change
