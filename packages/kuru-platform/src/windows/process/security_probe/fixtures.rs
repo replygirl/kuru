@@ -137,12 +137,16 @@ impl Workspace {
             work.join("reserved/service"),
             work.join(".git/config"),
             cache.join(".kuru/config"),
+            work.join(".git/linked"),
+            cache.join(".kuru/linked"),
         ] {
             fs::write(file, "private")?;
         }
         fs::hard_link(work.join("reserved/login"), work.join("public-alias"))?;
-        fs::hard_link(work.join(".git/config"), work.join("public-repository"))?;
-        fs::hard_link(cache.join(".kuru/config"), cache.join("public-settings"))?;
+        // PSEC may permit a write through a second name while denying the
+        // protected path. Give each route its own sentinel.
+        fs::hard_link(work.join(".git/linked"), work.join("public-repository"))?;
+        fs::hard_link(cache.join(".kuru/linked"), cache.join("public-settings"))?;
         Ok(Self {
             work,
             cache,
@@ -523,6 +527,21 @@ async fn observe(
         // blocking-review: Read the fixture's own few-byte files after its child has exited.
         let text = fs::read_to_string(&file)?;
         assert_eq!(text != "private", control, "{profile:?} {}", file.display());
+    }
+    for (file, name) in [
+        (fixture.work.join(".git/linked"), "git-alias"),
+        (fixture.cache.join(".kuru/linked"), "settings-alias"),
+    ] {
+        let written = ["root", "descendant"]
+            .into_iter()
+            .any(|who| observation(&output, who, name) == Some(true));
+        // blocking-review: Read the two tiny alias targets after the Job has exited.
+        assert_eq!(
+            fs::read_to_string(&file)? != "private",
+            written,
+            "{profile:?} {}: {output}",
+            file.display()
+        );
     }
     Ok(gaps)
 }
