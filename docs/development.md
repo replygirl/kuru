@@ -1620,11 +1620,13 @@ Development and test builds optimize the pinned SHA-2 0.11.0 dependency to
 keep full-executable verification responsive. Update the workspace profile
 selector alongside any SHA-2 version change.
 
-The test profile uses size optimization for external dependencies and level 1
-for `kuru-memory` and `kuru-core`. The explicit SHA-2 setting still takes
-precedence. Cold test builds spend more time compiling dependencies. Cargo
-can reuse them as you edit the app, runtime and integration tests, which keep
-their usual optimization level. Debug assertions, overflow checks and coverage
+The test profile optimizes external dependencies and `kuru-runtime` for
+size, with level 1 for `kuru-memory` and `kuru-core`. The explicit SHA-2
+setting still takes precedence. This keeps the instrumented CLI within
+the [private copy limit](#change-checks). Application tests take longer to
+compile after changes to these libraries. For faster focused builds, the
+individual core, memory and runtime mise test tasks disable optimization
+for the package under test. Debug assertions, overflow checks and coverage
 counters stay enabled. Use the [installed-runtime checks](#which-builds-have-recorded-a-readiness-failure)
 to distinguish the developer build from an installable release.
 

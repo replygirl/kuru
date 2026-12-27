@@ -197,6 +197,9 @@ opt-level = 1
 [profile.test.package.kuru-core]
 opt-level = 1
 
+[profile.test.package.kuru-runtime]
+opt-level = "s"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
