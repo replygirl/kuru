@@ -172,7 +172,9 @@ async fn gateway_slack_replays_the_event_across_envelopes_in_the_original_thread
                 bot.deliver(&frame).await?;
                 let reply = bot.expect("C3", "Recovered previous result").await?;
                 ensure!(reply.contains("PUBLIC_HTTP_ANSWER"));
-                let states = invoke(env, &["status"], b"", true).await?;
+                let states = invoke(env, &["status"], b"", true)
+                    .await
+                    .context("read gateway status during Slack replay")?;
                 ensure!(
                     states.contains("Slack · connected") && states.contains("Discord · stopped")
                 );

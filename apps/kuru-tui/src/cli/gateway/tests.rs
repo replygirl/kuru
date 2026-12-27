@@ -38,6 +38,99 @@ fn receiver_ownership_and_stale_status_are_distinct_from_credential_writes() -> 
     Ok(())
 }
 
+#[test]
+fn live_status_follows_a_checked_publication() -> Result<()> {
+    let root = tempdir()?;
+    let observer = area(root.path())?;
+    let receiver = Receiver::open(area(root.path())?)?;
+    receiver.report(Channel::Slack, store::State::Working)?;
+    let mut reads = 0;
+    let states = observer.status_with(|channel| {
+        if channel == Channel::Slack {
+            reads += 1;
+            if reads == 1 {
+                receiver.report(channel, store::State::Connected)?;
+            }
+        }
+        Ok(())
+    })?;
+    assert_eq!(reads, 2);
+    assert!(states.lines().any(|line| line == "Slack · connected"));
+    Ok(())
+}
+
+#[test]
+fn live_status_bounds_refresh_and_checks_the_successor() -> Result<()> {
+    let root = tempdir()?;
+    let observer = area(root.path())?;
+    let receiver = Receiver::open(area(root.path())?)?;
+    let mut reads = 0;
+    let churn = observer.status_with(|channel| {
+        if channel == Channel::Slack {
+            reads += 1;
+            ensure!(reads <= 2);
+            receiver.report(channel, store::State::Working)?;
+        }
+        Ok(())
+    });
+    assert!(churn.is_err());
+    assert_eq!(reads, 2);
+
+    let directory = Directory::open(
+        &root.path().join("private/gateway"),
+        kuru_platform::fs::Privacy::OwnerOnly,
+        kuru_platform::fs::NameRetention::Movable,
+    )?;
+    let name = OsStr::new("slack-status.json");
+    let mut changed = false;
+    let invalid = observer.status_with(|channel| {
+        if channel == Channel::Slack && !changed {
+            changed = true;
+            crate::trust::publish(&directory, name, b"{broken")?;
+        }
+        Ok(())
+    });
+    assert_eq!(invalid.unwrap_err().to_string(), "invalid gateway status");
+    directory.remove_file(name, directory.read(name)?)?;
+    assert_eq!(
+        observer.status().unwrap_err().to_string(),
+        "status not yet available"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn live_status_checks_linked_replacements_and_the_receiver_lock() -> Result<()> {
+    let root = tempdir()?;
+    let observer = area(root.path())?;
+    let receiver = Receiver::open(area(root.path())?)?;
+    let base = root.path().join("private/gateway");
+    let report = base.join("slack-status.json");
+    let mut moved = false;
+    let states = observer.status_with(|channel| {
+        if channel == Channel::Slack && !moved {
+            moved = true;
+            fs::rename(&report, base.join("previous"))?;
+            receiver.report(channel, store::State::Connected)?;
+        }
+        Ok(())
+    })?;
+    assert!(states.lines().any(|line| line == "Slack · connected"));
+    let alias = base.join("alias");
+    fs::hard_link(&report, &alias)?;
+    assert!(observer.status().is_err());
+    fs::remove_file(alias)?;
+    let displaced = observer.status_with(|channel| {
+        if channel == Channel::Slack {
+            fs::rename(base.join("receiver.lock"), base.join("displaced"))?;
+        }
+        Ok(())
+    });
+    assert!(displaced.is_err());
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn receiver_fails_closed_if_either_held_name_is_replaced() -> Result<()> {

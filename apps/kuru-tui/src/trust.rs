@@ -603,12 +603,12 @@ pub(crate) fn lock(directory: &Directory, name: &OsStr) -> Result<FileLock> {
 
 /// Retain the pinned store directory as the authority anchor while using a
 /// separately checked movable handle for record replacement and removal.
-fn movable_record_directory(directory: &Directory) -> Result<Directory> {
+pub(crate) fn movable_record_directory(directory: &Directory) -> Result<Directory> {
     directory.revalidate()?;
     let operations = Directory::open(directory.path(), Privacy::OwnerOnly, NameRetention::Movable)?;
     ensure!(
         operations.identity() == directory.identity(),
-        "approval storage changed before record operation"
+        "private directory changed before record operation"
     );
     Ok(operations)
 }

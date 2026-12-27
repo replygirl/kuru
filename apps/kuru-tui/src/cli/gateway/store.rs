@@ -2,7 +2,9 @@
 //! credential changes separate from active connections. Access decisions
 //! have their own short lock so a person can revoke access while connected.
 use super::*;
-use crate::trust::{check_state_directory, check_state_path, lock, private_child, publish};
+use crate::trust::{
+    check_state_directory, check_state_path, lock, movable_record_directory, private_child, publish,
+};
 use kuru_gateway::{Book, DeliveryWindow, Gateway, MAX_RECORD_BYTES};
 use kuru_platform::fs::{FileLock, regular_file_info};
 use std::{
@@ -19,6 +21,13 @@ fn status_name(channel: Channel) -> &'static str {
         Channel::Slack => "slack-status.json",
     }
 }
+
+fn displaced_report(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<io::Error>().is_some_and(|error| {
+        error.kind() == ErrorKind::NotFound || kuru_platform::fs::is_name_replaced(error)
+    })
+}
+
 const ACCESS: &str = "access.json";
 const WINDOW: &str = "deliveries.json";
 const OPERATION: &str = "access.lock";
@@ -39,18 +48,36 @@ impl Store {
     }
 
     pub(super) fn status(&self) -> Result<String> {
+        self.status_with(|_| Ok(()))
+    }
+
+    pub(super) fn status_with(
+        &self,
+        mut before_verify: impl FnMut(Channel) -> Result<()>,
+    ) -> Result<String> {
         let file = self.directory.lock_file(OsStr::new(RECEIVER))?;
-        let live = match file.try_lock() {
-            Ok(()) => false,
-            Err(std::fs::TryLockError::WouldBlock) => true,
+        let reports = match file.try_lock() {
+            Ok(()) => None,
+            // A pinned report handle on Windows would prevent the receiver
+            // from publishing its next state. Keep the lock itself pinned.
+            Err(std::fs::TryLockError::WouldBlock) => {
+                Some(movable_record_directory(&self.directory)?)
+            }
             Err(error) => return Err(error.into()),
         };
         let mut output = String::new();
         for &channel in Gateway::ENABLED {
-            let state = if live {
-                let bytes = self
-                    .read(status_name(channel))?
-                    .context("status not yet available")?;
+            let state = if let Some(directory) = &reports {
+                let mut read =
+                    || self.read_from(directory, status_name(channel), || before_verify(channel));
+                // A report can change while we hold its predecessor. Discard
+                // those bytes and check one fresh snapshot, only for status.
+                let bytes = match read() {
+                    Ok(None) => read()?,
+                    Err(error) if displaced_report(&error) => read()?,
+                    result => result?,
+                }
+                .context("status not yet available")?;
                 serde_json::from_slice::<State>(&bytes)
                     .map_err(|_| anyhow::anyhow!("invalid gateway status"))?
             } else {
@@ -86,10 +113,19 @@ impl Store {
     }
 
     fn read(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        self.read_from(&self.directory, name, || Ok(()))
+    }
+
+    fn read_from(
+        &self,
+        directory: &Directory,
+        name: &str,
+        before_verify: impl FnOnce() -> Result<()>,
+    ) -> Result<Option<Vec<u8>>> {
         self.data.revalidate()?;
-        self.directory.revalidate()?;
+        directory.revalidate()?;
         let name = OsStr::new(name);
-        let file = match self.directory.read(name) {
+        let file = match directory.read(name) {
             Ok(file) => file,
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
             Err(err) => return Err(err.into()),
@@ -107,7 +143,8 @@ impl Store {
             bytes.len() as u64 == length,
             "gateway record changed while reading"
         );
-        self.directory.verify(name, &file)?;
+        before_verify()?;
+        directory.verify(name, &file)?;
         Ok(Some(bytes))
     }
 
