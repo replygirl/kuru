@@ -13,6 +13,9 @@ use windows_sys::Win32::Foundation::{
     GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, RtlNtStatusToDosError, STATUS_PENDING,
     WAIT_OBJECT_0,
 };
+use windows_sys::Win32::Globalization::{
+    CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN, CompareStringOrdinal,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_NEW, CreateDirectoryW, CreateFileW, DELETE, FILE_ADD_FILE, FILE_ALL_ACCESS,
     FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
@@ -65,6 +68,28 @@ pub(super) fn normalize(path: &Path) -> io::Result<PathBuf> {
         _ => Err(invalid(
             "checked filesystem requires an absolute local Windows volume path",
         )),
+    }
+}
+
+pub(super) fn same_component(left: &OsStr, right: &OsStr) -> io::Result<bool> {
+    let left: Vec<_> = left.encode_wide().collect();
+    let right: Vec<_> = right.encode_wide().collect();
+    let length = |units: &[u16]| {
+        i32::try_from(units.len()).map_err(|_| invalid("Windows path component too long"))
+    };
+    // SAFETY: both UTF-16 buffers remain live for their exact lengths.
+    match unsafe {
+        CompareStringOrdinal(
+            left.as_ptr(),
+            length(&left)?,
+            right.as_ptr(),
+            length(&right)?,
+            1,
+        )
+    } {
+        CSTR_EQUAL => Ok(true),
+        CSTR_LESS_THAN | CSTR_GREATER_THAN => Ok(false),
+        _ => Err(io::Error::last_os_error()),
     }
 }
 
