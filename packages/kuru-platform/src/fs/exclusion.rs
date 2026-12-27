@@ -218,6 +218,22 @@ impl DirectoryExclusion {
         let suffix = path
             .strip_prefix(&common.path)
             .map_err(|_| denied("directory exclusion candidate changed"))?;
+        #[cfg(windows)]
+        {
+            // Only missing names use case-insensitive spelling. The existing
+            // ancestor above must still match by full native identity.
+            let mut names = suffix.iter();
+            for expected in reserved {
+                let Some(name) = names.next() else {
+                    return Ok(false);
+                };
+                if name != expected && !native::same_component(name, expected)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        #[cfg(unix)]
         Ok(suffix.starts_with(reserved))
     }
 }
@@ -443,6 +459,31 @@ mod tests {
         fs::hard_link(&record, &alias)?;
         assert!(exclusion.excludes_path(&alias).is_err());
         drop(file);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_reserves_mixed_case_names_before_creation() -> io::Result<()> {
+        let temporary = tempfile::tempdir()?;
+        let root = temporary.path();
+        let tree = root.join("State");
+        let data = DirectoryExclusion::covering(&tree.join("users/selected"), &tree)?;
+        assert!(data.excludes_path(&root.join("sTATE"))?);
+        assert!(data.excludes_path(&root.join("STATE/users/other/record"))?);
+        assert!(!data.excludes_path(&root.join("state-other/record"))?);
+        assert!(!tree.exists());
+
+        let user = root.join("Settings/Équipe");
+        let config = DirectoryExclusion::new(&user)?;
+        assert!(config.excludes_path(&root.join("SETTINGS/équipe"))?);
+        assert!(!config.excludes_path(&root.join("SETTINGS"))?);
+        // Once the existing parent is known by identity, only the final
+        // component remains reserved by spelling.
+        fs::create_dir(root.join("Settings"))?;
+        assert!(config.excludes_path(&root.join("settings/éQUIPE/config.toml"))?);
+        assert!(!config.excludes_path(&root.join("settings/équipe-two/config.toml"))?);
+        assert!(!user.exists());
         Ok(())
     }
 
