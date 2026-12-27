@@ -73,8 +73,12 @@ test declarations in the proposed tree. Platform-specific or ignored
 tests can still leave a filter empty at execution and trigger a full run.
 Other tasks share a worker in groups of up to four. The estimate affects
 scheduling only. The runner still computes the actual filters and fallbacks.
-Edits under `packages/kuru-platform/src/windows` give the platform tests
-their own worker on each host so they can run alongside the app build.
+When the diff changes `packages/kuru-platform` directly, the Windows x64
+worker runs `//packages/kuru-platform:coverage` once in place of that
+package's filtered tests. This enforces the same 95% package line minimum
+as main. Indirect selections still use the ordinary test runner. Edits
+under `packages/kuru-platform/src/windows` give the platform tests their
+own worker on each host so they can run alongside the app build.
 Within a Rust package's `src` or `tests`, edits to `windows.rs`,
 `windows_*.rs` or files under a `windows/` directory also select that
 package once on Windows on Arm. Each selected package uses native Arm64
@@ -125,7 +129,7 @@ change affects the whole workspace, that worker runs its existing
 selection once with the pinned LLVM instrumentation. This exercises size and child profile checks on
 the instrumented CLI after changes to the root profiles, shared dependencies
 or toolchain. A narrow dependency change keeps the ordinary job. Only the
-full coverage partitions produce evidence for the 95% gate.
+full coverage partitions produce evidence for the 95% workspace gate.
 
 For Rust edits, `packages/kuru-delivery/support/pr-tests.sh` passes libtest
 filters to the ordinary package task. The selector identifies edited

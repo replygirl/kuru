@@ -2126,6 +2126,106 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
 
 #[cfg(unix)]
 #[tokio::test]
+async fn pr_platform_coverage_replaces_one_direct_windows_x64_test() {
+    let repo = Repository::new();
+    let root = repo.0.path();
+    let git = fixture_git::FixtureGit::new();
+    git.git(root, &["init", "-q"]).await;
+    let commit = async |file: &str| {
+        repo.write(file, "new file");
+        git.git(root, &["add", "-A"]).await;
+        git.git(
+            root,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-qm",
+                "fixture",
+            ],
+        )
+        .await;
+    };
+    // Run the real batch loop. Record only the dispatch boundaries.
+    let workflow: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(include_str!("../../../.github/workflows/pull-request.yml"))
+            .unwrap();
+    let step = workflow["jobs"]["checks"]["steps"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "Test changed packages")
+        .unwrap();
+    let script = format!(
+        r#"mise() {{
+    echo "$*"
+    if [[ $2 == //packages/kuru-platform:coverage ]]; then
+        echo "$CARGO_BUILD_TARGET"
+        return "$COVERAGE_STATUS"
+    fi
+}}
+{}"#,
+        step["run"].as_str().unwrap()
+    );
+    repo.write(
+        "packages/kuru-delivery/support/pr-tests.sh",
+        "echo \"filtered $3\"\n",
+    );
+    repo.write(
+        "target/kuru-platform-coverage.lcov",
+        "LF:12\nLH:10\nLF:13\nLH:13\n",
+    );
+    let run = async |os: &str, arch: &str, status: i32| {
+        let mut cmd = command::rooted(root, "bash");
+        cmd.args(["-eo", "pipefail", "-c", &script])
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("INSTRUMENT", "skipped")
+            .env("KEYRING", "skipped")
+            .env("RUNNER_OS", os)
+            .env("RUNNER_ARCH", arch)
+            .env(
+                "TESTS",
+                "//packages/kuru-platform:test //packages/kuru-core:test",
+            )
+            .env("COVERAGE_STATUS", status.to_string())
+            .env_remove("CARGO_BUILD_TARGET");
+        let result = Box::pin(command::bounded_output(
+            &mut cmd,
+            launch_budget::until_job_deadline(),
+            4096,
+        ))
+        .await
+        .unwrap();
+        assert_eq!(result.status.code(), Some(status), "{result:?}");
+        String::from_utf8(result.stdout).unwrap()
+    };
+    commit("base").await;
+    commit("packages/kuru-platform/src/lib.rs").await;
+    let ordinary = "filtered //packages/kuru-platform:test\nfiltered //packages/kuru-core:test\n";
+    for (os, arch) in [("Windows", "ARM64"), ("Linux", "X64"), ("macOS", "ARM64")] {
+        assert_eq!(run(os, arch, 0).await, ordinary);
+    }
+    let covered = "install aqua:taiki-e/cargo-llvm-cov\n\
+                   run //packages/kuru-platform:setup\n\
+                   run //packages/kuru-platform:coverage\n\
+                   x86_64-pc-windows-msvc\n";
+    assert_eq!(
+        run("Windows", "X64", 0).await,
+        format!("{covered}filtered //packages/kuru-core:test\n")
+    );
+    assert_eq!(
+        run("Windows", "X64", 23).await,
+        format!("{covered}kuru-platform lines: 23/25 (92.00%)\n")
+    );
+    commit("Cargo.lock").await;
+    assert_eq!(run("Windows", "X64", 0).await, ordinary);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn pr_filters_keep_changed_tests_and_fall_back_without_swallowing_failures() {
     use std::os::unix::fs::PermissionsExt;
     let repo = Repository::new();
