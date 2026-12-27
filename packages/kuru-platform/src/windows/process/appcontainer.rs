@@ -1,7 +1,7 @@
 //! A launch-scoped Windows package token. No existing identity is reused.
-//! Testing alone grants this identity rights to any file.
+//! Remove Windows' automatically writable package storage before resume.
 use super::{Attributes, invalid, wide};
-use crate::windows::security::bounded_sid;
+use crate::windows::security::{bounded_sid, current_user_sid};
 use std::{
     ffi::c_void,
     io,
@@ -12,10 +12,14 @@ use std::{
 use windows_sys::Win32::{
     Foundation::LocalFree,
     Security::{
-        Authorization::ConvertStringSidToSidW, DeriveCapabilitySidsFromName, EqualSid,
-        GetTokenInformation, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
-        TOKEN_APPCONTAINER_INFORMATION, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS,
-        TOKEN_QUERY, TokenAppContainerSid, TokenCapabilities, TokenIsAppContainer,
+        Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
+            SDDL_REVISION_1,
+        },
+        DeriveCapabilitySidsFromName, EqualSid, GetTokenInformation, SECURITY_CAPABILITIES,
+        SID_AND_ATTRIBUTES, TOKEN_APPCONTAINER_INFORMATION, TOKEN_DUPLICATE, TOKEN_GROUPS,
+        TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TokenAppContainerSid, TokenCapabilities,
+        TokenIsAppContainer,
     },
     System::{
         JobObjects::IsProcessInJob,
@@ -25,16 +29,6 @@ use windows_sys::Win32::{
             PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, ResumeThread, TerminateProcess,
         },
         WindowsProgramming::PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT,
-    },
-};
-#[cfg(test)]
-use {
-    crate::windows::security::current_user_sid,
-    std::path::Path,
-    windows_sys::Win32::Security::{
-        Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
-        DACL_SECURITY_INFORMATION, LABEL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-        SetFileSecurityW,
     },
 };
 
@@ -81,9 +75,9 @@ fn capability(name: &str) -> io::Result<Local> {
     Ok(result.remove(0))
 }
 
-/// Windows owns the storage layout and identity for this one test profile.
+/// Windows owns the storage layout and identity for this launch.
 /// Never adopt an existing profile, even on a name collision.
-pub(super) struct Registration {
+struct Registration {
     name: Vec<u16>,
 }
 
@@ -94,10 +88,15 @@ fn hresult(operation: &str, code: i32) -> io::Result<()> {
     Ok(())
 }
 
-impl Registration {
-    pub(super) fn create(
-        less_privileged: bool,
-    ) -> io::Result<(Self, Identity, std::path::PathBuf)> {
+pub(super) struct Identity {
+    registration: Registration,
+    pub(super) storage: std::path::PathBuf,
+    sid: String,
+    internet: bool,
+}
+
+impl Identity {
+    pub(super) fn create(internet: bool) -> io::Result<Self> {
         use windows_sys::Win32::{
             Security::{
                 Authorization::ConvertSidToStringSidW,
@@ -106,7 +105,7 @@ impl Registration {
             },
             System::Com::CoTaskMemFree,
         };
-        let label = format!("kuru.test.{}", uuid::Uuid::new_v4().simple());
+        let label = format!("kuru.shell.{}", uuid::Uuid::new_v4().simple());
         let name = wide(label.as_ref())?;
         let mut raw = ptr::null_mut();
         // SAFETY: the inputs are a fresh terminated name and an empty
@@ -121,7 +120,7 @@ impl Registration {
                 &mut raw,
             )
         })?;
-        let registration = Self { name };
+        let registration = Registration { name };
         let mut text = ptr::null_mut();
         // SAFETY: the fresh package SID is live throughout the conversion,
         // which transfers its own independent string on success.
@@ -150,19 +149,18 @@ impl Registration {
                 p.file_name()
                     .is_some_and(|name| name.eq_ignore_ascii_case(&label))
             })
-            .ok_or_else(|| invalid("unexpected test profile storage location"))?;
-        Ok((
+            .ok_or_else(|| invalid("unexpected Windows package storage location"))?;
+        Ok(Self {
             registration,
-            Identity {
-                sid: sid?,
-                retire: None,
-                less_privileged,
-            },
-            root.to_owned(),
-        ))
+            storage: root.to_owned(),
+            sid: sid?,
+            internet,
+        })
     }
+}
 
-    pub(super) fn close(&mut self) -> io::Result<()> {
+impl Registration {
+    fn close(&mut self) -> io::Result<()> {
         if !self.name.is_empty() {
             // SAFETY: only a newly created profile can hold this name.
             hresult("DeleteAppContainerProfile", unsafe {
@@ -194,93 +192,30 @@ unsafe fn copy_string(start: *const u16) -> io::Result<String> {
     }
 }
 
-pub(super) struct Identity {
-    sid: String,
-    less_privileged: bool,
-    pub(super) retire: Option<Registration>,
+fn parse_sid(value: &str) -> io::Result<Local> {
+    let mut raw = ptr::null_mut();
+    let text = wide(value.as_ref())?;
+    // SAFETY: text is NUL-terminated and raw is a writable SID slot.
+    if unsafe { ConvertStringSidToSidW(text.as_ptr(), &mut raw) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Local(raw))
 }
 
 impl Identity {
-    pub(super) fn unique(less_privileged: bool) -> Self {
-        // An AppContainer SID has seven package subauthorities. This
-        // synthetic package is deliberately unrelated to any installed app.
-        let mut sid = String::from("S-1-15-2");
-        let bytes = [
-            uuid::Uuid::new_v4().into_bytes(),
-            uuid::Uuid::new_v4().into_bytes(),
+    pub(super) fn prepare(self) -> io::Result<Launch> {
+        let sid = parse_sid(&self.sid)?;
+        // Stock PowerShell needs registry reads, event registration and COM.
+        // Never grant credentials, private networks or listening capability.
+        let mut capabilities = vec![
+            capability("registryRead")?,
+            capability("lpacInstrumentation")?,
+            capability("lpacCom")?,
         ];
-        for [a, b, c, d] in bytes.as_flattened().as_chunks::<4>().0.iter().take(7) {
-            let v = u32::from_le_bytes([*a, *b, *c, *d]);
-            sid.push_str(&format!("-{v}"));
+        if self.internet {
+            // SECURITY_CAPABILITY_INTERNET_CLIENT.
+            capabilities.push(parse_sid("S-1-15-3-1")?);
         }
-        Self {
-            sid,
-            less_privileged,
-            retire: None,
-        }
-    }
-
-    /// Grant only on controlled objects created by the test. No ACL
-    /// inheritance changes reach the existing project or home directory.
-    #[cfg(test)]
-    pub(super) fn grant(&self, target: &Path, write: bool) -> io::Result<()> {
-        let user = current_user_sid()?;
-        let access = if write { "OICI;FA" } else { ";FRFX" };
-        let sddl = format!(
-            "D:P(A;OICI;FA;;;{user})(A;OICI;0x0;;;OW)(A;{access};;;{})S:(ML;OICI;NW;;;LW)",
-            self.sid
-        );
-        let encoded = wide(sddl.as_ref())?;
-        let mut raw = ptr::null_mut();
-        // SAFETY: the NUL-terminated descriptor has two generated identities
-        // and fixed masks. The returned allocation is released by LocalFree.
-        if unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                encoded.as_ptr(),
-                SDDL_REVISION_1,
-                &mut raw,
-                ptr::null_mut(),
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        let descriptor = Local(raw);
-        let path = wide(target.as_os_str())?;
-        // SAFETY: the controlled target name is NUL-terminated. The descriptor
-        // is unchanged and live until after SetFileSecurityW returns.
-        if unsafe {
-            SetFileSecurityW(
-                path.as_ptr(),
-                DACL_SECURITY_INFORMATION
-                    | PROTECTED_DACL_SECURITY_INFORMATION
-                    | LABEL_SECURITY_INFORMATION,
-                descriptor.0,
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
-
-    pub(super) fn prepare(&self) -> io::Result<Launch> {
-        let mut raw = ptr::null_mut();
-        let text = wide(self.sid.as_ref())?;
-        // SAFETY: text is NUL-terminated and raw is a writable SID slot.
-        if unsafe { ConvertStringSidToSidW(text.as_ptr(), &mut raw) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let sid = Local(raw);
-        let capabilities = if self.less_privileged {
-            vec![
-                capability("registryRead")?,
-                capability("lpacInstrumentation")?,
-                capability("lpacCom")?,
-            ]
-        } else {
-            vec![]
-        };
         let mut entries: Vec<_> = capabilities
             .iter()
             .map(|c| SID_AND_ATTRIBUTES {
@@ -291,19 +226,13 @@ impl Identity {
         Ok(Launch {
             descriptor: SECURITY_CAPABILITIES {
                 AppContainerSid: sid.0,
-                Capabilities: if entries.is_empty() {
-                    ptr::null_mut()
-                } else {
-                    entries.as_mut_ptr()
-                },
+                Capabilities: entries.as_mut_ptr(),
                 CapabilityCount: entries.len() as u32,
                 Reserved: 0,
             },
-            policy: self
-                .less_privileged
-                .then_some(PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT),
+            policy: PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT,
             sid,
-            package: self.sid.clone(),
+            identity: self,
             capabilities,
             _entries: entries,
         })
@@ -313,9 +242,9 @@ impl Identity {
 /// All referenced storage lives from attribute setup through CreateProcessW.
 pub(super) struct Launch {
     descriptor: SECURITY_CAPABILITIES,
-    policy: Option<u32>,
+    policy: u32,
     sid: Local,
-    package: String,
+    identity: Identity,
     capabilities: Vec<Local>,
     _entries: Vec<SID_AND_ATTRIBUTES>,
 }
@@ -324,7 +253,7 @@ pub(super) struct Launch {
 /// a user-mode TokenIsLessPrivilegedAppContainer query with error 87.
 /// A package grant must work, and a grant to All Application Packages
 /// alone must be ineffective for the opted-out token. No ACL is installed.
-fn verify_access(token: &OwnedHandle, package: &str, opted_out: bool) -> io::Result<()> {
+fn verify_access(token: &OwnedHandle, package: &str) -> io::Result<()> {
     use windows_sys::Win32::Security::{
         AccessCheck, DuplicateToken, GENERIC_MAPPING, SecurityIdentification,
     };
@@ -337,7 +266,7 @@ fn verify_access(token: &OwnedHandle, package: &str, opted_out: bool) -> io::Res
     // SAFETY: the successful call transferred one token handle.
     let token = unsafe { OwnedHandle::from_raw_handle(handle) };
     let user = current_user_sid()?;
-    for (group, allowed) in [(package, true), ("AC", !opted_out)] {
+    for (group, allowed) in [(package, true), ("AC", false)] {
         let text = format!("O:SYG:SYD:(A;;0x1;;;{user})(A;;0x1;;;{group})");
         let text = wide(text.as_ref())?;
         let mut raw = ptr::null_mut();
@@ -397,15 +326,15 @@ impl Launch {
     /// The Job list is installed by CreateProcessW. Check both resulting
     /// properties on the retained process before even the bootstrap can run.
     pub(super) fn resume(
-        &self,
+        &mut self,
         process: &OwnedHandle,
         thread: &OwnedHandle,
         job: Option<&OwnedHandle>,
-        retire: Option<Registration>,
     ) -> io::Result<()> {
         let checked = self.verify(process, job).and_then(|()| {
-            if let Some(mut profile) = retire {
-                profile.close()?;
+            self.identity.registration.close()?;
+            if self.identity.storage.try_exists()? {
+                return Err(invalid("Windows left the package storage available"));
             }
             // SAFETY: creation returned the suspended primary thread and we
             // still own the handle. Require exactly one outstanding suspend.
@@ -494,7 +423,7 @@ impl Launch {
         if unsafe { EqualSid(sid, self.sid.0) } == 0 {
             return Err(invalid("isolated process changed package identity"));
         }
-        verify_access(&token, &self.package, self.policy.is_some())
+        verify_access(&token, &self.identity.sid)
             .map_err(|e| io::Error::other(format!("package access: {e}")))?;
 
         let start = offset_of!(TOKEN_GROUPS, Groups);
@@ -536,18 +465,12 @@ impl Launch {
         Ok(())
     }
 
-    pub(super) fn count(&self) -> u32 {
-        1 + u32::from(self.policy.is_some())
-    }
-
     pub(super) fn bind(&self, attributes: &Attributes) -> io::Result<()> {
-        if let Some(policy) = &self.policy {
-            attributes.add(
-                PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
-                ptr::from_ref(policy).cast(),
-                size_of::<u32>(),
-            )?;
-        }
+        attributes.add(
+            PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+            ptr::from_ref(&self.policy).cast(),
+            size_of::<u32>(),
+        )?;
         attributes.add(
             PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
             ptr::from_ref(&self.descriptor).cast(),

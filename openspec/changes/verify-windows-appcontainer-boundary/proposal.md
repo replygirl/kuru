@@ -6,12 +6,13 @@ The earlier Windows process environment could not protect every name inside a wr
 
 ## What Changes
 
-- Compare the initial unregistered identity with a Windows-created AppContainer profile in the process tests. Create a unique test profile, reject collisions, observe its private storage and compare retirement at child exit with retirement before first execution. Test the event registration capability needed for normal PowerShell logging without changing host logging. Run stock Windows PowerShell in the ordinary owned Job with the explicit stdio handles.
-- Compare access to controlled files, aliases, an isolated working directory, a private pipe and a loopback listener from the shell and a child. Check that the same ordinary launch can reach the controls.
+- Compare an unregistered token with a fresh Windows AppContainer profile. Compare retiring the profile at exit with retiring it while the root is still suspended. Determine which capabilities stock PowerShell needs for startup and logging.
+- Keep the comparison results in the test record. Retain a regression for the selected mechanism with network off and on. Verify the actual process token and Job, remove default writable package storage before execution and give the process no file grants.
+- Require both generations of stock PowerShell to load the standard modules and fail direct access to synthetic files, aliases, private storage, a loopback listener and a private pipe. Use the ordinary launch as a positive control.
 
 ## Impact
 
-The existing Windows platform jobs exercise the new cases. Only local, synthetic data is used. The registered test deletes only its own fresh profile. The tests grant no rights to the checkout or a user's credentials. Shipping behavior and shell permissions stay unchanged.
+The existing Windows platform jobs exercise the new cases. Only local, synthetic data is used. Only an owned fresh profile can be removed. The tests grant no rights to the checkout or a user's credentials. Shipping behavior and shell permissions stay unchanged.
 
 ## Surfaces
 

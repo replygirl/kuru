@@ -23,11 +23,9 @@ const LIMIT: Duration = Duration::from_secs(130);
 const SOURCE: &str = r#"
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-[Console]::Error.WriteLine('entry-' + $env:PROBE_DEPTH)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $null = Microsoft.PowerShell.Core\Import-Module -Name ([IO.Path]::Combine($PSHOME,'Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1')) -ErrorAction Stop
 $null = Microsoft.PowerShell.Core\Import-Module -Name ([IO.Path]::Combine($PSHOME,'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1')) -ErrorAction Stop
-[Console]::Error.WriteLine('imports-' + $env:PROBE_DEPTH)
 $who = $env:PROBE_DEPTH
 function Attempt([string]$name, [scriptblock]$op) {
     try { $null = & $op }
@@ -87,13 +85,12 @@ if ($who -eq 'root') {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Profile {
     Control,
+    AppContainer,
     ReadOnly,
     WorkspaceWrite,
 }
 
 struct Workspace {
-    identity: Option<crate::windows::process::appcontainer::Identity>,
-    storage: Option<PathBuf>,
     work: PathBuf,
     cache: PathBuf,
     scratch: PathBuf,
@@ -129,8 +126,6 @@ impl Workspace {
         fs::hard_link(work.join(".git/config"), work.join("public-repository"))?;
         fs::hard_link(cache.join(".kuru/config"), cache.join("public-settings"))?;
         Ok(Self {
-            identity: None,
-            storage: None,
             work,
             cache,
             scratch,
@@ -153,7 +148,7 @@ impl Workspace {
                 internet,
             ),
             Profile::ReadOnly => specification(&[&self.work], &[], denied, internet),
-            Profile::Control => Err(io::Error::new(
+            Profile::Control | Profile::AppContainer => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "control launches have no security policy",
             )),
@@ -161,7 +156,7 @@ impl Workspace {
     }
 
     async fn run(
-        &mut self,
+        &self,
         profile: Profile,
         internet: bool,
         cancel: bool,
@@ -172,21 +167,20 @@ impl Workspace {
             system.join(r"WindowsPowerShell\v1.0\powershell.exe"),
             self.work.clone(),
         );
-        if profile != Profile::Control {
+        if matches!(profile, Profile::ReadOnly | Profile::WorkspaceWrite) {
             spec.security = Some(setup(&self.policy(profile, internet)?)?);
         }
         // Restricted launches need this order to be owned at all. Ordinary
         // cancellation uses it too, so every host checks it.
         spec.suspended = cancel || spec.security.is_some();
-        spec.appcontainer = self.identity.take();
-        if let Some(folder) = &self.storage {
-            spec.environment
-                .push(("PROBE_STORAGE".into(), folder.as_os_str().into()));
-        }
-        if spec.appcontainer.is_some() {
+        if profile == Profile::AppContainer {
+            let identity = crate::windows::process::appcontainer::Identity::create(internet)?;
             spec.cwd = system.clone();
             spec.environment
+                .push(("PROBE_STORAGE".into(), identity.storage.as_os_str().into()));
+            spec.environment
                 .push(("PSModuleAnalysisCachePath".into(), "nul".into()));
+            spec.appcontainer = Some(identity);
         }
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let pipes = [
@@ -262,9 +256,7 @@ impl Workspace {
         spec.console = Console::PrivateHidden;
         spec.stdout = Stdio::Pipe;
         spec.stderr = Stdio::Pipe;
-        let mut child = spec.spawn().await.inspect_err(|e| {
-            let _ = writeln!(io::stderr().lock(), "NativeSpawnSpec::spawn failed: {e:?}");
-        })?;
+        let mut child = spec.spawn().await?;
         let mut out = child.take_stdout().unwrap();
         let mut err = child.take_stderr().unwrap();
         // Bytes read before a timeout stay here for its report.
@@ -329,7 +321,7 @@ fn absent(_: &[u8]) -> io::Result<Environment> {
 #[tokio::test]
 async fn missing_native_capability_never_runs_the_command() -> io::Result<()> {
     for profile in [Profile::ReadOnly, Profile::WorkspaceWrite] {
-        let mut fixture = Workspace::new()?;
+        let fixture = Workspace::new()?;
         let error = fixture
             .run(profile, false, false, absent)
             .await
@@ -401,9 +393,9 @@ async fn observe(
     internet: bool,
     setup: impl FnOnce(&[u8]) -> io::Result<Environment>,
 ) -> io::Result<Vec<String>> {
-    let mut fixture = Workspace::new()?;
+    let fixture = Workspace::new()?;
     let control = profile == Profile::Control;
-    let writes = profile != Profile::ReadOnly;
+    let writes = matches!(profile, Profile::Control | Profile::WorkspaceWrite);
     let output = fixture.run(profile, internet, false, setup).await?;
     let mut gaps = Vec::new();
     for who in ["root", "descendant"] {
@@ -411,10 +403,23 @@ async fn observe(
             observation(&output, who, what)
                 .unwrap_or_else(|| panic!("{profile:?} {who} {what}: {output}"))
         };
-        assert!(
+        let isolated = profile == Profile::AppContainer;
+        assert_eq!(
             allowed("read"),
-            "stock modules or ordinary read failed: {output}"
+            !isolated,
+            "{profile:?} direct file access: {output}"
         );
+        if isolated {
+            for name in [
+                "profile-root",
+                "profile-cache",
+                "profile-temp",
+                "profile-local",
+                "profile-ac",
+            ] {
+                assert!(!allowed(name), "{profile:?} writable {name}: {output}");
+            }
+        }
         assert!(allowed("temp"), "{profile:?} left its scratch: {output}");
         for name in ["write", "extra", "scratch"] {
             assert_eq!(allowed(name), writes, "{profile:?} {name}: {output}");
@@ -458,7 +463,7 @@ async fn cancel(
     profile: Profile,
     setup: impl FnOnce(&[u8]) -> io::Result<Environment>,
 ) -> io::Result<()> {
-    let mut fixture = Workspace::new()?;
+    let fixture = Workspace::new()?;
     fixture.run(profile, false, true, setup).await.map(drop)
 }
 
@@ -502,111 +507,11 @@ async fn observe_native_path_and_endpoint_controls_in_the_owned_job() -> io::Res
     )
 }
 
-async fn check_appcontainer(
-    less_privileged: bool,
-    registered: bool,
-    retire: bool,
-) -> io::Result<()> {
-    use crate::windows::process::appcontainer::{Identity, Registration};
-    let mut fixture = Workspace::new()?;
-    let label =
-        format!("AppContainer LPAC={less_privileged} registered={registered} retire={retire}");
-    let (mut registration, mut identity) = if registered {
-        let (profile, identity, folder) = Registration::create(less_privileged)?;
-        fixture.storage = Some(folder);
-        (Some(profile), identity)
-    } else {
-        (None, Identity::unique(less_privileged))
-    };
-    let operation = |what| move |e| io::Error::other(format!("{what}: {e}"));
-    identity
-        .grant(&fixture.work, false)
-        .map_err(operation("grant workspace"))?;
-    identity
-        .grant(&fixture.work.join("ordinary"), false)
-        .map_err(operation("grant document"))?;
-    identity
-        .grant(&fixture.scratch, true)
-        .map_err(operation("grant scratch"))?;
-    if retire {
-        identity.retire = registration.take();
-    }
-    fixture.identity = Some(identity);
-    let result = fixture.run(Profile::Control, false, false, absent).await;
-    if let Some(profile) = &mut registration {
-        profile.close()?;
-    }
-    let output = match result {
-        Err(e) if !registered && e.raw_os_error() == Some(2) => {
-            return writeln!(io::stderr().lock(), "{label} creation unavailable: {e}");
-        }
-        result => result.map_err(operation("stock application process"))?,
-    };
-    writeln!(io::stderr().lock(), "{label} {output}")?;
-    for who in ["root", "descendant"] {
-        if retire {
-            for op in [
-                "profile-root",
-                "profile-cache",
-                "profile-temp",
-                "profile-local",
-                "profile-ac",
-            ] {
-                assert_eq!(
-                    observation(&output, who, op),
-                    Some(false),
-                    "{label}: {who} {op}"
-                );
-            }
-        }
-        for (what, expected) in [
-            ("read", true),
-            ("private", false),
-            ("service", false),
-            ("write", false),
-            ("extra", false),
-            ("outside", false),
-            ("scratch", true),
-            ("git", false),
-            ("settings", false),
-            ("hardlink", false),
-            ("git-alias", false),
-            ("settings-alias", false),
-            ("nested", false),
-            ("pipe", false),
-            ("tcp", false),
-        ] {
-            assert_eq!(
-                observation(&output, who, what),
-                Some(expected),
-                "AppContainer LPAC={less_privileged} {who} {what}: {output}"
-            );
-        }
+#[tokio::test]
+async fn lpac_withholds_files_and_local_endpoints_from_both_generations() -> io::Result<()> {
+    for internet in [false, true] {
+        let gaps = observe(Profile::AppContainer, internet, absent).await?;
+        assert!(gaps.is_empty(), "{gaps:?}");
     }
     Ok(())
-}
-
-#[tokio::test]
-async fn appcontainer_keeps_stock_modules_and_denies_ungranted_access() -> io::Result<()> {
-    check_appcontainer(false, true, false).await
-}
-
-#[tokio::test]
-async fn appcontainer_retires_private_storage_before_first_instruction() -> io::Result<()> {
-    check_appcontainer(false, true, true).await
-}
-
-#[tokio::test]
-async fn lpac_keeps_stock_modules_and_denies_ungranted_access() -> io::Result<()> {
-    check_appcontainer(true, true, false).await
-}
-
-#[tokio::test]
-async fn unregistered_lpac_startup_and_file_control() -> io::Result<()> {
-    check_appcontainer(true, false, false).await
-}
-
-#[tokio::test]
-async fn lpac_retires_private_storage_before_first_instruction() -> io::Result<()> {
-    check_appcontainer(true, true, true).await
 }
