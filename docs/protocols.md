@@ -28,6 +28,19 @@ waiting for its own tool results.
 
 ## Subscription image input
 
+Use [Alt+I or `run --image PATH`](usage.md#attach-an-image) to attach
+project files. Each file passes `file_read` before decoding. A failed
+headless selection ends with a JSON diagnostic on stderr. The `error`
+field distinguishes `permission_required`, `permission_denied` and
+`image_rejected`. No turn or inference request follows the rejection.
+
+F2 inside the terminal attachment panel requests a local clipboard image.
+It never follows a file URL or interprets text as an image. Encoded
+selections have the same 20 MiB cap as files. For native desktop bitmaps
+(macOS TIFF and Windows DIB), Kuru accepts a transfer up to 128 MiB and
+applies the same pixel limits and PNG conversion. These desktop formats
+are unavailable as file uploads.
+
 The `codex` connector accepts [image inputs](https://developers.openai.com/api/docs/guides/images-vision?api-mode=responses)
 in a typed user message and in a matching, successful native
 [function output](https://developers.openai.com/api/docs/guides/function-calling).
@@ -35,6 +48,18 @@ Each image occupies an `input_image` block with a PNG data URL. A text
 mention or JSON field never loads an image. Demo and API-key requests
 refuse image blocks before inference. A model explicitly excluding images
 also refuses them. A missing modality list leaves support unknown.
+
+The caller's selected subscription model determines whether its tool
+list includes `image_read`. An unavailable tool cannot be invoked by
+guessing its name. The request takes a project-relative `path` under
+both file and image read permissions. Kuru pairs a successful call ID
+with size metadata and an `input_image` for that part. The image stays
+in the part's private history, including typed exports. Other parts,
+post-tool hooks, cards and public events receive no pixels from that
+call. A part can still describe what it saw. If the picture does not fit
+beside those already in the part's request, the call returns an error and
+the turn goes on. Each continuation checks the current model and request
+limits again.
 
 Kuru detects PNG, JPEG, WebP and GIF by file content. It rejects animation,
 unreadable data, files over 20 MiB and dimensions over 65,535 pixels per
@@ -44,12 +69,17 @@ within 2048 by 2048 pixels and returns the source and final sizes. The
 prepared PNG contains 8-bit RGB or RGBA pixels without file metadata.
 Redaction does not scan pixels.
 
-One message can carry up to 14 MiB of Base64 image data. Kuru keeps the
+An ordered attachment set can carry up to 14 MiB of Base64 image data,
+1,500 images and 128 MiB of decoded RGBA pixels. The same limits apply
+separately across all image tool results in one turn. Kuru keeps the
 2 MiB text and framing limit and separately bounds selected image URLs to
 32 MiB and total decoded RGBA work to 128 MiB per request. The provider
 limit is 1,500 images and 512 MB of total request data, subject to lower
 advertised `max_input_images` or `max_payload_bytes` values. These checks
-are independent of the model's context window.
+are independent of the model's context window. When history holds more
+pictures than one request can carry, Kuru leaves out whole older messages
+with pictures and keeps the other history. Pictures that the part never
+received itself go first. The omission notice counts these rows.
 
 Kuru estimates one visual token per 32 by 32 pixel patch, rounding up
 each axis. Only the data URLs are excluded from text sizing. The final
@@ -57,6 +87,22 @@ byte count includes them. This local estimate can differ from a model's
 own resizing, tiling and billing rules. Native continuation preserves
 each image for the actor that received it. Diagnostics carry counts and
 sizes without image contents.
+
+The local driver binds prepared images to the user entry in order. Before
+recording a new turn it checks the mandatory images against the selected
+part's model, or the common model when all candidate parts agree. Each
+actual request still checks the selected context, including any per-part
+model limits. A pre-turn rewrite changes the question and preserves its
+attachments. A part that both drafts and answers receives the same image
+set once per request.
+
+An exact retry matches the text, target and ordered prepared images. A
+safe interrupted retry recovers its images from the original session
+entry without reading the source files again. Compaction can summarize
+context while the stored conversation and its forked prefix retain the
+original image blocks. Treat typed session exports as sensitive because
+they include those blocks. Forgetting a note leaves conversation images
+intact. Purging the project store removes them with its conversations.
 
 ## OpenAI authentication and models
 

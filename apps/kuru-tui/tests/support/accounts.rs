@@ -24,6 +24,9 @@ use std::{
 };
 use tokio::sync::Notify;
 
+#[path = "accounts/images.rs"]
+mod images;
+
 const FIRST: &str = "account-alpha-private";
 const SECOND: &str = "account-beta-private";
 const CODE: &str = "KURU-TEST-520";
@@ -36,6 +39,7 @@ struct Provider {
     expire: AtomicBool,
     fail_catalog: AtomicBool,
     hold_turn: AtomicBool,
+    image_call: AtomicBool,
     release: Notify,
     entered: Notify,
     revoke: AtomicU16,
@@ -101,11 +105,38 @@ async fn complete(
     } else {
         "REPLY_API"
     };
-    ([(CONTENT_TYPE, "text/event-stream")], format!("data: {}\n\n", json!({
+    let output = if provider.image_call.load(SeqCst)
+        && request["input"][0]["role"] == "developer"
+        && request["input"][0]["content"]
+            .as_array()
+            .is_some_and(|blocks| {
+                blocks.iter().any(|block| {
+                    block["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("Phase: speak and act"))
+                })
+            })
+        && request["tools"]
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "image_read"))
+        && provider.image_call.swap(false, SeqCst)
+    {
+        json!({"type":"function_call","call_id":"read-graph","name":"image_read","arguments":json!({"path":"wide.bytes"}).to_string()})
+    } else {
+        json!({"type":"message","id":"answer","content":[{"type":"output_text","text":answer}]})
+    };
+    (
+        [(CONTENT_TYPE, "text/event-stream")],
+        format!(
+            "data: {}\n\n",
+            json!({
         "type":"response.completed",
         "response":{"id":"auth-fixture", "status":"completed",
-        "output":[{"type":"message","id":"answer","content":[{"type":"output_text","text":answer}]}],
-        "usage":{"input_tokens":8,"output_tokens":5}}}))).into_response()
+        "output":[output],
+        "usage":{"input_tokens":8,"output_tokens":5}}})
+        ),
+    )
+        .into_response()
 }
 
 struct Issuer {

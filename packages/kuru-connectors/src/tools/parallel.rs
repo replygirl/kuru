@@ -574,6 +574,7 @@ impl PreparedRead {
     ) -> ActorToolOutcome {
         let result = self.execute_checked(host, cancellation).await;
         ActorToolOutcome {
+            image: None,
             result: match result {
                 Ok(execution) => project_execution(execution),
                 Err(failure) if failure.error.is::<ParallelReadCancelled>() => Err(failure.error),

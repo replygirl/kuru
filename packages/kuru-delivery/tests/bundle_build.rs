@@ -370,9 +370,10 @@ const WORKSPACE_COMPRESSION: &[(&str, bool, &[&str])] = &[
 ];
 /// Registry packages in Cargo.lock that depend on a compression crate, and so
 /// can enable its features. A lockfile-only bump that adds one must be reviewed.
-// The connector's PNG codec uses default flate2 and a separate miniz_oxide
-// release. Neither it nor fdeflate selects an alternate archive backend.
-const COMPRESSION_DEPENDENTS: &[&str] = &["fdeflate", "flate2", "miniz_oxide", "png", "zip"];
+// The PNG and TIFF readers both use the default flate2 backend. PNG's
+// separate miniz_oxide release and fdeflate do not change the archive writer.
+const COMPRESSION_DEPENDENTS: &[&str] =
+    &["fdeflate", "flate2", "miniz_oxide", "png", "tiff", "zip"];
 
 /// Keys of `table` outside `allowed`.
 fn extra_keys(table: Option<&toml::Table>, allowed: &[&str]) -> Vec<String> {

@@ -77,6 +77,49 @@ pub struct PublicTurn {
     pub limit_reasons: Option<Vec<TurnLimitReason>>,
 }
 
+/// Sharing an admitted image between recipients must not duplicate its payload.
+/// The typed wire representation remains the original Base64 string.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ImageData(std::sync::Arc<str>);
+
+impl ImageData {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for ImageData {
+    fn from(value: String) -> Self {
+        Self(value.into())
+    }
+}
+
+impl From<&str> for ImageData {
+    fn from(value: &str) -> Self {
+        Self(value.into())
+    }
+}
+
+impl std::fmt::Debug for ImageData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageData")
+            .field("bytes", &self.0.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Serialize for ImageData {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ImageData {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(Self::from)
+    }
+}
+
 /// One ordered piece of model-visible content. Unknown tags are refused rather
 /// than silently omitted from provider requests or persistent history.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -103,7 +146,7 @@ pub enum ContentBlock {
     },
     Image {
         media_type: String,
-        data_base64: String,
+        data_base64: ImageData,
     },
     CacheBoundary {
         kind: String,
@@ -174,6 +217,12 @@ impl Message {
         }
     }
 
+    pub fn has_images(&self) -> bool {
+        self.blocks
+            .iter()
+            .any(|block| matches!(block, ContentBlock::Image { .. }))
+    }
+
     pub fn without_tool_metadata(mut self) -> Self {
         for block in &mut self.blocks {
             if let ContentBlock::ToolUse { mcp, .. } = block {
@@ -202,6 +251,20 @@ impl Message {
     pub fn prompt_projection(&self) -> Value {
         if let Some(content) = self.plain_text() {
             serde_json::json!({"role": self.role, "content": content})
+        } else if self.has_images() {
+            // A textual inventory can identify media. The visuals travel on
+            // the provider message, never as encoded text in instructions.
+            let blocks = self
+                .prompt_blocks()
+                .iter()
+                .map(|block| match block {
+                    ContentBlock::Image { media_type, .. } => {
+                        serde_json::json!({"type":"image","media_type":media_type})
+                    }
+                    other => serde_json::json!(other),
+                })
+                .collect::<Vec<_>>();
+            serde_json::json!({"role": self.role, "blocks": blocks})
         } else {
             serde_json::json!({"role": self.role, "blocks": self.prompt_blocks()})
         }
@@ -564,6 +627,28 @@ mod tests {
         assert_eq!(message.without_tool_metadata(), ordinary);
         record["blocks"][0]["mcp"]["extra"] = json!(true);
         assert!(serde_json::from_value::<Message>(record).is_err());
+    }
+
+    #[test]
+    fn image_data_shares_storage_and_keeps_pixels_in_the_typed_record_only() {
+        let data = ImageData::from("AAEC");
+        assert!(std::sync::Arc::ptr_eq(&data.0, &data.clone().0));
+        let message = Message {
+            role: "user".into(),
+            blocks: vec![ContentBlock::Image {
+                media_type: "image/png".into(),
+                data_base64: data,
+            }],
+        };
+        let stored = serde_json::to_value(&message).unwrap();
+        assert_eq!(stored["blocks"][0]["data_base64"], "AAEC");
+        assert_eq!(serde_json::from_value::<Message>(stored).unwrap(), message);
+        assert_eq!(
+            message.prompt_projection()["blocks"][0],
+            json!({"type":"image","media_type":"image/png"})
+        );
+        assert_eq!(message.text_projection(), "[image: image/png]");
+        assert!(!format!("{message:?}").contains("AAEC"));
     }
 
     #[test]

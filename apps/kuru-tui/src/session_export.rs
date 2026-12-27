@@ -405,7 +405,17 @@ mod tests {
                 kuru_runtime::project_scope(&project)?,
             )
             .await?;
-            let (catalog, turns) = long_session("payload")?;
+            let (catalog, mut turns) = long_session("payload")?;
+            let image = kuru_connectors::images::PreparedImage::from_bytes(
+                kuru_connectors::images::fixture_png(4, 8),
+            )
+            .await?;
+            turns[0]
+                .user_entry
+                .as_mut()
+                .context("first user entry")?
+                .blocks
+                .push(image.block());
             kuru_memory::test_support::seed_public_session(options.clone(), &catalog, &turns)
                 .await?;
             let store = MemoryStore::open(options).await?;

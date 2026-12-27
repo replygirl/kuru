@@ -454,14 +454,16 @@ impl Terminal {
             }
             (KeyCode::End, KeyModifiers::CONTROL) => (35, 0, 8),
             (KeyCode::Delete, KeyModifiers::CONTROL) => (46, 0, 8),
+            (KeyCode::Delete, KeyModifiers::NONE) => (46, 0, 0),
             (KeyCode::Backspace, KeyModifiers::CONTROL) => (8, 8, 8),
             (KeyCode::F(1), KeyModifiers::NONE) => (112, 0, 0),
+            (KeyCode::F(2), KeyModifiers::NONE) => (113, 0, 0),
             (KeyCode::F(6), KeyModifiers::NONE) => (117, 0, 0),
             (KeyCode::F(7), KeyModifiers::NONE) => (118, 0, 0),
             (KeyCode::F(9), KeyModifiers::NONE) => (120, 0, 0),
             (KeyCode::F(10), KeyModifiers::NONE) => (121, 0, 0),
             (KeyCode::F(12), KeyModifiers::NONE) => (123, 0, 0),
-            (KeyCode::Char(ch @ ('j' | 'k' | 'e' | 'd' | 'b' | 'f')), KeyModifiers::ALT) => {
+            (KeyCode::Char(ch @ ('j' | 'k' | 'e' | 'd' | 'b' | 'f' | 'i')), KeyModifiers::ALT) => {
                 (ch.to_ascii_uppercase() as u16, ch as u16, 2)
             }
             (KeyCode::Char(letter), KeyModifiers::CONTROL) if letter.is_ascii_lowercase() => {

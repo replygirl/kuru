@@ -11,6 +11,7 @@ mod conflict;
 mod dispatch;
 mod edges;
 mod exchange;
+mod images;
 pub(crate) mod ingress;
 mod inspection;
 mod interaction;
@@ -367,9 +368,8 @@ pub(crate) enum OfferedTools<'a> {
     /// The runtime dispatches every admitted call itself, so the final call
     /// must name exactly one of these tools (restricted flow, dream).
     Exact(&'a [ToolSpec]),
-    /// Runtime-dispatched cognitive calls must be offered; every other call
-    /// is admitted, permission-evaluated and typed-refused by the ToolHost
-    /// against its exact final name and arguments.
+    /// Cognitive calls and model-dependent images must be offered. Other
+    /// workspace calls receive typed permission refusals from the ToolHost.
     Workspace(&'a [ToolSpec]),
 }
 
@@ -378,7 +378,8 @@ impl OfferedTools<'_> {
         match self {
             Self::Exact(tools) => tools.iter().any(|tool| tool.name == name),
             Self::Workspace(tools) => {
-                !is_cognitive(name) || tools.iter().any(|tool| tool.name == name)
+                (name != "image_read" && !is_cognitive(name))
+                    || tools.iter().any(|tool| tool.name == name)
             }
         }
     }
@@ -452,6 +453,8 @@ struct TurnJournal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ingress: Option<Box<Ingress>>,
     prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_digest: Option<String>,
     target: Option<String>,
     transitions: Vec<TurnTransition>,
     possible_dispatch: bool,
@@ -461,7 +464,7 @@ struct TurnJournal {
     /// journals have no anchor and remain readable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     admitted_transcript_row: Option<u64>,
-    output: Option<TurnOutput>,
+    output: Option<Box<TurnOutput>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -470,6 +473,8 @@ struct LastLocalSubmission {
     format: u32,
     id: String,
     prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_digest: Option<String>,
     target: Option<String>,
 }
 
@@ -553,11 +558,13 @@ impl TurnJournal {
         session: &str,
         id: &str,
         prompt: &str,
+        image_digest: Option<&str>,
         target: Option<&str>,
         agent: Option<&ingress::AgentMessage>,
     ) -> Result<Option<TurnOutput>> {
         self.validate(id)?;
         if self.prompt != prompt
+            || self.image_digest.as_deref() != image_digest
             || self.target.as_deref() != target
             || !Ingress::matches(self.ingress.as_deref(), agent)
         {
@@ -565,7 +572,7 @@ impl TurnJournal {
         }
         if let Some(output) = self.output.take() {
             ensure!(output.session == session, "stored turn session mismatch");
-            return Ok(Some(project_turn_output(output)));
+            return Ok(Some(project_turn_output(*output)));
         }
         ensure!(!self.possible_dispatch, TurnPreviouslyDispatched);
         ensure!(agent.is_none(), "agent turn was interrupted");
@@ -575,10 +582,23 @@ impl TurnJournal {
 
     fn validate(&self, id: &str) -> Result<()> {
         ensure!(
-            matches!(self.format, 1 | 2),
+            matches!(self.format, 1..=3),
             "unsupported turn journal format"
         );
         ensure!(self.id == id, "stored turn journal identity mismatch");
+        ensure!(
+            (self.format == 3) == self.image_digest.is_some()
+                && self
+                    .image_digest
+                    .as_ref()
+                    .is_none_or(|digest| self.ingress.is_none()
+                        && self.admitted_transcript_row.is_some()
+                        && digest.len() == 64
+                        && digest
+                            .bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())),
+            "stored turn image identity is invalid"
+        );
         ensure!(
             self.admitted_transcript_row.is_none_or(|row| row > 0),
             "stored turn journal transcript row is invalid"
@@ -644,6 +664,8 @@ struct RawTurnJournal {
     #[serde(default)]
     ingress: Option<Box<Ingress>>,
     prompt: String,
+    #[serde(default)]
+    image_digest: Option<String>,
     target: Option<String>,
     transitions: Vec<TurnTransition>,
     possible_dispatch: bool,
@@ -657,7 +679,7 @@ struct RawTurnJournal {
 fn decode_turn_journal(value: Value) -> Result<TurnJournal> {
     let raw: RawTurnJournal = serde_json::from_value(value)?;
     ensure!(
-        matches!(raw.format, 1 | 2),
+        matches!(raw.format, 1..=3),
         "unsupported turn journal format"
     );
     let output = raw
@@ -669,7 +691,7 @@ fn decode_turn_journal(value: Value) -> Result<TurnJournal> {
                 .map(|wire| {
                     Ok(match raw.format {
                         1 => Event::from_wire_v1(wire.kind, wire.actor, wire.detail),
-                        2 => Event::from_wire_v2(wire.kind, wire.actor, wire.detail),
+                        2 | 3 => Event::from_wire_v2(wire.kind, wire.actor, wire.detail),
                         _ => unreachable!(),
                     })
                 })
@@ -693,12 +715,13 @@ fn decode_turn_journal(value: Value) -> Result<TurnJournal> {
         id: raw.id,
         ingress: raw.ingress,
         prompt: raw.prompt,
+        image_digest: raw.image_digest,
         target: raw.target,
         transitions: raw.transitions,
         possible_dispatch: raw.possible_dispatch,
         interruption_marker: raw.interruption_marker,
         admitted_transcript_row: raw.admitted_transcript_row,
-        output,
+        output: output.map(Box::new),
     })
 }
 
@@ -708,6 +731,7 @@ enum TurnAdmission {
         key: String,
         journal: TurnJournal,
         resolved_target: Option<String>,
+        images: Vec<kuru_core::ContentBlock>,
     },
 }
 
@@ -1070,6 +1094,16 @@ impl HarnessAdmission {
         prompt: &str,
         id: &str,
     ) -> Result<Option<ControlledTurnOutput>> {
+        self.stored_local_turn_with_images(prompt, id, &Default::default())
+            .await
+    }
+
+    pub async fn stored_local_turn_with_images(
+        &self,
+        prompt: &str,
+        id: &str,
+        attachments: &kuru_connectors::images::Attachments,
+    ) -> Result<Option<ControlledTurnOutput>> {
         let SessionDriverTarget::Catalog(catalog) = &self.target else {
             return Ok(None);
         };
@@ -1081,8 +1115,9 @@ impl HarnessAdmission {
             return Ok(None);
         };
         let mut journal = decode_turn_journal(value).context("stored turn journal is invalid")?;
+        let binding = images::digest(&images::blocks(attachments)).await?;
         Ok(journal
-            .retry(session, id, prompt, None, None)?
+            .retry(session, id, prompt, binding.as_deref(), None, None)?
             .map(|output| ControlledTurnOutput {
                 output,
                 reused: true,
@@ -1635,6 +1670,22 @@ impl Harness {
             .await
     }
 
+    /// Prepare one explicit local attachment before admitting a draft.
+    pub async fn capture_image(
+        &self,
+        path: &str,
+        cancellation: &CancellationToken,
+        approval: &ApprovalSender,
+    ) -> Result<kuru_connectors::images::PreparedImage> {
+        let driver = self.driver_work(cancellation)?;
+        cancellation
+            .wait(
+                self.tools
+                    .capture_image(path, Some(approval), Some(driver.hold.clone())),
+            )
+            .await
+    }
+
     /// A local composer can select listed content before admitting its turn.
     /// Keep the driver's presence watch and invocation hold through cleanup.
     pub async fn fetch_mcp_input(
@@ -1817,7 +1868,10 @@ impl Harness {
     }
 
     async fn metadata_for(&self, model: &str) -> Result<ModelMetadata> {
-        let models = self.model_catalog().await;
+        self.resolved_metadata(model, self.model_catalog().await)
+    }
+
+    fn resolved_metadata(&self, model: &str, models: &[ModelInfo]) -> Result<ModelMetadata> {
         let route = match self.config.provider.as_str() {
             "codex" => ModelRoute::CodexSubscription,
             "responses"
@@ -2602,17 +2656,28 @@ impl Harness {
             "turn does not belong to this conversation"
         );
         let key = self.turn_journal_key(id);
+        let (mut images, image_digest) = origin.images().await?;
         if let Some(value) = self.memory.get(&key).await? {
             let expected_journal = value.clone();
             let mut journal =
                 decode_turn_journal(value).context("stored turn journal is invalid")?;
-            if let Some(output) = journal.retry(&self.session.id, id, prompt, target, agent)? {
+            if let Some(output) = journal.retry(
+                &self.session.id,
+                id,
+                prompt,
+                image_digest.as_deref(),
+                target,
+                agent,
+            )? {
                 return Ok(TurnAdmission::Reuse(output));
+            }
+            if let Some(binding) = &image_digest {
+                images = Box::pin(self.retry_images(&journal, binding, cancellation)).await?;
             }
             self.check_conversation()?;
             // A resumable historical entry becomes v2 before it can write a
             // newly completed output. Completed v1 journals return above.
-            journal.format = 2;
+            journal.format = journal.format.max(2);
             self.check_arrangement()?;
             self.refresh_topology_for_turn().await?;
             let resolved_target = target.map(|value| self.answer_target(value)).transpose()?;
@@ -2666,14 +2731,27 @@ impl Harness {
                 key,
                 journal,
                 resolved_target,
+                images,
             });
         }
+        ensure!(
+            !matches!(origin, TurnOrigin::Retry(_)),
+            "missing journal for local retry"
+        );
         kuru_memory::validate_public_turn_id(id)?;
         self.check_conversation()?;
         self.check_arrangement()?;
         self.refresh_topology_for_turn().await?;
         let resolved_target = target.map(|value| self.answer_target(value)).transpose()?;
         cancellation.check()?;
+        if !images.is_empty() {
+            cancellation
+                .wait(Box::pin(
+                    self.check_new_images(resolved_target.as_deref(), &images),
+                ))
+                .await?;
+            cancellation.check()?;
+        }
         let transcript_key = self.checked_transcript_key()?;
         let expected_transcript_rows = self
             .memory
@@ -2684,10 +2762,12 @@ impl Harness {
             .checked_add(1)
             .context("admitted transcript row exceeded the store range")?;
         let journal = TurnJournal {
-            format: 2,
+            // A missing binding must never turn a visual retry into text.
+            format: if image_digest.is_some() { 3 } else { 2 },
             id: id.into(),
             ingress: agent.map(|message| Box::new(Ingress::start(message))),
             prompt: prompt.into(),
+            image_digest: image_digest.clone(),
             target: target.map(str::to_owned),
             transitions: vec![TurnTransition::Started],
             possible_dispatch: false,
@@ -2696,13 +2776,14 @@ impl Harness {
             output: None,
         };
         let mut updates = vec![(key.clone(), serde_json::to_value(&journal)?)];
-        if matches!(origin, TurnOrigin::Local) {
+        if matches!(origin, TurnOrigin::Local | TurnOrigin::Images(_)) {
             updates.push((
                 self.last_local_submission_key(),
                 serde_json::to_value(LastLocalSubmission {
                     format: 1,
                     id: id.into(),
                     prompt: prompt.into(),
+                    image_digest,
                     target: target.map(str::to_owned),
                 })?,
             ));
@@ -2724,7 +2805,7 @@ impl Harness {
             .checkpoint_session_turn(
                 &transcript_key,
                 &self.session.id,
-                &[user(prompt)],
+                &[images::entry(prompt, &images)],
                 &updates,
                 &SessionTurnCheckpoint::Admit {
                     expected_generation: self.session.lifecycle_generation,
@@ -2749,6 +2830,7 @@ impl Harness {
             key,
             journal,
             resolved_target,
+            images,
         })
     }
 
@@ -2789,7 +2871,7 @@ impl Harness {
         .context("stored turn journal is invalid")?;
         journal.validate(&id)?;
         if let Some(output) = journal.output {
-            let output = project_turn_output(output);
+            let output = project_turn_output(*output);
             if recovering_completion {
                 let response = output
                     .events
@@ -2903,7 +2985,7 @@ impl Harness {
                 let (_, settled, _) = self.record_tool(
                     &actor,
                     &pending.call,
-                    &Err(error),
+                    (&Err(error), None),
                     started,
                     ResultOrigin::Runtime,
                     card.as_ref(),
@@ -3389,7 +3471,7 @@ impl Harness {
             let (receipt, settled, post) = self.record_tool(
                 actor,
                 &call,
-                &result,
+                (&result, None),
                 admitted,
                 ResultOrigin::ToolHost,
                 card.as_ref(),
@@ -3487,14 +3569,17 @@ impl Harness {
         &mut self,
         actor: &str,
         call: &ToolCall,
-        result: &Result<String>,
+        (result, image): (
+            &Result<String>,
+            Option<kuru_connectors::images::PreparedImage>,
+        ),
         admitted: tokio::time::Instant,
         origin: ResultOrigin,
         card: Option<&ToolCardBinding>,
     ) -> (Message, Event, Receipt) {
         let context = self.tool_batches.result_context(actor, call);
         let from_host = matches!(origin, ResultOrigin::ToolHost);
-        let (message, stored) = self.tool_results.settle(context, call, result, origin);
+        let (mut message, stored) = self.tool_results.settle(context, call, result, origin);
         let outcome = match result {
             Ok(_)
                 if call.name == "shell"
@@ -3529,7 +3614,15 @@ impl Harness {
             &stored.output,
             &message,
         );
-        let mcp = self.tool_batches.record(actor, card, stored.message(call));
+        // Only this actor's continuation and private history carry pixels.
+        // Recovery, observations, hooks and cards use the metadata above.
+        let mut private = stored.message(call);
+        if let Some(image) = image {
+            let block = image.block();
+            private.blocks.push(block.clone());
+            message.blocks.push(block);
+        }
+        let mcp = self.tool_batches.record(actor, card, private);
         let stored = if call.name == "exchange" {
             // Keep the participant's receipt on its actor path. Public
             // diagnostics and post hooks receive only constant metadata.
@@ -5806,6 +5899,15 @@ impl Harness {
             .cancellation
             .wait(self.metadata_for(&selection.choice.model))
             .await?;
+        if tools.iter().any(|tool| tool.name == "image_read")
+            && (!self.provider.supports_image_tools(&selection.choice.model)
+                || metadata
+                    .capabilities
+                    .get("image_input")
+                    .is_some_and(|fact| !fact.value))
+        {
+            tools.retain(|tool| tool.name != "image_read");
+        }
         #[cfg(test)]
         self.step_timings
             .mark(format!("{id}: model metadata resolved"));
@@ -6125,7 +6227,7 @@ impl Harness {
             &submission.prompt,
             submission.target.as_deref(),
             &submission.id,
-            TurnOrigin::Other,
+            TurnOrigin::Retry(submission.image_digest.as_deref()),
             cancellation,
             TurnReviewChannels { tools, inbox: None },
         )
@@ -6330,7 +6432,7 @@ impl Harness {
             "prompt must contain 1–131072 bytes"
         );
         cancellation.check()?;
-        let (key, mut journal, resolved_target) = match self
+        let (key, mut journal, resolved_target, images) = match self
             .admit_turn(prompt, target, turn_id, origin, cancellation)
             .await?
         {
@@ -6344,7 +6446,8 @@ impl Harness {
                 key,
                 journal,
                 resolved_target,
-            } => (key, journal, resolved_target),
+                images,
+            } => (key, journal, resolved_target, images),
         };
         if let Some(admitted) = origin.agent().and_then(|agent| agent.admitted.as_ref()) {
             admitted.send_replace(true);
@@ -6364,6 +6467,7 @@ impl Harness {
         let result = Box::pin(
             self.run_admitted(
                 prompt,
+                &images,
                 turn_id,
                 resolved_target,
                 &key,
@@ -6448,6 +6552,7 @@ impl Harness {
     async fn run_admitted(
         &mut self,
         prompt: &str,
+        images: &[kuru_core::ContentBlock],
         turn_id: &str,
         target: Option<String>,
         journal_key: &str,
@@ -6544,7 +6649,7 @@ impl Harness {
                 .memory
                 .public_transcript_page(&self.session.id, None, 0)
                 .await?;
-            let original = user(prompt);
+            let original = images::entry(prompt, images);
             let override_input = PublicInputOverride {
                 session_id: self.session.id.clone(),
                 operation_id: self.operation_id.clone(),
@@ -6611,7 +6716,7 @@ impl Harness {
             rewrite_provenance
                 .iter()
                 .cloned()
-                .chain(std::iter::once(user(text)))
+                .chain(std::iter::once(images::entry(text, images)))
                 .collect::<Vec<_>>()
         };
         self.update_edge(Some(&effective_prompt))?;
@@ -6677,6 +6782,7 @@ impl Harness {
             hook_budget: &hook_budget,
             public_input_override: public_input_override.as_ref(),
             catalog: Arc::new(catalog),
+            images: Default::default(),
             used: 0,
             jobs: Vec::new(),
             speaker_results: Vec::new(),
@@ -6875,18 +6981,34 @@ impl Harness {
                 )),
                 _ => error,
             })?;
+        // Keep the image-bearing user message intact across deliberation,
+        // facing and a speaker change. Contributions are a separate input.
+        let speaker_prompt = if images.is_empty() {
+            &effective_prompt
+        } else {
+            "See the preceding user message and its attachments."
+        };
+        let speaking_inputs = |request: &str| {
+            if images.is_empty() {
+                current_request(request)
+            } else {
+                let mut inputs = current_request(&effective_prompt);
+                inputs.push(user(request));
+                inputs
+            }
+        };
         let (mut speaker, mut relation, request) = self
             .start_speaking(
                 choice,
                 &drafts,
-                &effective_prompt,
+                speaker_prompt,
                 (&hook_host, &hook_budget),
                 turn_id,
                 cancellation,
             )
             .await?;
         self.reserve_exchange(&mut actions.participation)?;
-        let mut inputs = current_request(&request);
+        let mut inputs = speaking_inputs(&request);
 
         let mut response = None;
         for request_index in 0..=self.config.max_tool_calls {
@@ -6909,14 +7031,14 @@ impl Harness {
                         .start_speaking(
                             next,
                             &drafts,
-                            &effective_prompt,
+                            speaker_prompt,
                             (&hook_host, &hook_budget),
                             turn_id,
                             cancellation,
                         )
                         .await?;
                     self.reserve_exchange(&mut actions.participation)?;
-                    inputs = current_request(&request);
+                    inputs = speaking_inputs(&request);
                     response = None;
                 }
             }
@@ -7075,7 +7197,7 @@ impl Harness {
             events,
         };
         journal.push(TurnTransition::Ended)?;
-        journal.output = Some(output.clone());
+        journal.output = Some(Box::new(output.clone()));
         let mut updates = self
             .state_updates(&self.profile, &topology, &session, vec![])
             .await?;
@@ -8964,6 +9086,7 @@ mod publication_tests {
                     &second.session.id,
                     "shared-external-id",
                     "one durable request",
+                    None,
                     Some(&target),
                     None,
                 )
@@ -9173,11 +9296,7 @@ mod publication_tests {
                 .await
                 .unwrap();
 
-            let TurnAdmission::Run {
-                key,
-                journal,
-                resolved_target: _,
-            } = harness
+            let TurnAdmission::Run { key, journal, .. } = harness
                 .admit_turn(
                     "old safe request",
                     Some(&target),

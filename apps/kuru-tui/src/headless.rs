@@ -15,6 +15,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use clap::ValueEnum;
+use kuru_connectors::images::{Attachments, MAX_IMAGE_COUNT};
 use kuru_connectors::is_permission_denied;
 #[cfg(test)]
 use kuru_runtime::control::public::public_actor;
@@ -45,6 +46,97 @@ pub enum OutputFormat {
 
 #[derive(Debug)]
 pub(crate) struct RunExit(pub(crate) i32);
+
+pub(crate) struct RunInput {
+    pub images: Attachments,
+    pub stored: Option<Result<ControlledTurnOutput>>,
+}
+
+#[derive(Debug)]
+pub(crate) struct ToolRefusal {
+    tool: &'static str,
+    kind: &'static str,
+    message: String,
+}
+
+impl std::fmt::Display for ToolRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl ToolRefusal {
+    pub(crate) fn direct(name: &str, error: anyhow::Error) -> anyhow::Error {
+        let tool = match name {
+            "image_read" => "image_read",
+            "lsp" => "lsp",
+            _ => return error,
+        };
+        if is_permission_denied(&error) {
+            Self::classify(tool, error)
+        } else {
+            error
+        }
+    }
+
+    fn image(error: anyhow::Error) -> anyhow::Error {
+        Self::classify("file_read", error)
+    }
+
+    fn classify(tool: &'static str, error: anyhow::Error) -> anyhow::Error {
+        let (kind, code) = if kuru_connectors::is_permission_required(&error) {
+            ("permission_required", 3)
+        } else if is_permission_denied(&error) {
+            ("permission_denied", 3)
+        } else {
+            ("image_rejected", 2)
+        };
+        anyhow::Error::new(RunExit(code)).context(Self {
+            tool,
+            kind,
+            message: error.to_string(),
+        })
+    }
+
+    pub(crate) fn report(&self) -> Value {
+        json!({"error":self.kind,"message":self.message,"tool":self.tool})
+    }
+}
+
+pub(crate) async fn capture_images(
+    tools: &kuru_connectors::ToolHost,
+    paths: &[String],
+    signal: &mut RunSignal,
+) -> Result<Attachments> {
+    if paths.len() > MAX_IMAGE_COUNT {
+        return Err(ToolRefusal::image(anyhow::anyhow!(
+            "image count exceeds {MAX_IMAGE_COUNT}"
+        )));
+    }
+    let mut group = Attachments::default();
+    for (index, path) in paths.iter().enumerate() {
+        // Finish each owned read and decode before acting on a signal.
+        if let std::task::Poll::Ready(result) = futures::poll!(&mut *signal) {
+            result?;
+            return Err(RunExit(130).into());
+        }
+        let image = tools
+            .capture_image(path, None, None)
+            .await
+            .map_err(ToolRefusal::image)?;
+        let (width, height) = image.dimensions();
+        let (source_width, source_height) = image.original_dimensions();
+        group.push(image).map_err(ToolRefusal::image)?;
+        if (width, height) != (source_width, source_height) {
+            writeln!(
+                io::stderr().lock(),
+                "Image {} scaled from {source_width}×{source_height} to {width}×{height}",
+                index + 1
+            )?;
+        }
+    }
+    Ok(group)
+}
 
 #[derive(Debug)]
 pub(crate) struct DestinationRefusal;
@@ -472,7 +564,7 @@ pub(crate) async fn drive(
     turn_id: &str,
     json: bool,
     format: Option<OutputFormat>,
-    stored: Option<Result<ControlledTurnOutput>>,
+    input: RunInput,
     mut signal: RunSignal,
 ) -> Result<Delivery> {
     let mut writer = OutputWriter::new()?;
@@ -504,11 +596,11 @@ pub(crate) async fn drive(
     let mut events = harness.subscribe();
     let mut progress = harness.subscribe_progress();
     let operation = async {
-        if let Some(result) = stored {
+        if let Some(result) = input.stored {
             return result;
         }
         harness
-            .run_local_controlled(prompt, None, turn_id, &cancellation)
+            .run_local_with_images(prompt, None, turn_id, &input.images, &cancellation)
             .await
     };
     tokio::pin!(operation);
