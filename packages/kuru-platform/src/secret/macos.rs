@@ -39,7 +39,7 @@ pub(super) fn present() -> Result<bool, Error> {
 
 pub(super) fn access<T>(
     service: Service,
-    run: impl FnOnce() -> keyring::Result<T>,
+    run: impl FnOnce() -> keyring_core::Result<T>,
 ) -> Result<T, Error> {
     if service.noninteractive() {
         return noninteractive(|| run().map_err(noninteractive_error));
@@ -50,8 +50,9 @@ pub(super) fn access<T>(
     run().map_err(map_keyring_error)
 }
 
-fn noninteractive_error(error: keyring::Error) -> Error {
-    if let keyring::Error::NoStorageAccess(cause) | keyring::Error::PlatformFailure(cause) = &error
+fn noninteractive_error(error: keyring_core::Error) -> Error {
+    if let keyring_core::Error::NoStorageAccess(cause) | keyring_core::Error::PlatformFailure(cause) =
+        &error
         && let Some(status) = cause.downcast_ref::<SecurityError>()
     {
         return classify(status.code());
@@ -93,7 +94,7 @@ mod tests {
         ] {
             let failure = access(service, || {
                 assert!(!SecKeychain::user_interaction_allowed().unwrap());
-                Err::<(), _>(keyring::Error::NoEntry)
+                Err::<(), _>(keyring_core::Error::NoEntry)
             });
             assert_eq!(failure.unwrap_err().kind(), Kind::NotFound);
             assert_eq!(current(), prior);
@@ -107,7 +108,8 @@ mod tests {
             (-25293, Kind::Denied),
             (-25291, Kind::Unavailable),
         ] {
-            let error = keyring::Error::PlatformFailure(Box::new(SecurityError::from_code(code)));
+            let error =
+                keyring_core::Error::PlatformFailure(Box::new(SecurityError::from_code(code)));
             let mapped = noninteractive_error(error);
             assert_eq!(mapped.kind(), kind);
             assert!(!mapped.to_string().contains(&code.to_string()));

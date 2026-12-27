@@ -43,6 +43,14 @@ records that edge for every target.
 
 ## Rust dependencies
 
+The December 27 advisory fix moves both Linux credential paths to `zbus`
+6.9.0 for [RUSTSEC-2026-0724](https://github.com/RustSec/advisory-db/blob/main/crates/zbus/RUSTSEC-2026-0724.md).
+The `keyring` v1 facade still selects the older Secret Service adapter, so
+`kuru-platform` selects its native stores directly through `keyring-core`.
+When refreshing these pins, check that the adapter and the noninteractive
+client still share one patched D-Bus dependency. Existing credential names
+and record formats are unchanged.
+
 The December 6 release audit refresh updates the affected ZIP, SQLite, TLS,
 URL, Markdown and MCP dependency paths. `Cargo.lock` records `ctutils` 0.4.9,
 `libsqlite3-sys` 0.40.0, `pulldown-cmark` 0.13.6, `rmcp` 3.12.1,

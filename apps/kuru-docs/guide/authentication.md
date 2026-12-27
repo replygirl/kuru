@@ -62,6 +62,11 @@ uses its private credential file. Sign-in confirmation, `/auth` and
 `kuru auth` and the doctor's subscription check uses `native` or
 `private_file` when a location has been selected.
 
+On a headless Linux host without a session bus, a new sign-in can use the
+private file. If `DBUS_SESSION_BUS_ADDRESS` is set but Kuru cannot connect,
+restore the session bus and try again. A sign-in already in Secret Service
+stays there even when the bus is missing.
+
 Keep using the same [local user](../concepts/data-privacy#local-user-profiles)
 and `--data-dir` or `KURU_DATA_DIR` for login and chat.
 The private `auth/openai` directory holds a binding for a native sign-in.

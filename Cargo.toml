@@ -131,11 +131,15 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = [
 ] }
 x11rb = { version = "=0.14.0", default-features = false }
 wl-clipboard-rs = { version = "=0.9.5", default-features = false }
-keyring = { version = "=4.2.0", default-features = false }
+# Pin stores directly. The keyring v1 facade still selects the zbus 5 adapter.
+keyring-core = "=1.1.1"
+apple-native-keyring-store = { version = "=1.0.3", features = ["keychain"] }
+windows-native-keyring-store = "=1.1.0"
 security-framework = "=3.7.0"
-# Share the keyring adapter’s encrypted Secret Service and D-Bus dependencies.
-secret-service = { version = "=5.2.0", features = ["rt-async-io-crypto-rust"] }
-zbus = "=5.19.0"
+# Share the adapter’s encrypted Secret Service and D-Bus dependencies.
+zbus-secret-service-keyring-store = { version = "=2.0.0", features = ["crypto-rust"] }
+secret-service = { version = "=6.0.0", features = ["crypto-rust"] }
+zbus = { version = "=6.9.0", default-features = false, features = ["default-rt", "proxy"] }
 zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }
 crc32fast = "=1.5.2"
 portable-pty = "=0.9.0"
