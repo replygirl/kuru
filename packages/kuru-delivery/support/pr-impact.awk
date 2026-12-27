@@ -49,12 +49,15 @@ function reference(id, form,    symbol) {
     if (fixture && form == ".") return
     symbol = owner SUBSEP id
     edge(symbol, name, form)
-    # A bare call can reach a public function through helpers that have
-    # namesakes in other integration files. Keep this path file-local.
-    if (test_unit && unit && form == "!" && id ~ /^[a-z_]/) {
+    # Integration helpers can reach public functions through bare calls.
+    # In edited source files, also follow method calls to a local helper
+    # that reads a changed type or constant. Namesakes elsewhere stay out.
+    if (unit && (test_unit ? form == "!" : edited_source && form != "") && id ~ /^[a-z_]/) {
         edge(unit SUBSEP symbol, (name in tests) ? name : unit SUBSEP name, "")
-        if (symbol in public_fn) entry[unit, symbol] = symbol
+        if (test_unit && symbol in public_fn) entry[unit, symbol] = symbol
     }
+    if (edited_source && id ~ /^[A-Z]/ && (symbol in affected))
+        local_symbol[unit SUBSEP name] = name
     if (arm) edge(symbol, arm, form)
     if (qualified && symbol != name) edge(symbol, qualified, form)
     if (fixture && !arm) edge(symbol, fixture, form)
@@ -389,6 +392,7 @@ function binary(line,    fields) {
             location($0)
             cargo = $0 == "Cargo.toml"
             test_unit = index($0, "tests/") == 1
+            edited_source = !test_unit && ($0 in edited_file)
             fixture = executables[$0]
             next
         }
@@ -403,7 +407,7 @@ function binary(line,    fields) {
     test_unit = !workspace && $3 ~ /^a\/(apps|packages)\/[a-z0-9-]+\/tests\//
     sub(/^a\/(apps|packages)\/[a-z0-9-]+\//, "", $3)
     location($3)
-    if (test_unit) edited_file[$3] = 1
+    edited_file[$3] = 1
 }
 /^(@@|diff --git)/ { reset_scope(); implementation = ""; next }
 /^(--- |[+][+][+] )/ { next }
