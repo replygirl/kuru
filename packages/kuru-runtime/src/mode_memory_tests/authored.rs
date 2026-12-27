@@ -1,5 +1,7 @@
 //! A real managed project can be opened by launches with different reviewed
 //! files. No test here installs a profile directly into the harness.
+mod composition;
+
 use super::*;
 use anyhow::{Context, ensure};
 use std::fs;
@@ -210,47 +212,53 @@ async fn authored_file_edit_respects_dream_standing_and_undo_retains_new_text() 
     kuru_memory::test_support::closing(async {
         let project = tempfile::tempdir()?;
         let (memory, _, _data) = open_memory(project.path()).await;
-        // A declared seed role is still usable when another role alone
-        // is compulsory. Editing the file must not suspend its dream peer.
-        let source = format!("{EXAMPLE}\n\"roles.required\" = {{ value = [\"reviewer\"] }}\n");
-        let cfg = capture(project.path(), &source)?;
-        let (mut a, _) = open(&memory, project.path(), cfg, None).await?;
-        let report = a
-            .apply_dream(vec![
-                DreamProposal::Add {
-                    name: "Reviser".into(),
-                    role: "builder".into(),
-                    instruction: "Keep the added voice intact.".into(),
-                },
-                DreamProposal::Retire { id: MAKER.into() },
-            ])
-            .await?;
-        ensure!(report.accepted.len() == 2, "{report:?}");
-        let added = a.resolve("Reviser")?;
-        let session = a.session.id.clone();
-        a.shutdown(false).await?;
-        let text = source
-            .replace("Suggest the smallest", "Choose one precise")
-            .replace("Maker", "Designer");
-        let cfg = capture(project.path(), &text)?;
-        let (mut b, _) = open(&memory, project.path(), cfg, Some(&session)).await?;
-        ensure!(!part(&b, MAKER)?.active);
-        ensure!(
-            part(&b, &added)?.active
-                && part(&b, &added)?
-                    .instruction
-                    .contains("Keep the added voice intact.")
-        );
-        b.undo_dream().await?;
-        ensure!(part(&b, MAKER)?.active && !part(&b, &added)?.active);
-        ensure!(
-            part(&b, MAKER)?.name == "Designer"
-                && part(&b, MAKER)?.instruction.contains("Choose one precise")
-        );
-        b.shutdown(false).await?;
-        memory.close().await
+        let result = Box::pin(undo_after_file_edit(&memory, project.path())).await;
+        memory.close().await?;
+        result
     })
     .await
+}
+
+async fn undo_after_file_edit(memory: &MemoryStore, project: &Path) -> Result<()> {
+    // A declared seed role is still usable when another role alone
+    // is compulsory. Editing the file must not suspend its dream peer.
+    let source = format!("{EXAMPLE}\n\"roles.required\" = {{ value = [\"reviewer\"] }}\n");
+    let cfg = capture(project, &source)?;
+    let (mut a, _) = open(memory, project, cfg, None).await?;
+    let report = a
+        .apply_dream(vec![
+            DreamProposal::Add {
+                name: "Reviser".into(),
+                role: "builder".into(),
+                instruction: "Keep the added voice intact.".into(),
+            },
+            DreamProposal::Retire { id: MAKER.into() },
+        ])
+        .await?;
+    ensure!(report.accepted.len() == 2, "{report:?}");
+    let added = a.resolve("Reviser")?;
+    let session = a.session.id.clone();
+    a.shutdown(false).await?;
+    let text = source
+        .replace("Suggest the smallest", "Choose one precise")
+        .replace("Maker", "Designer");
+    let cfg = capture(project, &text)?;
+    let (mut b, _) = open(memory, project, cfg, Some(&session)).await?;
+    ensure!(!part(&b, MAKER)?.active);
+    ensure!(
+        part(&b, &added)?.active
+            && part(&b, &added)?
+                .instruction
+                .contains("Keep the added voice intact.")
+    );
+    b.undo_dream().await?;
+    ensure!(part(&b, MAKER)?.active && !part(&b, &added)?.active);
+    ensure!(
+        part(&b, MAKER)?.name == "Designer"
+            && part(&b, MAKER)?.instruction.contains("Choose one precise")
+    );
+    b.shutdown(false).await?;
+    Ok(())
 }
 
 /// Undo restores standing from before the dream. It must not forget which

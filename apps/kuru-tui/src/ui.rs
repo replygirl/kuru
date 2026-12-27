@@ -729,7 +729,14 @@ impl View {
                 .unwrap_or_default(),
             self.model,
             self.effort,
-            self.mode,
+            self.mode
+                .parse()
+                .ok()
+                .and_then(|mode| self.modes.composition_summary(mode))
+                .map_or_else(
+                    || self.mode.clone(),
+                    |summary| format!("{} · {summary}", self.mode)
+                ),
             self.profile,
             self.focus.as_deref().unwrap_or("auto"),
             self.turns,
@@ -5051,7 +5058,12 @@ async fn dispatch_command(
         }
         CommandId::Mode => {
             harness.set_mode(args.parse::<Mode>()?).await?;
-            models::opened(harness, models, format!("Mode: {args}"))?
+            let mode = harness.config.mode;
+            let label = harness.config.modes.composition_summary(mode).map_or_else(
+                || format!("Mode: {args}"),
+                |summary| format!("Mode: {args} · {summary}"),
+            );
+            models::opened(harness, models, label)?
         }
         command @ (CommandId::Model | CommandId::Effort)
             if args.starts_with('@') && harness.config.provider == "codex" =>

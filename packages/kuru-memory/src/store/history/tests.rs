@@ -182,6 +182,7 @@ async fn changes_use_logical_addresses_through_two_layouts_and_keep_memory_kinds
     writer.turn_id = Some("producing-turn".into());
     writer.writer = Writer::Part {
         id: id.clone(),
+        member: None,
         instruction_sha256: "a".repeat(64),
     };
     driver.writes = Some(Arc::new(writer.clone()));
@@ -1009,7 +1010,11 @@ async fn note_revert_leaves_every_transfer_where_it_is() -> Result<()> {
             released: false,
         },
     );
-    let offer = |text: &str| Action::Offer { text: text.into() };
+    let route = items::transfer::Route { mode, peer: mode };
+    let offer = |text: &str| Action::Offer {
+        text: text.into(),
+        route,
+    };
     write(0, &held, offer("waiting words")).await?;
     write(1, &carried, offer("carried words")).await?;
     let offered = main(&memory).await?;
@@ -1032,6 +1037,7 @@ async fn note_revert_leaves_every_transfer_where_it_is() -> Result<()> {
             holder,
             origin,
             Action::Advance {
+                route,
                 sequence: slot.sequence,
                 version: marker.version,
                 step,

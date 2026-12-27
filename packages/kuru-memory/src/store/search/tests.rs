@@ -540,6 +540,7 @@ async fn transferred_words_are_found_by_the_person_and_never_by_a_part() -> Resu
                     state: Default::default(),
                 },
                 action: items::transfer::Action::Offer {
+                    route: items::transfer::Route { mode, peer: mode },
                     text: "carried ochre words".into(),
                 },
             })

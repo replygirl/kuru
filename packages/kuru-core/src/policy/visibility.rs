@@ -178,7 +178,7 @@ impl ModeProfile {
         Knowledge {
             actor,
             completed_turns,
-            rules: self.visibility.rules(),
+            rules: self.visibility.rules_for(actor),
         }
     }
 }
@@ -240,6 +240,8 @@ pub struct Request<'a> {
 #[derive(Debug)]
 pub struct NamespaceGrant {
     mode: Mode,
+    storage: Mode,
+    member: Option<Mode>,
     notes_namespace: String,
     personal_notes: bool,
     profile: ProfileAccess,
@@ -494,6 +496,8 @@ impl ModeProfile {
         }
         Ok(NamespaceGrant {
             mode: self.mode,
+            storage: self.storage_mode(actor),
+            member: self.member_mode(actor),
             notes_namespace: locations.notes,
             personal_notes: self.personal_notes(actor),
             profile,
@@ -562,6 +566,14 @@ impl NamespaceGrant {
     }
     pub fn mode(&self) -> Mode {
         self.mode
+    }
+    /// The owner of this actor's private records. Session-wide grants and
+    /// shared stores continue to use the selected policy.
+    pub fn storage_mode(&self) -> Mode {
+        self.storage
+    }
+    pub fn member_mode(&self) -> Option<Mode> {
+        self.member
     }
     pub fn items(&self) -> Option<&super::items::Selector> {
         self.items.as_deref()

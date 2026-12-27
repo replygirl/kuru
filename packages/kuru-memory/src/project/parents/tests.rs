@@ -583,6 +583,91 @@ async fn parent_windows_follow_the_published_layout_and_each_request_grant() -> 
     .await
 }
 
+/// The same part keeps the parent context that it has in its own mode.
+#[tokio::test]
+async fn an_existing_part_of_a_composition_reads_its_own_parent_notes() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        use kuru_core::{
+            ActorPhase, Mode, ModeProfile,
+            composition::{Axis, Composition, Member, Parts, Source},
+            declaration::ModeDeclaration,
+            visibility::Request,
+        };
+        let state = test_support::tempdir()?;
+        let result = async {
+            let root = tempfile::tempdir()?;
+            let parent = root.path().canonicalize()?;
+            let child = parent.join("child");
+            fs::create_dir(&child)?;
+            let original = ModeProfile::builtin(Mode::Ifs);
+            let part = original.roles.seeds()[0].id.clone();
+            let voice = Mode::authored("voice")?;
+            let mut choices = ModeDeclaration::reference(Mode::Ifs);
+            choices.mode = voice;
+            choices
+                .statements
+                .retain(|key, _| key.starts_with("facing.") || key.starts_with("expression."));
+            let combined = Composition {
+                members: vec![
+                    Member {
+                        mode: Mode::Ifs,
+                        axes: Axis::ALL.to_vec(),
+                        parts: Some(Parts::Existing),
+                    },
+                    Member {
+                        mode: voice,
+                        axes: vec![Axis::Facing],
+                        parts: None,
+                    },
+                ],
+                governs: [(Axis::Facing, voice)].into(),
+                visibility: Default::default(),
+            }
+            .resolve(
+                Mode::authored("combined")?,
+                &[
+                    (Mode::Ifs, Source::Standalone(&original)),
+                    (voice, Source::Partial(&choices)),
+                ]
+                .into(),
+                16,
+            )?;
+            let store = MemoryStore::open(options(&parent, state.path()).await?).await?;
+            let notes = original.locations(&scope(&parent), &part)?.notes;
+            store.append(&notes, "note", "parent orchid").await?;
+            store.close().await?;
+
+            let active = MemoryStore::open(options(&child, state.path()).await?).await?;
+            let selected = tree(&child, state.path())?
+                .discover()
+                .await?
+                .entries
+                .remove(0);
+            let child_scope = scope(&child);
+            let grant = combined.grant(Request {
+                scope: &child_scope,
+                session: "child-session",
+                view: "main",
+                actor: &part,
+                phase: ActorPhase::Speak,
+                completed_turns: 1,
+            })?;
+            let issued: Arc<[_]> = vec![grant].into();
+            let rows = selected
+                .read(&active, issued.clone())
+                .await?
+                .for_actor(&issued[0]);
+            active.close().await?;
+            assert_eq!(rows.notes.len(), 1);
+            assert!(rows.notes[0].text_projection().contains("parent orchid"));
+            Ok(())
+        }
+        .await;
+        state.release(result)
+    })
+    .await
+}
+
 #[tokio::test]
 async fn personal_choice_follows_worktrees_and_checks_the_exact_store() -> Result<()> {
     kuru_memory::test_support::closing(async {
@@ -726,6 +811,7 @@ async fn personal_actor_store_is_disjoint_and_rechecks_selection() -> Result<()>
                 };
                 let writer = Writer::Part {
                     id: actor.clone(),
+                    member: None,
                     instruction_sha256: "a".repeat(64),
                 };
                 let owner = store.for_actor(grant(actor)?)?;

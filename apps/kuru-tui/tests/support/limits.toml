@@ -1,0 +1,10 @@
+version = 1
+id = "limits"
+title = "Quiet"
+partial = true
+
+[statements]
+"visibility.history" = { none = true }
+"visibility.notes" = { value = true }
+"visibility.transcript" = { value = true }
+"visibility.withhold" = { none = true }

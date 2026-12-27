@@ -11,6 +11,12 @@ use serde_json::Value;
 use crate::{Topology, engine::Session};
 pub(crate) use kuru_memory::{decode_report, report_value};
 
+mod shared;
+pub(crate) use shared::{
+    append_membership, bind, borrowed, carry_members, link_owner, own_label, qualify_labels,
+    validate as validate_shared,
+};
+
 /// A file can temporarily withdraw a seed or a role. Keep its active
 /// standing separate from a retirement made by a participant.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -19,6 +25,11 @@ pub struct FileRoster {
     pub(crate) generation: String,
     pub(crate) supplied: BTreeSet<String>,
     pub(crate) suspended: BTreeSet<String>,
+    /// Temporary read-cut evidence. Never duplicate a member in durable state.
+    #[serde(skip)]
+    shared: Option<std::sync::Arc<shared::Shared>>,
+    #[serde(skip)]
+    pub(crate) pending: bool,
     /// Relationships that leave the pool under this definition. A saved
     /// membership keeps their records beside the others, where the memory
     /// store looks up its owners, and names them here.
@@ -124,6 +135,17 @@ impl MembershipRecord {
         )
     }
 
+    fn seeded(profile: &ModeProfile) -> Self {
+        Self {
+            file: None,
+            first_members: Default::default(),
+            changes: Default::default(),
+            record_format: MEMBERSHIP_FORMAT.into(),
+            parts: profile.roles.seeds(),
+            relationships: vec![],
+        }
+    }
+
     pub fn from_topology(topology: &Topology) -> Self {
         Self {
             record_format: MEMBERSHIP_FORMAT.into(),
@@ -177,14 +199,7 @@ impl TopologySnapshot {
         let members = membership
             .map(|row| MembershipRecord::decode(row.value, false))
             .transpose()?
-            .unwrap_or_else(|| MembershipRecord {
-                file: None,
-                first_members: Default::default(),
-                changes: Default::default(),
-                record_format: MEMBERSHIP_FORMAT.into(),
-                parts: profile.roles.seeds(),
-                relationships: vec![],
-            });
+            .unwrap_or_else(|| MembershipRecord::seeded(profile));
         let session: Option<Session> = session
             .map(|row| serde_json::from_value(row.value))
             .transpose()?;
@@ -212,7 +227,9 @@ impl TopologySnapshot {
             states,
             focus: session.as_ref().and_then(|session| session.focus.clone()),
         };
-        clear_inactive_focus(&mut topology);
+        if !profile.has_existing_members() {
+            clear_inactive_focus(&mut topology);
+        }
         Ok(Self {
             topology,
             expectation,
@@ -249,8 +266,12 @@ pub(crate) async fn load(
     session_key: Option<&str>,
     inventory: Option<&ReportInventory>,
 ) -> Result<TopologySnapshot> {
-    if let Some(inventory) =
-        inventory.filter(|inventory| inventory.membership_key == keys.membership)
+    // Even without existing members, a composition's record can still name
+    // one that has left.
+    let shared = profile.inspection.composition.is_some();
+    if !shared
+        && let Some(inventory) =
+            inventory.filter(|inventory| inventory.membership_key == keys.membership)
     {
         let header = memory.get_versioned(&keys.membership).await?;
         let members = header
@@ -343,7 +364,11 @@ pub(crate) async fn load(
                 break;
             }
         }
-        TopologySnapshot::assemble(profile, keys, membership, session, reports)
+        let snapshot = TopologySnapshot::assemble(profile, keys, membership, session, reports)?;
+        if shared {
+            return Box::pin(shared::assemble(&cut, keys, profile, snapshot)).await;
+        }
+        Ok(snapshot)
     }
     .await;
     let closed = cut.close().await;

@@ -21,6 +21,7 @@ fn writes() -> crate::WriteProvenance {
     writes.turn_id = Some("turn-2".into());
     writes.writer = crate::Writer::Part {
         id: "owner".into(),
+        member: None,
         instruction_sha256: "c".repeat(64),
     };
     writes

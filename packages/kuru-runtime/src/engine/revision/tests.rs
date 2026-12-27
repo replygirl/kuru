@@ -4,6 +4,7 @@ use kuru_memory::RevisionSource;
 fn actor(id: &str, instruction: &str) -> Writer {
     Writer::Part {
         id: id.into(),
+        member: None,
         instruction_sha256: writers::digest(instruction),
     }
 }
@@ -54,6 +55,7 @@ async fn inspect_fixture(memory: &MemoryStore, scope: &str) -> Result<()> {
         "relationship",
         Writer::Relationship {
             id: parts[1].id.clone(),
+            member: None,
             instruction_sha256: writers::digest(&parts[1].instruction),
         },
     );

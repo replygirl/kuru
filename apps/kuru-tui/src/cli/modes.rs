@@ -15,6 +15,13 @@ fn detail(config: &Config, mode: Mode, full: bool) -> Value {
     match config.mode_profile(mode) {
         Ok(profile) => {
             row["available"] = json!(true);
+            if let Some(composition) = &profile.inspection.composition {
+                row["composition"] = json!({
+                    "members": composition.declaration.members,
+                    "governors": composition.governors,
+                    "visibility": composition.declaration.visibility,
+                });
+            }
             row["version"] = json!(kuru_runtime::mode_version(&profile));
             row["parts"] = json!(profile.roles.authored_order());
             if full {
@@ -31,6 +38,13 @@ fn detail(config: &Config, mode: Mode, full: bool) -> Value {
         }
         Err(error) => {
             row["available"] = json!(false);
+            if let Some(partial) = config.modes.partial(mode) {
+                row["partial"] = json!(true);
+                row["missing_axes"] = json!(partial.missing_axes());
+                if full {
+                    row["declaration"] = json!(partial);
+                }
+            }
             row["reason"] = json!(format!("{error:#}"));
         }
     }
@@ -95,6 +109,9 @@ pub(crate) async fn terminal(
         }
         match config.mode_profile(mode) {
             Ok(profile) => {
+                if let Some(summary) = config.modes.composition_summary(mode) {
+                    line.push_str(&format!(" · {summary}"));
+                }
                 let defaults = profile.inspection.defaults.len();
                 line.push_str(&format!(
                     " · {} parts · {defaults} defaults",

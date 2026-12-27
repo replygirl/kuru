@@ -6,6 +6,8 @@ use kuru_core::{
 };
 use serde_json::Value;
 
+mod composition;
+
 const EXAMPLE: &str = include_str!("../../../apps/kuru-docs/public/workshop.toml");
 const SCHEMA: &str = include_str!("../../../apps/kuru-docs/public/mode.v1.schema.json");
 
@@ -117,6 +119,28 @@ fn authored_optional_roles_remain_eligible() -> Result<()> {
     assert!(!roles.required_roles().contains("builder"));
     assert!(roles.accepts_role("builder"));
     assert!(!roles.accepts_role("unlisted"));
+    Ok(())
+}
+
+#[test]
+fn the_schema_accepts_every_built_in_mode_as_a_member() -> Result<()> {
+    let validator = jsonschema::validator_for(&serde_json::from_str::<Value>(SCHEMA)?)?;
+    let file = |member: &str| {
+        serde_json::json!({"version":1,"id":"combined","title":"Combined","composition":{
+            "members":[
+                {"mode":member,"axes":["roles"],"parts":"existing"},
+                {"mode":"@workshop","axes":["facing"]},
+            ],
+        }})
+    };
+    for mode in Mode::ALL {
+        let errors: Vec<_> = validator
+            .iter_errors(&file(mode.as_str()))
+            .map(|error| error.to_string())
+            .collect();
+        ensure!(errors.is_empty(), "{mode}: {errors:?}");
+    }
+    ensure!(!validator.is_valid(&file("unknown")));
     Ok(())
 }
 

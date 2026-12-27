@@ -4233,6 +4233,7 @@ mod tests {
             runtime,
             attributed(crate::Writer::Part {
                 id: "part".into(),
+                member: None,
                 instruction_sha256: "a".repeat(64),
             })?
         );

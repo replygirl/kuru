@@ -57,13 +57,25 @@ impl Harness {
         if self.session.turns > 0 && !self.activation.prior_reports.contains_key(identity) {
             let recent = self
                 .memory
-                .recent_activation(self.profile.mode, identity, &self.session.id, window)
+                .recent_activation(
+                    self.profile.storage_mode(identity),
+                    identity,
+                    &self.session.id,
+                    window,
+                )
                 .await?;
             self.activation
                 .prior_reports
                 .insert(identity.into(), recent);
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn prior_levels(&mut self, identity: &str) -> Result<Vec<f64>> {
+        self.prepare_prior_reports(identity).await?;
+        let prior = self.activation.prior_reports.get(identity);
+        Ok(prior.cloned().unwrap_or_default())
     }
 
     fn current_activation(&self, id: &str, drafted: bool) -> Option<f64> {

@@ -123,6 +123,7 @@ async fn episode_case() -> Result<()> {
     );
     writes.writer = Writer::Part {
         id: actor.clone(),
+        member: None,
         instruction_sha256: "f".repeat(64),
     };
     writes.turn_id = None;

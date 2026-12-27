@@ -103,9 +103,10 @@ struct Attributes {
 
 impl Attributes {
     fn read(topology: &Topology, part: &Part) -> Self {
+        let (name, role) = topology_state::own_label(topology, part);
         Self {
-            name: part.name.clone(),
-            role: part.role.clone(),
+            name,
+            role,
             standing: topology.standing(part),
         }
     }
@@ -225,7 +226,7 @@ impl Harness {
         let value = memory
             .get(&received_key(
                 &self.scope,
-                self.profile.mode,
+                grant.storage_mode(),
                 grant.request().actor,
             )?)
             .await?
@@ -283,6 +284,12 @@ impl Harness {
         );
         let _lease = self.memory.acquire_dream_lease().await?;
         let keys = checked_state_keys(&self.scope, &self.profile)?;
+        // Each part's change is recorded with its owner, so any mode that
+        // includes the part can undo it.
+        let mut homes = BTreeMap::from([(self.profile.mode, keys.clone())]);
+        for (member, _) in self.profile.existing_members() {
+            homes.insert(member.mode, checked_state_keys(&self.scope, member)?);
+        }
         let snapshot = topology_state::load(
             &self.memory,
             &keys,
@@ -301,7 +308,7 @@ impl Harness {
                 cause
             }
             Request::Undo(who) => {
-                edits.reverse(&self.memory, &keys, &mut next, who).await?;
+                edits.reverse(&self.memory, &homes, &mut next, who).await?;
                 "undo"
             }
             Request::Standing(who, standing) => {
@@ -324,7 +331,8 @@ impl Harness {
         };
 
         let revision = Uuid::new_v4();
-        let mut record = BTreeMap::new();
+        let owners = topology_state::borrowed(&next);
+        let mut records = BTreeMap::<Mode, BTreeMap<_, _>>::new();
         for id in &edits.affected {
             let new = next
                 .parts
@@ -346,12 +354,17 @@ impl Harness {
                     received: next.changes.get(id).is_some_and(|c| c.received),
                 },
             );
-            record.insert(id, Delta { before, after });
+            let owner = owners.get(id).copied().unwrap_or(self.profile.mode);
+            let changes = records.entry(owner).or_default();
+            changes.insert(id, Delta { before, after });
         }
-        ensure!(!record.is_empty(), "no affected units");
-        edits
-            .updates
-            .push((record_key(&keys, revision), serde_json::to_value(record)?));
+        ensure!(!records.is_empty(), "no affected units");
+        for (owner, changes) in records {
+            let home = homes.get(&owner).context("missing unit change owner")?;
+            edits
+                .updates
+                .push((record_key(home, revision), serde_json::to_value(changes)?));
+        }
         self.persist_checked_membership(
             next,
             snapshot.expectation,
@@ -425,6 +438,7 @@ impl Edits {
                     part.role.clone_from(role);
                 }
                 self.affected.insert(id.clone());
+                topology_state::qualify_labels(next);
                 if let Some(standing) = standing {
                     self.stand(next, id, *standing)?;
                 }
@@ -488,7 +502,7 @@ impl Edits {
     async fn reverse(
         &mut self,
         memory: &MemoryStore,
-        keys: &StateKeys,
+        homes: &BTreeMap<Mode, StateKeys>,
         next: &mut Topology,
         who: &str,
     ) -> Result<()> {
@@ -498,11 +512,13 @@ impl Edits {
             .get(id)
             .context("no reversible change for this unit")?
             .revision;
-        let value = memory
-            .get(&record_key(keys, revision))
-            .await?
-            .context("missing unit change record")?;
-        let record: BTreeMap<String, Delta> = serde_json::from_value(value)?;
+        let mut record = BTreeMap::<String, Delta>::new();
+        for keys in homes.values() {
+            if let Some(value) = memory.get(&record_key(keys, revision)).await? {
+                record.extend(serde_json::from_value::<BTreeMap<_, _>>(value)?);
+            }
+        }
+        ensure!(!record.is_empty(), "missing unit change record");
         ensure!(
             record.contains_key(id),
             "unit does not belong to that change"
@@ -529,6 +545,7 @@ impl Edits {
             };
             self.stand(next, &id, standing)?;
         }
+        topology_state::qualify_labels(next);
         Ok(())
     }
 }

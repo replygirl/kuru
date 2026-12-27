@@ -272,6 +272,7 @@ async fn real_store(
     writes.project = Some(format!("project/{}", "a".repeat(64)));
     writes.writer = crate::Writer::Part {
         id: "owner".into(),
+        member: None,
         instruction_sha256: "c".repeat(64),
     };
     writer.store = writer.store.with_provenance(writes.clone());

@@ -38,7 +38,7 @@ impl Harness {
     }
 
     pub fn can_revert_notes(&self, owner: &HistoryOwner) -> bool {
-        self.profile.mode == owner.mode
+        self.profile.storage_mode(&owner.identity) == owner.mode
             && self.profile.units.voiced(&owner.identity)
             && !self.profile.personal_notes(&owner.identity)
             && self
@@ -110,6 +110,23 @@ fn select(text: &str) -> Result<RevisionTarget> {
     })
 }
 
+/// The selected mode, with each stored part bound to the member that keeps
+/// it. A command that names a part needs this to look where the part lives.
+pub async fn stored_profile(
+    memory: &MemoryStore,
+    cwd: &Path,
+    config: &Config,
+) -> Result<ModeProfile> {
+    let mut profile = config.mode_profile(config.mode)?;
+    if profile.has_existing_members() {
+        let project = project_scope(cwd)?;
+        let keys = checked_state_keys(memory.history_scope(&project)?, &profile)?;
+        let stored = topology_state::load(memory, &keys, &profile, None, None).await?;
+        topology_state::bind(&mut profile, &stored.topology)?;
+    }
+    Ok(profile)
+}
+
 /// Resolve a historical identity exactly. A name or alias from today's pool
 /// could refer to a different member at either endpoint.
 pub async fn compare_revisions(
@@ -167,7 +184,7 @@ fn check_owner(
     owner: &HistoryOwner,
 ) -> Result<String> {
     ensure!(
-        profile.mode == owner.mode
+        profile.storage_mode(&owner.identity) == owner.mode
             && profile.units.voiced(&owner.identity)
             && !profile.personal_notes(&owner.identity),
         HistoryRefusal::Ineligible
@@ -185,7 +202,7 @@ pub async fn preview_revert(
     target: &str,
 ) -> Result<RevertPreview> {
     let owner = HistoryOwner {
-        mode: profile.mode,
+        mode: profile.storage_mode(identity),
         identity: identity.to_owned(),
     };
     check_owner(memory, cwd, profile, &owner)?;
@@ -258,10 +275,12 @@ fn project(record: RevisionRecord) -> Result<RevisionDetail> {
             Writer::Part {
                 id,
                 instruction_sha256,
+                ..
             } => (true, id, instruction_sha256),
             Writer::Relationship {
                 id,
                 instruction_sha256,
+                ..
             } => (false, id, instruction_sha256),
         };
         if !seen.insert((part, id, digest)) {
