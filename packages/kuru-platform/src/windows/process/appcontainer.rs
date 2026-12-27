@@ -374,9 +374,12 @@ impl Launch {
             }
         });
         if checked.is_err() {
-            // SAFETY: this is the retained process from our own launch. No
-            // user source has been delivered. Dropping the Job also kills it.
-            unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+            // SAFETY: target the retained process directly even if its
+            // membership in the Job could not be established. The owner
+            // must still confirm root exit and Job quiescence.
+            if unsafe { TerminateProcess(process.as_raw_handle(), 1) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
         }
         checked
     }

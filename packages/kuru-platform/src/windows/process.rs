@@ -187,6 +187,13 @@ pub struct NativeSpawnSpec {
     pub syntax: CommandSyntax,
 }
 
+/// Creation transferred a process to the owner. A failed verification
+/// withholds the channels and still requires termination and a confirmed wait.
+pub struct IsolatedLaunch {
+    pub child: NativeChild,
+    pub channels: io::Result<(Pipe, Pipe)>,
+}
+
 impl NativeSpawnSpec {
     pub fn new(executable: PathBuf, cwd: PathBuf) -> Self {
         Self {
@@ -214,12 +221,16 @@ impl NativeSpawnSpec {
     /// The caller supplies the trusted program, arguments and environment.
     /// Only fixed startup code may run until the bootstrap reports ready
     /// and the caller has successfully retired its package storage.
-    /// The returned pipes carry requests from the child and replies to it.
+    /// Keep the new profile in the caller's empty slot even on creation
+    /// failure so its removal can be checked. On success the pipes carry
+    /// requests from the child and replies to it.
     pub async fn spawn_isolated(
         mut self,
         internet: bool,
-    ) -> io::Result<(NativeChild, Pipe, Pipe, BootstrapStorage)> {
-        if self.lifetime != Lifetime::OwnedJob
+        bootstrap: &mut Option<BootstrapStorage>,
+    ) -> io::Result<IsolatedLaunch> {
+        if bootstrap.is_some()
+            || self.lifetime != Lifetime::OwnedJob
             || !matches!(self.syntax, CommandSyntax::Argv)
             || !self.inherited.is_empty()
             || !matches!(self.stdin, Stdio::Null)
@@ -241,13 +252,33 @@ impl NativeSpawnSpec {
         let (identity, storage) = appcontainer::Identity::create(internet)?;
         self.environment.push((
             "LOCALAPPDATA".into(),
-            storage.local_app_data()?.as_os_str().into(),
+            bootstrap
+                .insert(storage)
+                .local_app_data()?
+                .as_os_str()
+                .into(),
         ));
         self.appcontainer = Some(identity);
-        Ok((self.spawn().await?, requests, replies, storage))
+        let (child, verified) = self.spawn_retained().await?;
+        Ok(IsolatedLaunch {
+            child,
+            channels: verified.map(|()| (requests, replies)),
+        })
     }
 
     pub async fn spawn(self) -> io::Result<NativeChild> {
+        let (mut child, verified) = self.spawn_retained().await?;
+        // Only the internal platform fixture can set a package identity on
+        // this path. Product calls use spawn_isolated and retain the owner.
+        if let Err(error) = verified {
+            child.terminate()?;
+            child.wait(Duration::from_secs(10)).await?;
+            return Err(error);
+        }
+        Ok(child)
+    }
+
+    async fn spawn_retained(self) -> io::Result<(NativeChild, io::Result<()>)> {
         if !self.executable.is_absolute() || !self.cwd.is_absolute() {
             return Err(invalid(
                 "native executable and working directory must be absolute",
@@ -431,9 +462,9 @@ impl NativeSpawnSpec {
         let process_handle = unsafe { OwnedHandle::from_raw_handle(process.hProcess) };
         // SAFETY: same transfer of the primary thread handle.
         let thread = unsafe { OwnedHandle::from_raw_handle(process.hThread) };
-        if let Some(container) = &container {
-            container.resume(&process_handle, &thread, job.as_ref())?;
-        }
+        let verified = container.as_ref().map_or(Ok(()), |container| {
+            container.resume(&process_handle, &thread, job.as_ref())
+        });
         #[cfg(test)]
         if self.suspended && container.is_none() {
             security_probe::own(&process_handle, &thread, job.as_ref())?;
@@ -442,7 +473,7 @@ impl NativeSpawnSpec {
         // Creation and any suspended verification are synchronous. Closing
         // inherited parent endpoints permits genuine EOF.
         drop(inherited);
-        Ok(NativeChild {
+        let child = NativeChild {
             #[cfg(test)]
             _security: self.security,
             process: process_handle,
@@ -454,7 +485,8 @@ impl NativeSpawnSpec {
             stdin,
             stdout,
             stderr,
-        })
+        };
+        Ok((child, verified))
     }
 }
 

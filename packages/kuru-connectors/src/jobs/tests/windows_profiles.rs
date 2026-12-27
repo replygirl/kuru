@@ -313,35 +313,76 @@ if ($LASTEXITCODE -ne 0) {{ throw "child failed $LASTEXITCODE" }}
     Ok(())
 }
 
+async fn wait_ready(jobs: &SessionJobs, handle: &str) -> Result<()> {
+    timeout(crate::IO_TIMEOUT, async {
+        let mut observed = String::new();
+        loop {
+            let update = jobs.read(handle)?;
+            ensure!(update.job.status == JobStatus::Running, "{update:?}");
+            observed.push_str(&update.stdout);
+            if observed.contains("ready") {
+                break Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .context("no readiness from background shell")?
+}
+
+#[tokio::test]
+async fn windows_failed_storage_retirement_is_visible_on_stop_and_shutdown() -> Result<()> {
+    use kuru_platform::fs::{NameRetention, Privacy};
+    warm_up_stock_powershell_engine().await?;
+    let fixture = Fixture::new()?;
+    let host = fixture.host(ShellProfile::WorkspaceWrite, false)?;
+    let jobs = host.session_jobs("active");
+    let source = r#"
+$ErrorActionPreference = 'Stop'
+Set-Content "$env:TEMP\lock" busy
+Set-Content location $env:TEMP -NoNewline
+[Console]::WriteLine('ready')
+[Console]::Out.Flush()
+Start-Sleep -Seconds 120
+"#;
+    let handle = start(&host, source, scope(), Arc::new(())).await?;
+    wait_ready(&jobs, &handle).await?;
+    let scratch = PathBuf::from(fs::read_to_string(fixture.root.join("location"))?);
+    ensure!(
+        scratch
+            .file_name()
+            .is_some_and(|s| s.to_string_lossy().starts_with("kuru-shell-"))
+    );
+    let cleanup = Directory::open(&scratch, Privacy::OwnerOnly, NameRetention::Movable)?;
+    let pinned = Directory::open(&scratch, Privacy::OwnerOnly, NameRetention::Pinned)?;
+    let lock = pinned.read("lock".as_ref())?;
+    let stopped = jobs.stop(&handle).await;
+    let shutdown = host.shutdown().await;
+    drop((lock, pinned));
+    cleanup.remove_tree()?;
+    ensure!(!scratch.try_exists()?);
+    assert_eq!(stopped?.status, JobStatus::Failed);
+    let message = shutdown.unwrap_err().to_string();
+    ensure!(message.contains("storage cleanup failed"), "{message}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn windows_isolated_commands_cancel_and_stop_their_descendants_before_release() -> Result<()>
 {
     warm_up_stock_powershell_engine().await?;
-    let f = Fixture::new()?;
     let wait = r#"
-& "$PSHOME\powershell.exe" -NoLogo -NoProfile -NonInteractive -OutputFormat Text -Command "Write-Output 'ready'; Start-Sleep -Seconds 120" |
+& "$PSHOME\powershell.exe" -NoLogo -NoProfile -NonInteractive -OutputFormat Text -Command "1..60 | ForEach-Object { Write-Output 'ready'; Start-Sleep -Seconds 2 }" |
     ForEach-Object { [Console]::WriteLine($_); [Console]::Out.Flush() }
 "#;
-    for profile in [ShellProfile::ReadOnly, ShellProfile::WorkspaceWrite] {
+    let exercise = async |profile: ShellProfile| -> Result<()> {
+        let f = Fixture::new()?;
         let host = f.host(profile, false)?;
         let jobs = host.session_jobs("active");
         let lease = Arc::new(());
         let held = Arc::downgrade(&lease);
         let handle = start(&host, wait, scope(), lease).await?;
-        timeout(crate::IO_TIMEOUT, async {
-            let mut observed = String::new();
-            loop {
-                let update = jobs.read(&handle)?;
-                ensure!(update.job.status == JobStatus::Running, "{update:?}");
-                observed.push_str(&update.stdout);
-                if observed.contains("ready") {
-                    break Ok::<_, anyhow::Error>(());
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .context("no readiness from background descendant")??;
+        wait_ready(&jobs, &handle).await?;
         ensure!(held.upgrade().is_some());
         let status = jobs.stop(&handle).await?;
         ensure!(
@@ -349,15 +390,37 @@ async fn windows_isolated_commands_cancel_and_stop_their_descendants_before_rele
             "{status:?}"
         );
         ensure!(held.upgrade().is_none());
-        let error = host
-            .execute("shell", json!({"command": wait, "timeout_ms": 1500}))
-            .await
-            .unwrap_err();
-        ensure!(error.to_string().contains("timed out"), "{error:#}");
+        // Verify the timeout stopped a live tree. A timeout during
+        // initialization by itself is insufficient evidence.
         let progress = crate::ShellProgress::new();
         let lease = Arc::new(());
         let held = Arc::downgrade(&lease);
         let who = origin("north");
+        let error = host
+            .execute_for_actor_with_context_progress_and_lifetime(
+                "shell",
+                json!({"command":wait,"timeout_ms":20000}),
+                None,
+                None,
+                &who,
+                Some(&progress),
+                Some(lease),
+            )
+            .await
+            .result
+            .unwrap_err();
+        ensure!(error.to_string().contains("timed out"), "{error:#}");
+        ensure!(
+            progress
+                .snapshot()
+                .stdout
+                .is_some_and(|output| output.text.contains("ready")),
+            "deadline expired before descendant readiness: {error:#}"
+        );
+        ensure!(held.upgrade().is_none());
+        let progress = crate::ShellProgress::new();
+        let lease = Arc::new(());
+        let held = Arc::downgrade(&lease);
         let command = if profile == ShellProfile::WorkspaceWrite {
             format!(
                 "Set-Content location $env:TEMP -NoNewline\nSet-Content \"$env:TEMP\\test\" created\n{wait}"
@@ -386,6 +449,11 @@ async fn windows_isolated_commands_cancel_and_stop_their_descendants_before_rele
             let scratch = fs::read_to_string(location)?;
             ensure!(scratch.contains("kuru-shell-") && !Path::new(&scratch).try_exists()?);
         }
-    }
+        Ok(())
+    };
+    tokio::try_join!(
+        exercise(ShellProfile::ReadOnly),
+        exercise(ShellProfile::WorkspaceWrite)
+    )?;
     Ok(())
 }

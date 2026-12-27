@@ -3522,12 +3522,17 @@ pub(crate) async fn windows_shell_owned(
         spec.stdout = Stdio::Pipe;
         spec.stderr = Stdio::Pipe;
         control.check_launch()?;
-        let (child, requests, replies, storage) = spec
-            .spawn_isolated(boundary.internet())
+        let launch = spec
+            .spawn_isolated(boundary.internet(), &mut boundary.bootstrap)
             .await
             .map_err(|_| SetupRefused("Windows process isolation unavailable"))?;
-        *retained = Some(child);
-        boundary.bootstrap = Some(storage);
+        let child = retained.insert(launch.child);
+        let Ok((requests, replies)) = launch.channels else {
+            // The root was created, even when the token or Job check failed.
+            // The retained worker must settle it before any setup retry.
+            native_cleanup::terminate_job(child, Some(&control.clock)).await?;
+            return Err(SetupRefused("Windows process isolation verification failed").into());
+        };
         Some((Channel { requests, replies }, boundary))
     } else {
         let environment = windows_shell_environment(std::env::vars_os(), &system_directory)?;

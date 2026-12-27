@@ -448,6 +448,48 @@ async fn a_process_that_cannot_join_the_owned_job_never_runs() -> io::Result<()>
     Ok(())
 }
 
+#[tokio::test]
+async fn rejected_isolated_creation_retains_storage_and_any_created_process() -> io::Result<()> {
+    let system = system_directory()?;
+    for missing in [true, false] {
+        let executable = if missing {
+            system.join(format!("kuru-absent-{}.exe", uuid::Uuid::new_v4()))
+        } else {
+            system.join(r"WindowsPowerShell\v1.0\powershell.exe")
+        };
+        let mut spec = NativeSpawnSpec::new(executable, system.clone());
+        spec.args = ["-NoProfile", "-NonInteractive", "-Command", "'unexpected'"]
+            .map(OsString::from)
+            .to_vec();
+        spec.environment.push((
+            "SystemRoot".into(),
+            system.parent().unwrap().as_os_str().into(),
+        ));
+        spec.stdout = Stdio::Pipe;
+        spec.stderr = Stdio::Pipe;
+        // Omit atomic Job assignment so the suspended token check must fail.
+        spec.suspended = true;
+        let mut storage = None;
+        let result = spec.spawn_isolated(false, &mut storage).await;
+        if missing {
+            assert_eq!(result.err().unwrap().kind(), io::ErrorKind::NotFound);
+        } else {
+            let launch = result?;
+            assert!(launch.channels.is_err());
+            let mut child = launch.child;
+            child.terminate()?;
+            child.wait(LIMIT).await?;
+            let mut byte = [0];
+            let mut read = child.take_stdout().unwrap();
+            assert_eq!(tokio::time::timeout(LIMIT, read.read(&mut byte)).await??, 0);
+        }
+        let mut profile = storage.unwrap();
+        profile.retire()?;
+        assert!(!profile.root.try_exists()?);
+    }
+    Ok(())
+}
+
 #[test]
 fn observed_operations_distinguish_aliases_and_reject_duplicates() {
     let text = "root-git-denied\r\nroot-git-alias-allowed\r\ndescendant-git-allowed\r\n";

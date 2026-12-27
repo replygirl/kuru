@@ -151,6 +151,8 @@ impl Job {
     fn status_at(&self, state: &State) -> JobStatus {
         match state.outcome {
             Some(_) if self.owner.has_owners() => JobStatus::CleanupUnconfirmed,
+            #[cfg(windows)]
+            _ if self.owner.storage_failed() => JobStatus::Failed,
             Some(outcome) => outcome,
             None if state.stalled => JobStatus::CleanupUnconfirmed,
             None if state.launched => JobStatus::Running,
@@ -512,6 +514,11 @@ impl Jobs {
                 .iter()
                 .any(|info| info.status == JobStatus::CleanupUnconfirmed),
             "shell job cleanup unconfirmed, native ownership retained"
+        );
+        #[cfg(windows)]
+        ensure!(
+            !jobs.iter().any(|job| job.owner.storage_failed()),
+            "Windows shell job storage cleanup failed"
         );
         self.table()
             .jobs
