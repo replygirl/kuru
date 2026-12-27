@@ -445,9 +445,14 @@ copies as long as the helper advances. Two minutes without a completed step
 or image transfer triggers a stall report. Connection startup and incomplete
 messages have shorter limits. Only the final acknowledgment and verification
 of the installed file establish that replacement succeeded.
-Close other old Kuru instances if
-cleanup remains pending. Rerunning the normal PowerShell installer reconciles
-the private receipt, including an interrupted update where `kuru.exe` is absent.
+If the helper cannot confirm removal of the old executable because Windows
+denies access to its name, it checks for disappearance for up to two seconds.
+The helper never retries deletion during this wait. If the name remains
+occupied or removal is unconfirmed, the helper retains recovery evidence.
+Close other old Kuru instances if cleanup remains pending.
+
+Rerunning the normal PowerShell installer reconciles the private receipt,
+including an interrupted update where `kuru.exe` is absent.
 It refuses an unknown replacement at that path. A verified helper cache entry is
 retained for recovery and occupies approximately one executable per updated
 current-version digest, under `$XDG_CACHE_HOME\kuru\update-helpers` when that
