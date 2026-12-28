@@ -25,11 +25,10 @@ only on `replygirl/kuru`. Configure these repository Actions values:
 | `RELEASE_APP_PRIVATE_KEY` | Secret | App key used to mint a short-lived installation token |
 | `ANTHROPIC_API_KEY_COMMUNIQUE` | Secret | Dedicated API key used only by release-notes generation |
 
-The notes step exposes the scoped Anthropic secret to Communiqué as
-`OPENAI_API_KEY` for its OpenAI-compatible wire adapter, which calls Anthropic.
-Keep the repository secret named `ANTHROPIC_API_KEY_COMMUNIQUE`; no generic
-`OPENAI_API_KEY` or `ANTHROPIC_API_KEY` repository secret is needed. Do not place
-credentials in configuration files.
+The release preflight checks that `ANTHROPIC_API_KEY_COMMUNIQUE` is set. The
+notes step passes that same secret to Communiqué as `ANTHROPIC_API_KEY`.
+Keep the scoped repository secret name. No other provider secret is needed.
+Keep credentials out of configuration files.
 
 The app needs a narrow exception to the rule requiring a pull request before a
 release version commit can reach main. Keep the separate rules requiring signed
@@ -45,7 +44,7 @@ The build job has `contents: read` and `pages: read`; only the deploy job receiv
 `pages: write` and `id-token: write`. There is no standalone Pages workflow.
 
 Release notes run on Ubuntu with the delivery package's task-scoped Cocogitto
-7.0.0 and Communiqué 1.5.0 pins. Native archive build jobs use only the Rust
+7.0.0 and Communiqué 1.12.0 pins. Native archive build jobs use only the Rust
 packaging task and do not need the notes toolchain. Full maintainer tests and notes generation run on
 Linux, Apple Silicon macOS or Windows x86_64. App installation does not require these tools.
 
@@ -662,27 +661,21 @@ gets no new "protocol is incompatible" refusal.
 ## Notes model and configuration
 
 `communique.toml` uses top-level `context` and `system_extra` plus `[defaults]`.
-The pinned tool is Communiqué 1.5.0. It uses `claude-sonnet-5` through
-Anthropic's official OpenAI-compatible endpoint. `provider = "openai"` selects
-the wire format; requests go directly to `https://api.anthropic.com/v1`, and the
-model and credentials remain Anthropic's. Only the notes step maps the existing
-`ANTHROPIC_API_KEY_COMMUNIQUE` secret to the adapter's `OPENAI_API_KEY` environment
-variable. No additional secret is needed.
+Kuru leaves the model, provider and endpoint unset. [Communiqué 1.12.0](https://github.com/jdx/communique/releases/tag/v1.12.0)
+defaults to Claude Opus 5.6 (`claude-opus-5-6`) and calls Anthropic's native
+Messages API. [Anthropic requires 30-day retention](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements)
+unless the organization qualifies for zero retention with this model.
+Standard API accounts already meet the requirement. Check the default and
+account requirements when upgrading Communiqué.
 
-Communiqué 1.3.5's native Anthropic parser could not deserialize Claude 5
-thinking blocks; the compatibility response omits those blocks while retaining
-tool calls. Communiqué 1.4.0 added native replay of signed thinking blocks, and
-a delivery fixture shows the pinned native adapter now accepts a thinking
-response. Kuru keeps the compatibility route until multi-turn tool replay with
-signed thinking blocks is verified against the live API with the pinned model. This compatibility route cannot configure an
-`anthropic-workspace-id` header; use a key scoped to the intended workspace.
-
-Kuru includes the path and introduction of each selected product guide at the
-exact release commit. The introduction ends at the first `## ` heading or the
-end of the page. Communiqué can read the complete guides in the checkout for
-details. The selected source determines current behavior because older commits
-can describe superseded designs. Keep the introductions, project context and
-any initial inventory within the combined 100,000-byte input limit.
+Kuru includes the complete frameworks, memory, sessions, authentication,
+configuration and first conversation guides in the initial request. Each guide
+carries its path and the exact release commit. Use those sources for current
+behavior because older commits can describe superseded designs. Kuru allows
+512 KiB (524,288 UTF-8 bytes) for the combined context, including the project
+description, release identifiers, guides and any initial inventory. Generation
+stops before calling Communiqué if that limit is exceeded. Communiqué adds
+commit history and tool results separately.
 
 Generation requires a clean checkout, including no nonignored untracked files,
 because repository search can read those too. Ignored build outputs may remain.
@@ -691,19 +684,17 @@ This matters because Communiqué's automatic first-release log uses `ROOT..HEAD`
 which omits the root commit itself. Notes are generated against the selected
 commit before the remote tag is created; the context supplies the target version.
 The native wrapper preserves complete generated Markdown in the notes artifact
-after checking that it is a nonempty regular UTF-8 file of at most 100 KB.
+after checking that it is a nonempty regular UTF-8 file of at most 100,000 bytes.
 Word and bullet targets guide the writing; exceeding them does not discard the
-draft or fail publication. Real-tool fixtures exercise compatible API requests,
-tool-result replay, failure cleanup and complete output preservation. These
-checks establish the delivery contract; generated prose remains fallible. Inspect actual notes against
-the selected source, including defaults, provider identities and configuration
-persistence. A successful notes job is not evidence that every claim is accurate.
+draft or fail publication. Local fixtures exercise the pinned client's native
+requests, replay of signed thinking blocks and tool results, failure cleanup
+and complete output preservation. Inspect generated notes against the selected
+source, including defaults, provider identities and configuration persistence.
 
-Upstream contracts: [Cocogitto versioning](https://docs.cocogitto.io/guide/bump.html),
-[Communiqué configuration](https://github.com/jdx/communique/blob/v1.5.0/src/config.rs),
-[Communiqué OpenAI adapter](https://github.com/jdx/communique/blob/v1.5.0/src/providers/openai.rs),
-[Anthropic API compatibility](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk),
-[Claude Sonnet 5 response changes](https://platform.claude.com/docs/en/models/sonnet-5/whats-new-sonnet-5).
+See [Cocogitto versioning](https://docs.cocogitto.io/guide/bump.html),
+[Communiqué configuration](https://github.com/jdx/communique/blob/v1.12.0/src/config.rs),
+[model selection](https://github.com/jdx/communique/blob/v1.12.0/src/generate.rs)
+and the [native Anthropic adapter](https://github.com/jdx/communique/blob/v1.12.0/src/providers/anthropic.rs).
 
 ## Recover an interrupted run
 

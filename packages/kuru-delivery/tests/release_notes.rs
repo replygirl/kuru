@@ -153,19 +153,18 @@ impl Drop for Api {
         self.task.abort();
     }
 }
-fn tool_call(id: &str, name: &str, arguments: Value) -> Value {
+fn thinking_block() -> Value {
+    json!({"type": "thinking", "thinking": "", "signature": "fixture-signature"})
+}
+
+fn tool_call(id: &str, name: &str, input: Value) -> Value {
     json!({
-        "choices": [{
-            "message": {
-                "role": "assistant", "content": null,
-                "tool_calls": [{
-                    "id": id, "type": "function",
-                    "function": {"name": name, "arguments": arguments.to_string()}
-                }]
-            },
-            "finish_reason": "tool_calls"
-        }],
-        "usage": {"prompt_tokens": 20, "completion_tokens": 10}
+        "content": [
+            thinking_block(),
+            {"type": "tool_use", "id": id, "name": name, "input": input}
+        ],
+        "stop_reason": "tool_use",
+        "usage": {"input_tokens": 20, "output_tokens": 10}
     })
 }
 impl Api {
@@ -175,11 +174,8 @@ impl Api {
             let reply = reply.clone();
             async move {
                 let path = request.uri().path().to_owned();
-                let authorized = if matches!(reply, Reply::NativeThinking) {
-                    request.headers().get("x-api-key").is_some_and(|value| value == "fixture-key")
-                } else {
-                    request.headers().get("authorization").is_some_and(|value| value == "Bearer fixture-key")
-                };
+                let authorized = request.headers().get("x-api-key").is_some_and(|value| value == "fixture-key")
+                    && !request.headers().contains_key("authorization");
                 let body: Value = serde_json::from_slice(&to_bytes(request.into_body(), 4 * 1024 * 1024).await.unwrap()).unwrap();
                 let turn = {
                     let mut calls = calls.lock().unwrap();
@@ -195,7 +191,7 @@ impl Api {
                     Reply::Unauthorized => (StatusCode::UNAUTHORIZED, json!({"error": {"message": "sensitive provider payload: fixture-key"}})),
                     Reply::Malformed => (StatusCode::OK, json!({"unexpected": "provider payload"})),
                     Reply::NativeThinking => (StatusCode::OK, json!({
-                        "content": [{"type": "thinking", "thinking": "", "signature": "fixture"}, {"type": "text", "text": "# Notes\nNative thinking response."}],
+                        "content": [thinking_block(), {"type": "text", "text": "# Notes\nNative thinking response."}],
                         "stop_reason": "end_turn", "usage": {"input_tokens": 10, "output_tokens": 10}
                     })),
                 };
@@ -215,7 +211,7 @@ impl Api {
     }
     fn options(&self) -> ProviderOptions {
         ProviderOptions {
-            endpoint: Some(format!("{}/v1", self.endpoint)),
+            endpoint: Some(self.endpoint.clone()),
             api_key: Some("fixture-key".into()),
             omit_github_context: true,
         }
@@ -234,15 +230,12 @@ async fn initial_root_inventory_and_previous_release_are_in_supported_config() {
     assert!(context.contains("initial persistent peer harness"));
     assert!(context.contains("Cargo.toml"));
     assert!(context.contains("Target release: v0.1.0"));
-    assert_eq!(
-        config["defaults"]["model"].as_str(),
-        Some("claude-sonnet-5")
-    );
-    assert_eq!(config["defaults"]["provider"].as_str(), Some("openai"));
-    assert_eq!(
-        config["defaults"]["base_url"].as_str(),
-        Some("https://api.anthropic.com/v1")
-    );
+    for key in ["model", "provider", "base_url"] {
+        assert!(
+            config["defaults"].get(key).is_none(),
+            "unexpected {key} override"
+        );
+    }
     for expected in [
         COMMITTED_FRAMEWORKS,
         "Codex owns login.",
@@ -265,7 +258,7 @@ async fn initial_root_inventory_and_previous_release_are_in_supported_config() {
     assert!(!text.contains("Initial implementation inventory"));
 }
 #[tokio::test]
-async fn actual_communique_compatible_adapter_reads_source_then_submits_notes() {
+async fn actual_communique_replays_anthropic_thinking_and_source_before_submitting_notes() {
     let repo = Fixture::new().await;
     let api = Api::new(Reply::Notes(NOTES_BODY.into())).await;
     let output = repo.path().join("notes.md");
@@ -277,9 +270,10 @@ async fn actual_communique_compatible_adapter_reads_source_then_submits_notes() 
     let calls = api.calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 2);
     for call in &calls {
-        assert_eq!(call.path, "/v1/chat/completions");
+        assert_eq!(call.path, "/v1/messages");
         assert!(call.authorized);
-        assert_eq!(call.body["model"], "claude-sonnet-5");
+        // Review changes in the upstream default when upgrading Communiqué.
+        assert_eq!(call.body["model"], "claude-opus-5-6");
         assert_eq!(call.body["max_tokens"], 16384);
         for absent in [
             "thinking",
@@ -299,15 +293,20 @@ async fn actual_communique_compatible_adapter_reads_source_then_submits_notes() 
     assert!(request.to_string().contains("Target release: v0.1.0"));
     assert!(request.get("thinking").is_none());
     let messages = calls[1].body["messages"].as_array().unwrap();
-    assert!(messages.iter().any(|message| message["role"] == "assistant"
-        && message["tool_calls"][0]["id"] == "read-fixture"));
-    let result = messages
-        .iter()
-        .find(|message| message["role"] == "tool")
-        .unwrap();
-    assert_eq!(result["tool_call_id"], "read-fixture");
+    let [_, assistant, result] = messages.as_slice() else {
+        panic!("expected a user request, an assistant tool call and its result");
+    };
+    assert_eq!(assistant["role"], "assistant");
+    assert_eq!(
+        assistant["content"],
+        tool_call("read-fixture", "read_file", json!({"path": FRAMEWORKS}))["content"]
+    );
+    assert_eq!(result["role"], "user");
+    let block = &result["content"][0];
+    assert_eq!(block["type"], "tool_result");
+    assert_eq!(block["tool_use_id"], "read-fixture");
     assert!(
-        result["content"]
+        block["content"]
             .as_str()
             .unwrap()
             .contains(COMMITTED_FRAMEWORKS)
@@ -319,7 +318,7 @@ async fn actual_communique_compatible_adapter_reads_source_then_submits_notes() 
 async fn hook_environment_cannot_redirect_communique_source_tools() {
     repository_environment::ForeignRepository::new()
         .assert_test_isolated(
-            "actual_communique_compatible_adapter_reads_source_then_submits_notes",
+            "actual_communique_replays_anthropic_thinking_and_source_before_submitting_notes",
         )
         .await;
 }
@@ -399,10 +398,10 @@ async fn real_release_cli_generates_notes_and_reports_invalid_sha() {
     let api = Api::new(Reply::Notes(NOTES_BODY.into())).await;
     let output = repo.path().join("notes.md");
     let mut config: toml::Value = toml::from_str(include_str!("../../../communique.toml")).unwrap();
-    config["defaults"].as_table_mut().unwrap().insert(
-        "base_url".into(),
-        toml::Value::String(format!("{}/v1", api.endpoint)),
-    );
+    config["defaults"]
+        .as_table_mut()
+        .unwrap()
+        .insert("base_url".into(), toml::Value::String(api.endpoint.clone()));
     fs::write(
         repo.path().join("communique.toml"),
         toml::to_string(&config).unwrap(),
@@ -416,7 +415,7 @@ async fn real_release_cli_generates_notes_and_reports_invalid_sha() {
             .arg(repo.path())
             .args(["notes", "--version", "0.1.0", "--sha", &head, "--output"])
             .arg(&output)
-            .env("OPENAI_API_KEY", "fixture-key")
+            .env("ANTHROPIC_API_KEY", "fixture-key")
             .env_remove("GITHUB_TOKEN")
             .env_remove("GH_TOKEN")
             .kill_on_drop(true)
@@ -460,34 +459,39 @@ async fn real_release_cli_generates_notes_and_reports_invalid_sha() {
 }
 
 #[tokio::test]
-async fn large_guides_keep_each_introduction_and_the_exact_source_paths() {
+async fn large_guides_reach_the_first_provider_request_in_full() {
     let repo = Fixture::new().await;
-    let memory = "apps/kuru-docs/concepts/memory.md";
-    for (path, intro) in [
-        (FRAMEWORKS, COMMITTED_FRAMEWORKS),
-        (memory, "# Memory\nDurable turns."),
-    ] {
-        let detail = "Long example.\n".repeat(4_000);
-        fs::write(
-            repo.path().join(path),
-            format!("{intro}\n\n## Details\n\n{detail}"),
-        )
-        .unwrap();
+    let detail = "Long example.\n".repeat(4_000);
+    let guides = [
+        (
+            FRAMEWORKS,
+            format!("{COMMITTED_FRAMEWORKS}\n## Details\n\n{detail}Final framework."),
+        ),
+        (
+            "apps/kuru-docs/concepts/memory.md",
+            format!("# Memory\nDurable turns.\n\n## Details\n\n{detail}Final memory."),
+        ),
+    ];
+    for (path, page) in &guides {
+        fs::write(repo.path().join(path), page).unwrap();
     }
     let head = repo.commit("docs: expand the guides").await;
-    let (text, _) = notes::configuration(repo.path(), &head, version("0.1.0"))
+    let api = Api::new(Reply::Notes(NOTES_BODY.into())).await;
+    repo.generate(&api, &repo.path().join("notes.md"))
         .await
         .unwrap();
-    let config: toml::Value = toml::from_str(&text).unwrap();
-    let context = config["context"].as_str().unwrap();
-    assert!(context.len() <= 100_000);
-    for path in [FRAMEWORKS, memory] {
-        assert!(context.contains(&format!("{path} @ {head}")));
+    let calls = api.calls.lock().unwrap();
+    let prompt = calls[0].body["messages"][0]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    for (path, page) in &guides {
+        assert!(
+            prompt.contains(&format!("{path} @ {head}")),
+            "missing source for {path}"
+        );
+        assert!(prompt.contains(page), "missing complete guide for {path}");
     }
-    assert!(context.contains(COMMITTED_FRAMEWORKS));
-    assert!(context.contains("Durable turns."));
-    assert!(context.contains("Quiet ambient motion."));
-    assert!(!context.contains("Long example."));
+    assert!(prompt.contains("Quiet ambient motion."));
 }
 
 #[tokio::test]
@@ -518,13 +522,34 @@ async fn snapshots_ignore_uncommitted_edits_and_generation_refuses_dirty_tools()
     assert!(api.calls.lock().unwrap().is_empty());
     assert!(!output.exists());
     repo.assert_no_tag().await;
+}
 
-    fs::write(
-        repo.path().join("communique.toml"),
-        include_str!("../../../communique.toml"),
-    )
-    .unwrap();
-    fs::write(repo.path().join(FRAMEWORKS), "x".repeat(100_001)).unwrap();
+#[tokio::test]
+async fn notes_context_enforces_its_combined_utf8_byte_budget() {
+    const BUDGET: usize = 512 * 1024;
+    let repo = Fixture::new().await;
+    let context_len = |text: &str| {
+        toml::from_str::<toml::Value>(text).unwrap()["context"]
+            .as_str()
+            .unwrap()
+            .len()
+    };
+    let (text, _) = notes::configuration(repo.path(), &repo.head().await, version("0.1.0"))
+        .await
+        .unwrap();
+    let padding = BUDGET - context_len(&text) - 'é'.len_utf8();
+    let page = format!(
+        "{}é{}",
+        COMMITTED_FRAMEWORKS.trim_end(),
+        "x".repeat(padding)
+    );
+    fs::write(repo.path().join(FRAMEWORKS), &page).unwrap();
+    let head = repo.commit("docs: fill the context exactly").await;
+    let (text, _) = notes::configuration(repo.path(), &head, version("0.1.0"))
+        .await
+        .unwrap();
+    assert_eq!(context_len(&text), BUDGET);
+    fs::write(repo.path().join(FRAMEWORKS), format!("{page}x")).unwrap();
     let head = repo.commit("docs: oversized framework context").await;
     let error = notes::configuration(repo.path(), &head, version("0.1.0"))
         .await
@@ -538,42 +563,7 @@ async fn actual_native_anthropic_adapter_accepts_claude_five_thinking() {
     let repo = Fixture::new().await;
     let api = Api::new(Reply::NativeThinking).await;
     let output = repo.path().join("notes.md");
-    // Explicitly exercise the native adapter, with its own fake key. Communiqué
-    // 1.4.0 replays signed thinking blocks; 1.3.5 rejected this response shape.
-    // Release configuration still selects the compatibility route.
-    let result = tokio::time::timeout(
-        test_timeout(),
-        release::rooted_command(repo.path(), "communique")
-            .arg("--config")
-            .arg(repo.path().join("communique.toml"))
-            .args([
-                "generate",
-                "v0.1.0",
-                "--provider",
-                "anthropic",
-                "--model",
-                "claude-sonnet-5",
-                "--base-url",
-                &api.endpoint,
-                "--output",
-            ])
-            .arg(&output)
-            .kill_on_drop(true)
-            .env("ANTHROPIC_API_KEY", "fixture-key")
-            .env_remove("OPENAI_API_KEY")
-            .env_remove("LLM_API_KEY")
-            .env_remove("GITHUB_TOKEN")
-            .env_remove("GH_TOKEN")
-            .output(),
-    )
-    .await
-    .expect("native protocol fixture timed out")
-    .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    repo.generate(&api, &output).await.unwrap();
     let notes = fs::read_to_string(&output).unwrap();
     assert!(notes.contains("Native thinking response."), "{notes}");
     {
@@ -581,7 +571,7 @@ async fn actual_native_anthropic_adapter_accepts_claude_five_thinking() {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].path, "/v1/messages");
         assert!(calls[0].authorized);
-        assert_eq!(calls[0].body["model"], "claude-sonnet-5");
+        assert_eq!(calls[0].body["max_tokens"], 16384);
     }
     repo.assert_no_tag().await;
 }
