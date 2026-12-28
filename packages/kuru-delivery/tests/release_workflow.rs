@@ -1351,12 +1351,15 @@ fn release_tool_derivation_rejects_conditional_installs_and_unmodelled_configura
         findings("build-docs", setup, &format!("{setup}        shell: sh\n")),
         [unmodelled("build-docs", "step 4 sets `shell`")]
     );
-    let version_env = "          OPENAI_API_KEY: ${{ secrets.ANTHROPIC_API_KEY_COMMUNIQUE }}\n";
+    let notes_env = concat!(
+        "      - name: Generate notes without publishing\n        env:\n",
+        "          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY_COMMUNIQUE }}\n",
+    );
     assert_eq!(
         findings(
             "notes",
-            version_env,
-            &format!("{version_env}          MISE_ENV: release\n")
+            notes_env,
+            &format!("{notes_env}          MISE_ENV: release\n")
         ),
         [unmodelled(
             "notes",
@@ -1418,7 +1421,7 @@ fn release_tool_derivation_rejects_conditional_installs_and_unmodelled_configura
         findings(
             "notes",
             test_tools,
-            "          GITHUB_TOKEN: ${{ github.token }}\n        run: mise install aqua:cocogitto/cocogitto@7.0.0 github:jdx/communique@1.5.0\n"
+            "          GITHUB_TOKEN: ${{ github.token }}\n        run: mise install aqua:cocogitto/cocogitto@7.0.0 github:jdx/communique@1.12.0\n"
         ),
         Vec::<String>::new()
     );

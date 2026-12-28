@@ -533,7 +533,9 @@ fn launch_bounds_take_their_recorded_derivations() {
                     "fntest_timeout()->Duration{launch_budget::until_job_deadline()}",
                     1,
                 ),
-                ("test_timeout(),", 4),
+                // One shared Communiqué fixture and two release CLI launches.
+                ("tokio::time::timeout(", 3),
+                ("tokio::time::timeout(test_timeout(),", 3),
                 ("from_secs(30)", 0),
             ][..],
         ),

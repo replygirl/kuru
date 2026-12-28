@@ -46,7 +46,7 @@ repair only that cache with `mise -C apps/kuru-docs install --force npm`.
 The delivery package activates Cocogitto and Communiqué only for its tests,
 combined coverage and release tasks. Its `setup` task preinstalls those tools
 with mise's `--include-task-tools` option; lean CI jobs use `setup:test-tools`
-to install only those two exact package-owned pins. Communiqué 1.5.0 provides Linux x86_64
+to install only those two exact package-owned pins. Communiqué 1.12.0 provides Linux x86_64
 and arm64, macOS arm64 and Windows x86_64 and arm64 binaries, which cover every supported
 platform for the full maintainer gate.
 

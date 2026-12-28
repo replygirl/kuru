@@ -117,7 +117,7 @@ URL, Markdown and MCP dependency paths. `Cargo.lock` records `ctutils` 0.4.9,
 | `oxfmt` (docs app) | `0.70.0` |
 | `oxlint` (docs app) | `1.85.0` |
 | Cocogitto (delivery package) | `7.0.0` |
-| Communiqué (delivery package) | `1.5.0` |
+| Communiqué (delivery package) | [1.12.0](https://github.com/jdx/communique/releases/tag/v1.12.0) (2026-12-28 refresh) |
 | mise (CI; root `min_version` soft) | `2026.9.18` |
 
 mr-boxington's exact pin and signed lock entries cover every supported platform.

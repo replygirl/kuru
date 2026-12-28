@@ -3,7 +3,7 @@ use crate::release::{Version, checked_sha, git, rooted_command, workspace_versio
 use anyhow::{Context, Result, ensure};
 use std::{fs, io::Write, path::Path, time::Duration};
 
-const MAX_CONTEXT_BYTES: usize = 100_000;
+const MAX_CONTEXT_BYTES: usize = 512 * 1024;
 const PRODUCT_DOCS: [&str; 6] = [
     "apps/kuru-docs/concepts/frameworks.md",
     "apps/kuru-docs/concepts/memory.md",
@@ -88,17 +88,12 @@ pub async fn configuration(
     }
     append_context(
         &mut context,
-        "\n\nProduct guide introductions from the exact source commit. \
-         Read the full files at the listed paths for details.\n",
+        "\n\nCurrent product documentation (authoritative for present behavior at the exact source commit):\n",
     )?;
     for path in PRODUCT_DOCS {
         append_context(&mut context, &format!("\n--- {path} @ {candidate} ---\n"))?;
         let page = git(root, &["show", &format!("{candidate}:{path}")]).await?;
-        // Each guide opens with an overview before its first level-two heading.
-        let introduction = page
-            .split_once("\n## ")
-            .map_or(page.as_str(), |(intro, _)| intro);
-        append_context(&mut context, introduction)?;
+        append_context(&mut context, &page)?;
     }
     table.insert("context".into(), toml::Value::String(context));
     let defaults = table
@@ -119,7 +114,7 @@ pub async fn configuration(
 }
 
 /// Explicit provider controls for isolated contract fixtures. Normal releases
-/// inherit their configured API key and use the configured HTTPS URL.
+/// inherit the scoped API key and use Communiqué's default endpoint.
 #[derive(Default)]
 pub struct ProviderOptions {
     pub endpoint: Option<String>,
@@ -173,7 +168,7 @@ pub async fn generate(
         command.args(["--base-url", endpoint]);
     }
     if let Some(key) = &provider.api_key {
-        command.env("OPENAI_API_KEY", key);
+        command.env("ANTHROPIC_API_KEY", key);
     }
     if provider.omit_github_context {
         command.env_remove("GITHUB_TOKEN").env_remove("GH_TOKEN");

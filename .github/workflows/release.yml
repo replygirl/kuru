@@ -595,8 +595,7 @@ jobs:
         run: mise run //packages/kuru-delivery:setup:test-tools
       - name: Generate notes without publishing
         env:
-          # Communiqué's OpenAI wire adapter calls Anthropic's compatibility API.
-          OPENAI_API_KEY: ${{ secrets.ANTHROPIC_API_KEY_COMMUNIQUE }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY_COMMUNIQUE }}
           GITHUB_TOKEN: ${{ github.token }}
           RELEASE_SHA: ${{ needs.bump.outputs.sha }}
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
