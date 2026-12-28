@@ -37,10 +37,13 @@ jobs:
 
   tests:
     if: github.ref == 'refs/heads/main'
-    # One ordinary native test pass on the dispatch SHA. The coverage gate
-    # is enforced per OS by CI on pull requests, merge groups and main, and the
-    # staged candidate is accepted on every supported platform below.
-    name: Tests
+    # Run the two parts of the root test aggregate in parallel. The app's
+    # test build otherwise competes with the database suites on one runner.
+    name: Tests (${{ matrix.task }})
+    strategy:
+      fail-fast: false
+      matrix:
+        task: ["//apps/kuru-tui:test", "//packages/...:test"]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -147,7 +150,8 @@ jobs:
         env:
           # Must equal this job's timeout-minutes.
           KURU_COVERAGE_JOB_MINUTES: "60"
-        run: bash packages/kuru-delivery/support/with-secret-service.sh mise run test
+          TEST_TASK: ${{ matrix.task }}
+        run: bash packages/kuru-delivery/support/with-secret-service.sh mise run "$TEST_TASK"
       - name: Require unchanged dependency locks
         run: git diff --exit-code -- mise.lock apps/kuru-docs/mise.lock apps/kuru-docs/package-lock.json packages/kuru-delivery/mise.lock Cargo.lock
 

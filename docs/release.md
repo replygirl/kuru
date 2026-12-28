@@ -229,15 +229,14 @@ runtime is involved.
 
 ## Validation and publication order
 
-1. Run the reusable quality jobs and one ordinary native test pass (`tests`,
-   `mise run test` on Ubuntu with its own Secret Service session) concurrently
-   on the selected main revision. Format, lint, typecheck, tooling, docs and
-   cospec have independent jobs. Both must pass before planning and checking
-   publication prerequisites. The 95% coverage gate and per-OS installation and
-   update checks are required by CI (`ci-gate` in the merge queue) before a
-   commit reaches `main`; the release run does not repeat them or read that
-   result.
-   This original dispatch SHA remains the base when all jobs are rerun.
+1. Run the reusable quality checks and the full ordinary test suite on the
+   selected main revision. Two Ubuntu workers split the work of `mise run test`.
+   One runs `//apps/kuru-tui:test` and the other runs `//packages/...:test`.
+   Each gets its own Secret Service session and checks for dependency lock
+   changes. Both workers and the quality checks must pass before planning or
+   checking publication prerequisites. CI separately enforces 95% line
+   coverage and per-OS installation and update checks. Release keeps the
+   original dispatch SHA on reruns.
 2. Stamp the workspace and local lockfile entries, then create the signed API
    commit with an expected-head comparison. If an earlier attempt created that
    commit, recover it by verifying its parent, release message and complete Git

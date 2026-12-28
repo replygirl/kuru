@@ -103,6 +103,13 @@ fn required_release_checks_precede_the_only_publication_job() {
     assert!(!workflow.contains("verify-tests"));
     assert!(!workflow.contains("mise run coverage"));
     let tests = job("tests");
+    let release: Value = serde_yaml_ng::from_str(&workflow).unwrap();
+    let strategy = &release["jobs"]["tests"]["strategy"];
+    assert_eq!(
+        strategy["matrix"],
+        json!({"task": ["//apps/kuru-tui:test", "//packages/...:test"]})
+    );
+    assert_eq!(strategy["fail-fast"], false);
     for required in [
         "if: github.ref == 'refs/heads/main'",
         "runs-on: ubuntu-latest",
@@ -111,7 +118,8 @@ fn required_release_checks_precede_the_only_publication_job() {
         "ref: ${{ github.sha }}",
         "install_args: rust github:aligned-team/cospec",
         "mise run //packages/kuru-delivery:setup:test-tools",
-        "bash packages/kuru-delivery/support/with-secret-service.sh mise run test",
+        "TEST_TASK: ${{ matrix.task }}",
+        r#"bash packages/kuru-delivery/support/with-secret-service.sh mise run "$TEST_TASK""#,
     ] {
         assert!(tests.contains(required), "release tests lost {required}");
     }
