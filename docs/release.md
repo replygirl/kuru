@@ -51,11 +51,11 @@ Linux, Apple Silicon macOS or Windows x86_64. App installation does not require 
 
 ## npm publisher setup
 
-Before dispatch, the maintainer must have registered the public package
-`@replygirl/kuru` and appear as `replygirl` among its maintainers. npm
+Before dispatch, confirm that `@replygirl/kuru` is public under the
+`@replygirl` organization. npm
 [requires an existing package](https://docs.npmjs.com/cli/v12/commands/npm-trust/)
-for the trust configuration. Initial registration is a separate public action.
-Kuru never reserves a name or publishes a placeholder.
+for the trust configuration. Initial registration is a separate public action
+outside the Release workflow.
 
 1. In the GitHub repository, configure an environment named `npm` for release
    from `main`. Grant Actions the ability to request an OIDC identity in the
@@ -70,11 +70,11 @@ Kuru never reserves a name or publishes a placeholder.
    publication within npm's two-day activation window. Recreate an expired
    configuration in npm before retrying.
 
-The plan reads public metadata and checks ownership, version order and
-registration before the version commit. It cannot verify the private
-publisher settings, environment approval or the first OIDC exchange. Only
-an authorized Release can establish those. No identity is requested by
-the npm preflight or assembly.
+Before the version commit, the plan checks the exact scoped package name,
+version order and tags in the public registry. It ignores individual maintainer
+logins because they do not establish workflow access. Only the dedicated npm
+job requests a publisher identity. Its first OIDC exchange verifies that npm
+accepts the configured repository, workflow and environment.
 
 ## Native signing setup
 

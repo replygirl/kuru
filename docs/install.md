@@ -59,11 +59,13 @@ anything. Use Homebrew's upgrade command to retain its installation ownership.
 
 ## Installing a release packaged for npm
 
-Native verification and publication of `@replygirl/kuru` are pending.
-Use the existing installation routes until a release includes the npm package.
+Install `@replygirl/kuru` with optional dependencies enabled. npm downloads
+the launcher and just one native archive for your platform. On Unix, use a
+supported Node.js release with `process.execve`, such as Node.js 24 or 26.
 
-For an npm release, enable optional dependencies and choose a supported
-Node.js release with `process.execve` on Unix, such as Node.js 24 or 26.
+To check availability, run `npm view @replygirl/kuru@latest version bin`.
+A CLI release lists `kuru` under `bin`. If you see only a registration version,
+use one of the other installation methods below.
 
 ```sh
 npm install -g @replygirl/kuru@latest
