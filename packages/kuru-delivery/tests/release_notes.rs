@@ -460,6 +460,37 @@ async fn real_release_cli_generates_notes_and_reports_invalid_sha() {
 }
 
 #[tokio::test]
+async fn large_guides_keep_each_introduction_and_the_exact_source_paths() {
+    let repo = Fixture::new().await;
+    let memory = "apps/kuru-docs/concepts/memory.md";
+    for (path, intro) in [
+        (FRAMEWORKS, COMMITTED_FRAMEWORKS),
+        (memory, "# Memory\nDurable turns."),
+    ] {
+        let detail = "Long example.\n".repeat(4_000);
+        fs::write(
+            repo.path().join(path),
+            format!("{intro}\n\n## Details\n\n{detail}"),
+        )
+        .unwrap();
+    }
+    let head = repo.commit("docs: expand the guides").await;
+    let (text, _) = notes::configuration(repo.path(), &head, version("0.1.0"))
+        .await
+        .unwrap();
+    let config: toml::Value = toml::from_str(&text).unwrap();
+    let context = config["context"].as_str().unwrap();
+    assert!(context.len() <= 100_000);
+    for path in [FRAMEWORKS, memory] {
+        assert!(context.contains(&format!("{path} @ {head}")));
+    }
+    assert!(context.contains(COMMITTED_FRAMEWORKS));
+    assert!(context.contains("Durable turns."));
+    assert!(context.contains("Quiet ambient motion."));
+    assert!(!context.contains("Long example."));
+}
+
+#[tokio::test]
 async fn snapshots_ignore_uncommitted_edits_and_generation_refuses_dirty_tools() {
     let repo = Fixture::new().await;
     let head = repo.head().await;

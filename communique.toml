@@ -1,18 +1,18 @@
 context = """
 Kuru is a Rust terminal chat harness built around persistent equal peer parts,
-isolated memories, speaking relationships and reversible dreaming. Its IFS,
-polyvagal, Freudian and Jungian modes are computational interpretations rather
-than clinical treatment or claims of sentience. It supports OpenAI Codex login,
-OpenAI Responses, MCP, A2A, guarded file tools and explicitly enabled shell tools.
-Users install its kuru binary from source or verified native release archives.
-The demo provider runs in-process without credentials or network access. Kuru
-owns native authentication and credentials: codex selects direct ChatGPT
-subscription access, while responses selects the explicit API-key route.
-Explicitly enabled shell tools run with the user's process authority; there is
-no shell-command allowlist or sandbox. Messages retain peer provenance. Live
-memory uses managed full Dolt; SQLite is a read-only legacy-import dependency.
-IFS is the default
-framework with seven built-in peers; the demo provider uses the selected framework.
+isolated memories, speaking relationships and reversible dreaming. Its built-in
+modes include IFS (the default), Polyvagal, Freudian, Jungian, Transactional
+Analysis and Dialogical Self. They are computational interpretations without
+clinical or sentience claims. IFS starts with seven peers. Messages retain
+peer provenance. The runtime enforces budgets and permissions.
+Kuru manages its own authentication and provider requests. The codex provider
+uses direct ChatGPT subscription access and responses uses an explicit API key.
+The in-process demo runs the selected framework offline without credentials.
+Kuru supports MCP, A2A and guarded file tools. Shell commands require permission
+and use the user's process authority under the default unrestricted profile.
+Users can select a restricted shell profile.
+Live memory uses managed full Dolt. SQLite is a read-only legacy import source.
+Users can install Kuru from source or verified native release archives.
 """
 system_extra = """
 Write concise factual release notes grounded in the supplied commits and files.
