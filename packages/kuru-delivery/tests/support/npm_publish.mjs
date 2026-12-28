@@ -17,16 +17,25 @@ const name = "@replygirl/kuru";
 const version = "1.10.0";
 const previous = "1.9.9";
 const doc = () => ({
-  name, maintainers: [{ name: "replygirl" }], "dist-tags": { latest: previous },
+  name, maintainers: [{ name: "individual-maintainer" }], "dist-tags": { latest: previous },
   versions: { [previous]: { name, version: previous } }
 });
 
-test("registration and semantic precedence", () => {
+test("an organization registration is identified by the exact scoped package name", () => {
   inspect(doc(), version);
+  const registration = "0.0.0-registration.0";
+  inspect({
+    name, "dist-tags": { registration },
+    versions: { [registration]: { name, version: registration } }
+  }, version);
+  for (const other of ["kuru", "@other/kuru", "@replygirl/other", undefined]) {
+    assert.throws(() => inspect({ ...doc(), name: other }, version), /registration for @replygirl\/kuru/);
+  }
+});
+
+test("registration and semantic precedence", () => {
   assert.throws(() => inspect(doc(), "1.9.8"), /newer/);
   assert.throws(() => inspect(doc(), "1.10.0-beta"), /Invalid/);
-  assert.throws(() => inspect({ ...doc(), maintainers: [] }, version), /owns/);
-  assert.throws(() => inspect({ ...doc(), name: "unrelated" }, version), /owns/);
   assert.throws(() => inspect({ ...doc(), versions: {} }, version), /registration/);
   assert.throws(() => inspect({ ...doc(), "dist-tags": { latest: "unknown" } }, version), /latest/);
   const updated = doc();

@@ -58,7 +58,7 @@ export async function publicMetadata(base, timeout = 30_000) {
     headers: { accept: "application/json", "cache-control": "no-cache" }
   });
   check(response.ok, "Cannot read " + name + " (HTTP " + response.status +
-    "). Check public npm registration and owner setup.");
+    "). Check public npm registration and publisher setup.");
   const bytes = [];
   let length = 0;
   for await (const chunk of response.body) {
@@ -75,8 +75,8 @@ export async function publicMetadata(base, timeout = 30_000) {
 
 export function inspect(doc, version, files) {
   inventory(version);
-  check(doc?.name === name && Array.isArray(doc.maintainers) &&
-    doc.maintainers.some(user => user?.name === "replygirl"), "Confirm replygirl owns " + name);
+  // npm lists individual maintainers even when the scope belongs to an organization.
+  check(doc?.name === name, "Check public npm registration for " + name);
   const versions = doc.versions;
   const current = doc["dist-tags"]?.latest;
   check(versions && typeof versions === "object" && !Array.isArray(versions) &&
