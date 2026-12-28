@@ -677,11 +677,16 @@ response. Kuru keeps the compatibility route until multi-turn tool replay with
 signed thinking blocks is verified against the live API with the pinned model. This compatibility route cannot configure an
 `anthropic-workspace-id` header; use a key scoped to the intended workspace.
 
-Generation includes current product documentation from the exact selected commit.
-That snapshot determines current behavior; historical commits may describe
-earlier designs. Generation requires a clean checkout, including no nonignored
-untracked files, because repository search can read those too. Ignored build
-outputs may remain. The first release also includes the root commit inventory.
+Kuru includes the path and introduction of each selected product guide at the
+exact release commit. The introduction ends at the first `## ` heading or the
+end of the page. Communiqué can read the complete guides in the checkout for
+details. The selected source determines current behavior because older commits
+can describe superseded designs. Keep the introductions, project context and
+any initial inventory within the combined 100,000-byte input limit.
+
+Generation requires a clean checkout, including no nonignored untracked files,
+because repository search can read those too. Ignored build outputs may remain.
+The first release also includes the root commit inventory.
 This matters because Communiqué's automatic first-release log uses `ROOT..HEAD`,
 which omits the root commit itself. Notes are generated against the selected
 commit before the remote tag is created; the context supplies the target version.

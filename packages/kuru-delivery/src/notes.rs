@@ -88,14 +88,17 @@ pub async fn configuration(
     }
     append_context(
         &mut context,
-        "\n\nCurrent product documentation (authoritative for present behavior at the exact source commit):\n",
+        "\n\nProduct guide introductions from the exact source commit. \
+         Read the full files at the listed paths for details.\n",
     )?;
     for path in PRODUCT_DOCS {
         append_context(&mut context, &format!("\n--- {path} @ {candidate} ---\n"))?;
-        append_context(
-            &mut context,
-            &git(root, &["show", &format!("{candidate}:{path}")]).await?,
-        )?;
+        let page = git(root, &["show", &format!("{candidate}:{path}")]).await?;
+        // Each guide opens with an overview before its first level-two heading.
+        let introduction = page
+            .split_once("\n## ")
+            .map_or(page.as_str(), |(intro, _)| intro);
+        append_context(&mut context, introduction)?;
     }
     table.insert("context".into(), toml::Value::String(context));
     let defaults = table
