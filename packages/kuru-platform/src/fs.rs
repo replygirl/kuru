@@ -408,6 +408,32 @@ pub fn is_name_replaced(error: &io::Error) -> bool {
         .is_some_and(|source| source.is::<NameReplaced>())
 }
 
+// Preserve the strict denial for all callers. Only a reader that can
+// discard its complete snapshot can use this as evidence of displacement.
+struct UnlinkedFile(&'static str);
+
+impl std::fmt::Display for UnlinkedFile {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+
+impl std::fmt::Debug for UnlinkedFile {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self.0, formatter)
+    }
+}
+
+impl std::error::Error for UnlinkedFile {}
+
+/// Strict inspection denied a regular file that Windows marked for deletion
+/// with zero remaining links. A subsequent open must pass all ordinary checks.
+pub fn is_unlinked_file_denial(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|source| source.is::<UnlinkedFile>())
+}
+
 /// Child operations take one literal native component, preserving Unix names.
 pub fn validate_component(name: &OsStr) -> io::Result<()> {
     let mut parts = Path::new(name).components();
@@ -1423,6 +1449,11 @@ mod tests {
         #[cfg(windows)]
         {
             let strict = regular_file_info(&held).unwrap_err();
+            assert!(is_unlinked_file_denial(&strict));
+            assert!(!is_name_replaced(&strict));
+            let ordinary = denied(&strict.to_string());
+            assert!(!is_unlinked_file_denial(&ordinary));
+            assert_eq!(format!("{strict:?}"), format!("{ordinary:?}"));
             assert_eq!(strict.kind(), io::ErrorKind::PermissionDenied, "{strict:?}");
             assert_eq!(
                 strict.to_string(),

@@ -1,0 +1,11 @@
+# Verification
+
+## 1. Concurrent report replacement [critical]
+
+- [x] 1.1 @regression (agent) publish over the held report before the strict Windows size check -> the [pre-fix run](https://github.com/replygirl/kuru/actions/runs/52186889763/job/161377343066) denied the original handle during sizing. On [Windows x64](https://github.com/replygirl/kuru/actions/runs/52189744670/job/161387265906) the same publication needed exactly two reads and returned only the successor's connected state
+- [x] 1.2 @unit (agent) inspect an actually displaced file, a linked object, a directory and invalid metadata -> on [Windows x64](https://github.com/replygirl/kuru/actions/runs/52189744670/job/161387265906) and [Windows Arm64](https://github.com/replygirl/kuru/actions/runs/52189744670/job/161387265867) the displaced file remained denied with its original kind, text and debug output. Only the delete-pending file with zero links, a nonnegative size and no directory flag carried the typed reason. The three counterexamples and an ordinary denial with the same message carried no marker
+- [x] 1.3 @regression (agent) repeat displacement, publish invalid JSON and check live and stopped receiver ownership -> on [Windows x64](https://github.com/replygirl/kuru/actions/runs/52189744670/job/161387265906), [Linux](https://github.com/replygirl/kuru/actions/runs/52189744670/job/161387265920) and [macOS](https://github.com/replygirl/kuru/actions/runs/52189744670/job/161387265938) the reader stopped after two displacements at either check and rejected invalid JSON. Dropping the receiver hid old reports. The Unix checks also rejected a changed receiver lock and a hard link
+
+## 2. Gateway commands
+
+- [x] 2.1 @e2e (agent) run the original disclosure and unpaired group case using the compiled CLI fixture and loopback server -> the disclosure command and unpaired group check passed on [Windows x64](https://github.com/replygirl/kuru/actions/runs/52189744670/job/161387265906), [Linux](https://github.com/replygirl/kuru/actions/runs/52189744670/job/161387265920) and [macOS](https://github.com/replygirl/kuru/actions/runs/52189744670/job/161387265938). The gateway rejected unpaired traffic without answering it

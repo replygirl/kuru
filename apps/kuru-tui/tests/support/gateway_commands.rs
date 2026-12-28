@@ -46,7 +46,8 @@ pub(super) async fn invoke(
     ensure!(!out.contains("FAKE_PRIVATE"), "credential reached output");
     ensure!(
         output.status.success() == success,
-        "unexpected gateway command outcome: {out}"
+        "unexpected gateway command outcome for {}: {out}",
+        args.first().copied().unwrap_or("gateway")
     );
     Ok(out)
 }
