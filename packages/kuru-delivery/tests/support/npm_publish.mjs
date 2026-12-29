@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
-import { client, packages, preflight, publicMetadata, reconcile } from "../../support/npm/publish.mjs";
+import { client, packages, preflight, publicMetadata, reconcile, verifyDownload } from "../../support/npm/publish.mjs";
 
 const tar = createRequire(join(process.env.KURU_NPM_TOOL_ROOT, "node_modules/npm/bin/npm-cli.js"))("tar");
 const launcher = "@replygirl/kuru";
@@ -25,7 +25,7 @@ const doc = name => ({
 
 function published(entry) {
   const state = doc(entry.name);
-  state.versions[version] = { name: entry.name, version, dist: { integrity: entry.integrity } };
+  state.versions[version] = { name: entry.name, version, dist: { integrity: entry.integrity, tarball: entry.tarball } };
   state["dist-tags"].latest = version;
   return state;
 }
@@ -63,7 +63,7 @@ test("registration and semantic precedence", async () => {
   await assert.rejects(preflight(version, name => name === launcher ? updated : doc(name)), /newer/);
 });
 
-async function fixture(t, override = {}) {
+async function fixture(t, override = {}, base = "http://127.0.0.1:1/") {
   const root = mkdtempSync(join(tmpdir(), "kuru-npm-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const work = join(root, "work");
@@ -84,7 +84,7 @@ async function fixture(t, override = {}) {
   }
   const digest = createHash("sha256").update(contents).digest("hex");
   writeFileSync(join(directory, "SHA512SUMS"), contents);
-  const files = await packages(directory, version, digest);
+  const files = await packages(directory, version, digest, base);
   return { directory, digest, files, work, marker };
 }
 
@@ -111,6 +111,9 @@ test("conflicts stop publication both before and after an upload", async t => {
     assert.fail), /latest tag.*win32-arm64/);
   await assert.rejects(reconcile(files, name => name === launcher ? published(files.at(-1)) : doc(name),
     assert.fail), /launcher has missing/);
+  const wrongURL = published({ ...files[3], tarball: "http://127.0.0.1:1/private-registry-text" });
+  await assert.rejects(reconcile(files, name => name === wrongURL.name ? wrongURL : doc(name), assert.fail),
+    /^Error: Unexpected npm tarball URL for @replygirl\/kuru-win32-arm64@1\.10\.0$/);
   let wrote = false;
   await assert.rejects(reconcile(files, name => wrote ? conflict(name) : doc(name),
     () => { wrote = true; }, assert.fail), /bytes differ/);
@@ -182,10 +185,94 @@ test("stalled metadata and publisher stop before reconciliation", { timeout: 150
   assert.equal(reads, 6 * files.length);
 });
 
+async function downloads(t) {
+  const replies = new Map();
+  const requests = [];
+  const server = createServer((request, response) => {
+    requests.push(request.url);
+    const entry = files.find(file => file.tarball === base.slice(0, -1) + request.url);
+    if (!entry || request.method !== "GET" || request.headers.authorization) return response.writeHead(403).end();
+    const reply = replies.get(entry.name);
+    if (reply) return reply(response);
+    response.end(readFileSync(entry.path));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const base = "http://127.0.0.1:" + server.address().port + "/";
+  const { files } = await fixture(t, {}, base);
+  const records = new Map(files.map(entry => [entry.name, entry.name === launcher ? doc(launcher) : published(entry)]));
+  return { files, records, replies, requests, read: name => records.get(name) };
+}
+
+test("unavailable public downloads stop publication and fail a no-write rerun", { timeout: 15000 }, async t => {
+  const { files, records, replies, requests, read } = await downloads(t);
+  replies.set(names[4], response => response.writeHead(404).end("private-registry-text"));
+  let elapsed = 0;
+  await assert.rejects(reconcile(files, read, assert.fail, delay => { elapsed += delay; }),
+    /Cannot download kuru-win32-x64-1\.10\.0\.tgz.*rerunning/);
+  assert.equal(elapsed, 600_000);
+  assert.equal(requests.filter(path => path.includes("win32-x64")).length, 25);
+  assert.equal(requests.filter(path => !path.includes("win32-x64")).length, 4);
+  replies.clear();
+  records.set(launcher, published(files.at(-1)));
+  replies.set(launcher, response => response.end("private-registry-text"));
+  await assert.rejects(reconcile(files, read, assert.fail, assert.fail), /bytes differ for @replygirl\/kuru@1\.10\.0$/);
+});
+
+test("download checks reject redirects, stalled reads and wrong bytes", { timeout: 15000 }, async t => {
+  const { files, replies, requests, read } = await downloads(t);
+  const entry = files[0];
+  replies.set(entry.name, response => response.writeHead(302, { location: "/private" }).end());
+  await assert.rejects(reconcile(files, read, assert.fail, assert.fail), /Cannot download.*darwin-arm64/);
+  assert.equal(requests.length, 1);
+  replies.set(entry.name, response => response.writeHead(403).end("private-registry-text"));
+  await assert.rejects(reconcile(files, read, assert.fail, assert.fail), /Cannot download.*darwin-arm64.*HTTP 403\)\.$/);
+  replies.set(entry.name, response => response.write("incomplete"));
+  await assert.rejects(verifyDownload(entry, 100), /Cannot download.*darwin-arm64/);
+  for (const length of [entry.size - 1, entry.size, entry.size + 1]) {
+    replies.set(entry.name, response => response.end(Buffer.alloc(length)));
+    await assert.rejects(reconcile(files, read, assert.fail, assert.fail), /bytes differ.*darwin-arm64/);
+  }
+});
+
+test("a download wait cannot authorize publication from stale metadata", { timeout: 15000 }, async t => {
+  const { files, records, replies, read } = await downloads(t);
+  for (const [replacement, reason] of [
+    [doc(names[1]), /Lost a confirmed/],
+    [{ ...doc(names[1]), versions: { [previous]: {}, "2.0.0": {} } }, /newer.*linux-arm64/],
+  ]) {
+    records.set(names[1], published(files[1]));
+    replies.set(names[0], response => response.writeHead(503).end());
+    await assert.rejects(reconcile(files, read, assert.fail, () => {
+      replies.clear();
+      records.set(names[1], replacement);
+    }), reason);
+  }
+});
+
+test("a concurrent launcher upload needs only a download retry", { timeout: 15000 }, async t => {
+  const { files, records, replies, requests, read } = await downloads(t);
+  const platform = files[0];
+  const wrapper = files.at(-1);
+  replies.set(platform.name, response => response.writeHead(429).end());
+  replies.set(launcher, response => response.writeHead(404).end());
+  await reconcile(files, read, assert.fail, () => {
+    if (replies.delete(platform.name)) {
+      records.set(launcher, published(wrapper));
+    } else {
+      assert.ok(replies.delete(launcher));
+    }
+  });
+  assert.equal(requests.length, files.length + 2);
+  assert.deepEqual(requests.slice(-2), Array(2).fill(new URL(wrapper.tarball).pathname));
+});
+
 test("the pinned client exchanges synthetic GitHub identity and reconciles lost replies", { timeout: 90000 }, async t => {
-  const { work, files, marker } = await fixture(t);
   const records = new Map(names.map(name => [name, doc(name)]));
   const installed = [];
+  const downloaded = new Set();
+  let pendingDownloads = 0;
   let interruption = true;
   let lost = true;
   let failure;
@@ -206,6 +293,23 @@ test("the pinned client exchanges synthetic GitHub identity and reconciles lost 
         assert.equal(url.searchParams.get("audience"), "npm:127.0.0.1");
         identities++;
         return response.end('{"value":"identity-only"}');
+      }
+      const archive = files.find(entry => path === "/" + entry.name + "/-/" + entry.file);
+      if (archive) {
+        assert.equal(request.method, "GET");
+        assert.equal(request.headers.authorization, undefined);
+        assert.ok(installed.includes(archive.name));
+        // During 0.13.1 publication the registry listed Windows x64 about
+        // five minutes before a clean install could fetch its tarball.
+        if (archive.name === names[4] && !installed.includes(launcher) && elapsed < visibleAt + 300_000) {
+          pendingDownloads++;
+          response.statusCode = 404;
+          return response.end('{"error":"Not found"}');
+        }
+        assert.ok(!downloaded.has(archive.name));
+        downloaded.add(archive.name);
+        response.setHeader("content-type", "application/octet-stream");
+        return response.end(readFileSync(archive.path));
       }
       const file = files[installed.length];
       if (path.startsWith("/-/npm/v1/oidc/token/exchange/package/")) {
@@ -238,6 +342,10 @@ test("the pinned client exchanges synthetic GitHub identity and reconciles lost 
       assert.deepEqual(body["dist-tags"], { latest: version });
       const manifest = body.versions[file.version];
       assert.equal(manifest.dist.integrity, file.integrity);
+      // The pinned CLI includes the scope in the attachment name. The
+      // public registry drops it from the filename in the served URL.
+      assert.equal(manifest.dist.tarball, base + name + "/-/" + name + "-" + version + ".tgz");
+      manifest.dist.tarball = base + name + "/-/" + name.split("/")[1] + "-" + version + ".tgz";
       assert.deepEqual(Buffer.from(Object.values(body._attachments)[0].data, "base64"), readFileSync(file.path));
       if (installed.length === 2 && interruption) {
         response.statusCode = 503;
@@ -268,7 +376,11 @@ test("the pinned client exchanges synthetic GitHub identity and reconciles lost 
   t.after(() => { server.close(); server.closeAllConnections(); });
   const host = "127.0.0.1:" + server.address().port;
   const base = "http://" + host + "/";
+  const { work, files, marker } = await fixture(t, {}, base);
   const send = async entry => {
+    if (entry.name === launcher) {
+      assert.deepEqual(downloaded, new Set(names.slice(0, -1)), "launcher offered before native downloads");
+    }
     const result = await client(base, work, entry, github(base));
     if (failure) throw failure;
     return result;
@@ -296,8 +408,12 @@ test("the pinned client exchanges synthetic GitHub identity and reconciles lost 
   await reconcile(files, read, send, retry);
   assert.equal(lost, false);
   assert.deepEqual(installed, names);
+  assert.ok(pendingDownloads > 0);
+  assert.deepEqual(downloaded, new Set(names));
   for (const record of records.values()) assert.equal(record["dist-tags"].latest, version);
+  downloaded.clear();
   await reconcile(files, read, assert.fail);
+  assert.deepEqual(downloaded, new Set(names));
   assert.equal(identities, files.length + 1);
   assert.equal(exchanges, identities);
   assert.equal(existsSync(join(work, "user.npmrc")), false);
