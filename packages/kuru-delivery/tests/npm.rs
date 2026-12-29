@@ -68,7 +68,7 @@ fn unpack(path: &Path) -> Result<(Value, String, Vec<u8>)> {
     let (mode, manifest) = entries.remove("package/package.json").unwrap();
     assert_eq!(mode, 0o644);
     let manifest: Value = serde_json::from_slice(&manifest)?;
-    assert_eq!(manifest["name"], NAME);
+    assert_eq!(manifest["version"], VERSION.to_string());
     assert!(manifest.get("scripts").is_none());
     let (mode, license) = entries.remove("package/LICENSE").unwrap();
     assert_eq!(mode, 0o644);
@@ -79,7 +79,7 @@ fn unpack(path: &Path) -> Result<(Value, String, Vec<u8>)> {
 }
 
 #[test]
-fn packages_are_deterministic_aliases_to_the_exact_release_images() -> Result<()> {
+fn packages_pin_the_exact_release_images_by_name() -> Result<()> {
     let root = tempfile::tempdir()?;
     let dist = candidate(root.path())?;
     let output = root.path().join("packed");
@@ -95,6 +95,7 @@ fn packages_are_deterministic_aliases_to_the_exact_release_images() -> Result<()
         );
     }
     let (wrapper, entry, launcher) = unpack(&output.join("kuru-1.2.3.tgz"))?;
+    assert_eq!(wrapper["name"], NAME);
     assert_eq!(entry, "package/kuru.cjs");
     assert_eq!(wrapper["bin"], json!({"kuru":"kuru.cjs"}));
     assert_eq!(launcher, include_bytes!("../support/npm/kuru.cjs"));
@@ -111,18 +112,18 @@ fn packages_are_deterministic_aliases_to_the_exact_release_images() -> Result<()
     ] {
         let (os, cpu) = id.split_once('-').unwrap();
         let target = kuru_delivery::targets::find(wrapper["kuruTargets"][id].as_str().unwrap())?;
-        let version = format!("1.2.3-{id}");
-        assert_eq!(
-            wrapper["optionalDependencies"][format!("{NAME}-{id}")],
-            format!("npm:{NAME}@{version}")
-        );
-        let (manifest, entry, payload) = unpack(&output.join(format!("kuru-{version}.tgz")))?;
-        assert_eq!(manifest["version"], version);
+        let name = format!("{NAME}-{id}");
+        assert_eq!(wrapper["optionalDependencies"][&name], wrapper["version"]);
+        let (manifest, entry, payload) = unpack(&output.join(format!("kuru-{id}-{VERSION}.tgz")))?;
+        assert_eq!(manifest["name"], name);
+        assert!(manifest.get("bin").is_none());
         assert_eq!(manifest["os"], json!([os]));
         assert_eq!(manifest["cpu"], json!([cpu]));
         assert_eq!(manifest["kuruTarget"], target.triple);
         if os == "linux" {
             assert_eq!(manifest["libc"], json!(["glibc"]));
+        } else {
+            assert!(manifest.get("libc").is_none());
         }
         assert_eq!(entry, format!("package/kuru-native/{}", target.executable));
         assert_eq!(payload, format!("{NATIVE}# {}\n", target.triple).as_bytes());
@@ -273,27 +274,14 @@ mod clients {
         let mut cmd = isolated(root, Path::new(client));
         cmd.env("npm_config_registry", &registry.address);
         if client == "npm" {
-            let (os, cpu) = platform.split_once('-').unwrap();
-            cmd.args([
-                "install",
-                "--no-audit",
-                "--no-fund",
-                "--include=optional",
-                "--os",
-                os,
-                "--cpu",
-                cpu,
-                "--libc",
-                "glibc",
-            ]);
+            cmd.args(["install", "--no-audit", "--no-fund", "--include=optional"]);
             if global {
                 cmd.args(["--global", "--prefix"]).arg(root);
             }
         } else {
             cmd.args(["add", "--store-dir"]).arg(root.join("store"));
         }
-        // Both a bare install and a stable range must resolve to the launcher,
-        // never to a platform-only prerelease.
+        // Both a bare install and a stable range must resolve to the launcher.
         cmd.args([
             "--registry",
             &registry.address,
@@ -314,8 +302,8 @@ mod clients {
         assert_eq!(
             registry.requests(),
             [
-                format!("kuru-1.2.3-{platform}.tgz"),
-                "kuru-1.2.3.tgz".to_owned()
+                format!("kuru-{VERSION}.tgz"),
+                format!("kuru-{platform}-{VERSION}.tgz")
             ]
         );
         Ok(root.join(if global {
@@ -323,6 +311,87 @@ mod clients {
         } else {
             "node_modules/.bin/kuru"
         }))
+    }
+
+    async fn shared_lockfile(registry: &Registry, directory: &Path, wrapper: &Value) -> Result<()> {
+        let project = directory.join("local");
+        let lock = fs::read(project.join("package-lock.json"))?;
+        let parsed: Value = serde_json::from_slice(&lock)?;
+        let packages = &parsed["packages"];
+        let dependencies = &wrapper["optionalDependencies"];
+        assert_eq!(
+            packages[format!("node_modules/{NAME}")]["optionalDependencies"],
+            *dependencies
+        );
+        for (name, version) in dependencies.as_object().unwrap() {
+            let entry = &packages[format!("node_modules/{name}")];
+            let (os, cpu) = name
+                .strip_prefix(&format!("{NAME}-"))
+                .unwrap()
+                .split_once('-')
+                .unwrap();
+            assert_eq!(entry["version"], *version);
+            assert_eq!(entry["optional"], true);
+            assert_eq!(entry["os"], json!([os]));
+            assert_eq!(entry["cpu"], json!([cpu]));
+            if os == "linux" {
+                assert_eq!(entry["libc"], json!(["glibc"]));
+            }
+            assert!(entry["integrity"].as_str().unwrap().starts_with("sha512-"));
+        }
+
+        // Each checkout has the same project files and a fresh npm cache.
+        // Exercise selection only. Foreign executables never run here.
+        let targets = wrapper["kuruTargets"].as_object().unwrap();
+        for (platform, libc) in targets
+            .keys()
+            .map(|id| (id.as_str(), "glibc"))
+            .chain([("linux-x64", "musl")])
+        {
+            let root = directory.join(format!("{platform}-{libc}"));
+            fs::create_dir(&root)?;
+            fs::copy(project.join("package.json"), root.join("package.json"))?;
+            fs::write(root.join("package-lock.json"), &lock)?;
+            let (os, cpu) = platform.split_once('-').unwrap();
+            let mut cmd = isolated(&root, Path::new("npm"));
+            cmd.env("npm_config_registry", &registry.address).args([
+                "ci",
+                "--no-audit",
+                "--no-fund",
+                "--ignore-scripts",
+                "--include=optional",
+                "--os",
+                os,
+                "--cpu",
+                cpu,
+                "--libc",
+                libc,
+            ]);
+            let output = run(cmd).await?;
+            ensure!(
+                output.status.success(),
+                "npm ci {platform} {libc}: {} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(fs::read(root.join("package-lock.json"))?, lock);
+            let mut expected = vec![format!("kuru-{VERSION}.tgz")];
+            if libc != "musl" {
+                expected.push(format!("kuru-{platform}-{VERSION}.tgz"));
+            }
+            assert_eq!(registry.requests(), expected, "{platform} {libc}");
+            let modules = root.join("node_modules");
+            assert!(modules.join(NAME).join("kuru.cjs").is_file());
+            for id in targets.keys() {
+                let path = modules.join(format!("{NAME}-{id}"));
+                assert_eq!(
+                    path.exists(),
+                    id == platform && libc != "musl",
+                    "{id} in {root:?}"
+                );
+            }
+        }
+        Ok(())
     }
 
     async fn launch(root: &Path, binary: &Path) -> Result<()> {
@@ -365,16 +434,7 @@ mod clients {
             .0;
         let local = install(&registry, &directory.join("local"), client, false, id).await?;
         let global = if client == "npm" {
-            for platform in targets.keys().filter(|platform| *platform != id) {
-                install(
-                    &registry,
-                    &directory.join(platform),
-                    client,
-                    false,
-                    platform,
-                )
-                .await?;
-            }
+            shared_lockfile(&registry, directory, &wrapper).await?;
             Some(install(&registry, &directory.join("global"), client, true, id).await?)
         } else {
             None
@@ -391,28 +451,43 @@ mod clients {
             assert!(
                 String::from_utf8_lossy(&unsupported.stderr).contains("No native Kuru release")
             );
-            let alias = format!("{NAME}-{id}");
+            let name = format!("{NAME}-{id}");
             let base = launcher.parent().unwrap();
             let path = base
                 .ancestors()
-                .map(|path| path.join("node_modules").join(&alias).join("package.json"))
+                .map(|path| path.join("node_modules").join(&name).join("package.json"))
                 .find(|p| p.exists())
                 .context("installed native package")?;
-            fs::write(&path, r#"{"name":"another"}"#)?;
-            let substituted = run(isolated(directory, &global)).await?;
-            assert_eq!(substituted.status.code(), Some(1));
-            assert!(
-                String::from_utf8_lossy(&substituted.stderr)
-                    .contains("Inconsistent Kuru native package")
-            );
+            let original = fs::read(&path)?;
+            for (field, value) in [
+                ("name", json!(NAME)),
+                ("version", json!(format!("{VERSION}-{id}"))),
+                ("kuruTarget", json!("other")),
+                ("kuruBytes", json!(1)),
+                ("os", json!(["other"])),
+                ("cpu", json!(["other"])),
+            ] {
+                let mut manifest: Value = serde_json::from_slice(&original)?;
+                manifest[field] = value;
+                fs::write(&path, serde_json::to_vec(&manifest)?)?;
+                let substituted = run(isolated(directory, &global)).await?;
+                assert_eq!(substituted.status.code(), Some(1));
+                assert!(
+                    String::from_utf8_lossy(&substituted.stderr)
+                        .contains("Inconsistent Kuru native package")
+                );
+            }
+            fs::write(&path, original)?;
             // A package higher up in an enclosing project is not part of
             // this installation. Missing dependencies fail closed.
-            let outside = directory.join("node_modules").join(alias);
+            let outside = directory.join("node_modules").join(&name);
             fs::create_dir_all(outside.parent().unwrap())?;
             fs::rename(path.parent().unwrap(), &outside)?;
             let absent = run(isolated(directory, &global)).await?;
             assert_eq!(absent.status.code(), Some(1));
-            assert!(String::from_utf8_lossy(&absent.stderr).contains("optional dependencies"));
+            let error = String::from_utf8_lossy(&absent.stderr);
+            assert!(error.contains(&format!("{name}@{VERSION}")));
+            assert!(error.contains("--include=optional"));
         }
         Ok(())
     }
@@ -425,7 +500,7 @@ mod clients {
 
     #[tokio::test]
     #[ignore = "optional second-client check with an explicitly selected pnpm"]
-    async fn pnpm_aliases_match_the_same_native_package() -> Result<()> {
+    async fn pnpm_installs_the_same_native_package() -> Result<()> {
         fixture("pnpm").await
     }
 }

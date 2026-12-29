@@ -8,10 +8,11 @@ import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
 const registry = "https://registry.npmjs.org/";
-const name = "@replygirl/kuru";
+const launcher = "@replygirl/kuru";
 const npm = join(process.env.KURU_NPM_TOOL_ROOT, "node_modules/npm/bin/npm-cli.js");
 // Match the comparator of the exact pinned client, including prereleases.
 const semver = createRequire(npm)("semver");
+const tar = createRequire(npm)("tar");
 
 function check(ok, message) {
   if (!ok) throw new Error(message);
@@ -20,9 +21,33 @@ function check(ok, message) {
 function inventory(version) {
   check(semver.valid(version) === version && /^\d+\.\d+\.\d+$/.test(version), "Invalid npm release version");
   return ["darwin-arm64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64", null].map(id => {
-    const selected = id ? version + "-" + id : version;
-    return { version: selected, tag: id ? "native-" + id : "latest", file: "kuru-" + selected + ".tgz" };
+    const name = id ? launcher + "-" + id : launcher;
+    return { name, version, file: name.split("/")[1] + "-" + version + ".tgz" };
   });
+}
+
+// npm chooses the OIDC scope and publication destination from the tarball.
+// Verify that identity before offering any package, including on a retry.
+async function checkIdentity(path, entry) {
+  const chunks = [];
+  let count = 0;
+  let manifest;
+  try {
+    await tar.list({
+      file: path, strict: true,
+      onReadEntry(member) {
+        if (member.path !== "package/package.json") return;
+        if (++count === 1 && member.type === "File" && member.size <= 16 * 1024) {
+          member.on("data", chunk => chunks.push(chunk));
+        }
+      }
+    });
+    manifest = JSON.parse(Buffer.concat(chunks));
+  } catch {
+    throw new Error("Invalid npm package manifest in " + entry.file);
+  }
+  check(count === 1 && manifest?.name === entry.name && manifest.version === entry.version,
+    "Unexpected npm package identity in " + entry.file);
 }
 
 export async function packages(directory, version, digest) {
@@ -45,15 +70,16 @@ export async function packages(directory, version, digest) {
     for await (const chunk of createReadStream(path)) hash.update(chunk);
     const actual = hash.digest();
     check(lines.includes(actual.toString("hex") + "  " + entry.file), "Changed npm archive " + entry.file);
+    await checkIdentity(path, entry);
     entry.integrity = "sha512-" + actual.toString("base64");
     entry.path = path;
   }
   return files;
 }
 
-export async function publicMetadata(base, timeout = 30_000) {
+export async function publicMetadata(base, name, timeout = 30_000) {
   // Like npm's own pre-write checks, ask for the registry's current revision.
-  const response = await fetch(new URL("@replygirl%2fkuru?write=true", base), {
+  const response = await fetch(new URL(name.replace("/", "%2f") + "?write=true", base), {
     redirect: "error", signal: AbortSignal.timeout(timeout),
     headers: { accept: "application/json", "cache-control": "no-cache" }
   });
@@ -73,34 +99,50 @@ export async function publicMetadata(base, timeout = 30_000) {
   }
 }
 
-export function inspect(doc, version, files) {
-  inventory(version);
+function published(doc, { name, version, integrity }) {
   // npm lists individual maintainers even when the scope belongs to an organization.
   check(doc?.name === name, "Check public npm registration for " + name);
   const versions = doc.versions;
   const current = doc["dist-tags"]?.latest;
   check(versions && typeof versions === "object" && !Array.isArray(versions) &&
     Object.keys(versions).length > 0 && doc["dist-tags"] && !Array.isArray(doc["dist-tags"]) &&
-    typeof doc["dist-tags"] === "object", "Incomplete npm registration");
+    typeof doc["dist-tags"] === "object", "Incomplete npm registration for " + name);
   for (const key of Object.keys(versions)) {
-    check(semver.valid(key) === key && semver.lte(key, version), "Invalid or newer version already present on npm");
+    check(semver.valid(key) === key && semver.lte(key, version), "Invalid or newer version on npm for " + name);
   }
-  check(current === undefined || (semver.valid(current) && Object.hasOwn(versions, current)), "Invalid npm latest tag");
-  if (!files) return;
+  check(current === undefined || (semver.valid(current) && Object.hasOwn(versions, current)),
+    "Invalid npm latest tag for " + name);
+  if (!Object.hasOwn(versions, version)) return false;
 
+  const record = versions[version];
+  check(record?.name === name && record.version === version &&
+    (integrity === undefined || record.dist?.integrity === integrity),
+    "Existing npm bytes differ for " + name + "@" + version);
+  check(current === version, "Unexpected latest tag for " + name + "@" + version);
+  return true;
+}
+
+// Every package has the same release version but an independent history.
+// Observe the complete set before publishing and after each attempted write.
+async function inspect(files, read, unconfirmed) {
+  let docs;
+  try {
+    docs = await Promise.all(files.map(entry => read(entry.name)));
+  } catch (error) {
+    if (unconfirmed) throw new Error(unconfirmed + " Registry metadata unavailable.");
+    throw error;
+  }
   const known = new Set();
-  for (const entry of files) {
-    if (!Object.hasOwn(versions, entry.version)) continue;
-    const published = versions[entry.version];
-    check(published?.name === name && published.version === entry.version &&
-      published.dist?.integrity === entry.integrity, "Existing npm bytes differ for " + entry.version);
-    known.add(entry.version);
+  for (const [index, entry] of files.entries()) {
+    if (published(docs[index], entry)) known.add(entry.name);
   }
-  if (known.has(version)) {
-    check(known.size === files.length && current === version,
-      "Published launcher has missing carriers or an unexpected latest tag. Check npm before retrying.");
-  }
+  check(!known.has(launcher) || known.size === files.length,
+    "Published launcher has missing native packages. Check npm before retrying.");
   return known;
+}
+
+export async function preflight(version, read) {
+  return inspect(inventory(version), read);
 }
 
 // Never forward npm's raw output. Registry responses and OIDC request logs
@@ -126,7 +168,7 @@ function advice(code) {
 export function client(base, work, entry, env, silence = 360_000) {
   return new Promise(resolve => {
     const child = spawn(process.execPath, [
-      npm, "publish", entry.path, "--ignore-scripts", "--access=public", "--tag=" + entry.tag,
+      npm, "publish", entry.path, "--ignore-scripts", "--access=public", "--tag=latest",
       "--registry=" + base, "--provenance=false", "--fetch-retries=0", "--logs-max=0", "--loglevel=http",
     ], {
       cwd: work, stdio: ["ignore", "ignore", "pipe"], env: {
@@ -163,12 +205,13 @@ export function client(base, work, entry, env, silence = 360_000) {
   });
 }
 
-export async function reconcile(version, files, read, publish, pause = wait) {
-  let known = inspect(await read(), version, files);
+export async function reconcile(files, read, publish, pause = wait) {
+  let known = await inspect(files, read);
   for (const entry of files) {
-    if (known.has(entry.version)) continue;
+    if (known.has(entry.name)) continue;
+    const spec = entry.name + "@" + entry.version;
     const failure = await publish(entry);
-    const unconfirmed = "Cannot confirm " + entry.version + ". " +
+    const unconfirmed = "Cannot confirm " + spec + ". " +
       (failure ?? "npm reported success.") + " Check registry state before rerunning the failed job.";
     // Publication can outlive a disconnected client. Retry only the read,
     // and never act on a view that lost a previously confirmed version.
@@ -178,22 +221,16 @@ export async function reconcile(version, files, read, publish, pause = wait) {
     if (!failure) delays.push(15_000, ...Array(19).fill(30_000));
     for (const delay of delays) {
       if (delay) {
-        console.log("Waiting " + delay / 1000 + "s for npm to confirm " + entry.version);
+        console.log("Waiting " + delay / 1000 + "s for npm to confirm " + spec);
         await pause(delay);
       }
-      let doc;
-      try {
-        doc = await read();
-      } catch {
-        throw new Error(unconfirmed + " Registry metadata unavailable.");
-      }
-      const observed = inspect(doc, version, files);
-      if (observed.has(entry.version) && known.isSubsetOf(observed)) {
+      const observed = await inspect(files, read, unconfirmed);
+      if (observed.has(entry.name) && known.isSubsetOf(observed)) {
         known = observed;
         break;
       }
     }
-    check(known.has(entry.version), unconfirmed);
+    check(known.has(entry.name), unconfirmed);
   }
 }
 
@@ -203,9 +240,9 @@ async function workflow() {
     env.GITHUB_WORKFLOW_REF === "replygirl/kuru/.github/workflows/release.yml@refs/heads/main" &&
     env.RUNNER_ENVIRONMENT === "github-hosted", "npm delivery requires GitHub-hosted Release on main");
   const version = env.RELEASE_VERSION;
-  const read = () => publicMetadata(registry);
+  const read = name => publicMetadata(registry, name);
   if (env.GITHUB_JOB === "plan") {
-    inspect(await read(), version);
+    await preflight(version, read);
     return;
   }
   check(env.GITHUB_JOB === "publish-npm" &&
@@ -214,7 +251,7 @@ async function workflow() {
   const files = await packages(env.KURU_NPM_PACKAGES, version, env.KURU_NPM_MANIFEST);
   const work = mkdtempSync(join(tmpdir(), "kuru-npm-"));
   try {
-    await reconcile(version, files, read, entry => client(registry, work, entry, env));
+    await reconcile(files, read, entry => client(registry, work, entry, env));
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

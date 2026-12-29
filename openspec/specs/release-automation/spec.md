@@ -194,12 +194,12 @@ Native CI and staged acceptance SHALL install the script-free npm launcher and m
 
 ### Requirement: Registry publication authority
 
-Only the Release workflow on main SHALL publish `@replygirl/kuru`. It MUST check public registry prerequisites before committing a new version and restrict trusted npm publication to a dedicated job after GitHub publication. The job SHALL use the exact verified candidate's packages with scripts disabled and no stored npm token.
+Only the Release workflow on main SHALL publish releases of `@replygirl/kuru` and its native packages. It MUST check public registry prerequisites for every name before committing a new version and restrict trusted npm publication to a dedicated job after GitHub publication. The job SHALL use the exact verified candidate's packages with scripts disabled and no stored npm token.
 
 #### Scenario: Organization registration
 
-- **WHEN** the public npm registry returns a valid registration for `@replygirl/kuru`
-- **THEN** the check accepts the exact scoped name regardless of individual maintainer logins
+- **WHEN** the public npm registry returns valid registrations for the launcher and each platform package
+- **THEN** the check accepts each exact scoped name regardless of individual maintainer logins
 
 #### Scenario: Owner setup missing
 
@@ -213,12 +213,18 @@ Only the Release workflow on main SHALL publish `@replygirl/kuru`. It MUST check
 
 ### Requirement: Recoverable npm release
 
-The publisher SHALL reconcile all versions against the prepared integrity values before writing any missing version. The stable package SHALL become current only after every platform package matches. Mismatches MUST halt publication. A retry MUST preserve existing matching versions and any newer release.
+The publisher SHALL reconcile each package name and release version against its prepared integrity before writing any missing version. The launcher SHALL become current only after every platform package matches under its own `latest` tag. Mismatches MUST halt publication. A retry MUST preserve existing matching versions and any newer release.
 
 #### Scenario: Interrupted platform sequence
 
 - **WHEN** a run stops after two carrier versions are published
 - **THEN** a rerun publishes only the missing versions and then the stable launcher
+
+#### Scenario: Independent package histories
+
+- **WHEN** a package has a conflicting integrity, an unexpected current tag on the selected release or a newer version, or a current launcher lacks a matching native package
+- **THEN** the publisher stops before any write even if the other names are ready
+- **AND** historical platform prereleases of the launcher never count as a matching native package
 
 #### Scenario: Interrupted reply
 

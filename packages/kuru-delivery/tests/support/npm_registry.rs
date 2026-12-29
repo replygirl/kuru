@@ -22,19 +22,19 @@ use std::{
 };
 
 struct Catalog {
-    metadata: Value,
+    metadata: BTreeMap<String, Value>,
     archives: BTreeMap<String, Bytes>,
     fetched: Arc<Mutex<Vec<String>>>,
 }
 
 async fn serve(State(catalog): State<Arc<Catalog>>, request: Request) -> Response {
     assert!(!request.headers().contains_key("authorization"));
-    let path = request.uri().path();
-    if path.eq_ignore_ascii_case("/@replygirl%2fkuru") || path == "/@replygirl/kuru" {
-        return axum::Json(catalog.metadata.clone()).into_response();
+    let path = request.uri().path().replace("%2f", "/").replace("%2F", "/");
+    if let Some(doc) = catalog.metadata.get(&path) {
+        return axum::Json(doc.clone()).into_response();
     }
-    if let Some(name) = path.strip_prefix("/@replygirl/kuru/-/")
-        && let Some(bytes) = catalog.archives.get(name)
+    if let Some((_, name)) = path.split_once("/-/")
+        && let Some(bytes) = catalog.archives.get(&path)
     {
         catalog.fetched.lock().unwrap().push(name.to_owned());
         return bytes.clone().into_response();
@@ -53,7 +53,7 @@ impl Registry {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = format!("http://{}", listener.local_addr()?);
         let fetched = Arc::new(Mutex::new(Vec::new()));
-        let mut metadata = json!({"name":NAME,"dist-tags":{},"versions":{}});
+        let mut metadata = BTreeMap::new();
         let mut archives = BTreeMap::new();
         for entry in fs::read_dir(directory)? {
             let entry = entry?;
@@ -67,25 +67,28 @@ impl Registry {
             let mut contents = Vec::new();
             member.read_to_end(&mut contents)?;
             let mut manifest: Value = serde_json::from_slice(&contents)?;
-            ensure!(manifest["name"] == NAME && manifest.get("scripts").is_none());
+            ensure!(manifest.get("scripts").is_none());
+            let name = manifest["name"]
+                .as_str()
+                .context("package name")?
+                .to_owned();
             let version = manifest["version"]
                 .as_str()
                 .context("package version")?
                 .to_owned();
-            if manifest["bin"]["kuru"] == "kuru.cjs" {
-                ensure!(metadata["dist-tags"]["latest"].is_null());
-                metadata["dist-tags"]["latest"] = json!(version);
-            }
-            let name = entry.file_name().into_string().unwrap();
+            let filename = entry.file_name().into_string().unwrap();
+            let path = format!("/{name}/-/{filename}");
             manifest["dist"] = json!({
-               "tarball":format!("{address}/{NAME}/-/{name}"),
+               "tarball":format!("{address}{path}"),
                "integrity":format!("sha512-{}",STANDARD.encode(Sha512::digest(&bytes))),
             });
-            ensure!(metadata["versions"][&version].is_null());
-            metadata["versions"][&version] = manifest;
-            archives.insert(name, bytes.clone());
+            let doc = json!({
+                "name": name, "dist-tags": {"latest": version}, "versions": {version: manifest}
+            });
+            ensure!(metadata.insert(format!("/{name}"), doc).is_none());
+            archives.insert(path, bytes.clone());
         }
-        ensure!(metadata["dist-tags"]["latest"].is_string());
+        ensure!(metadata.contains_key(&format!("/{NAME}")));
         let state = Arc::new(Catalog {
             metadata,
             archives,

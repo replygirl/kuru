@@ -1,12 +1,12 @@
 //! Produce the stable launcher and its exact, OS-filtered dependencies from
 //! the same bytes measured for the release. No Node build step or npm hooks.
 
-use super::NAME;
+use super::{NAME, Platform};
 use crate::{
     release::{Version, verified_assets_with},
     targets::{self, Target},
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use flate2::{Compression, GzBuilder};
 use kuru_platform::fs::{Directory, NameRetention, Privacy};
 use serde_json::{Value, json};
@@ -16,25 +16,10 @@ use tar::{Builder, Header};
 const LAUNCHER: &[u8] = include_bytes!("../../support/npm/kuru.cjs");
 const LICENSE: &[u8] = include_bytes!("../../../../LICENSE");
 
-fn platform(target: &Target) -> Result<(&'static str, &'static str)> {
-    let os = match target.os {
-        "macos" => "darwin",
-        "linux" => "linux",
-        "windows" => "win32",
-        _ => bail!("unknown npm platform {}", target.os),
-    };
-    let cpu = match target.arch {
-        "x86_64" => "x64",
-        "aarch64" => "arm64",
-        _ => bail!("unknown npm architecture {}", target.arch),
-    };
-    Ok((os, cpu))
-}
-
-fn manifest(version: &str) -> Value {
+fn manifest(name: &str, version: Version) -> Value {
     json!({
-        "name": NAME,
-        "version": version,
+        "name": name,
+        "version": version.to_string(),
         "license": env!("CARGO_PKG_LICENSE"),
         "repository": {"type":"git", "url":concat!("git+",env!("CARGO_PKG_REPOSITORY"),".git")},
         "description": "Kuru native command-line harness",
@@ -51,10 +36,14 @@ fn append(output: &mut Builder<impl Write>, name: &str, mode: u32, bytes: &[u8])
 }
 
 fn pack(output: &Path, metadata: &Value, name: &str, payload: &[u8]) -> Result<()> {
+    let (_, package) = metadata["name"]
+        .as_str()
+        .and_then(|name| name.split_once('/'))
+        .context("missing scoped npm package name")?;
     let version = metadata["version"]
         .as_str()
         .context("missing npm package version")?;
-    let file = File::create_new(output.join(format!("kuru-{version}.tgz")))?;
+    let file = File::create_new(output.join(format!("{package}-{version}.tgz")))?;
     let mut archive = Builder::new(
         GzBuilder::new()
             .mtime(0)
@@ -74,27 +63,25 @@ fn pack(output: &Path, metadata: &Value, name: &str, payload: &[u8]) -> Result<(
 }
 
 fn launcher(output: &Path, version: Version) -> Result<()> {
-    let mut wrapper = manifest(&version.to_string());
+    let mut wrapper = manifest(NAME, version);
     wrapper["bin"] = json!({"kuru":"kuru.cjs"});
     wrapper["engines"] = json!({"node":"^22.15.0 || >=23.11.0"});
     wrapper["optionalDependencies"] = json!({});
     wrapper["kuruTargets"] = json!({});
     for target in targets::CATALOG {
-        let (os, cpu) = platform(&target)?;
-        let id = format!("{os}-{cpu}");
-        wrapper["optionalDependencies"][format!("{NAME}-{id}")] =
-            json!(format!("npm:{NAME}@{version}-{id}"));
-        wrapper["kuruTargets"][id] = json!(target.triple);
+        let platform = Platform::for_target(&target)?;
+        wrapper["optionalDependencies"][platform.name()] = json!(version.to_string());
+        wrapper["kuruTargets"][platform.id()] = json!(target.triple);
     }
     pack(output, &wrapper, "kuru.cjs", LAUNCHER)
 }
 
 fn carrier(output: &Path, version: Version, target: &Target, bytes: &[u8]) -> Result<()> {
-    let (os, cpu) = platform(target)?;
-    let mut carrier = manifest(&format!("{version}-{os}-{cpu}"));
-    carrier["os"] = json!([os]);
-    carrier["cpu"] = json!([cpu]);
-    if os == "linux" {
+    let platform = Platform::for_target(target)?;
+    let mut carrier = manifest(&platform.name(), version);
+    carrier["os"] = json!([platform.os]);
+    carrier["cpu"] = json!([platform.cpu]);
+    if platform.os == "linux" {
         carrier["libc"] = json!(["glibc"]);
     }
     carrier["kuruTarget"] = json!(target.triple);

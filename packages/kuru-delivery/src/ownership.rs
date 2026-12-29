@@ -201,7 +201,7 @@ mod tests {
         assert_eq!(resolved_manager(&alias, &environment)?, Some(Manager::Mise));
         std::fs::write(
             package.join("package.json"),
-            r#"{"name":"@replygirl/kuru","kuruTarget":"x86_64-unknown-linux-gnu"}"#,
+            r#"{"name":"@replygirl/kuru-linux-x64","kuruTarget":"x86_64-unknown-linux-gnu"}"#,
         )?;
         let owner = resolved_manager(&alias, &environment)?.unwrap();
         assert_eq!(owner, Manager::Npm);

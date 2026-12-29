@@ -12,21 +12,20 @@ function nativeBinary() {
     throw new Error("No native Kuru release for " + id +
       ". Use Apple silicon macOS, glibc Linux or Windows on x64/arm64.");
   }
-  const alias = wrapper.name + "-" + id;
-  const version = wrapper.version + "-" + id;
+  const name = wrapper.name + "-" + id;
   // npm may nest optional dependencies inside this package or place them
   // beside it. Never search outside this installation when one is missing.
   const directories = [path.join(__dirname, "node_modules")];
   const siblings = path.resolve(__dirname, "..", "..");
   if (path.basename(siblings) === "node_modules") directories.push(siblings);
   for (const directory of directories) {
-    const root = path.join(directory, alias);
+    const root = path.join(directory, name);
     const file = path.join(root, "package.json");
     if (!fs.existsSync(file)) continue;
     const pkg = JSON.parse(fs.readFileSync(file, "utf8"));
     const binary = path.join(root, "kuru-native", process.platform === "win32" ? "kuru.exe" : "kuru");
     const stats = fs.lstatSync(binary);
-    if (pkg.name !== wrapper.name || pkg.version !== version || pkg.kuruTarget !== expected ||
+    if (pkg.name !== name || pkg.version !== wrapper.version || pkg.kuruTarget !== expected ||
         pkg.os?.[0] !== process.platform || pkg.cpu?.[0] !== process.arch ||
         !stats.isFile() || stats.size !== pkg.kuruBytes) {
       throw new Error("Inconsistent Kuru native package for " + id + ".");
@@ -34,8 +33,8 @@ function nativeBinary() {
     fs.accessSync(binary, fs.constants.X_OK);
     return binary;
   }
-  throw new Error("Missing Kuru native package for " + id +
-    ". Reinstall with optional dependencies enabled. Linux requires glibc.");
+  throw new Error("Missing " + name + "@" + wrapper.version +
+    ". Reinstall with optional dependencies enabled (--include=optional). Linux requires glibc.");
 }
 
 function launch() {

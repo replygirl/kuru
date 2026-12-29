@@ -67,6 +67,16 @@ from a package script. npm selects the native package for Apple silicon macOS,
 glibc Linux on x64 or Arm64, or Windows on x64 or Arm64. Intel macOS and musl
 Linux have no native npm package.
 
+For a shared project, add only `@replygirl/kuru` to `package.json`. The launcher
+pins each platform package, such as `@replygirl/kuru-linux-x64`, to the same
+release version in `optionalDependencies`. Commit `package-lock.json` with all
+five entries. On each machine or CI runner, use `npm ci --include=optional`.
+npm uses the OS, CPU and Linux libc to select the binary.
+
+If your lock still contains aliases such as `npm:@replygirl/kuru@0.13.0-linux-x64`,
+update the launcher in a clean checkout with the project install command above
+and commit the refreshed lock. Existing locks keep their original versions.
+
 The launcher passes the original arguments and terminal streams to the release
 executable. Installation uses no lifecycle script. No executable download is
 needed at launch. If npm omitted the native package, reinstall with
