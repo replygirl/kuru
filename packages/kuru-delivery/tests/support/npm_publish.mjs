@@ -10,40 +10,60 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as pause } from "node:timers/promises";
-import { client, inspect, packages, publicMetadata, reconcile } from "../../support/npm/publish.mjs";
+import { client, packages, preflight, publicMetadata, reconcile } from "../../support/npm/publish.mjs";
 
 const tar = createRequire(join(process.env.KURU_NPM_TOOL_ROOT, "node_modules/npm/bin/npm-cli.js"))("tar");
-const name = "@replygirl/kuru";
+const launcher = "@replygirl/kuru";
+const names = ["-darwin-arm64", "-linux-arm64", "-linux-x64", "-win32-arm64", "-win32-x64", ""]
+  .map(suffix => launcher + suffix);
 const version = "1.10.0";
 const previous = "1.9.9";
-const doc = () => ({
+const doc = name => ({
   name, maintainers: [{ name: "individual-maintainer" }], "dist-tags": { latest: previous },
   versions: { [previous]: { name, version: previous } }
 });
 
-test("an organization registration is identified by the exact scoped package name", () => {
-  inspect(doc(), version);
+function published(entry) {
+  const state = doc(entry.name);
+  state.versions[version] = { name: entry.name, version, dist: { integrity: entry.integrity } };
+  state["dist-tags"].latest = version;
+  return state;
+}
+
+test("preflight checks each exact organization package including first registrations", async () => {
+  const requested = [];
   const registration = "0.0.0-registration.0";
-  inspect({
-    name, "dist-tags": { registration },
-    versions: { [registration]: { name, version: registration } }
-  }, version);
-  for (const other of ["kuru", "@other/kuru", "@replygirl/other", undefined]) {
-    assert.throws(() => inspect({ ...doc(), name: other }, version), /registration for @replygirl\/kuru/);
+  const known = await preflight(version, name => {
+    requested.push(name);
+    if (name === launcher) {
+      const historical = doc(name);
+      historical.versions[version + "-linux-x64"] = { name, version: version + "-linux-x64" };
+      return historical;
+    }
+    return {
+      name, "dist-tags": { registration, latest: registration },
+      versions: { [registration]: { name, version: registration } }
+    };
+  });
+  assert.deepEqual(requested, names);
+  assert.equal(known.size, 0);
+  for (const other of ["kuru", "@other/kuru", "@replygirl/other", launcher, undefined]) {
+    await assert.rejects(preflight(version, name => name === names[2] ? doc(other) : doc(name)),
+      /registration for @replygirl\/kuru-linux-x64/);
   }
 });
 
-test("registration and semantic precedence", () => {
-  assert.throws(() => inspect(doc(), "1.9.8"), /newer/);
-  assert.throws(() => inspect(doc(), "1.10.0-beta"), /Invalid/);
-  assert.throws(() => inspect({ ...doc(), versions: {} }, version), /registration/);
-  assert.throws(() => inspect({ ...doc(), "dist-tags": { latest: "unknown" } }, version), /latest/);
-  const updated = doc();
+test("registration and semantic precedence", async () => {
+  await assert.rejects(preflight("1.9.8", doc), /newer/);
+  await assert.rejects(preflight("1.10.0-beta", assert.fail), /Invalid/);
+  await assert.rejects(preflight(version, name => ({ ...doc(name), versions: {} })), /registration/);
+  await assert.rejects(preflight(version, name => ({ ...doc(name), "dist-tags": { latest: "unknown" } })), /latest/);
+  const updated = doc(launcher);
   updated.versions["1.10.1-linux-x64"] = {};
-  assert.throws(() => inspect(updated, version), /newer/);
+  await assert.rejects(preflight(version, name => name === launcher ? updated : doc(name)), /newer/);
 });
 
-async function fixture(t) {
+async function fixture(t, override = {}) {
   const root = mkdtempSync(join(tmpdir(), "kuru-npm-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const work = join(root, "work");
@@ -52,12 +72,12 @@ async function fixture(t) {
   for (const path of [work, directory, join(root, "package")]) mkdirSync(path);
   const script = "touch " + JSON.stringify(marker);
   let contents = "";
-  for (const id of ["-win32-x64", "-linux-arm64", "-win32-arm64", "-darwin-arm64", "-linux-x64", ""]) {
-    const selected = version + id;
-    const filename = "kuru-" + selected + ".tgz";
+  for (const name of names.toReversed()) {
+    const filename = name.slice("@replygirl/".length) + "-" + version + ".tgz";
     const file = join(directory, filename);
     writeFileSync(join(root, "package/package.json"), JSON.stringify({
-      name, version: selected, scripts: { prepare: script, prepublishOnly: script, publish: script }
+      name, version, scripts: { prepare: script, prepublishOnly: script, publish: script },
+      ...(name === names[2] ? override : {})
     }));
     await tar.create({ file, cwd: root, gzip: true }, ["package"]);
     contents += createHash("sha512").update(readFileSync(file)).digest("hex") + "  " + filename + "\n";
@@ -68,7 +88,9 @@ async function fixture(t) {
   return { directory, digest, files, work, marker };
 }
 
-test("publication verifies the entire assembly and registry inventory first", async t => {
+test("publication verifies all six candidate archives before use", async t => {
+  await assert.rejects(fixture(t, { name: launcher }), /package identity/);
+  await assert.rejects(fixture(t, { version: previous }), /package identity/);
   const { directory, digest, files } = await fixture(t);
   await assert.rejects(packages(directory, version, "wrong"), /manifest/);
   await assert.rejects(packages(directory, "1.10.1", digest), /Missing/);
@@ -76,22 +98,38 @@ test("publication verifies the entire assembly and registry inventory first", as
   await assert.rejects(packages(directory, version, digest), /Changed npm archive/);
   writeFileSync(join(directory, "extra"), "");
   await assert.rejects(packages(directory, version, digest), /archive count/);
-  const occupied = doc();
-  occupied.versions[files[3].version] = { name, version: files[3].version, dist: { integrity: "other" } };
-  await assert.rejects(reconcile(version, files, () => occupied, assert.fail), /bytes differ/);
+});
+
+test("conflicts stop publication both before and after an upload", async t => {
+  const { files } = await fixture(t);
+  const occupied = published({ ...files[3], integrity: "other" });
+  const conflict = name => name === occupied.name ? occupied : doc(name);
+  await assert.rejects(reconcile(files, conflict, assert.fail), /bytes differ.*win32-arm64/);
+  const wrongTag = published(files[3]);
+  wrongTag["dist-tags"].latest = previous;
+  await assert.rejects(reconcile(files, name => name === wrongTag.name ? wrongTag : doc(name),
+    assert.fail), /latest tag.*win32-arm64/);
+  await assert.rejects(reconcile(files, name => name === launcher ? published(files.at(-1)) : doc(name),
+    assert.fail), /launcher has missing/);
+  let wrote = false;
+  await assert.rejects(reconcile(files, name => wrote ? conflict(name) : doc(name),
+    () => { wrote = true; }, assert.fail), /bytes differ/);
+});
+
+test("missing confirmation stops after one write and hides registry errors", async t => {
+  const { files } = await fixture(t);
   let writes = 0;
   const delays = [];
-  await assert.rejects(reconcile(version, files, doc, () => { writes++; },
+  await assert.rejects(reconcile(files, doc, () => { writes++; },
     delay => delays.push(delay)), /Cannot confirm/);
   assert.equal(writes, 1);
   assert.equal(delays.reduce((sum, delay) => sum + delay, 0), 600_000);
   assert.ok(delays.length <= 25);
-  let first = true;
-  await assert.rejects(reconcile(version, files, () => {
-    if (!first) return occupied;
-    first = false;
-    return doc();
-  }, () => {}, assert.fail), /bytes differ/);
+  let wrote = false;
+  await assert.rejects(reconcile(files, name => {
+    if (wrote) throw new Error("private-registry-text");
+    return doc(name);
+  }, () => { wrote = true; }, assert.fail), /Cannot confirm.*darwin-arm64.*metadata unavailable\.$/);
 });
 
 function github(base) {
@@ -105,29 +143,32 @@ function github(base) {
 test("a newer observation must retain every confirmed platform before advancing", async t => {
   const { files } = await fixture(t);
   const writes = [];
-  const read = () => {
-    const state = doc();
+  const read = name => {
     const entry = files[writes.length];
-    state.versions[entry.version] = { name, version: entry.version, dist: { integrity: entry.integrity } };
-    return state;
+    return name === entry.name ? published(entry) : doc(name);
   };
-  await assert.rejects(reconcile(version, files, read,
-    entry => { writes.push(entry.version); }, () => {}), /Cannot confirm/);
-  assert.deepEqual(writes, [files[1].version]);
+  await assert.rejects(reconcile(files, read,
+    entry => { writes.push(entry.name); }, () => {}), /Cannot confirm/);
+  assert.deepEqual(writes, [names[1]]);
 });
 
 test("stalled metadata and publisher stop before reconciliation", { timeout: 15000 }, async t => {
   const { work, files } = await fixture(t);
   const server = createServer((request, response) => {
     if (request.url.startsWith("/invalid/")) return response.end("private-invalid-body");
+    if (request.url.startsWith("/missing/")) {
+      response.statusCode = 404;
+      return response.end("{}");
+    }
     response.write("{");
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => { server.close(); server.closeAllConnections(); });
   const base = "http://127.0.0.1:" + server.address().port + "/";
-  await assert.rejects(publicMetadata(base, 100), { name: "TimeoutError" });
-  await assert.rejects(publicMetadata(base + "invalid/"), error => {
+  await assert.rejects(publicMetadata(base, launcher, 100), { name: "TimeoutError" });
+  await assert.rejects(publicMetadata(base + "missing/", names[4]), /win32-x64.*404.*publisher setup/);
+  await assert.rejects(publicMetadata(base + "invalid/", launcher), error => {
     assert.match(error.message, /Invalid JSON/);
     assert.doesNotMatch(error.message, /private-invalid-body/);
     return true;
@@ -136,14 +177,14 @@ test("stalled metadata and publisher stop before reconciliation", { timeout: 150
   assert.match(missing, /Could not run npm \(ENOENT\)/);
   assert.ok(!missing.includes(work));
   let reads = 0;
-  await assert.rejects(reconcile(version, files, () => { reads++; return doc(); },
+  await assert.rejects(reconcile(files, name => { reads++; return doc(name); },
     entry => client(base, work, entry, github(base), 500), () => {}), /inactivity.*SIGKILL/);
-  assert.equal(reads, 6);
+  assert.equal(reads, 6 * files.length);
 });
 
 test("the pinned client exchanges synthetic GitHub identity and reconciles lost replies", { timeout: 90000 }, async t => {
   const { work, files, marker } = await fixture(t);
-  const state = doc();
+  const records = new Map(names.map(name => [name, doc(name)]));
   const installed = [];
   let interruption = true;
   let lost = true;
@@ -153,7 +194,7 @@ test("the pinned client exchanges synthetic GitHub identity and reconciles lost 
   let visible;
   let elapsed = 0;
   let visibleAt = 0;
-  let confirming = false;
+  let confirming = 0;
   const server = createServer(async (request, response) => {
     try {
       response.setHeader("content-type", "application/json");
@@ -166,19 +207,23 @@ test("the pinned client exchanges synthetic GitHub identity and reconciles lost 
         identities++;
         return response.end('{"value":"identity-only"}');
       }
-      if (path === "/-/npm/v1/oidc/token/exchange/package/" + name) {
+      const file = files[installed.length];
+      if (path.startsWith("/-/npm/v1/oidc/token/exchange/package/")) {
+        assert.equal(path, "/-/npm/v1/oidc/token/exchange/package/" + file.name);
         assert.equal(request.method, "POST");
         assert.equal(request.headers.authorization, "Bearer identity-only");
         exchanges++;
         return response.end('{"token":"offline-only"}');
       }
-      assert.equal(path, "/" + name);
+      const name = path.slice(1);
+      const state = records.get(name);
+      assert.ok(state, path);
       if (request.method === "GET") {
         if (confirming) {
           assert.equal(url.searchParams.get("write"), "true");
           assert.equal(request.headers.authorization, undefined);
           assert.equal(request.headers["cache-control"], "no-cache");
-          if (elapsed < visibleAt) return response.end(visible);
+          if (name === installed.at(-1) && elapsed < visibleAt) return response.end(visible);
         }
         return response.end(JSON.stringify(state));
       }
@@ -187,10 +232,10 @@ test("the pinned client exchanges synthetic GitHub identity and reconciles lost 
       const chunks = [];
       for await (const data of request) chunks.push(data);
       const body = JSON.parse(Buffer.concat(chunks));
-      const file = files[installed.length];
+      assert.equal(name, file.name);
       assert.equal(body.name, name);
       assert.equal(state.versions[file.version], undefined);
-      assert.deepEqual(body["dist-tags"], { [file.tag]:file.version });
+      assert.deepEqual(body["dist-tags"], { latest: version });
       const manifest = body.versions[file.version];
       assert.equal(manifest.dist.integrity, file.integrity);
       assert.deepEqual(Buffer.from(Object.values(body._attachments)[0].data, "base64"), readFileSync(file.path));
@@ -203,8 +248,8 @@ test("the pinned client exchanges synthetic GitHub identity and reconciles lost 
       // The first public carrier took nearly three minutes to appear.
       visibleAt = elapsed + (installed.length === 0 ? 180_000 : 3000);
       state.versions[file.version] = manifest;
-      state["dist-tags"][file.tag] = file.version;
-      installed.push(file.version);
+      state["dist-tags"].latest = file.version;
+      installed.push(name);
       if (installed.length === 3 && lost) {
         lost = false;
         return response.destroy();
@@ -228,38 +273,39 @@ test("the pinned client exchanges synthetic GitHub identity and reconciles lost 
     if (failure) throw failure;
     return result;
   };
-  const read = async () => {
-    confirming = true;
+  const read = async name => {
+    confirming++;
     try {
-      const registry = await publicMetadata(base);
+      const registry = await publicMetadata(base, name);
       if (failure) throw failure;
       return registry;
     } finally {
-      confirming = false;
+      confirming--;
     }
   };
   const retry = delay => { elapsed += delay; };
-  await assert.rejects(reconcile(version, files, read, send, retry), error => {
+  await assert.rejects(reconcile(files, read, send, retry), error => {
     assert.match(error.message, /exit 1.*E503/);
     assert.doesNotMatch(error.message, /publisher setup|private|Bearer|request-only|identity-only|offline-only/);
     return true;
   });
   assert.equal(elapsed, 180_000 + 3000 + 15_000);
   assert.equal(installed.length, 2);
-  assert.equal(state["dist-tags"].latest, previous);
+  assert.equal(records.get(launcher)["dist-tags"].latest, previous);
   interruption = false;
-  await reconcile(version, files, read, send, retry);
+  await reconcile(files, read, send, retry);
   assert.equal(lost, false);
-  assert.deepEqual(installed, files.map(file => file.version));
-  assert.equal(state["dist-tags"].latest, version);
-  await reconcile(version, files, read, assert.fail);
+  assert.deepEqual(installed, names);
+  for (const record of records.values()) assert.equal(record["dist-tags"].latest, version);
+  await reconcile(files, read, assert.fail);
   assert.equal(identities, files.length + 1);
   assert.equal(exchanges, identities);
   assert.equal(existsSync(join(work, "user.npmrc")), false);
   assert.equal(existsSync(marker), false);
-  state.versions["2.0.0"] = { name, version: "2.0.0" };
+  const state = records.get(names[4]);
+  state.versions["2.0.0"] = { name: state.name, version: "2.0.0" };
   state["dist-tags"].latest = "2.0.0";
-  await assert.rejects(reconcile(version, files, read, assert.fail), /newer/);
+  await assert.rejects(reconcile(files, read, assert.fail), /newer.*win32-x64/);
 });
 
 test("progress across stages keeps npm alive and an auth error stays private", { timeout: 30000 }, async t => {
@@ -273,7 +319,7 @@ test("progress across stages keeps npm alive and an auth error stays private", {
       await pause(2700);
       return response.end('{"token":"offline-only"}');
     }
-    if (request.method === "GET") return response.end(JSON.stringify(doc()));
+    if (request.method === "GET") return response.end(JSON.stringify(doc(files[0].name)));
     request.resume();
     put = true;
     await pause(2700);
@@ -284,7 +330,7 @@ test("progress across stages keeps npm alive and an auth error stays private", {
   await once(server, "listening");
   t.after(() => { server.close(); server.closeAllConnections(); });
   const base = "http://127.0.0.1:" + server.address().port + "/";
-  await assert.rejects(reconcile(version, files, doc,
+  await assert.rejects(reconcile(files, doc,
     entry => client(base, work, entry, github(base), 5000), () => {}), error => {
     assert.equal(put, true);
     assert.match(error.message, /exit 1.*E403.*trusted npm publisher/);

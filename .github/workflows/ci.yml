@@ -276,6 +276,8 @@ jobs:
         run: mise run //apps/kuru-tui:test:embedded-runtime
       - name: Prepare pinned npm tools
         run: mise run //packages/kuru-delivery:setup:npm
+      - name: Replay one npm lockfile across all Kuru platforms
+        run: mise run //packages/kuru-delivery:test:npm
       - name: Exercise interrupted npm publishing on loopback
         run: mise run //packages/kuru-delivery:test:npm:publish
       - name: Accept the native package through npm

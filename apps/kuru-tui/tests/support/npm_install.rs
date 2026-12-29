@@ -140,12 +140,12 @@ async fn exercise(sandbox: &Sandbox, root: &Path) -> Result<()> {
     registry.stop().await;
     result.context("install from isolated npm registry")?;
     ensure!(
-        requests.len() == 2 && requests[1] == format!("kuru-{VERSION}.tgz"),
+        requests.len() == 2 && requests[0] == format!("kuru-{VERSION}.tgz"),
         "unexpected npm inventory {requests:?}"
     );
-    let id = requests[0]
-        .strip_prefix(&format!("kuru-{VERSION}-"))
-        .and_then(|s| s.strip_suffix(".tgz"))
+    let id = requests[1]
+        .strip_prefix("kuru-")
+        .and_then(|s| s.strip_suffix(&format!("-{VERSION}.tgz")))
         .context("missing host package")?;
     let modules = install.join("node_modules");
     let launcher = modules.join(NAME).join("kuru.cjs");

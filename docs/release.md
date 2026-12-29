@@ -50,30 +50,53 @@ Linux, Apple Silicon macOS or Windows x86_64. App installation does not require 
 
 ## npm publisher setup
 
-Before dispatch, confirm that `@replygirl/kuru` is public under the
-`@replygirl` organization. npm
+Before dispatch, confirm that the launcher and all five native packages
+are public under the `@replygirl` organization. Each name has its own
+trusted publisher.
+
+| Package | Contents |
+| --- | --- |
+| `@replygirl/kuru` | Launcher |
+| `@replygirl/kuru-darwin-arm64` | Apple silicon macOS |
+| `@replygirl/kuru-linux-arm64` | glibc Linux Arm64 |
+| `@replygirl/kuru-linux-x64` | glibc Linux x64 |
+| `@replygirl/kuru-win32-arm64` | Windows Arm64 |
+| `@replygirl/kuru-win32-x64` | Windows x64 |
+
+npm
 [requires an existing package](https://docs.npmjs.com/cli/v12/commands/npm-trust/)
-for the trust configuration. Initial registration is a separate public action
-outside the Release workflow.
+for trust configuration. Register a new name only once, with explicit
+authorization, outside the Release workflow. Use a public
+`0.0.0-registration.0` prerelease tagged `registration` with a manifest,
+README and license, no executable or lifecycle scripts. npm can also give
+this initial version the `latest` tag. Release supplies the first stable
+binary.
 
 1. In the GitHub repository, configure an environment named `npm` for release
    from `main`. Grant Actions the ability to request an OIDC identity in the
    `publish-npm` job. The workflow already requests this permission.
-2. In npm's package settings, add a
+2. In each package's npm settings, add a
    [GitHub Actions trusted publisher](https://docs.npmjs.com/trusted-publishers/)
    for owner `replygirl`, repository `kuru`, workflow filename `release.yml`
    and environment `npm`. Require that exact environment. The separate
-   signing jobs must have no publishing authority for this package.
+   signing jobs must have no publishing authority for these packages.
 3. Enable direct publication. The workflow needs no permission for standalone
    dist-tag changes and uses no stored npm token. Complete the first successful
-   publication within npm's two-day activation window. Recreate an expired
-   configuration in npm before retrying.
+   trusted publication for each name within npm's
+   [two-day activation window](https://docs.npmjs.com/trusted-publishers/#trusted-publisher-configuration-expiry).
+   Recreate an expired configuration in npm before retrying.
 
-Before the version commit, the plan checks the exact scoped package name,
+To check a configuration with 2FA, run `npm trust list PACKAGE --json`.
+For a newly registered name without a trusted publisher, use
+`npm trust github PACKAGE --repo=replygirl/kuru --file=release.yml --env=npm --allow-publish`.
+Replace `PACKAGE` with its full scoped name. Verify the repository, file,
+environment and direct publication permission with `npm trust list`.
+
+Before the version commit, the plan checks each exact scoped package name,
 version order and tags in the public registry. It ignores individual maintainer
 logins because they do not establish workflow access. Only the dedicated npm
-job requests a publisher identity. Its first OIDC exchange verifies that npm
-accepts the configured repository, workflow and environment.
+job requests a publisher identity. Each package's OIDC exchange verifies
+that npm accepts the configured repository, workflow and environment.
 
 ## Native signing setup
 
@@ -374,18 +397,22 @@ anything.
 mise run //packages/kuru-delivery:release -- npm --version VERSION --directory dist --output npm-candidate
 ```
 
-Each platform tarball contains the verified executable under `kuru-native`.
-The stable tarball contains the launcher and exact optional aliases to the
-five prerelease versions of the same npm package. Check the stable
-`package/package.json` and each matching platform tarball before distribution.
+Each `kuru-OS-CPU-VERSION.tgz` contains the verified executable under
+`kuru-native`. The launcher in `kuru-VERSION.tgz` lists the five native
+package names in `optionalDependencies`, all pinned to `VERSION`. Check each
+`package/package.json` for the expected name and version. Native manifests
+also restrict `os` and `cpu`, plus `libc` on Linux.
 The signed release archives remain the source for executable verification.
 The npm tarballs are separate delivery files.
 
 On a supported Unix host, run `mise run //packages/kuru-delivery:setup:npm`
 then `mise run //packages/kuru-delivery:test:npm` to test the pinned client.
-These checks install only fixtures from a private loopback registry, stop
-that registry, and exercise argument, stream, status, signal and refusal
-behavior offline. They use a temporary prefix and user configuration.
+These checks install fixtures from a private loopback registry and replay
+one unchanged lockfile with `npm ci` across all five platform selections.
+Each clean cache must fetch only the launcher and the matching platform
+tarball. A musl selection gets only the launcher. After stopping the registry,
+the fixture checks arguments, streams, status, signals and refusals offline.
+It uses a temporary prefix and user configuration.
 
 For the native check on a supported host, run the same `setup:npm` task.
 Set `KURU_NPM_TEST_BINARY` to the absolute path of the **trusted** Kuru
@@ -415,12 +442,14 @@ the exact source checkout, input directory, manifest, version and file
 inventory before passing a tarball to npm. It runs the pinned client with
 scripts disabled in an empty working directory.
 
-The publisher checks public registry integrity before the first write
-and again after each publication. It publishes missing platform versions
-under `native-PLATFORM` tags. Only after all five match does it publish
-the stable launcher as `latest`. A connection failure after a successful
-write can be recovered from the registry's recorded integrity alone.
-The publisher requests the current registry document with `?write=true`.
+The publisher verifies each tarball's package name and version, then checks
+all six public registry records before the first write and after each upload.
+It publishes missing platform packages under their own `latest` tags. Only
+after all five names, versions, tags and integrity values match does it
+publish the launcher as `latest`. Older `native-PLATFORM` tags on the launcher
+remain untouched. An interrupted run can resume from matching registry
+records without uploading a version twice.
+The publisher requests each current registry document with `?write=true`.
 Each read has a 30-second limit. After each upload the job checks immediately,
 then waits 1, 2, 4 and 8 seconds between reads if the version is still missing.
 When npm reports success, the job allows another 15 seconds and then checks
@@ -441,7 +470,7 @@ npm errors without copying raw client output or issuer URLs into the log.
   Then rerun the failed jobs of the **original** Release. A matching version
   is skipped.
 - If npm reports different bytes for an existing version, an unexpected
-  `latest` on the selected stable version, or an incomplete published
+  `latest` on any selected package version, or an incomplete published
   launcher, stop and investigate the registry record. Never delete or
   replace a published version to complete the run. An older rerun refuses
   to publish over a newer release.
@@ -456,9 +485,10 @@ cannot prove how a program was built.
 For local verification, run `mise run //packages/kuru-delivery:setup:npm`
 then `mise run //packages/kuru-delivery:test:npm:publish` on Unix. The
 fixture uses the pinned client with a synthetic credential scoped to a
-disposable loopback listener. It exercises delayed registry visibility,
-partial success, a lost reply, rejection of an older rerun, changed bytes
-and private error reporting without sending any package to npm.
+disposable loopback listener. It exercises package-specific OIDC exchanges,
+delayed registry visibility, partial success, a lost reply, rejection of an
+older rerun, changed bytes and private error reporting without sending any
+package to npm.
 
 ## Verify the staged candidate
 

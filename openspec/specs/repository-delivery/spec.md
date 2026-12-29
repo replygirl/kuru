@@ -491,12 +491,18 @@ Linux jobs running the platform clipboard fixture SHALL provide an isolated virt
 
 ### Requirement: Script-free installation of native npm packages
 
-The delivery package SHALL produce `@replygirl/kuru` and matching platform packages from a complete verified release candidate. npm SHALL select only the matching native payload, which MUST equal the final release executable. The launcher MUST preserve arguments, standard streams, signals and exit status. Neither installation nor execution may require a lifecycle script or later download.
+The delivery package SHALL produce `@replygirl/kuru` and distinct `@replygirl/kuru-<os>-<cpu>` packages from a complete verified release candidate. The launcher MUST pin each optional dependency to its own exact stable version. npm SHALL select only the matching native payload, which MUST equal the final release executable. The launcher MUST preserve arguments, standard streams, signals and exit status. Neither installation nor execution may require a lifecycle script or later download.
 
 #### Scenario: Supported platform
 
 - **WHEN** a person installs the wrapper with optional dependencies enabled
 - **THEN** npm selects only the exact matching platform package, preserving executable bytes, and launch works offline with no extra network operation or process owner for Kuru's detached service
+
+#### Scenario: Shared project lockfile
+
+- **WHEN** a project generates a clean npm lock on one supported host and runs `npm ci` with optional dependencies on another
+- **THEN** the same lock records every package by its own name and exact release version with OS, CPU and applicable libc constraints
+- **AND** a fresh install downloads only the launcher and matching native tarball for Kuru without changing the lock
 
 #### Scenario: Unsupported or incomplete installation
 
