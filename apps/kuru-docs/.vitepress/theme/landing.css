@@ -1,0 +1,606 @@
+.landing .VPSkipLink:focus {
+  position: fixed;
+  top: 10px;
+  left: 10px;
+  z-index: 1;
+  width: auto;
+  height: auto;
+  clip: auto;
+  clip-path: none;
+  padding: 8px 12px;
+  color: var(--vp-c-brand-1);
+  background: var(--vp-c-bg);
+}
+
+.landing {
+  /* Let the exchange illustration bleed into the margins, up to the viewport edge. */
+  padding-inline: max(var(--kuru-gutter), 50% - 755px);
+  overflow-x: clip;
+  font-size: clamp(16px, 1.16vw, 18.5px);
+  letter-spacing: -0.015em;
+  font-weight: 485;
+  line-height: 1.48;
+}
+.landing :where(header, footer, nav, .actions, .preferences) {
+  display: flex;
+  align-items: center;
+  gap: clamp(20px, 2.5vw, 40px);
+}
+.landing :is(header, footer) {
+  justify-content: space-between;
+  min-height: clamp(65px, 5.1vw, 82px);
+  gap: 24px;
+  font-size: clamp(14px, 1.12vw, 16.5px);
+  font-weight: 595;
+}
+.landing .preferences {
+  margin-right: auto;
+  gap: 2px;
+  color: var(--vp-c-text-2);
+}
+.landing nav :is(a, button) {
+  white-space: nowrap;
+  letter-spacing: normal;
+}
+.landing .VPNavBarSearch {
+  padding: 0;
+}
+.landing .preferences button {
+  display: grid;
+  place-items: center;
+  background: none;
+  width: 34px;
+  height: 36px;
+  padding: 0;
+  color: inherit;
+  font-size: 17px;
+}
+.preferences .VPNavBarSearchButton :is(.text, .keys),
+.dark .preferences .vpi-moon,
+html:not(.dark) .preferences .vpi-sun {
+  display: none;
+}
+.landing .preferences button:hover {
+  color: var(--vp-c-brand-1);
+}
+.landing .install {
+  color: var(--vp-c-brand-1);
+}
+.landing :is(nav a, nav button, .more):hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  text-decoration-thickness: 1px;
+}
+.landing footer {
+  min-height: 86px;
+  border-top: 1px solid var(--vp-c-divider);
+  font-size: clamp(13px, 0.97vw, 15.5px);
+  color: var(--vp-c-text-2);
+  margin-top: clamp(30px, 3vw, 58px);
+}
+.landing footer nav {
+  flex-wrap: wrap;
+}
+.landing footer .kuru-wordmark {
+  font-size: 20px;
+}
+.landing #overview {
+  max-width: 720px;
+  margin: 0 auto 3rem;
+}
+.landing .intro {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4%;
+  align-items: end;
+  margin: clamp(22px, 2.7vw, 49px) 0 9px;
+}
+.landing main :is(h1, h2) {
+  font-weight: 629;
+  text-wrap: balance;
+}
+.landing h1 {
+  font-size: clamp(42px, 4.22vw, 71px);
+  line-height: 1.023;
+  letter-spacing: -0.049em;
+}
+.landing h1 span {
+  display: block;
+  color: var(--vp-c-brand-1);
+}
+.landing .lead {
+  max-width: 56ch;
+  padding: 0 0 0.12em;
+}
+.landing .lead p {
+  font-size: clamp(18px, 1.45vw, 23px);
+  line-height: 1.42;
+  letter-spacing: -0.021em;
+  text-wrap: pretty;
+}
+.landing .lead p + p {
+  font-size: 0.997em;
+  color: var(--vp-c-text-2);
+  margin-top: 0.55em;
+}
+
+/* The labels and their anchor points are ordinary layout boxes. The moving
+   drawing follows them, so they can reflow independently at phone sizes. */
+.exchange {
+  position: relative;
+  isolation: isolate;
+  height: clamp(270px, 23.4vw, 390px);
+  margin: 5px 0 10px;
+}
+.exchange canvas,
+.exchange::after {
+  position: absolute;
+  left: -8%;
+  width: 116%;
+  height: 120%;
+  top: -10%;
+  z-index: -2;
+  mask-image:
+    linear-gradient(transparent, black 14%, black 88%, transparent),
+    linear-gradient(90deg, transparent, black 12%, black 87%, transparent);
+  mask-composite: intersect;
+}
+.exchange::after {
+  content: "";
+  pointer-events: none;
+  z-index: -1;
+  background: url("./grain.svg");
+  opacity: 0.097;
+  mask-image: radial-gradient(ellipse at center, black 15%, transparent 72%);
+  height: 119%;
+  width: 121%;
+  left: -9.5%;
+}
+.exchange .label {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  line-height: 1.35;
+  --tone: var(--kuru-violet);
+}
+.exchange b {
+  font: 400 clamp(14px, 1.08vw, 17px)/1.43 var(--vp-font-family-mono);
+  letter-spacing: -0.018em;
+  color: var(--tone);
+}
+.exchange small {
+  display: block;
+  font-size: clamp(13px, 1.02vw, 16.5px);
+  font-weight: 535;
+}
+.exchange i {
+  width: 8px;
+  height: 8px;
+  background: var(--tone);
+  border-radius: 1px;
+  flex: none;
+  box-shadow: 0 0 10px color-mix(in srgb, var(--tone) 60%, transparent);
+}
+.exchange .label > span {
+  text-shadow:
+    0 0 5px var(--vp-c-bg),
+    0 0 3px var(--vp-c-bg);
+}
+.exchange :is(.restorer, .reply) {
+  gap: 14px;
+  transform: translateY(-50%);
+}
+.exchange .restorer {
+  left: 0;
+  top: 53%;
+  --tone: var(--kuru-gold);
+  flex-direction: row-reverse;
+  text-align: right;
+}
+.exchange .reply {
+  right: 0;
+  top: 46%;
+  --tone: var(--vp-c-brand-1);
+}
+.exchange .guardian {
+  left: 31.5%;
+  top: 56%;
+  --tone: var(--kuru-rose);
+}
+.exchange .parts {
+  left: 52%;
+  top: 17%;
+}
+.exchange .modes {
+  left: 61%;
+  top: 80%;
+}
+.exchange :is(.guardian, .parts, .modes) > span {
+  position: absolute;
+}
+.exchange .guardian > span {
+  right: 0.6em;
+  top: 1.24em;
+  text-align: right;
+}
+.exchange .parts > span {
+  left: 13px;
+  bottom: 0.1em;
+}
+.exchange .modes > span {
+  left: 9px;
+  top: 0.8em;
+}
+
+.landing .actions {
+  border-block: 1px solid var(--vp-c-divider);
+  padding: 14px 0;
+  margin: 22px 0 24px;
+  font-size: clamp(14px, 1.09vw, 16.5px);
+  font-weight: 635;
+}
+.landing .primary {
+  letter-spacing: normal;
+  min-height: 43px;
+  padding: 11px 20px;
+  background: var(--vp-c-brand-1);
+  color: var(--vp-c-bg);
+  border-radius: 4px;
+  font-weight: 650;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.landing .primary:hover {
+  filter: brightness(0.9);
+}
+.landing .primary:focus-visible {
+  outline-color: var(--vp-c-text-1);
+}
+.landing .more {
+  font-size: clamp(14px, 1.04vw, 16.5px);
+  color: var(--vp-c-brand-1);
+  font-weight: 640;
+  letter-spacing: -0.014em;
+  line-height: 1.55;
+}
+.landing :is(.more, .primary) > span {
+  display: inline-block;
+  font-family: Arial, sans-serif;
+  transition: transform 0.22s ease;
+}
+.landing :is(.more, .primary):hover > span {
+  transform: translateX(3px);
+}
+.install-command {
+  margin-left: auto;
+  max-width: 44%;
+  font-weight: 400;
+  min-width: 0;
+  --vp-code-font-size: clamp(13.5px, 0.98vw, 15px);
+}
+.landing .install-command div[class*="language-"] {
+  align-items: center;
+  padding: 0;
+  margin: 0;
+  gap: 12px;
+  background: none;
+}
+.landing .install-command pre span {
+  color: var(--vp-c-text-2) !important;
+}
+.landing .install-command div[class*="language-"] > button.copy {
+  font-weight: 540;
+}
+
+.features {
+  display: grid;
+  gap: clamp(35px, 4.95vw, 98px);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.features section {
+  min-width: 0;
+}
+.features p {
+  margin: 13px 0;
+  color: var(--vp-c-text-2);
+  text-wrap: pretty;
+}
+.features h2 {
+  font-size: clamp(22px, 1.72vw, 28.5px);
+  line-height: 1.14;
+  letter-spacing: -0.033em;
+}
+.features canvas {
+  max-width: min(68%, 295px);
+  height: clamp(67px, 5.75vw, 99px);
+  margin-bottom: clamp(14px, 1.1vw, 22px);
+}
+
+@media (max-width: 1210px) {
+  .landing .intro {
+    gap: 3%;
+  }
+  .landing .actions {
+    gap: 18px;
+  }
+}
+@media (max-width: 1070px) {
+  .landing footer {
+    padding: 22px 0;
+    min-height: 0;
+  }
+  .landing footer nav {
+    justify-content: flex-end;
+    gap: 11px 25px;
+  }
+  .features {
+    gap: 3.2%;
+  }
+  .install-command {
+    max-width: 100%;
+  }
+  .landing .actions {
+    flex-wrap: wrap;
+  }
+  .landing .lead p + p {
+    font-size: 15px;
+  }
+  .exchange .label {
+    font-size: 14px;
+  }
+  .exchange :is(.restorer, .reply) {
+    gap: 10px;
+  }
+  .exchange .guardian {
+    left: 33.5%;
+  }
+}
+@media (max-width: 975px) {
+  .landing h1 {
+    font-size: clamp(36px, 4.59vw, 45px);
+  }
+  .landing .intro {
+    align-items: start;
+  }
+  .install-command {
+    --vp-code-font-size: 13px;
+  }
+  .features h2 {
+    font-size: 22px;
+  }
+  .features canvas {
+    max-width: 85%;
+  }
+}
+@media (max-width: 830px) {
+  .landing header {
+    min-height: 60px;
+    gap: 12px;
+  }
+  .landing footer {
+    gap: 10px 24px;
+    align-items: flex-start;
+    margin-top: 16px;
+  }
+  .landing footer nav {
+    justify-content: flex-start;
+  }
+  .landing .intro {
+    display: block;
+  }
+  .landing h1 {
+    font-size: clamp(36px, 5.25vw, 49px);
+  }
+  .landing h1 span {
+    display: inline;
+  }
+  .landing .lead {
+    margin-top: 15px;
+    max-width: 63ch;
+  }
+  .landing .lead p + p {
+    margin-top: 5px;
+    font-size: 16px;
+  }
+  .landing .actions {
+    margin-top: 17px;
+    gap: 11px 23px;
+  }
+  .install-command {
+    margin-left: 0;
+    flex-basis: 100%;
+  }
+  .features {
+    display: block;
+  }
+  .features section {
+    display: grid;
+    grid-template-columns: minmax(0, 0.87fr) minmax(0, 1.8fr);
+    gap: 10px 5%;
+    align-items: center;
+    border-top: 1px solid var(--vp-c-divider);
+    padding: 21px 0;
+  }
+  .features section:first-child {
+    border: none;
+    padding-top: 0;
+  }
+  .features canvas {
+    grid-row: 1/3;
+    grid-column: 1;
+    max-width: none;
+    margin: 0;
+  }
+  .features h2 {
+    align-self: end;
+  }
+  .features section div {
+    align-self: start;
+  }
+  .features p {
+    margin: 0 0 9px;
+  }
+}
+@media (max-width: 740px) {
+  .landing header .extra {
+    display: none;
+  }
+  .landing header nav {
+    gap: clamp(12px, 3.6vw, 24px);
+  }
+  .exchange {
+    height: 274px;
+    margin: 7px 0 10px;
+  }
+  .exchange .label {
+    width: 8px;
+    height: 8px;
+    transform: none;
+  }
+  .exchange :is(.restorer, .reply) {
+    top: 45%;
+  }
+  .exchange b {
+    font-size: 13.5px;
+  }
+  .exchange .label > span {
+    position: absolute;
+  }
+  .exchange .restorer > span {
+    text-align: left;
+    bottom: 18px;
+    left: 0;
+  }
+  .exchange .reply > span {
+    right: 0;
+    text-align: right;
+    bottom: 18px;
+  }
+  .exchange .parts {
+    left: 48%;
+    top: 18%;
+  }
+  .exchange .parts > span {
+    left: 7px;
+    bottom: 7px;
+  }
+  .exchange .modes {
+    left: 54%;
+    top: 78.5%;
+  }
+  .exchange .modes > span {
+    left: 6px;
+    top: 13px;
+  }
+  .exchange .guardian {
+    left: 31%;
+    top: 55%;
+  }
+  .exchange .guardian > span {
+    right: 0;
+    top: 20px;
+  }
+  .exchange canvas {
+    mask-image: linear-gradient(transparent, black 16%, black 86%, transparent);
+  }
+  .landing footer {
+    margin-top: 18px;
+    flex-direction: column;
+    gap: 19px;
+  }
+  .landing footer nav {
+    gap: 14px 25px;
+  }
+}
+@media (max-width: 610px) {
+  .features section {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 11px;
+  }
+  .features section h2 {
+    align-self: flex-start;
+  }
+  .features canvas {
+    width: 65%;
+    max-width: 238px;
+    height: 65px;
+  }
+  .features section div {
+    width: 100%;
+  }
+}
+@media (max-width: 460px) {
+  .landing .intro {
+    margin-top: 17px;
+  }
+  .landing h1 {
+    font-size: clamp(32px, 8.9vw, 41px);
+  }
+  .landing header {
+    font-size: 13.5px;
+    min-height: 54px;
+    gap: 8px;
+  }
+  .landing .lead p {
+    font-size: 17px;
+    line-height: 1.44;
+  }
+  .landing .lead p + p {
+    font-size: 15px;
+  }
+  .landing .primary {
+    padding-inline: 15px;
+  }
+  .landing .actions {
+    gap: 10px 18px;
+  }
+  .install-command {
+    --vp-code-font-size: clamp(11px, 3.15vw, 13px);
+  }
+  .landing footer nav {
+    font-size: 14px;
+  }
+  .exchange .guardian > span {
+    right: -13px;
+  }
+  .landing .preferences button {
+    width: 29px;
+    font-size: 16px;
+  }
+}
+@media (max-width: 375px) {
+  .landing header nav {
+    gap: 11px;
+  }
+  .landing header .source {
+    display: none;
+  }
+  .landing .actions,
+  .landing .more {
+    font-size: 13px;
+  }
+  .landing .actions {
+    gap: 9px 13px;
+  }
+  .landing .primary {
+    padding-inline: 11px;
+  }
+  .exchange .guardian > span {
+    right: -20px;
+  }
+  .exchange .parts > span {
+    left: 0;
+  }
+  .exchange .modes > span {
+    left: 2px;
+  }
+  .exchange .label b {
+    font-size: 13px;
+  }
+  .exchange .label small {
+    font-size: 12.5px;
+  }
+}

@@ -14,24 +14,44 @@ export default defineConfig({
   lastUpdated: true,
   sitemap: { hostname: `https://replygirl.github.io${base}` },
   head: [
-    ["meta", { name: "theme-color", content: "#0f131e" }],
+    ["meta", { name: "theme-color", content: "#18131b" }],
     ["link", { rel: "icon", type: "image/svg+xml", href: `${base}favicon.svg` }],
+    [
+      "link",
+      {
+        rel: "preload",
+        href: `${base}fonts/manrope.ttf`,
+        as: "font",
+        type: "font/ttf",
+        crossorigin: "",
+      },
+    ],
   ],
   vite: {
     plugins: [llmstxt({ excludeIndexPage: false })],
     resolve: { preserveSymlinks: true },
   },
   themeConfig: {
-    siteTitle: "kuru",
+    siteTitle: false,
+    aside: "left",
     nav: [
-      { text: "Start", link: "/guide/installation", activeMatch: "/guide/" },
-      { text: "Concepts", link: "/concepts/frameworks", activeMatch: "/concepts/" },
-      { text: "Reference", link: "/reference/commands", activeMatch: "/reference/" },
+      { text: "Installation", link: "/guide/installation" },
+      { text: "First conversation", link: "/guide/first-conversation" },
+      { text: "Modes", link: "/concepts/frameworks" },
+      { text: "Write a mode", link: "/reference/authored-modes" },
+      { text: "Tools and permissions", link: "/reference/tools" },
+      {
+        text: "Keyboard reference",
+        link: "/reference/commands#terminal-keys",
+        activeMatch: "/reference/commands",
+      },
+      { text: "GitHub", link: "https://github.com/replygirl/kuru" },
     ],
     sidebar: [
       { items: [{ text: "Overview", link: "/" }] },
       {
         text: "Start here",
+        collapsed: true,
         items: [
           { text: "Installation & updates", link: "/guide/installation" },
           { text: "Authentication & models", link: "/guide/authentication" },
@@ -42,6 +62,7 @@ export default defineConfig({
       },
       {
         text: "How Kuru works",
+        collapsed: true,
         items: [
           { text: "Frameworks", link: "/concepts/frameworks" },
           { text: "Parts, relationships & memory", link: "/concepts/memory" },
@@ -52,6 +73,7 @@ export default defineConfig({
       },
       {
         text: "Reference",
+        collapsed: true,
         items: [
           { text: "Commands & shortcuts", link: "/reference/commands" },
           { text: "Configuration", link: "/reference/configuration" },
@@ -67,17 +89,6 @@ export default defineConfig({
     ],
     search: { provider: "local" },
     outline: { level: [2, 3], label: "On this page" },
-    socialLinks: [
-      {
-        icon: "github",
-        link: "https://github.com/replygirl/kuru",
-        ariaLabel: "Kuru source on GitHub",
-      },
-    ],
-    footer: {
-      message: "Persistent peers. Deliberate tools. Your terminal.",
-      copyright: "Kuru · MIT licensed",
-    },
     docFooter: { prev: "Previous", next: "Continue" },
   },
 });

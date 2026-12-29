@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { withBase } from "vitepress";
+import PartDrawing from "./PartDrawing.vue";
 
 const frameworks = [
   {
@@ -10,17 +11,6 @@ const frameworks = [
     description:
       "Preparation, recovery, and overlooked needs each have a voice. Self participates as a peer.",
     members: "Self · Planner · Guardian · Responder · Restorer · Witness · Hope",
-    art: String.raw`           . . . . . . .
-       . :               : .
-     .     +           +     .
-   .          . . . .          .
-  :     .   .         .   .     :
-  .   +    :     +     :    +   .
-  :     .   .         .   .     :
-   .          . . . .          .
-     .     +           +     .
-       . :               : .
-           . . . . . . .`,
   },
   {
     id: "polyvagal",
@@ -29,17 +19,6 @@ const frameworks = [
     description:
       "Three peers bring engagement, purposeful action, and the value of slowing down into the conversation.",
     members: "Connection · Mobilization · Conservation",
-    art: String.raw`        . . .                 . .
-      .       .             .
-  - +           . . . . . .
-
-  . . .               . . . . .
-        .           .           .
-          . . + . .
-
-              . . . . . .
-            .             .
-  . . . . .                 + -`,
   },
   {
     id: "freudian",
@@ -48,17 +27,6 @@ const frameworks = [
     description:
       "Desire opens possibilities, Reality checks constraints, and Standards questions what good work means.",
     members: "Desire · Reality · Standards",
-    art: String.raw`                 +
-                / \
-               /   \
-              .     .
-             / . : . \
-            /  : . :  \
-           . . . : . . .
-          /     . .     \
-         /       :       \
-        + - - .     . - - +
-             . . . . .`,
   },
   {
     id: "jungian",
@@ -67,17 +35,6 @@ const frameworks = [
     description:
       "Five peers attend to continuity, expression, neglected assumptions, contrasting perspectives, and project knowledge.",
     members: "Continuity · Interface · Shadow · Bridge · Collective",
-    art: String.raw`              . + .
-          . :       : .
-      . .     . . .     . .
-    .     . .       . .     .
-   +      :     .     :      +
-    .   . :   .   .   : .   .
-      :   .     .     .   :
-    .   .   . .   . .   .   .
-   +      .           .      +
-     . .    . : . : .    . .
-              . . .`,
   },
   {
     id: "transactional",
@@ -86,17 +43,6 @@ const frameworks = [
     description:
       "Transactional Analysis asks what a reply actually settles. When a rule answers a request for evidence, the asker can try once more.",
     members: "Inheritance · Inquiry · Spark",
-    art: String.raw`            . . . .
-           .        .
-                   /
-    + - - - - - - / - - - - - >
-                 /
-                /
-               /
-  < - - - - - / - - - - - - +
-             /
-            /
-           +`,
   },
   {
     id: "dialogical",
@@ -105,19 +51,8 @@ const frameworks = [
     description:
       "In Dialogical Self, two positions can speak together on a shared proposal and still disagree on the next turn.",
     members: "Maker · Successor · Counterpart · Witness",
-    art: String.raw`            . . + . .
-        . .           . .
-      .                    .
-   .                     :    .
-  .                   . :      .
-  +                 .          +
-  .                            .
-   .                          .
-      .                    .
-        . .           . .
-            . . + . .`,
   },
-];
+] as const;
 const selected = ref(0);
 const count = String(frameworks.length).padStart(2, "0");
 const current = computed(() => frameworks[selected.value]);
@@ -130,10 +65,7 @@ const current = computed(() => frameworks[selected.value]);
     aria-label="Explore Kuru frameworks"
   >
     <div class="portrait-topline">
-      <span>THE PEER POOL</span><span>{{ count }} FRAMEWORKS</span>
-    </div>
-    <div class="portrait-art" aria-hidden="true">
-      <pre>{{ current.art }}</pre>
+      <span>Meet the parts</span><span>{{ count }} modes</span>
     </div>
     <div class="portrait-options" role="group" aria-label="Choose a framework preview">
       <button
@@ -146,6 +78,7 @@ const current = computed(() => frameworks[selected.value]);
         {{ framework.title }}
       </button>
     </div>
+    <PartDrawing :mode="current.id" />
     <div class="portrait-copy" aria-live="polite" aria-atomic="true">
       <h2>{{ current.subtitle }}</h2>
       <p>{{ current.description }}</p>

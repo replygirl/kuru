@@ -2,17 +2,44 @@
 
 <!-- kuru-shell-support-format: 1 -->
 
-A Rust terminal chat harness whose native architecture is a pool of persistent
-peers. Each part has private memory, can address any other part, and can form a
-temporary relationship with its own speaking identity and durable history.
-Choose IFS, polyvagal, Freudian, Jungian, Transactional Analysis or Dialogical
-Self to change how the pool works. A mechanical scheduler enforces budgets.
-No model supervises the others.
+**A harness for composite agents**
 
-Kuru treats psychological frameworks as computational metaphors. It does not
-claim consciousness, reproduce a human nervous system, or provide therapy.
+You talk to one agent in your terminal. Its parts work as peers. They
+can use tools, ask each other for help and reply alone or together.
 
-[Documentation](https://replygirl.github.io/kuru/) · [Development](docs/development.md)
+Choose a [mode](docs/modes.md) or [write your own](docs/modes.md#try-the-workshop)
+to decide how the parts interact.
+
+[Install](docs/install.md) · [Terminal controls](docs/interface.md) · [Documentation](https://replygirl.github.io/kuru/) · [Development](docs/development.md)
+
+## Example
+
+> Can two parts reply together?
+
+Restorer asks Guardian for help. Guardian reads `parts.md` and
+`modes.md`. The two parts agree on a reply.
+
+> **Alliance · Restorer + Guardian**
+>
+> Yes. In IFS mode, parts in an alliance can send one reply if they agree on the wording.
+
+## Try it offline
+
+With [mise](https://mise.jdx.dev/getting-started.html) active, run these commands from a project directory.
+
+```sh
+mise use -g github:replygirl/kuru
+kuru --provider demo
+```
+
+Type `/parts` to see the parts and their relationships. Send a message.
+Once Kuru is idle, use `/drivers` to [inspect what shaped the reply](docs/usage.md#what-shaped-a-reply).
+
+The example above illustrates a joint reply. The demo uses fixed
+responses. For live requests, [connect a provider](docs/configuration.md#authentication).
+
+File writes and shell commands require approval by default.
+Approved shell commands run [unrestricted by default](docs/configuration.md#shell-profiles).
 
 ## Install
 
@@ -134,6 +161,16 @@ you select another. [Configuration](docs/configuration.md)
 describes permissions, budgets, models, MCP servers and external agents.
 
 ## How the pool works
+
+Kuru is written in Rust. Each part has private memory, can address other
+parts according to the mode, and can form a temporary relationship with
+its own speaking identity and durable history. Choose IFS, polyvagal,
+Freudian, Jungian, Transactional Analysis or Dialogical Self to change how
+the pool works. A mechanical scheduler enforces budgets. No model supervises
+the others.
+
+Kuru treats psychological frameworks as computational metaphors. It does not
+claim consciousness, reproduce a human nervous system, or provide therapy.
 
 IFS starts with Self, managers, firefighters and exiles; the other modes supply
 their own roles. Parts report modeled state and propose peer messages or

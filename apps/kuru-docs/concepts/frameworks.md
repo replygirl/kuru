@@ -4,6 +4,8 @@ A framework gives Kuru its starting parts, their roles, and the perspectives the
 
 Choose a framework with <kbd>F4</kbd>, `/mode`, or `--mode`. The choice is independent of the inference provider, model, and tools. Terminal selections are remembered for the current project.
 
+<FrameworkPortrait />
+
 The built-in frameworks have policies for roles, peer contact,
 turn flow, speaker choice, visibility, and memory. These describe decisions
 while Kuru's runtime keeps control of tool permissions, resource limits, and
@@ -13,8 +15,6 @@ A mode can explicitly turn off an optional behavior or leave the choice
 open. An open choice uses a named default. The activity trace lists those
 defaults and any rules that required a departure from the framework.
 Sources and explanations of disputed claims stay out of the parts' prompts.
-
-<FrameworkPortrait />
 
 For a custom cast and speaking rules, [write a mode file](/reference/authored-modes). Use `kuru modes` to see which definitions your project can use.
 

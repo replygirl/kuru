@@ -1,30 +1,58 @@
+---
+outline: 2
+---
+
 # Your first conversation
 
-Open a project directory and launch Kuru. Starting with the offline provider makes it easy to explore the interface before signing in:
+See who took part in a reply, inspect a file read and add a message while Kuru works.
+
+## Try it offline
+
+After [installing Kuru](./installation), open a project directory and start the demo provider.
 
 ```sh
-cd /path/to/project
 kuru --provider demo
 ```
 
-The demo provider needs no credentials or network access. Kuru includes its verified Dolt engine and licenses; first memory use extracts them locally, and later launches reuse the cache. See [local storage](../concepts/memory#local-storage) for details.
+Type `/parts` to see the parts and their relationships. Write a message and press <kbd>Enter</kbd>. The demo uses fixed responses. The example below is illustrative. You’ll need a [live provider](./authentication) for answers about your files.
 
-Or select the project without changing directories:
+## See who replied
 
-```sh
-kuru -C /path/to/project --provider demo
-```
+Restorer asks Guardian for help. Guardian reads both files. The two parts agree on a reply.
 
-## Meet the pool
+<figure class="joint-example">
+  <figcaption>Example · Internal Family Systems</figcaption>
+  <div class="turn">
+    <p>Can two parts reply together?</p>
+    <div>
+      <div class="speaker">Alliance · <span>Restorer</span> + <span>Guardian</span></div>
+      <details>
+        <summary>Guardian read parts.md</summary>
+        <pre>Each part has its own history.
+Parts can ask each other for help.</pre>
+      </details>
+      <details>
+        <summary>Guardian read modes.md</summary>
+        <pre>Internal Family Systems (IFS)
+An alliance can give a joint reply.</pre>
+      </details>
+      <p>Yes. In IFS mode, parts in an alliance can send one reply if they agree on the wording.</p>
+    </div>
+  </div>
+</figure>
 
-The welcome portrait shows the selected framework. Type a prompt and press <kbd>Enter</kbd> (↵ in the toolbar). Kuru runs a bounded turn through its peers and returns a response under the selected speaking identity.
+Expand a file name to see its contents. In the terminal, select a call with <kbd>F6</kbd> and expand it with <kbd>F7</kbd>. Use `/drivers` while idle to see [what shaped the reply](../concepts/frameworks#what-shaped-a-reply).
+
+### Meet the pool
+
+The welcome portrait shows the selected framework. With the default bindings, <kbd>Enter</kbd> appears as ↵ in the toolbar. Kuru runs a bounded turn through its peers and returns a response under the selected speaking identity.
 
 Try `/parts` to inspect the active peers and relationships. The starting IFS pool includes Self, two managers, two firefighters, and two exiles. Each role offers a different tendency; Self has no supervisory authority over the others.
 
 The wide layout shows peer activity and relationship membership alongside the
 conversation. A narrow pane keeps the conversation and editor central. Each
 completed reply shows the returned speaker or relationship and its input/output
-token counts beneath the reply. Tool-call and peer-round limits are named
+token counts for that turn. Tool-call and peer-round limits are named
 separately. An empty model response is labeled as a response outcome, while an
 older limited result whose cause was not stored is labeled as an unspecified
 legacy limit. Activity reports describe routing and phases without exposing
@@ -32,7 +60,7 @@ private peer messages; they do not determine the final reply.
 
 If you switch windows, a bell and a “Kuru is ready” popup can tell you when an answer is ready or Kuru needs your permission. This depends on your terminal forwarding focus changes. [Choose a quieter setting](/reference/configuration#terminal-notifications-and-titles) to keep just the bell or silence both.
 
-## Read formatted conversations
+### Read formatted conversations
 
 Your messages, the provisional draft and completed answers show Markdown headings, quotes, nested lists, task boxes, horizontal rules and pipe tables. Wide cells wrap. In a narrow pane each row becomes a list of fields labelled by their headers. Long headers can appear once in a numbered legend. Bold, italics, strikethrough and inline code work inside lists, quotes and tables. Indented and fenced code stays literal.
 
@@ -42,7 +70,29 @@ Simple web links are clickable in recognized, directly attached terminals. In ot
 
 Help, status messages, errors and tool results keep their literal formatting. Images, HTML, mathematical notation, diagrams and footnotes stay visible as source. Session exports and headless output retain the original text.
 
-## Make it yours
+## Write during a turn
+
+If you remember a detail while Kuru works on your prompt, press
+<kbd>Enter</kbd> to add it at the next model request. Tools already
+running finish normally. Look for **Waiting to join**, then **you · added**
+in the conversation. If the answer finishes first, your message goes next.
+
+For a separate follow-up, press <kbd>F9</kbd>. During a dream or compaction
+either key queues the message. The queue shows the order.
+Use <kbd>Alt</kbd>+<kbd>J</kbd> or <kbd>Alt</kbd>+<kbd>K</kbd> to select
+one, then <kbd>Alt</kbd>+<kbd>D</kbd> to discard it or
+<kbd>Alt</kbd>+<kbd>E</kbd> to put it before your draft for editing.
+Submit the edit with the key for the timing you want.
+
+Each answer starts the next entry, even if a limit cut the answer short.
+Commands such as `/model NAME` wait their turn. Local information,
+`/theme` and `/quit` are immediate. Session changes and other pickers need an idle
+terminal. Answer review prompts before queueing. If you cancel, work fails,
+the session changes or a session picker opens, waiting messages return to your
+draft and withdrawn commands appear separately. Quitting discards unsent
+entries. See [terminal keys](../reference/commands.md#terminal-keys).
+
+### Make it yours
 
 For a one-shot script, use `kuru run "PROMPT" --json`, or pipe UTF-8 text into
 `kuru run`. An argument plus a nonempty pipe sends the argument followed by
@@ -53,7 +103,7 @@ token stream. Errors, hooks and compaction notices stay on stderr. See
 [headless input and output](../reference/commands#headless-input-and-output) for
 precedence, gaps, exit codes and exact retry after interrupted output.
 
-The controls beside the composer show your current choices:
+The terminal controls show your current choices:
 
 | Key           | Choice           |
 | ------------- | ---------------- |
@@ -61,7 +111,7 @@ The controls beside the composer show your current choices:
 | <kbd>F3</kbd> | Reasoning effort |
 | <kbd>F4</kbd> | Framework        |
 
-Below them, a standing row keeps the last prepared request's context estimate and this session's cost estimate next to the permission counts, so one screen carries all six. An unknown price reads as `cost unknown`, never as a zero charge or a quota, and the figures are the ones `/cost` and `/permissions` report. Very narrow terminals abbreviate that row rather than drop a control.
+The terminal also shows the last prepared request's context estimate and this session's cost estimate alongside the permission counts. An unknown price reads as `cost unknown`, never as a zero charge or a quota, and the figures are the ones `/cost` and `/permissions` report. Very narrow terminals abbreviate that row rather than drop a control.
 
 Type in a picker to filter, use the arrow keys to move, and press <kbd>Enter</kbd> to select. <kbd>Escape</kbd> closes it. Your unsent draft stays in place. Choices persist for this project, including after quitting and relaunching.
 
@@ -78,26 +128,6 @@ highlight `/mode`, then press <kbd>Tab</kbd> to fill it. Add a space to see the
 available modes. Choosing a value fills just that word. Press <kbd>Enter</kbd>
 to submit, or <kbd>Escape</kbd> to close suggestions and keep editing. While
 work is running, the first Escape closes the list and a second cancels the work.
-
-If you remember a detail while Kuru works on your prompt, press
-<kbd>Enter</kbd> to add it at the next model request. Tools already
-running finish normally. Look for **Waiting to join**, then **you · added**
-in the conversation. If the answer finishes first, your message goes next.
-
-For a separate follow-up, press <kbd>F9</kbd>. During a dream or compaction
-either key queues the message. The row above the controls shows the order.
-Use <kbd>Alt</kbd>+<kbd>J</kbd> or <kbd>Alt</kbd>+<kbd>K</kbd> to select
-one, then <kbd>Alt</kbd>+<kbd>D</kbd> to discard it or
-<kbd>Alt</kbd>+<kbd>E</kbd> to put it before your draft for editing.
-Submit the edit with the key for the timing you want.
-
-Each answer starts the next entry, even if a limit cut the answer short.
-Commands such as `/model NAME` wait their turn. Local information,
-`/theme` and `/quit` are immediate. Session changes and other pickers need an idle
-terminal. Answer review prompts before queueing. If you cancel, work fails,
-the session changes or a session picker opens, waiting messages return to your
-draft and withdrawn commands appear separately. Quitting discards unsent
-entries. See [terminal keys](../reference/commands.md#terminal-keys).
 
 The composer moves by grapheme, so combining marks and joined emoji stay
 together. At the top or bottom line, <kbd>Up</kbd> and <kbd>Down</kbd> browse
@@ -127,7 +157,11 @@ new work; Kuru does not retry automatically.
 
 Model, effort and framework pickers open when the current work finishes.
 
-## Work with files
+## Review a tool request
+
+Check the operation and its scope. With the default bindings, <kbd>Alt</kbd>+<kbd>1</kbd> allows it once and <kbd>Alt</kbd>+<kbd>4</kbd> denies it. You can keep editing while the review is open.
+
+### Work with files
 
 File reading and listing are available inside the project. Writes and shell commands each need explicit permission:
 
@@ -138,7 +172,7 @@ kuru --allow-write --allow-shell
 
 Shell commands use your account's process permissions, including access beyond the project. [Tools and permissions](/reference/tools) explains these boundaries and configured MCP tools.
 
-Tool calls appear as collapsed cards beneath their submitted prompt. Press
+Tool calls appear as collapsed cards alongside the turn they belong to. Press
 <kbd>F6</kbd> to select a card and <kbd>F7</kbd> to expand or collapse it.
 <kbd>F8</kbd> stops a selected running parallel read while the rest of the turn
 continues. Your unsent draft stays in place. Shell previews are partial until the call settles.
@@ -149,7 +183,7 @@ missing output. See [tool cards](/reference/tools#tool-cards).
 
 Kuru reads applicable ancestor and project-root `AGENTS.md` and `CLAUDE.md` files, with nearer instructions taking precedence. Checked `@relative/file.md` imports can add bounded Markdown sources. When an actor first reaches nested project instructions through an authorized file path, Kuru asks for separate workspace trust before using them. A newly instructed write pauses for replanning before changing the file. See [configuration and workspace trust](/reference/configuration).
 
-## Return to the work
+## Come back later {#return-to-the-work}
 
 `/quit` ends the session. A fresh launch starts a new conversation while preserving project choices and the peers' durable memories. To continue a specific transcript:
 
@@ -160,9 +194,26 @@ kuru --resume SESSION_ID
 
 See [sessions and dreaming](/concepts/sessions) for memory consolidation, membership changes, and their controls.
 
-## Reduce motion
+### Start in another project
 
-Framework portraits use fixed ASCII contours with a slow color cycle. The composer stays still while you type. To make ornament static:
+To try Kuru in a different directory, enter it before launching the demo.
+
+```sh
+cd /path/to/project
+kuru --provider demo
+```
+
+The demo provider needs no credentials or network access. Kuru includes its verified Dolt engine and licenses; first memory use extracts them locally, and later launches reuse the cache. See [local storage](../concepts/memory#local-storage) for details.
+
+Or select the project without changing directories:
+
+```sh
+kuru -C /path/to/project --provider demo
+```
+
+### Reduce motion
+
+Framework portraits use fixed contours with a slow color cycle. The composer stays still while you type. To make ornament static:
 
 ```sh
 KURU_REDUCED_MOTION=1 kuru
