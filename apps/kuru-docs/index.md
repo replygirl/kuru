@@ -1,18 +1,18 @@
 ---
-layout: home
-title: A conversation among peers
-hero:
-  name: KURU
-  text: A conversation among peers.
-  tagline: A Rust terminal harness with persistent agents, private memories, and relationships that change how the work gets done.
-  actions:
-    - theme: brand
-      text: Install Kuru
-      link: /guide/installation
-    - theme: alt
-      text: Explore the frameworks
-      link: /concepts/frameworks
+layout: false
+isHome: true
+title: A harness for composite agents
 ---
+
+<Landing>
+
+<template v-slot:install>
+
+```sh
+mise use -g github:replygirl/kuru
+```
+
+</template>
 
 ## Start in your own terminal
 
@@ -30,6 +30,8 @@ Kuru starts with a pool of equal peers. Each has its own role and persistent mem
 
 Choose IFS, polyvagal, Freudian, Jungian, Transactional Analysis or Dialogical Self. Each framework changes who takes part and how they respond to one another. You choose your model and tools separately. Kuru interprets psychological ideas in software and makes no claim of consciousness or clinical treatment.
 
+<FrameworkPortrait />
+
 | Start with a question            | Find the answer                                                       |
 | -------------------------------- | --------------------------------------------------------------------- |
 | What changes between frameworks? | [Meet the parts and their roles](/concepts/frameworks)                |
@@ -43,3 +45,5 @@ Choose IFS, polyvagal, Freudian, Jungian, Transactional Analysis or Dialogical S
 Chat in the terminal or run a prompt from a script. Read project files, opt into writes or shell commands, follow `AGENTS.md`, and connect MCP tools or external A2A peers. The ordinary working surface stays small; the peer pool is where Kuru takes a different shape.
 
 [Take the first-conversation guide →](/guide/first-conversation)
+
+</Landing>
