@@ -84,7 +84,8 @@ test("publication verifies the entire assembly and registry inventory first", as
   await assert.rejects(reconcile(version, files, doc, () => { writes++; },
     delay => delays.push(delay)), /Cannot confirm/);
   assert.equal(writes, 1);
-  assert.deepEqual(delays, [1000, 2000, 4000, 8000]);
+  assert.equal(delays.reduce((sum, delay) => sum + delay, 0), 600_000);
+  assert.ok(delays.length <= 25);
   let first = true;
   await assert.rejects(reconcile(version, files, () => {
     if (!first) return occupied;
@@ -150,8 +151,8 @@ test("the pinned client exchanges synthetic GitHub identity and reconciles lost 
   let identities = 0;
   let exchanges = 0;
   let visible;
-  let stale = 0;
-  let metadataReads = 0;
+  let elapsed = 0;
+  let visibleAt = 0;
   let confirming = false;
   const server = createServer(async (request, response) => {
     try {
@@ -177,11 +178,7 @@ test("the pinned client exchanges synthetic GitHub identity and reconciles lost 
           assert.equal(url.searchParams.get("write"), "true");
           assert.equal(request.headers.authorization, undefined);
           assert.equal(request.headers["cache-control"], "no-cache");
-          metadataReads++;
-          if (stale > 0) {
-            stale--;
-            return response.end(visible);
-          }
+          if (elapsed < visibleAt) return response.end(visible);
         }
         return response.end(JSON.stringify(state));
       }
@@ -203,7 +200,8 @@ test("the pinned client exchanges synthetic GitHub identity and reconciles lost 
         return response.end(JSON.stringify({ error }));
       }
       visible = JSON.stringify(state);
-      stale = 2;
+      // The first public carrier took nearly three minutes to appear.
+      visibleAt = elapsed + (installed.length === 0 ? 180_000 : 3000);
       state.versions[file.version] = manifest;
       state["dist-tags"][file.tag] = file.version;
       installed.push(file.version);
@@ -240,13 +238,13 @@ test("the pinned client exchanges synthetic GitHub identity and reconciles lost 
       confirming = false;
     }
   };
-  const retry = () => {};
+  const retry = delay => { elapsed += delay; };
   await assert.rejects(reconcile(version, files, read, send, retry), error => {
     assert.match(error.message, /exit 1.*E503/);
     assert.doesNotMatch(error.message, /publisher setup|private|Bearer|request-only|identity-only|offline-only/);
     return true;
   });
-  assert.equal(metadataReads, 1 + 2 * 3 + 5);
+  assert.equal(elapsed, 180_000 + 3000 + 15_000);
   assert.equal(installed.length, 2);
   assert.equal(state["dist-tags"].latest, previous);
   interruption = false;

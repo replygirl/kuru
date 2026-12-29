@@ -172,7 +172,11 @@ export async function reconcile(version, files, read, publish, pause = wait) {
       (failure ?? "npm reported success.") + " Check registry state before rerunning the failed job.";
     // Publication can outlive a disconnected client. Retry only the read,
     // and never act on a view that lost a previously confirmed version.
-    for (const delay of [0, 1000, 2000, 4000, 8000]) {
+    const delays = [0, 1000, 2000, 4000, 8000];
+    // Successful uploads can take minutes to appear. Allow ten minutes of
+    // waits in total, keeping the short window for client errors.
+    if (!failure) delays.push(15_000, ...Array(19).fill(30_000));
+    for (const delay of delays) {
       if (delay) {
         console.log("Waiting " + delay / 1000 + "s for npm to confirm " + entry.version);
         await pause(delay);
