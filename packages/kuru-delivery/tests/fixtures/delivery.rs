@@ -13,10 +13,19 @@ use sha2::Digest as _;
 #[tokio::main]
 async fn main() -> io::Result<()> {
     #[cfg(windows)]
-    if std::fs::read(std::env::current_exe()?)?.ends_with(b"KURU_CANDIDATE_MARKER")
-        && let Some(marker) = std::env::var_os("KURU_EXECUTION_MARKER")
-    {
-        std::fs::write(marker, b"candidate executed")?;
+    if let Some(marker) = std::env::var_os("KURU_EXECUTION_MARKER") {
+        use std::io::{Seek, SeekFrom};
+
+        // Large local images have a real overlay. Only its suffix identifies
+        // a candidate, even when the executable exceeds the release size cap.
+        const MARKER: &[u8] = b"KURU_CANDIDATE_MARKER";
+        let mut image = std::fs::File::open(std::env::current_exe()?)?;
+        let mut suffix = [0; MARKER.len()];
+        image.seek(SeekFrom::End(-(MARKER.len() as i64)))?;
+        image.read_exact(&mut suffix)?;
+        if suffix == MARKER {
+            std::fs::write(marker, b"candidate executed")?;
+        }
     }
     let mut arguments = std::env::args_os().skip(1);
     if let Some(marker) = std::env::var_os("KURU_AUDIT_CAPTURE") {

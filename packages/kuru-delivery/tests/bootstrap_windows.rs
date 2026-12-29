@@ -52,6 +52,11 @@ mod powershell_diagnostic;
 #[path = "support/stock_powershell.rs"]
 mod stock_powershell;
 
+enum Interrupt {
+    Kill,
+    Eof,
+}
+
 struct Fixture {
     root: tempfile::TempDir,
     release: PathBuf,
@@ -256,6 +261,13 @@ impl Fixture {
     }
 
     async fn crash_gap(&self) {
+        self.interrupt_after_move(Interrupt::Kill).await.unwrap();
+    }
+
+    async fn interrupt_after_move(&self, how: Interrupt) -> anyhow::Result<serde_json::Value> {
+        use anyhow::{Context, ensure};
+
+        const CLEANUP: Duration = Duration::from_secs(10);
         let mut spec = NativeSpawnSpec::new(self.install.join("kuru.exe"), self.install.clone());
         spec.args = vec![
             "crash-gap".into(),
@@ -266,17 +278,84 @@ impl Fixture {
         spec.stdin = Stdio::Pipe;
         spec.stdout = Stdio::Pipe;
         spec.stderr = Stdio::Pipe;
-        let mut child = spec.spawn().await.unwrap();
-        let mut stdout = child.take_stdout().unwrap();
-        let mut stderr = child.take_stderr().unwrap();
-        let mut stdin = child.take_stdin().unwrap();
-        let receipt: serde_json::Value = serde_json::from_str(&line(&mut stdout).await).unwrap();
-        assert_eq!(receipt["ready"], "old_moved");
-        assert!(child.try_wait().unwrap().is_none());
-        assert!(!self.install.join("kuru.exe").exists());
-        terminate(&mut child, &mut stdout, &mut stderr).await;
-        stdin.close(Duration::from_secs(10)).await.unwrap();
-        assert!(!self.install.join("kuru.exe").exists());
+        let mut child = spec.spawn().await?;
+        let mut input = child.take_stdin().context("crash-gap lifetime input")?;
+        let mut stdout = child.take_stdout().context("crash-gap acknowledgment")?;
+        let mut stderr = child.take_stderr().context("crash-gap diagnostics")?;
+        let installed = self.install.join("kuru.exe");
+        let bound = launch_budget::until_job_deadline();
+        // A failing child can fill stderr before it closes stdout. Drain from
+        // startup, then through exit so the last error survives an early EOF.
+        let mut diagnostic = Vec::new();
+        let (result, read) = {
+            let operation = async {
+                let marker: serde_json::Value = serde_json::from_str(&line(&mut stdout).await?)?;
+                ensure!(
+                    marker["ready"] == "old_moved",
+                    "unexpected marker: {marker}"
+                );
+                ensure!(child.try_wait()?.is_none(), "child exited at old_moved");
+                ensure!(
+                    !installed.try_exists()?,
+                    "installed file still present at old_moved"
+                );
+                let status = match how {
+                    Interrupt::Kill => {
+                        child.terminate()?;
+                        child.wait(CLEANUP).await?
+                    }
+                    Interrupt::Eof => {
+                        input.close(CLEANUP).await?;
+                        child.wait(bound).await?
+                    }
+                };
+                Ok::<_, anyhow::Error>((marker, status))
+            };
+            let drain = async {
+                (&mut stderr)
+                    .take(65537)
+                    .read_to_end(&mut diagnostic)
+                    .await?;
+                if diagnostic.len() > 65536 {
+                    tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await?;
+                }
+                Ok::<_, io::Error>(())
+            };
+            tokio::pin!(operation, drain);
+            tokio::select! {
+                result = &mut operation => (result, tokio::time::timeout(CLEANUP, drain).await),
+                read = &mut drain => (operation.await, Ok(read)),
+            }
+        };
+        let termination = result.is_err().then(|| child.terminate());
+        let input_close = input.close(CLEANUP).await;
+        let stdout_close = stdout.close(CLEANUP).await;
+        let stderr_close = stderr.close(CLEANUP).await;
+        let reaped = child.wait(CLEANUP).await;
+        let stderr = String::from_utf8_lossy(&diagnostic);
+        let (marker, status) = result.with_context(|| {
+            format!(
+                "crash-gap before or at old_moved: terminate={termination:?}, status={reaped:?}, input={input_close:?}, stdout={stdout_close:?}, stderr close={stderr_close:?}, read={read:?}, stderr={stderr}"
+            )
+        })?;
+        read.context("crash-gap diagnostic EOF deadline")??;
+        ensure!(
+            diagnostic.len() <= 65536,
+            "crash-gap diagnostic exceeds bounds"
+        );
+        input_close?;
+        stdout_close?;
+        stderr_close?;
+        reaped?;
+        ensure!(
+            !installed.try_exists()?,
+            "crash-gap file unexpectedly restored"
+        );
+        if matches!(how, Interrupt::Eof) {
+            ensure!(!status.success(), "EOF interruption unexpectedly succeeded");
+            ensure!(stderr.contains("failed to fill whole buffer"), "{stderr}");
+        }
+        Ok(marker)
     }
 }
 
@@ -363,7 +442,8 @@ fn success(result: &Output) {
     );
 }
 
-async fn line(pipe: &mut Pipe) -> String {
+async fn line(pipe: &mut Pipe) -> anyhow::Result<String> {
+    use anyhow::Context;
     tokio::time::timeout(launch_budget::until_job_deadline(), async {
         let mut bytes = Vec::new();
         loop {
@@ -379,8 +459,8 @@ async fn line(pipe: &mut Pipe) -> String {
         String::from_utf8(bytes).map_err(io::Error::other)
     })
     .await
-    .expect("native fixture did not acknowledge within its bounded deadline")
-    .unwrap()
+    .context("native fixture did not acknowledge within its bounded deadline")?
+    .context("read native fixture acknowledgment")
 }
 
 async fn terminate(child: &mut NativeChild, stdout: &mut Pipe, stderr: &mut Pipe) {
@@ -1035,9 +1115,19 @@ async fn native_junction_and_incompatible_destination_sharing_preserve_old_bytes
         .share_mode(1)
         .open(fixture.install.join("kuru.exe"))
         .unwrap();
+    let before = regular_file_info(&held).unwrap().identity;
     let result = fixture.run(&mut fixture.command()).await;
     assert!(!result.status.success());
+    let message = stderr_message(&result);
+    let code = message
+        .split_once("publication failed; existing executable unchanged (MoveFileExW error ")
+        .and_then(|(_, cause)| cause.split_once(':'))
+        .and_then(|(code, _)| code.trim().parse::<u32>().ok());
+    assert!(code.is_some_and(|code| code != 0), "{message}");
     fixture.unchanged();
+    let installed = fs::File::open(fixture.install.join("kuru.exe")).unwrap();
+    assert_eq!(regular_file_info(&installed).unwrap().identity, before);
+    drop(installed);
     drop(held);
     success(&fixture.run(&mut fixture.command()).await);
     fixture.installed(&fixture.install);
@@ -1060,7 +1150,7 @@ async fn killing_actual_bootstrap_during_large_verified_archive_work_keeps_old_b
     let mut stdout = child.take_stdout().unwrap();
     let mut stderr = child.take_stderr().unwrap();
     assert_eq!(
-        line(&mut stdout).await.trim(),
+        line(&mut stdout).await.unwrap().trim(),
         "Verifying Kuru release archive."
     );
     assert!(child.try_wait().unwrap().is_none());
@@ -1077,6 +1167,20 @@ async fn killing_actual_bootstrap_during_large_verified_archive_work_keeps_old_b
     lease
         .try_lock()
         .expect("cancelled bootstrap leaked its native lock");
+}
+
+#[tokio::test]
+async fn early_crash_gap_exit_preserves_the_child_error() {
+    let mut fixture = Fixture::new();
+    fixture.candidate = fixture.root.path().join("missing.exe");
+    let failure = fixture
+        .interrupt_after_move(Interrupt::Kill)
+        .await
+        .unwrap_err();
+    let message = format!("{failure:#}");
+    assert!(message.contains("status=Ok("), "{message}");
+    assert!(message.contains("open crash-gap candidate"), "{message}");
+    fixture.unchanged();
 }
 
 #[tokio::test]
@@ -1112,72 +1216,13 @@ async fn normal_bootstrap_recovers_genuine_missing_path_crash_gap_before_install
 async fn observer_stdin_eof_after_old_move_recovers_exact_original_identity() -> anyhow::Result<()>
 {
     use anyhow::{Context, ensure};
-    use tokio::io::AsyncBufReadExt;
 
     let fixture = Fixture::new();
     let installed = fixture.install.join("kuru.exe");
     let original = regular_file_info(&fs::File::open(&installed)?)?.identity;
     let adjacent = fixture.install.join("adjacent");
     fs::write(&adjacent, b"unrelated bytes")?;
-    let mut spec = NativeSpawnSpec::new(installed.clone(), fixture.install.clone());
-    spec.args = vec![
-        "crash-gap".into(),
-        fixture.candidate.clone().into(),
-        fixture.root.path().join("trusted helper cache").into(),
-    ];
-    spec.environment = fixture.environment();
-    spec.stdin = Stdio::Pipe;
-    spec.stdout = Stdio::Pipe;
-    spec.stderr = Stdio::Pipe;
-    let mut child = spec.spawn().await?;
-    let mut input = child.take_stdin().context("crash-gap lifetime input")?;
-    let mut stdout = child.take_stdout().context("crash-gap acknowledgment")?;
-    let mut stderr = child.take_stderr().context("crash-gap diagnostics")?;
-    let bound = launch_budget::until_job_deadline();
-    let operation = async {
-        let mut marker = Vec::new();
-        tokio::time::timeout(bound, async {
-            let mut reader = tokio::io::BufReader::new((&mut stdout).take(65537));
-            reader.read_until(b'\n', &mut marker).await
-        })
-        .await
-        .context("crash-gap acknowledgment deadline")??;
-        ensure!(marker.len() <= 65536 && marker.last() == Some(&b'\n'));
-        let marker: serde_json::Value = serde_json::from_slice(&marker)?;
-        ensure!(
-            marker["ready"] == "old_moved",
-            "unexpected marker: {marker}"
-        );
-        // Only the completed durable move acknowledgment authorizes EOF.
-        input.close(Duration::from_secs(10)).await?;
-        let mut diagnostic = Vec::new();
-        let mut bounded_stderr = (&mut stderr).take(65537);
-        let (status, read) = tokio::join!(
-            child.wait(bound),
-            tokio::time::timeout(bound, bounded_stderr.read_to_end(&mut diagnostic))
-        );
-        let status = status?;
-        read.context("crash-gap diagnostic EOF deadline")??;
-        ensure!(
-            diagnostic.len() <= 65536,
-            "crash-gap diagnostic exceeds bounds"
-        );
-        Ok::<_, anyhow::Error>((marker, status, diagnostic))
-    }
-    .await;
-    let termination = operation.is_err().then(|| child.terminate());
-    let input_close = input.close(Duration::from_secs(10)).await;
-    let stdout_close = stdout.close(Duration::from_secs(10)).await;
-    let stderr_close = stderr.close(Duration::from_secs(10)).await;
-    let reaped = child.wait(Duration::from_secs(10)).await;
-    let cleanup = format!(
-        "terminate={termination:?}; input={input_close:?}; stdout={stdout_close:?}; stderr={stderr_close:?}; reap={reaped:?}"
-    );
-    let (marker, status, diagnostic) = operation.context(cleanup)?;
-    input_close?;
-    stdout_close?;
-    stderr_close?;
-    reaped?;
+    let marker = fixture.interrupt_after_move(Interrupt::Eof).await?;
 
     let receipt_path = fixture.install.join(".kuru-update/receipt.json");
     let reported_path = marker["receipt"]
@@ -1197,8 +1242,6 @@ async fn observer_stdin_eof_after_old_move_recovers_exact_original_identity() ->
     let missing = !installed.try_exists()?;
     let recovery = fixture.run(fixture.command().arg("-Recover")).await;
 
-    ensure!(!status.success(), "EOF interruption unexpectedly succeeded");
-    ensure!(String::from_utf8_lossy(&diagnostic).contains("failed to fill whole buffer"));
     ensure!(same_receipt, "acknowledgment named a different receipt");
     ensure!(missing && displaced_identity == original && displaced_bytes == fixture.original);
     success(&recovery);

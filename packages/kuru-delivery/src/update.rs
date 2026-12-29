@@ -1286,11 +1286,13 @@ pub mod test_support {
                 .context("fixture candidate has no parent")?,
             false,
         )?;
-        let mut input = input_parent.read(
-            candidate
-                .file_name()
-                .context("fixture candidate has no name")?,
-        )?;
+        let mut input = input_parent
+            .read(
+                candidate
+                    .file_name()
+                    .context("fixture candidate has no name")?,
+            )
+            .context("open crash-gap candidate")?;
         let source = crate::staging::Stage::create(&parent, ".crash-input-")?;
         let (source_file, candidate_image) =
             copy_new(source.directory(), "candidate.exe", &mut input, true)?;
@@ -1313,7 +1315,8 @@ pub mod test_support {
         )?;
         source.finish()?;
         drop((original_file, helper_file, input));
-        move_original(&directory, &mut receipt, &mut |_, _| Ok(()))?;
+        move_original(&directory, &mut receipt, &mut |_, _| Ok(()))
+            .context("move crash-gap original")?;
         println!(
             "{}",
             serde_json::json!({"ready":"old_moved","receipt":directory.path().join(RECEIPT)})

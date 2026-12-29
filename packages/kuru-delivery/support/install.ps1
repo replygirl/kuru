@@ -552,6 +552,12 @@ public static class Native {
     public static void Pe(byte[] value, ushort machine) {
         Require(ImageMachine(value) == machine, "release executable must be an " + MachineName(machine) + " PE32+ executable for " + MachineTarget(machine) + ", not a DLL or another machine");
     }
+    // Stock PowerShell displays only the outer exception. Use the code saved
+    // at the move, before the identity checks can change the last error.
+    static IOException MoveError(string outcome, int error) {
+        Win32Exception cause = new Win32Exception(error);
+        return new IOException(outcome + " (MoveFileExW error " + error + ": " + cause.Message + ")", cause);
+    }
     public static void Publish(DirectoryLease stage, DirectoryLease parent, byte[] bytes) { Publish(stage,parent,bytes,null); }
     // Explicit callback seam for the native post-move fault fixture. The public
     // bootstrap route never supplies a callback or reads an environment switch.
@@ -567,18 +573,20 @@ public static class Native {
             if (moved && afterMove != null) afterMove();
             if (Exists(target)) using (FileLease installed = new FileLease(target,false,false,3)) {
                 if (Equal(installed.Id,candidate.Id) && FileHash(installed) == Hash(bytes)) {
-                    if (!moved) throw new IOException("new bytes are installed but durable completion is uncertain",new Win32Exception(error));
+                    if (!moved) throw MoveError("new bytes are installed but durable completion is uncertain",error);
                     stage.PublicationUncertain = false;
                     return;
                 }
-                if (!moved && Equal(installed.Id,previous)) { stage.PublicationUncertain=false; throw new IOException("publication failed; existing executable unchanged",new Win32Exception(error)); }
+                if (!moved && Equal(installed.Id,previous)) { stage.PublicationUncertain=false; throw MoveError("publication failed; existing executable unchanged",error); }
             }
             if (!moved && previous == null && !Exists(target) && Exists(source)) {
                 using (FileLease unchanged = new FileLease(source,true,false,3)) {
-                    if(Equal(unchanged.Id,candidate.Id)) { stage.PublicationUncertain=false; throw new IOException("publication failed; installation remains absent",new Win32Exception(error)); }
+                    if(Equal(unchanged.Id,candidate.Id)) { stage.PublicationUncertain=false; throw MoveError("publication failed; installation remains absent",error); }
                 }
             }
-            throw new IOException("publication could not be reconciled; inspect the retained installation and stage",new Win32Exception(error));
+            const string uncertain = "publication could not be reconciled; inspect the retained installation and stage";
+            if (!moved) throw MoveError(uncertain,error);
+            throw new IOException(uncertain);
         }
     }
     public static void RemoveStage(DirectoryLease stage) {
