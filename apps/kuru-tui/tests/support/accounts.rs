@@ -1147,7 +1147,7 @@ async fn remote_logout_outcomes_leave_the_configured_api_key_working() -> Result
                     &[
                         "Signed in to ChatGPT",
                         "future-model",
-                        "fixture F2",
+                        "F2 fixture",
                         "↵ send",
                     ],
                     "",

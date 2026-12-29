@@ -461,10 +461,10 @@ async fn native_conpty_tool_cards_inspect_changes_and_resize() -> Result<()> {
             parser.process(&terminal.output);
             check_changes(parser.screen(), 130, true)?;
             release.notify_one();
-            for width in [80, 120] {
+            for width in [80, 136] {
                 terminal.resize(38, width)?;
                 terminal.wait("sidebar responds to resize", READY, |terminal| {
-                    terminal.screen().contains("PARTS /") == (width == 120)
+                    terminal.screen().contains("Parts   ") == (width == 136)
                 })?;
                 terminal.frame_text(&[WARM, COOL, "+// new phrase", "↵ send"], READY)?;
                 crate::mouse::check_header(&mut terminal, WARM)?;

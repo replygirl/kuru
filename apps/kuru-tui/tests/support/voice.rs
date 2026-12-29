@@ -108,7 +108,7 @@ async fn native_voice_is_an_editable_draft_with_the_same_hook_permissions_and_ex
             )?;
             capture(&terminal, method)?;
             ensure!(
-                !terminal.screen().contains("› vv"),
+                !terminal.screen().contains("│ vv"),
                 "dictation shortcut leaked into the draft"
             );
             palette::press(&mut terminal, KeyCode::Esc)?;

@@ -679,7 +679,7 @@ async fn native_conpty_chat_selectors_resize_focus_and_persistent_choices() -> R
         "demo",
         &[],
     )?;
-    terminal.text(&["KURU", "↵ send"], sandbox.startup)?;
+    terminal.text(&["⠎⣥ kuru", "↵ send"], sandbox.startup)?;
     let animated = terminal.output.len();
     // The next ambient frame is due within the frame allowance in `READY`.
     terminal.wait("ambient animation frame", READY, |terminal| {

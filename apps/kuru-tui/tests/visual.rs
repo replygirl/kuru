@@ -63,12 +63,11 @@ fn mention_indexing_keeps_the_editable_query_and_caret_visible() {
         let frame = text(&buffer);
         assert!(frame.contains("Indexing") && x < w && y < h, "{frame}");
         assert!(
-            frame
-                .lines()
-                .nth(usize::from(y))
-                .unwrap()
-                .trim_end()
-                .ends_with("@rvb"),
+            x >= 4
+                && (x - 4..x)
+                    .map(|i| buffer[(i, y)].symbol())
+                    .collect::<String>()
+                    == "@rvb",
             "{frame}"
         );
     }
@@ -88,12 +87,11 @@ fn palette_keeps_selection_and_caret_visible_at_small_and_large_sizes() {
             "{cursor:?} in {frame}"
         );
         assert!(
-            frame
-                .lines()
-                .nth(usize::from(cursor.1))
-                .unwrap()
-                .trim_end()
-                .ends_with("/mod"),
+            cursor.0 >= 4
+                && (cursor.0 - 4..cursor.0)
+                    .map(|i| buffer[(i, cursor.1)].symbol())
+                    .collect::<String>()
+                    == "/mod",
             "{frame}"
         );
         if width >= 80 {
@@ -342,7 +340,7 @@ fn turn_count_matches_the_session_at_wide_and_narrow_sizes() {
             let (buffer, _) = render(&view, cols, rows, &format!("turns-{count}-{cols}"));
             let frame = text(&buffer);
             let header = frame.lines().next().unwrap().trim_end();
-            assert!(header.ends_with(label), "{header}");
+            assert!(header.contains(label) && header.contains("F4"), "{header}");
         }
     }
 }
@@ -354,10 +352,19 @@ fn welcome_shows_actual_framework_members_and_color_at_wide_and_compact_sizes() 
         view.motion = false;
         let (wide, _) = render(&view, 140, 50, &format!("welcome-{mode}"));
         let screen = text(&wide);
-        for label in ["KURU", "demo", "F2", "F3", "F4"] {
+        for label in ["⠎⣥ kuru", "demo", "F2", "F3", "F4"] {
             assert!(screen.contains(label), "missing {label}:\n{screen}");
         }
-        assert!(screen.to_ascii_lowercase().contains(&mode.to_string()));
+        assert!(
+            screen.contains(&format!("Roles for {} parts", view.parts.len())),
+            "{screen}"
+        );
+        let heading = if mode == Mode::Ifs {
+            "internal family systems".into()
+        } else {
+            mode.to_string()
+        };
+        assert!(screen.to_ascii_lowercase().contains(&heading));
         for (_, label) in &view.parts {
             let name = label.split_once(" · ").unwrap().0;
             assert!(screen.contains(name), "missing {name}");
@@ -376,7 +383,7 @@ fn welcome_shows_actual_framework_members_and_color_at_wide_and_compact_sizes() 
         view.cursor = view.input.len();
         let (compact, cursor) = render(&view, 70, 25, &format!("compact-{mode}"));
         let screen = text(&compact);
-        for label in ["KURU", "demo", "A compact message"] {
+        for label in ["⠎⣥ kuru", "demo", "A compact message"] {
             assert!(screen.contains(label), "missing {label}:\n{screen}");
         }
         assert!(cursor.0 < 70 && cursor.1 < 25);
@@ -410,12 +417,12 @@ fn motion_changes_decoration_without_changing_text_and_respects_static_override(
         actor: members[0].0.clone(),
         envelope: route.rpc(),
     });
-    let (first, cursor) = render(&view, 120, 45, "busy-frame-zero");
+    let (first, cursor) = render(&view, 144, 45, "busy-frame-zero");
     view.frame = 17;
-    let (moving, next_cursor) = render(&view, 120, 45, "busy-frame-later");
+    let (moving, next_cursor) = render(&view, 144, 45, "busy-frame-later");
     assert_ne!(first, moving, "busy activity should visibly animate");
     assert!(
-        (5..14).any(|y| (88..118).any(|x| first[(x, y)] != moving[(x, y)])),
+        (4..15).any(|y| (119..142).any(|x| first[(x, y)] != moving[(x, y)])),
         "the routed peer graph itself should animate, not only the header"
     );
     assert_eq!(cursor, next_cursor, "animation must not move the editor");
@@ -429,9 +436,9 @@ fn motion_changes_decoration_without_changing_text_and_respects_static_override(
         }
     }
     view.motion = false;
-    let (still, _) = render(&view, 120, 45, "busy-reduced-motion");
+    let (still, _) = render(&view, 144, 45, "busy-reduced-motion");
     view.frame = 91;
-    let (later, _) = render(&view, 120, 45, "busy-reduced-motion-later");
+    let (later, _) = render(&view, 144, 45, "busy-reduced-motion-later");
     assert_eq!(
         still, later,
         "reduced motion must suppress every changing cell"
@@ -494,11 +501,15 @@ fn combining_draft_keeps_the_following_space_wide_glyph_and_canonical_cursor() {
         let (buffer, cursor) = render(&view, width, 30, "combining-draft");
         assert_eq!(view.input, draft);
         assert_eq!(view.cursor, draft.len());
-        assert_eq!(cursor.0, 4 + draft.width() as u16);
         let row = cursor.1;
-        assert_eq!(buffer.cell((18, row)).unwrap().symbol(), "e\u{301}");
-        assert_eq!(buffer.cell((19, row)).unwrap().symbol(), " ");
-        assert_eq!(buffer.cell((20, row)).unwrap().symbol(), "猫");
+        let rail = (0..width)
+            .find(|&x| buffer[(x, row)].symbol() == "│")
+            .unwrap();
+        let start = rail + 2;
+        assert_eq!(cursor.0, start + draft.width() as u16);
+        assert_eq!(buffer[(start + 14, row)].symbol(), "e\u{301}");
+        assert_eq!(buffer[(start + 15, row)].symbol(), " ");
+        assert_eq!(buffer[(start + 16, row)].symbol(), "猫");
         assert!(text(&buffer).contains(draft));
     }
     assert_eq!(view.key(key(KeyCode::Enter)).as_deref(), Some(draft));
@@ -592,11 +603,17 @@ fn composer_combines_values_with_hints_and_status_prioritizes_errors() {
         assert!(!screen.contains("Message"));
         assert!(!screen.contains("Motion"));
         for (value, hint) in [("gpt-", "F2"), ("high", "F3"), ("Freudian", "F4")] {
-            let row = rows.iter().rposition(|line| line.contains(hint)).unwrap();
-            assert!(
-                row >= usize::from(height) - 5,
-                "{hint} is away from composer"
-            );
+            let row = if hint == "F4" {
+                assert!(rows[0].contains(hint), "mode control missing from header");
+                0
+            } else {
+                let row = rows.iter().rposition(|line| line.contains(hint)).unwrap();
+                assert!(
+                    row >= usize::from(height) - 5,
+                    "{hint} is away from composer"
+                );
+                row
+            };
             assert!(
                 rows[row].contains(value),
                 "value separated from {hint}: {}",
@@ -634,6 +651,67 @@ fn composer_combines_values_with_hints_and_status_prioritizes_errors() {
     view.status = "Complete".into();
     let (buffer, _) = render(&view, 70, 25, "completed-status");
     assert!(text(&buffer).contains("Reality · ego"));
+}
+
+#[test]
+fn approval_keeps_the_active_work_and_draft_separate() {
+    let mut view = fixture(Mode::Ifs);
+    view.busy = true;
+    view.transcript.push((
+        "user".into(),
+        "Add one sentence about joint replies to notes.md.".into(),
+    ));
+    let actor = view.parts[4].0.clone();
+    view.event(Event::Active {
+        actor,
+        detail: "Checking the summary".into(),
+    });
+    view.paste("Keep the change short.");
+    let draft = view.input.clone();
+    let caret = view.cursor;
+    view.permission_prompt = Some(kuru::ui::PermissionPrompt {
+        display: kuru_connectors::PermissionDisplay {
+            label: "file_write · Restorer".into(),
+            scope: "notes.md".into(),
+            preview: "In IFS mode, parts in an alliance can reply together.".into(),
+            rememberable: true,
+            remember_disabled_reason: None,
+        },
+        whole_tool: false,
+        scroll: 0,
+    });
+    for (width, height) in [(80, 24), (144, 48)] {
+        let (frame, cur) = render(&view, width, height, &format!("approval-{width}"));
+        let screen = text(&frame);
+        for label in [
+            "Permission request",
+            "file_write",
+            "Exact grant scope (literal project file): notes.md",
+            "Preview: In IFS",
+            "1 once",
+            "2 session",
+            "3 always",
+            "4 deny",
+            &draft,
+        ] {
+            assert!(screen.contains(label), "{screen}");
+        }
+        assert!(cur.0 < width && cur.1 < height);
+    }
+    view.transcript = (0..36)
+        .map(|i| ("kuru".into(), format!("Previous notice {i}")))
+        .collect();
+    view.transcript
+        .push(("user".into(), "Edit notes.md now".into()));
+    for (width, height) in [(80, 24), (144, 48)] {
+        let (frame, _) = render(&view, width, height, &format!("approval-filled-{width}"));
+        let screen = text(&frame);
+        let prompt = screen.find("Edit notes.md now").expect(&screen);
+        let choice = screen.find("4 deny").expect(&screen);
+        let held = screen.find(&draft).expect(&screen);
+        assert!(prompt < choice && choice < held, "{screen}");
+    }
+    assert_eq!((view.input, view.cursor), (draft, caret));
 }
 
 #[test]
@@ -704,6 +782,62 @@ fn ambient_time_preserves_labels_draft_caret_and_static_override() {
     assert_eq!(still, later);
 }
 
+#[test]
+fn responsive_turns_keep_each_question_with_its_own_answer_and_usage() {
+    use kuru_runtime::TurnOutput;
+    let mut view = fixture(Mode::Ifs);
+    view.motion = false;
+    let peer = view.parts[2].0.clone();
+    for (number,(prompt,answer)) in [
+        ("What does a mode change?", "A mode defines the parts, what each one can see and how they can work together. You can change modes without changing the model."),
+        ("Do I need to pick a part?", "No. Send one message as usual. The parts work as peers, and different parts can answer on different turns."),
+        ("Can two parts reply together?", "Yes. In IFS mode, parts in an alliance can send one reply if they agree on the wording."),
+        ("Who helped?", "Use `/drivers` while Kuru is idle to see who contributed to the latest reply."),
+    ].into_iter().enumerate(){
+        view.transcript.push(("user".into(),prompt.into()));
+        view.complete_turn(TurnOutput{
+            session:view.session.clone(),speaker:peer.clone(),text:answer.into(),relationship:None,
+            input_tokens:801+number as u64,output_tokens:31+number as u64,limited:false,limit_reasons:None,
+            response_outcome:Some(kuru_runtime::ResponseOutcome::Text),events:vec![],
+        });
+        view.turns+=1;
+    }
+    view.paste("A pending draft 猫");
+    for width in [80, 93, 94, 100, 107, 108, 120, 123, 124, 144, 221] {
+        let (buffer, cursor) = render(&view, width, 48, &format!("paired-{width}"));
+        let locate = |word: &str| {
+            buffer
+                .content
+                .chunks(usize::from(width))
+                .enumerate()
+                .find_map(|(y, row)| {
+                    row.windows(word.len())
+                        .position(|cells| {
+                            cells.iter().map(|c| c.symbol()).collect::<String>() == word
+                        })
+                        .map(|x| (x, y))
+                })
+                .unwrap_or_else(|| panic!("missing {word} at {width}\n{}", text(&buffer)))
+        };
+        let (x, y) = locate("Who helped?");
+        let (answer, reply) = locate("while Kuru");
+        let (tokens, usage) = locate("804");
+        if width >= 94 {
+            assert_eq!(y, reply);
+            assert!(answer > x + 20);
+        } else {
+            assert!(reply > y);
+        }
+        if width >= 108 {
+            assert!(tokens > answer);
+            assert_eq!(usage + 1, reply);
+        } else {
+            assert!(usage > reply);
+        }
+        assert!(cursor.0 < width && text(&buffer).contains("A pending draft 猫"));
+    }
+}
+
 // Explicit profiling fixture, excluded from normal assertions because timings
 // depend on the machine. Exercises actual cells, not a separate scene mockup.
 #[test]
@@ -746,14 +880,13 @@ fn quiet_typing_leaves_portrait_and_composer_decoration_untouched() {
         let (baseline, _) = render(&view, 140, 50, &format!("quiet-before-{mode}"));
         // The dock can gain control rows. Locate its separator so the fixed
         // scene and decoration are compared without including editable input.
-        let separator = text(&baseline)
+        let editor = text(&baseline)
             .lines()
-            .enumerate()
-            .filter(|(_, row)| row.trim_start().starts_with(".    ."))
-            .map(|(index, _)| index)
-            .last()
-            .expect("composer separator");
-        let fixed_cells = 140 * (separator + 1);
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rposition(|row| row.contains("1│ "))
+            .expect("composer line number and divider");
+        let fixed_cells = 140 * editor + 21;
         for c in "A thought".chars() {
             view.key(key(KeyCode::Char(c)));
             let (typed, _) = render(&view, 140, 50, &format!("quiet-typed-{mode}"));

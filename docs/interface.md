@@ -1,25 +1,118 @@
-# Terminal design
+# Working during a turn
 
-Kuru gives a changing peer pool a stable visual home: a spacious wordmark, an
-open conversation canvas and a composer that holds model, effort and framework
-values beside their shortcuts. Project and session context sit in the header.
+You can keep writing while Kuru works. A detail you remember now can
+change the answer in progress or start a new turn.
+
+## Choose when to send
+
+| What you type next | Default key | When Kuru uses it |
+| --- | --- | --- |
+| “Keep it short.” | **Enter** | At the next model request in this turn. |
+| “How do I change modes?” | **F9** | In a separate turn after this one. |
+
+Requests and tool calls already in progress finish normally. The mode picks
+from parts already due to receive a request. The same turn limits apply.
+If the turn finishes before your addition reaches a model, it goes first,
+ahead of messages queued with **F9**. During other work, including a dream
+or compaction, either key queues a separate turn.
+
+Use **Alt+Enter** for a new line in your draft. In the numbered list,
+`join` marks a message waiting to enter the current turn and `next` marks
+a separate turn. If the queue includes messages from other clients,
+Kuru shows the order and sender IDs, with `+` beside additions. Other
+clients’ drafts stay private.
+
+An added message passes the usual pre-turn check. A denial shows its reason
+and returns the original text to your draft while work continues. On a
+rewrite, the model receives the replacement and `you · added` shows your
+original wording. Session history, exact retry and export keep additions in order.
+
+## Edit a waiting message
+
+Press **Alt+J** or **Alt+K** to select the next or previous entry above
+your draft.
+
+- **Alt+E** puts the selected message before your current draft. To take
+  back a command, start with an empty draft.
+- **Alt+D** discards the selected message.
+
+The draft and waiting entries share the 128 KiB limit, including the
+newlines needed to restore them. Review prompts take priority over queue keys.
+
+A successful result, including a limited answer, starts the next entry.
+Each goes through the usual history, command, instruction and permission
+checks. Local help, status, configuration, roster and cost views, `/copy`,
+`/theme` and `/quit` run immediately. Other picker and session commands leave the draft in
+place with an explanation. Other commands wait, so a queued model,
+effort or mode change applies to later turns. Cancellation, failure, a
+session change or a session picker opening returns messages ahead of the draft
+and lists withdrawn commands separately. Quitting reports how many entries
+were unsent. The queue disappears on exit or a crash.
+
+## Check a file read
+
+Press **F6** to select the next call or **Shift+F6** to go back.
+Press **F7** to expand the call. Check who read the file and what it
+contained. A different part may give the reply. Press **F7** again to
+close the details.
+
+**F8** requests a stop for the selected running parallel read. Other
+calls and the turn continue. **Escape** cancels the whole turn. A
+finished call keeps its own result. Each card distinguishes a cancelled
+call, a proposal that never started and an unknown outcome after dispatch.
+Check an uncertain effect before repeating it. Private results stay with
+the calling part in that session.
+
+Tool details are temporary. While Kuru is idle, use `/drivers` to
+[inspect the latest recorded reply](usage.md#what-shaped-a-reply).
+
+## Review a tool request
+
+Read the operation, redacted preview and exact scope above your draft.
+Use **Up** and **Down** to scroll. You can keep editing, but the decision
+keys below answer the request immediately. Finish the review before sending.
+
+| Default key | Decision |
+| --- | --- |
+| **1** or **Alt+1** | Allow this request once. |
+| **2** or **Alt+2** | Allow this scope for the session. |
+| **3** or **Alt+3** | Remember this grant across sessions. |
+| **4** or **Alt+4** | Deny this request. |
+
+A grant can cover one project file or an entire tool. If redaction or
+shortening hides part of the scope, you can allow the request once or
+deny it. Press **F5** or type `/permissions` to inspect grants. Select a
+grant with **Up** or **Down**, scroll its scope with **PgUp** or **PgDn**,
+and press **Delete** to revoke that grant. Pending replies belong to the
+foreground operation. Kuru discards them on cancellation, completion or shutdown.
+
+File writes and shell commands require approval by default.
+Approved shell commands run [unrestricted by default](configuration.md#shell-profiles).
+
+Type `/help keys` for your shortcuts or see [terminal controls](usage.md#terminal-controls).
+
+## Terminal design
+
+The header shows your project, session, profile and active mode as space
+allows. Press **F4** to preview a mode. On a wide screen each question
+sits beside its reply. The side column shows the corresponding calls
+and token counts. With less room, a long prompt or an expanded call,
+Kuru stacks the exchange in reading order. Scroll once to move the
+question, answer and tool details together.
+
 The status line carries active work, elapsed time, cancellations, failures and
 brief saved-setting confirmations. It stays quiet on an untouched welcome screen.
-Request context is labelled as an estimate for the facing or active request,
-with the local sizing method, window provenance and actual omission counts. The composer keeps its own
-standing meter row beside the model, effort, framework and permission controls:
-the last prepared request's context estimate with its window provenance, and a
-labelled session cost estimate. An unknown price reads as `cost unknown`, never
-as a zero charge or a quota. Very narrow terminals abbreviate that row — token
-counts collapse to thousands and an assumed window keeps a `~` marker — before
-any control is dropped. `/cost` separates known usage from incomplete reports
-and API-equivalent estimates, and names the priced terms an incomplete estimate
-could not apply. These measurements do not replace the model, effort, mode or
-permission controls.
+The composer shows the model, effort and permission controls beside their
+shortcuts. Its meters show the last prepared request’s context estimate,
+window provenance and session cost estimate. The active request also reports
+the sizing method and actual omissions. An unknown price reads as
+`cost unknown`. Very narrow terminals abbreviate the meters. Token counts
+collapse to thousands and an assumed window keeps a `~` marker.
+`/cost` separates known usage from incomplete reports and API-equivalent
+estimates, and names any priced terms an incomplete estimate could not apply.
 
-Ink surfaces, mint, blue, lilac, amber and rose distinguish identities and activity.
-Color always accompanies readable labels. The ornamental alphabet is ordinary
-ASCII; node and control symbols use standard terminal glyphs without an icon font.
+Kuru uses standard terminal glyphs, including braille dots, for the drawings.
+Names and actions have text labels even with color disabled.
 
 ## When you switch windows
 
@@ -155,29 +248,28 @@ no claim of sentience or clinical treatment.
 
 | Framework | Geometry | Meaningful content |
 | --- | --- | --- |
-| IFS | Broken concentric orbits | Actual parts in role clusters |
-| Polyvagal | Three layered flowing traces | Connection, mobilization, conservation |
-| Freudian | Open triangle and interference traces | Desire, reality, standards |
-| Jungian | Overlapping rosette contours | Patterns, shadow and shared memory |
+| IFS | Two bands that meet | Parts can form an alliance |
+| Polyvagal | Three nested curves | Connection, mobilization, conservation |
+| Freudian | Three bands meeting at a point | Desire, reality, standards |
+| Jungian | Overlapping loops | Patterns, shadow and shared memory |
 | Transactional | Two paths and a crossing with an open return | Question, reply and one repair |
-| Dialogical | Four open arcs and a fifth turning inward | Positions and coalitions |
+| Dialogical | Four curves and a short connecting stroke | Positions and coalitions |
 
 File-backed modes use their own title or file ID and show the actual members
 and links. An unrecognized identity displays “Unknown mode” with a neutral
 diamond. It keeps the current members visible. A fresh session still starts
 in IFS unless a configured, saved or requested mode takes precedence.
 
-Names and contour characters stay fixed. A faint color highlight moves through
-the existing lines over 24 seconds, independently of typing; composition does not
-trigger decoration or restart the ambient clock. The composer separator is static.
-Ornament does not represent sentience, inferred work or invented communication.
-Thinking, tools, speaking identities, relationship membership and message endpoints
-come from runtime events while work is in progress. A completed response instead
-uses its returned turn result: its text appears once with the returned speaker or
-relationship and a subdued input/output token line. That line names tool-call and
-peer-round limits independently. An empty model response appears as a separate
-response outcome rather than a budget, and an older limited result whose cause was
-not stored is labeled as an unspecified legacy limit.
+At rest, a faint highlight moves through fixed dots over 24 seconds.
+Typing leaves that clock alone. During a turn, a route names the
+participants in an observed exchange. The drawing illustrates the mode.
+The names, activity, relationship membership and message endpoints
+come from Kuru’s runtime.
+
+A completed reply shows its speaker or relationship and the reported
+input and output tokens. Kuru identifies tool-call and peer-round limits
+separately. An empty model response gets its own outcome. An older
+limited result without a stored cause shows an unspecified legacy limit.
 
 `● you` identifies a message you sent. Replies from peers and relationships
 start with `◆` even with colors disabled. A historic peer named `user` still
@@ -189,19 +281,21 @@ relationship's kind and member names. They follow later part renames and
 framework switches. The exception is a speaker the roster no longer lists: a
 part, or a relationship that has been removed, shows the first 16 characters of
 its identity, and a live reply changes to that when its relationship is removed.
-Private peer messages and state notes stay out of the activity feed. Numbered
-nodes map to the adjacent roster in compact sidebars.
+Private peer messages and state notes stay out of the activity feed.
+Where available, the prompt shows its turn number and recorded admission
+time. A trailing `Z` means UTC.
 
-The welcome scene uses the full canvas. During conversation, wide panes show a
-smaller scene and the live roster alongside messages; narrow panes preserve chat,
-status and composition. The editor expands for wrapped or multiline drafts, then
-scrolls while preserving the caret. Model, effort and framework controls wrap into
-two or three rows as needed. Very small terminals retain the editable draft.
+On the welcome screen you can open the session list or recall a prompt.
+In a wide conversation, the side column uses available space to show
+the roster and its activity. **Ctrl+P** opens the parts panel while idle.
+During a turn, use `/parts` to inspect the active roster.
+The numbered editor expands for wrapped or multiline drafts, then scrolls
+to follow your caret. Very small terminals retain the editable draft.
 
 The toolbar uses ↵ for Enter. Type `/` to open a scrolling list above the
 composer. The leading › marks the selected command even without colour. Up and
 Down move the selection, Tab fills it and Escape closes the list. When you
-type an argument, look along the dotted line for the remaining usage. See
+type an argument, look above the draft for the remaining usage. See
 [terminal controls](usage.md) for how Enter handles incomplete commands.
 
 Type `@` at the start of the draft or after whitespace to browse project
@@ -225,7 +319,7 @@ repeat can be lost.
 
 Pickers filter by typing or paste, mark the current value and scroll the selection
 into view. The framework picker previews geometry before committing a change;
-previews of other modes show their built-in members and are labeled as previews.
+other modes show the members defined by the selected profile. A diamond marks a project mode.
 No-match results remain editable. Model, effort and framework pickers need
 an idle terminal.
 
@@ -242,51 +336,6 @@ Enter keeps it for this run and Escape restores the previous colors. Use
 keeps the draft, caret, paste chips and queue intact. A new review closes
 the preview. See [terminal presentation](configuration.md#terminal-presentation)
 for user files, automatic background detection and limited-color fallbacks.
-
-Press Enter during a running turn to add text at the next model request.
-F9 queues a separate turn. During other work, including compaction and
-dreaming, both keys queue ordinary text. A plus marks messages waiting to
-join. The mode chooses from parts already about to receive a request.
-Current requests and tools finish normally and the same turn limits apply.
-
-An added message passes the usual pre-turn check. A denial shows its reason
-and returns the original text to your draft while work continues. On a
-rewrite, the model receives the replacement and
-`you · added` shows your original wording. Session history, exact retry and
-export keep additions in order. An addition still waiting when a turn
-finishes starts the next turn ahead of messages queued with F9.
-
-Alt+J and Alt+K select the next or previous entry above the model controls.
-Alt+D discards it. Alt+E puts it before the current draft for editing.
-A command needs an empty draft for take-back.
-The draft and waiting entries share the 128 KiB limit, including the
-newlines needed to restore them. Review prompts take priority over queue keys.
-
-A successful result, including a limited answer, starts the next entry.
-Each goes through the usual history, command, instruction and permission
-checks. Local help, status, configuration, roster and cost views, `/copy`,
-`/theme` and `/quit` run immediately. Other picker and session commands leave the draft in
-place with an explanation. Other commands wait, so a queued model,
-effort or mode change applies to later turns. Cancellation, failure, a
-session change or a session picker opening returns messages ahead of the draft
-and lists withdrawn commands separately. Quitting reports how many entries
-were unsent. The queue disappears on exit or a crash.
-
-Permission requests appear above the composer, with a redacted operation preview
-and the exact file or whole-tool grant scope. Alt+1–4 select once, session,
-always or deny without consuming ordinary draft input. Remembered choices are
-unavailable when redaction or shortening prevents a complete scope display.
-F5 or `/permissions` opens grant inspection; revocation acts on the selected
-scope itself. Up/Down selects a grant and PgUp/PgDn scrolls its complete scope;
-Delete revokes it. Pending replies belong to one foreground operation and are
-discarded on cancellation, completion or shutdown.
-
-F6 selects a tool card and F7 expands or collapses it. F8 requests a stop for
-the exact selected running parallel read. The other calls and the turn continue.
-Escape still cancels the whole turn. A finished call keeps its own result, and
-each card distinguishes a cancelled call, a proposal that never started and
-an unknown outcome after dispatch. Check an uncertain effect before repeating
-it. Private results stay with the calling part in that session.
 
 ## Reading Markdown
 
@@ -446,8 +495,8 @@ update. Animation never changes the draft or caret.
 clock. `ui/render.rs` draws layout, text and controls. `ui/scene.rs` draws the
 portraits from that state. Rendering never accesses providers or private memory.
 The terminal uses pulldown-cmark offsets for inline styles. One layout path
-counts, searches and draws rows. The viewport caches item heights and a single
-restart point, including the current table header or fence when needed.
+counts, searches and draws rows. The viewport caches item heights and Markdown restart points for the
+current window, including the active table header or fence when needed.
 
 Public paging validates the selected session's complete predecessor metadata
 chain once for an unchanged committed cut. A small view-local proof remembers
@@ -468,7 +517,7 @@ informed the use of semantic accents and small purposeful motion.
 [Crush](https://github.com/charmbracelet/crush) informed the study of open terminal
 layouts and a stronger wordmark. Kuru's portraits and palette are original code.
 
-Export actual rendered terminal cells with:
+Run the visual suite to inspect the rendered cells and compare frame costs.
 
 ```sh
 KURU_VISUAL_ARTIFACTS=/tmp/kuru-visual mise exec -- cargo test -p kuru --test visual --locked

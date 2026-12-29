@@ -193,7 +193,7 @@ async fn native_typing_works_where_the_console_refuses_input_writes() -> Result<
         // press with nothing queued behind it is what Kuru has to mark.
         for (index, (key, unit)) in [(0x4F, 'o'), (0x4B, 'k')].into_iter().enumerate() {
             terminal.send(record(key, unit, true, 0).as_bytes())?;
-            terminal.text(&[&format!("› {}", &"ok"[..=index])], READY)?;
+            terminal.text(&[&format!("│ {}", &"ok"[..=index])], READY)?;
             terminal.send(record(key, unit, false, 0).as_bytes())?;
         }
         terminal.send(b"\x03")?;

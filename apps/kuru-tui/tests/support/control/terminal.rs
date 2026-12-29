@@ -46,7 +46,9 @@ async fn real_pty_control_keeps_one_order_and_returns_only_its_own_draft() -> Re
         let (mut terminal, mut editor, _) = attach(&env).await?;
         // A transport prompt never reaches the local command registry.
         let turn = editor.submit("/quit", false).await?;
-        let held = reached(&listener).await?;
+        let held = terminal
+            .drain_until(READY_TIMEOUT, reached(&listener))
+            .await?;
         terminal.wait_composer_frame(&["/quit", "F9 queue"], READY_TIMEOUT)?;
         let other = editor.submit("PRIVATE_EDITOR_DRAFT", true).await?;
         terminal.send(b"LOCAL_DRAFT\x1b[20~")?;
@@ -74,7 +76,11 @@ async fn real_pty_control_keeps_one_order_and_returns_only_its_own_draft() -> Re
                 p["kind"] == "started" && p["turn"] != turn
             })
             .await?;
-        reached(&listener).await?.write_all(b"ok\n").await?;
+        terminal
+            .drain_until(READY_TIMEOUT, reached(&listener))
+            .await?
+            .write_all(b"ok\n")
+            .await?;
         let result = editor.terminal(&admitted["turn"]).await?;
         ensure!(result["status"] == "completed", "{result}");
         terminal.wait_idle()?;
@@ -94,7 +100,9 @@ async fn real_pty_control_detaches_without_cancelling_the_accepted_turn() -> Res
         let listener = blocked(&env).await?;
         let (mut terminal, mut editor, session) = attach(&env).await?;
         terminal.submit("finish this even when I leave")?;
-        let mut held = reached(&listener).await?;
+        let mut held = terminal
+            .drain_until(READY_TIMEOUT, reached(&listener))
+            .await?;
         let event = editor
             .expect("control.event", |e| e["kind"] == "started")
             .await?;
@@ -183,7 +191,9 @@ async fn real_pty_retry_shows_attached_clients_the_same_turn_and_answer() -> Res
         let listener = blocked(&env).await?;
         let (mut terminal, mut editor, _) = attach(&env).await?;
         terminal.submit("try this again")?;
-        let held = reached(&listener).await?;
+        let held = terminal
+            .drain_until(READY_TIMEOUT, reached(&listener))
+            .await?;
         let turn = editor
             .expect("control.event", |e| e["kind"] == "started")
             .await?["turn"]
@@ -195,7 +205,11 @@ async fn real_pty_retry_shows_attached_clients_the_same_turn_and_answer() -> Res
         for reused in [false, true] {
             terminal.submit("/retry")?;
             if !reused {
-                reached(&listener).await?.write_all(b"ok\n").await?;
+                terminal
+                    .drain_until(READY_TIMEOUT, reached(&listener))
+                    .await?
+                    .write_all(b"ok\n")
+                    .await?;
             }
             let started = editor
                 .expect("control.event", |e| e["kind"] == "started")
@@ -220,11 +234,10 @@ async fn real_pty_retry_shows_attached_clients_the_same_turn_and_answer() -> Res
             let screen = terminal.screen();
             let prompts = screen
                 .lines()
-                .filter_map(|line| line.split('│').next())
-                .filter(|line| line.trim() == "try this again")
+                .filter(|line| line.trim_start().starts_with("try this again"))
                 .count();
             ensure!(
-                prompts == 1 && screen.matches("input tokens").count() == 1,
+                prompts == 1 && screen.matches("0 in   0 out").count() == 1,
                 "{screen}"
             );
         }

@@ -79,7 +79,7 @@ async fn fixture() -> (tempfile::TempDir, Harness) {
 }
 
 fn screen(view: &View) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(120, 45)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(144, 45)).unwrap();
     terminal.draw(|frame| draw(frame, view)).unwrap();
     terminal
         .backend()
@@ -189,8 +189,13 @@ async fn runtime_adapter_projects_real_relationship_completion_and_sanitized_rou
             harness.topology.parts[0].name, harness.topology.parts[1].name
         )));
         assert!(!rendered.contains("PRIVATE_PEER_TEXT_MUST_STAY_INTERNAL"));
-        assert!(rendered.contains(&format!("{} input tokens", returned_tokens.0)));
-        assert!(rendered.contains(&format!("{} output tokens", returned_tokens.1)));
+        assert!(
+            rendered.contains(&format!(
+                "{} in   {} out",
+                returned_tokens.0, returned_tokens.1
+            )),
+            "{rendered}"
+        );
         assert_eq!(view.speaker_id, relation.id);
         assert_eq!(view.transcript.last().unwrap().1, returned_text);
         assert_eq!(view.turns, harness.session.turns);

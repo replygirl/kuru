@@ -116,16 +116,23 @@ async fn wave_fixture() -> Result<()> {
 }
 
 pub fn check(screen: &str, continued: bool) -> Result<()> {
-    ensure!(
+    // Inline cards keep the state on the title row. In the rail the
+    // immediately following row identifies the same call by its ordinal.
+    let has_state = |tool: &str, number: usize, state: &str| {
+        let metadata = format!("#{number} · Desire · {state}");
         screen
             .lines()
-            .any(|line| line.contains("file_read") && line.contains("Complete")),
+            .zip(screen.lines().skip(1))
+            .any(|(row, next)| {
+                row.contains(tool) && (row.contains(state) || next.contains(&metadata))
+            })
+    };
+    ensure!(
+        has_state("file_read", 2, "Complete"),
         "completed read lost its result: {screen}"
     );
     ensure!(
-        screen
-            .lines()
-            .any(|line| line.contains("web_fetch") && line.contains("Cancelled")),
+        has_state("web_fetch", 1, "Cancelled"),
         "the stopped read lost its cancellation: {screen}"
     );
     ensure!(

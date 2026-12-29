@@ -11,9 +11,22 @@ pub(super) fn draw(
     targets: &mut Targets,
 ) {
     let theme = &view.theme;
-    let block = panel(theme, format!(" {} ", data.title), MINT);
-    let inner = inset(block.inner(area), 1, 0);
-    frame.render_widget(block, area);
+    let roster = data.is_roster();
+    let title = if roster {
+        format!(
+            " {}  {} · {}",
+            if view.busy {
+                "/parts"
+            } else {
+                view.keys.hint(KeyAction::Parts, "Ctrl+P")
+            },
+            scene::identity(view, &view.mode).title,
+            data.title
+        )
+    } else {
+        format!(" {} ", data.title)
+    };
+    let inner = inset(sheet(frame, theme, area, title, LILAC), 1, 0);
     if inner.is_empty() {
         return;
     }
@@ -81,8 +94,12 @@ pub(super) fn draw(
     );
     let mut body = layout[1];
     if count > 1 && body.height >= 8 {
-        let list = if body.width >= 100 {
-            let width = body.width / 3;
+        let list = if body.width >= 100 || (roster && body.width >= 70) {
+            let width = if roster {
+                body.width.min(95) * 2 / 5
+            } else {
+                body.width / 3
+            };
             let list = Rect::new(body.x, body.y, width, body.height);
             body.x += width + 2;
             body.width -= width + 2;
@@ -112,13 +129,22 @@ pub(super) fn draw(
                 Line::styled(
                     label,
                     if selected {
-                        bg(theme, style(theme, MINT), RAISED)
+                        highlight(theme)
+                    } else if let Some(index) = data.part_index(view, first + i) {
+                        scene::part_style(view, index)
                     } else {
                         style(theme, MUTED)
                     },
                 )
             })
             .collect::<Vec<_>>();
+        if roster {
+            let y = list.y + (data.selected - first) as u16;
+            frame.render_widget(
+                Block::default().style(highlight(theme)),
+                Rect::new(list.x, y, list.width, 1),
+            );
+        }
         frame.render_widget(Paragraph::new(lines), list);
     }
     if body.is_empty() {
@@ -127,13 +153,25 @@ pub(super) fn draw(
     let width = usize::from(body.width);
     let title = clipped(&safe_preview_line(&row.label), width);
     frame.render_widget(
-        Paragraph::new(title).style(style(theme, LILAC).add_modifier(Modifier::BOLD)),
+        Paragraph::new(title).style(data.part_index(view, data.selected).map_or_else(
+            || bold(theme, LILAC),
+            |i| scene::part_style(view, i).add_modifier(Modifier::BOLD),
+        )),
         Rect::new(body.x, body.y, body.width, 1),
     );
     body.y += 1;
     body.height -= 1;
     if body.is_empty() {
         return;
+    }
+    if roster && body.height >= 7 && body.width >= 38 && data.offset == 0 {
+        let fits = super::super::editor_cells(&row.detail, width)
+            .all(|cell| cell.y + 5 <= usize::from(body.height));
+        if fits {
+            scene::example(frame, view, Rect { height: 3, ..body });
+            body.y += 4;
+            body.height -= 4;
+        }
     }
     let height = usize::from(body.height);
     let cursor = super::super::editor_cells(&row.detail, width)

@@ -244,11 +244,14 @@ fn mouse_selects_only_visible_messages_and_headers_through_wrap_resize_and_scrol
         assert!(click(&mut view, 12, question));
         let rows = paint(&mut view, width, 35);
         assert!(rows[question as usize].contains('▌'));
-        assert!(rows.last().unwrap().contains("Selected"));
+        assert!(rows[usize::from(view.targets.input.bottom())].contains("Selected"));
         assert!(!click(&mut view, 2, row(&rows, "cannot copy")));
         assert!(!click(&mut view, width - 1, question));
         let card = row(&rows, "file_write");
-        assert!(click(&mut view, 8, card));
+        let (before, _) = rows[usize::from(card)].split_once("file_write").unwrap();
+        let x = before.width() as u16;
+        assert_eq!(x > 80, width == 120);
+        assert!(click(&mut view, x, card));
         assert!(view.tool_cards[0].expanded);
         assert!(view.transcript_navigation.selection.message.is_none());
         let rows = paint(&mut view, width, 35);
@@ -276,7 +279,9 @@ fn mouse_selects_only_visible_messages_and_headers_through_wrap_resize_and_scrol
 fn mouse_caret_uses_graphemes_soft_wrap_scrolled_rows_and_collapsed_chip_edges() {
     let mut view = fixture();
     for width in [80, 120] {
-        let prefix = "a".repeat(usize::from(width - 7));
+        paint(&mut view, width, 30);
+        // Leave one cell so the following double-width glyph must wrap.
+        let prefix = "a".repeat(usize::from(view.targets.input.width - 1));
         view.input = format!("{prefix}猫e\u{301}👩‍💻\tend\r\nlast");
         view.cursor = view.input.len();
         let original = view.input.clone();
@@ -320,6 +325,8 @@ fn mouse_caret_uses_graphemes_soft_wrap_scrolled_rows_and_collapsed_chip_edges()
     assert!(click(&mut view, chip + 20, input.y));
     assert_eq!(view.cursor, "猫".len() + 600);
     assert!(click(&mut view, input.right() - 1, input.y));
+    assert_eq!(&original[view.cursor..], "end");
+    assert!(click(&mut view, input.right() - 1, input.bottom() - 1));
     assert_eq!(view.cursor, original.len());
     assert_eq!(view.input, original);
     paint(&mut view, 12, 4);
@@ -360,7 +367,7 @@ fn mouse_respects_modal_ownership_and_release_across_resize() {
     view.key(key(KeyCode::F(12)));
     for width in [80, 120] {
         let rows = paint(&mut view, width, 30);
-        assert!(rows.last().unwrap().contains("Mouse released"));
+        assert!(rows[usize::from(view.targets.input.bottom())].contains("Mouse released"));
         assert!(!click(&mut view, 8, row(&rows, "message")));
     }
     view.key(key(KeyCode::F(12)));

@@ -77,6 +77,7 @@ pub(in super::super) fn paint(
     // Do not let a multi-cell link overlap an independently drawn modal.
     let clickable = view.hyperlinks
         && view.picker.is_none()
+        && view.review.is_none()
         && view.instruction_prompt.is_none()
         && view.permission_prompt.is_none()
         && view.permission_rows.is_none();

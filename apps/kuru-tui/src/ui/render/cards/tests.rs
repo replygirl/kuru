@@ -33,7 +33,7 @@ fn lines(view: &View, width: usize) -> Vec<Line<'static>> {
             take: 500,
         },
     );
-    draw(view, &view.tool_cards[0], width, &mut flow);
+    draw(view, &view.tool_cards[0], width, false, &mut flow);
     flow.rows.into_iter().map(|row| row.line).collect()
 }
 
@@ -404,11 +404,19 @@ fn tool_cards_navigation_skips_off_page_calls_and_preserves_draft_across_resize(
         let Position::Reading(anchor) = &view.transcript_navigation.position else {
             panic!("selected call not in view")
         };
-        let (_, rows) = TRANSCRIPT.with_borrow(|cache| {
-            let item = &cache.items[&anchor.item];
-            (item.height, item.cards[index].rows.clone())
-        });
-        assert_eq!(rows.start, anchor.row);
+        assert_eq!(Some(&anchor.item), view.tool_cards[index].anchor.as_ref());
+        let mut targets = Targets::default();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 24)).unwrap();
+        terminal
+            .draw(|frame| draw_with_targets(frame, &view, &mut targets))
+            .unwrap();
+        let (rect, id) = targets.cards.first().expect("selected header is visible");
+        assert_eq!(id, &format!("call-{index}"));
+        assert_eq!(
+            rect.y,
+            header_rows(&view, Rect::new(0, 0, width, 24)) + u16::from(view.scroll > 0)
+        );
         assert_eq!(view.input, "draft remains");
     }
     view.key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));

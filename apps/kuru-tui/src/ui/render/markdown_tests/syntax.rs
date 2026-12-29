@@ -280,9 +280,8 @@ fn syntax_hidden_draft_restart_follows_the_progress_snapshot_and_viewport() {
         for (width, height) in [(120, 32), (40, 20), (80, 42)] {
             let shown = frame(&view, width, height);
             assert_foreground(&shown, "let", view.theme.code(expected).fg.unwrap());
-            assert!(TRANSCRIPT.with_borrow(|cache| {
-                cache
-                    .draft
+            assert!(DRAFT.with_borrow(|draft| {
+                draft
                     .as_ref()
                     .is_some_and(|point| point.seq == seq && point.resume.row > 100)
             }));
@@ -291,5 +290,5 @@ fn syntax_hidden_draft_restart_follows_the_progress_snapshot_and_viewport() {
     }
     view.preview = None;
     let _ = frame(&view, 80, 32);
-    assert!(TRANSCRIPT.with_borrow(|cache| cache.draft.is_none()));
+    assert!(DRAFT.with_borrow(|draft| draft.is_none()));
 }

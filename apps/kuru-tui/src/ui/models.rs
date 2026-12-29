@@ -130,10 +130,7 @@ impl View {
         // Start at the totals even if the detailed rows fill several pages.
         if let Some(last) = self.transcript.items.last() {
             self.transcript_navigation.position =
-                transcript::Position::Reading(transcript::Anchor {
-                    item: last.id.clone(),
-                    row: 0,
-                });
+                transcript::Position::Reading(transcript::Anchor::text(last.id.clone(), 0));
             self.reading_report = true;
         }
     }

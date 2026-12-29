@@ -802,6 +802,9 @@ impl View {
             self.parts.iter().any(|(id, _)| id == from) && self.parts.iter().any(|(id, _)| id == to)
         });
         if roster_changed {
+            // A caller's new display name can reflow the cards attached
+            // to an unchanged prompt, including the next clickable header.
+            self.tool_card_cache_identity = tool_cards::CacheIdentity::default();
             self.relabel_transcript();
         }
         if self
@@ -1993,7 +1996,7 @@ impl View {
                         let row = 0;
                         self.transcript_navigation.match_byte = Some((item.clone(), byte));
                         self.transcript_navigation.position =
-                            transcript::Position::Reading(transcript::Anchor { item, row });
+                            transcript::Position::Reading(transcript::Anchor::text(item, row));
                     } else if !search.finished {
                         search.last_match = None;
                         search.requested = true;
@@ -2753,22 +2756,36 @@ fn editor_byte_at(input: &str, width: usize, x: usize, y: usize) -> Option<usize
     last
 }
 
-/// Measure just the first five rows for the dock. Long drafts only need a
-/// full walk to the caret when actually painted, not when sizing the panels.
+const DRAFT_ROWS: usize = 5;
+
+/// Measure only the visible prefix at the width inside the editor gutter.
+/// Long drafts need a full walk to the caret only when actually painted.
 fn editor_height(view: &View, width: u16) -> u16 {
     let (text, _) = view.paste_chips.project(&view.input, view.cursor);
-    editor_cells(&text, usize::from(width.saturating_sub(6)).max(1))
-        .find(|cell| cell.y >= 4 || cell.index == text.len())
-        .map_or(2, |cell| (cell.y + 1).clamp(2, 5) as u16)
+    editor_cells(&text, usize::from(width).max(1))
+        .find(|cell| cell.y + 1 == DRAFT_ROWS || cell.index == text.len())
+        .map_or(1, |cell| (cell.y + 1) as u16)
 }
 
-fn editor_layout(
-    view: &View,
-    width: usize,
-    height: usize,
-) -> (Vec<Line<'static>>, usize, usize, usize) {
+type EditorLayout = (Vec<Line<'static>>, usize, usize, usize);
+
+/// The gutter counts logical lines and grapheme columns of the same projected
+/// draft the user sees. A soft wrap continues the preceding logical line.
+#[derive(Default)]
+struct EditorGuide {
+    rows: [Option<usize>; DRAFT_ROWS],
+    line: usize,
+    column: usize,
+    more_below: bool,
+}
+
+fn editor_layout(view: &View, width: usize, height: usize) -> EditorLayout {
+    draft_layout(view, width, height).0
+}
+
+fn draft_layout(view: &View, width: usize, height: usize) -> (EditorLayout, EditorGuide) {
     let (input, cursor) = view.paste_chips.project(&view.input, view.cursor);
-    editor_rows(
+    projected_rows(
         &input,
         cursor,
         width,
@@ -2785,7 +2802,18 @@ fn editor_rows(
     height: usize,
     marker: Option<std::ops::Range<usize>>,
     search: bool,
-) -> (Vec<Line<'static>>, usize, usize, usize) {
+) -> EditorLayout {
+    projected_rows(input, cursor, width, height, marker, search).0
+}
+
+fn projected_rows(
+    input: &str,
+    cursor: usize,
+    width: usize,
+    height: usize,
+    marker: Option<std::ops::Range<usize>>,
+    search: bool,
+) -> (EditorLayout, EditorGuide) {
     use ratatui::{
         style::{Modifier, Style},
         text::Span,
@@ -2795,20 +2823,35 @@ fn editor_rows(
     struct Row {
         text: String,
         mark: Option<std::ops::Range<usize>>,
+        number: Option<usize>,
     }
 
     let mut rows = VecDeque::new();
-    let mut row = Row::default();
+    let mut row = Row {
+        number: Some(1),
+        ..Row::default()
+    };
+    let (mut line, mut column) = (1, 1);
     let mut scroll = 0;
     let mut position = None;
     let mut first_match = None;
+    let mut more_below = false;
+    // Keep the selected text below a backwards-moving caret in view as
+    // long as the caret itself fits. Recall still follows the first match.
+    let through = marker
+        .as_ref()
+        .filter(|_| !search)
+        .map_or(cursor, |range| range.end);
     // Reuse departed rows until the caret or first search hit is in the
     // viewport. Even a draft of 100,000 newlines needs just the visible rows.
     for cell in editor_cells(input, width) {
         if cell.y > scroll + rows.len() {
             if rows.len() + 1 < height {
                 rows.push_back(std::mem::take(&mut row));
-            } else if position.is_some() || first_match.is_some_and(|(_, y)| y == scroll) {
+            } else if position.is_some_and(|(_, y, _, _)| y == scroll || cell.index >= through)
+                || first_match.is_some_and(|(_, y, _, _)| y == scroll)
+            {
+                more_below = true;
                 break;
             } else {
                 if let Some(departed) = rows.pop_front() {
@@ -2818,9 +2861,10 @@ fn editor_rows(
                 row.mark = None;
                 scroll += 1;
             }
+            row.number = (column == 1).then_some(line);
         }
         if cell.index == cursor {
-            position = Some((cell.x, cell.y));
+            position = Some((cell.x, cell.y, line, column));
         }
         let marked = marker
             .as_ref()
@@ -2829,7 +2873,7 @@ fn editor_rows(
         row.text.push_str(cell.display);
         if marked {
             if search {
-                first_match.get_or_insert((cell.x, cell.y));
+                first_match.get_or_insert((cell.x, cell.y, line, column));
             }
             // A selected newline has no glyph to reverse.
             if cell.display.is_empty() && cell.x < width {
@@ -2837,12 +2881,28 @@ fn editor_rows(
             }
             row.mark.get_or_insert(start..start).end = row.text.len();
         }
+        if cell.display.is_empty() {
+            line += 1;
+            column = 1;
+        } else {
+            column += 1;
+        }
     }
-    let (x, y) = position.or(first_match).unwrap_or((0, scroll));
+    let (x, y, line, column) = position.or(first_match).unwrap_or((0, scroll, 1, 1));
+    let mut guide = EditorGuide {
+        line,
+        column,
+        more_below,
+        ..EditorGuide::default()
+    };
     rows.push_back(row);
     let lines = rows
         .into_iter()
-        .map(|mut row| {
+        .enumerate()
+        .map(|(index, mut row)| {
+            if let Some(label) = guide.rows.get_mut(index) {
+                *label = row.number;
+            }
             if let Some(range) = row.mark {
                 let tail = row.text.split_off(range.end);
                 let marked = row.text.split_off(range.start);
@@ -2856,7 +2916,7 @@ fn editor_rows(
             }
         })
         .collect();
-    (lines, x, y, scroll)
+    ((lines, x, y, scroll), guide)
 }
 
 /// Own terminal initialization and exact console restoration across errors.
@@ -3060,10 +3120,12 @@ pub(crate) async fn run_session(
     let mut terminal = if linear {
         None
     } else {
-        Some(Terminal::new(CrosstermBackend::new(ansi16::Writer::new(
-            io::stdout(),
-            color_depth == ColorDepth::Ansi16,
-        )))?)
+        // Batch the many small color and glyph writes in a dot field.
+        // Crossterm still flushes each completed frame and cursor update.
+        let writer = ansi16::Writer::new(io::stdout(), color_depth == ColorDepth::Ansi16);
+        Some(Terminal::new(CrosstermBackend::new(
+            io::BufWriter::with_capacity(64 * 1024, writer),
+        ))?)
     };
     signals.switches = switches;
     signals.local = local;
@@ -3227,7 +3289,7 @@ fn apply_public_read(
                         view.transcript.install_projection(projected);
                         view.transcript_navigation.match_byte = Some((item.clone(), byte));
                         view.transcript_navigation.position =
-                            transcript::Position::Reading(transcript::Anchor { item, row: 0 });
+                            transcript::Position::Reading(transcript::Anchor::text(item, 0));
                     }
                 }
             }
@@ -6732,7 +6794,7 @@ mod tests {
         assert!(!fence.admit(5, &progress("current", 1, 5)));
     }
 
-    fn runtime_snapshot() -> RuntimeSnapshot {
+    pub(super) fn runtime_snapshot() -> RuntimeSnapshot {
         let framework = Framework::builtin(Mode::Ifs);
         RuntimeSnapshot {
             profile: "default".into(),
@@ -9368,7 +9430,7 @@ mod tests {
             });
             assert!(view.activity.last().unwrap().starts_with(label));
         }
-        for (cols, rows) in [(80, 24), (120, 35)] {
+        for (cols, rows) in [(80, 24), (120, 35), (144, 35)] {
             let mut terminal = Terminal::new(TestBackend::new(cols, rows)).unwrap();
             terminal.draw(|f| draw(f, &view)).unwrap();
             let frame = terminal
@@ -9383,7 +9445,7 @@ mod tests {
             // complete reason in the narrower Activity column.
             assert_eq!(
                 frame.matches("Tier 2 · draft failed").count(),
-                if cols == 120 { 2 } else { 1 },
+                if cols >= 108 { 2 } else { 1 },
                 "{frame}"
             );
         }
@@ -9661,7 +9723,8 @@ mod tests {
             .unwrap(),
         );
         for height in [37, 38] {
-            let mut terminal = Terminal::new(TestBackend::new(120, height)).unwrap();
+            let mut terminal = Terminal::new(TestBackend::new(144, height)).unwrap();
+            let mut baseline = None;
             for events in 0..=5 {
                 view.activity = (0..events).map(|i| format!("recent {i}")).collect();
                 terminal.draw(|frame| draw(frame, &view)).unwrap();
@@ -9672,9 +9735,27 @@ mod tests {
                     .iter()
                     .map(|cell| cell.symbol())
                     .collect();
-                assert!(
-                    screen.contains("1 ○ "),
-                    "lost portrait at {height} with {events} events"
+                let roster = terminal
+                    .backend()
+                    .buffer()
+                    .content
+                    .as_chunks::<144>()
+                    .0
+                    .iter()
+                    .skip(2)
+                    .take(3 + view.parts.len())
+                    .flat_map(|line| line[105..].iter().cloned())
+                    .collect::<Vec<_>>();
+                assert!(screen.contains("· Self"));
+                assert!(roster.iter().any(|cell| {
+                    cell.symbol()
+                        .chars()
+                        .any(|c| ('\u{2801}'..='\u{28ff}').contains(&c))
+                }));
+                assert_eq!(
+                    baseline.get_or_insert_with(|| roster.clone()),
+                    &roster,
+                    "moved portrait at {height} with {events} events"
                 );
                 assert!(screen.contains("Relationships"));
                 if events > 0 {
@@ -9891,6 +9972,16 @@ mod tests {
             let answer = normalized
                 .find("COMPLETION_TEXT")
                 .unwrap_or_else(|| panic!("{size:?} omitted the answer:\n{screen}"));
+            if size.0 == 120 {
+                // In the sidebar the counts share the heading's row and
+                // the reason lines up with the first line of the answer.
+                assert!(
+                    normalized
+                        .contains("◆ Self 8 in 5 out COMPLETION_TEXT tool-call budget reached"),
+                    "{screen}"
+                );
+                continue;
+            }
             let metadata = normalized
                 .find("8 input tokens · 5 output tokens · tool-call budget reached")
                 .unwrap_or_else(|| panic!("{size:?} omitted the answer metadata:\n{screen}"));
@@ -10117,7 +10208,7 @@ mod tests {
             events: vec![],
         });
         assert_eq!(view.transcript.last().unwrap().1, "Completed task");
-        let mut terminal = Terminal::new(TestBackend::new(120, 35)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(144, 35)).unwrap();
         terminal.draw(|f| draw(f, &view)).unwrap();
         let buffer = terminal.backend().buffer();
         let text = buffer
@@ -10125,8 +10216,8 @@ mod tests {
             .iter()
             .map(|c| c.symbol())
             .collect::<String>();
-        assert!(text.contains("KURU"));
-        assert!(text.contains("PARTS /"));
+        assert!(text.contains("⠎⣥ kuru"));
+        assert!(text.contains("Parts   "));
         assert!(text.contains("Completed task"));
         assert!(text.contains("8 input tokens"));
         assert!(text.contains("tool-call budget reached"));
@@ -10155,16 +10246,14 @@ mod tests {
         view.transcript
             .push(("speaker".into(), "streaming tail".into()));
         let reading = view.transcript.item_id(0).unwrap().clone();
-        view.transcript_navigation.position = transcript::Position::Reading(transcript::Anchor {
-            item: reading.clone(),
-            row: 4,
-        });
+        view.transcript_navigation.position =
+            transcript::Position::Reading(transcript::Anchor::text(reading.clone(), 4));
         for width in [120, 80] {
             view.selected_tool_card = Some("anchor-binding".into());
             view.toggle_tool_card();
             render::clamp_scroll(&mut view, ratatui::layout::Rect::new(0, 0, width, 24));
             assert!(
-                matches!(&view.transcript_navigation.position, transcript::Position::Reading(anchor) if anchor.item == reading && anchor.row == 4)
+                matches!(&view.transcript_navigation.position, transcript::Position::Reading(anchor) if anchor.item == reading && anchor.row == transcript::ReadRow::Text(4))
             );
             let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
             terminal.draw(|frame| draw(frame, &view)).unwrap();
@@ -10188,14 +10277,14 @@ mod tests {
         view.transcript = vec![("user".into(), "temporary search page".into())].into();
         render::clamp_scroll(&mut view, ratatui::layout::Rect::new(0, 0, 80, 24));
         assert!(matches!(&view.transcript_navigation.position,
-            transcript::Position::Reading(anchor) if anchor.item == reading && anchor.row == 4));
+            transcript::Position::Reading(anchor) if anchor.item == reading && anchor.row == transcript::ReadRow::Text(4)));
         view.transcript.install_projection(saved);
         render::clamp_scroll(&mut view, ratatui::layout::Rect::new(0, 0, 80, 24));
         assert!(matches!(&view.transcript_navigation.position,
-            transcript::Position::Reading(anchor) if anchor.item == reading && anchor.row == 4));
+            transcript::Position::Reading(anchor) if anchor.item == reading && anchor.row == transcript::ReadRow::Text(4)));
         render::clamp_scroll(&mut view, ratatui::layout::Rect::new(0, 0, 40, 7));
         assert!(matches!(&view.transcript_navigation.position,
-            transcript::Position::Reading(anchor) if anchor.item == reading && anchor.row == 4));
+            transcript::Position::Reading(anchor) if anchor.item == reading && anchor.row == transcript::ReadRow::Text(4)));
         view.transcript_navigation.scroll(i64::MAX);
         render::clamp_scroll(&mut view, ratatui::layout::Rect::new(0, 0, 40, 7));
         assert_eq!(

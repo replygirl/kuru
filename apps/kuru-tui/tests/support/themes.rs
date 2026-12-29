@@ -5,7 +5,7 @@ use crossterm::event::KeyCode;
 use std::fs;
 use vt100::Color;
 
-pub(super) const DARK: Color = Color::Rgb(15, 19, 30);
+pub(super) const DARK: Color = Color::Rgb(24, 19, 27);
 const PAPER: Color = Color::Rgb(226, 237, 232);
 const EMBER: Color = Color::Rgb(29, 19, 26);
 
@@ -68,7 +68,7 @@ async fn native_theme_preview_and_switch_preserve_queued_turn_and_draft() -> Res
                 .contains("What shall we explore or build?")
         );
         press(&mut terminal, KeyCode::Down)?;
-        picker(&mut terminal, "light", Color::Rgb(248, 250, 252))?;
+        picker(&mut terminal, "light", Color::Rgb(248, 240, 237))?;
         press(&mut terminal, KeyCode::Esc)?;
         frame(&mut terminal, &["↵ send"])?;
         ensure!(background(&terminal) == DARK && requests.is_empty());
@@ -165,7 +165,7 @@ async fn real_pty_theme_auto_reports_after_the_first_frame_or_never() -> Result<
                 80,
                 "xterm-256color",
                 b"\x1b]11;rgb:FFFF/ffff/FFFF\x1b\\".as_slice(),
-                Color::Rgb(248, 250, 252),
+                Color::Rgb(248, 240, 237),
             ),
             (120, "xterm-256color", b"\x1b]11;rgb:00/01/00\x07", DARK),
             (80, "tmux-256color", b"", DARK),

@@ -24,6 +24,9 @@ pub const EXIT: Duration = Duration::from_secs(30);
 const TICK: Duration = Duration::from_millis(20);
 const OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
 
+#[path = "composer_frame.rs"]
+mod composer_frame;
+
 pub fn composer_frame_ready(screen: &vt100::Screen, draft: &str) -> bool {
     let cursor = screen.cursor_position();
     // contents() joins autowrapped rows into logical lines. ConPTY emits those
@@ -34,6 +37,7 @@ pub fn composer_frame_ready(screen: &vt100::Screen, draft: &str) -> bool {
         .any(|(row, line)| {
             let end = if draft.is_empty() {
                 [
+                    "Write a message",
                     "What shall we explore or build?",
                     "Keep your next thought here…",
                 ]
@@ -50,6 +54,7 @@ pub fn composer_frame_ready(screen: &vt100::Screen, draft: &str) -> bool {
                 cursor == (row as u16, col as u16) && !screen.hide_cursor()
             })
         })
+        || composer_frame::wrapped_command(screen, draft)
 }
 
 pub struct Terminal {
@@ -563,7 +568,7 @@ impl Terminal {
                 .enumerate()
                 .find_map(|(row, line)| {
                     let start = line.find(anchor)?;
-                    if !line[..start].trim_end().ends_with('›') {
+                    if !line[..start].trim_end().ends_with('│') {
                         return None;
                     }
                     let column = unicode_width::UnicodeWidthStr::width(&line[..start])

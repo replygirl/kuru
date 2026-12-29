@@ -41,7 +41,7 @@ fn detail(flow: &mut Flow<'_>, theme: &Theme, text: &str, role: Role) {
     }
 }
 
-fn header(view: &View, item: &CardView, width: usize) -> Line<'static> {
+fn header(view: &View, item: &CardView, width: usize, side: bool, flow: &mut Flow<'_>) {
     let card = &item.card;
     let theme = &view.theme;
     let (state, color) = match card.state {
@@ -55,7 +55,10 @@ fn header(view: &View, item: &CardView, width: usize) -> Line<'static> {
         ToolCardState::Interrupted => ("Interrupted", AMBER),
     };
     let selected = view.selected_tool_card.as_deref() == Some(card.id.as_str());
-    let marker = if selected { "  ▸ " } else { "  ▹ " };
+    let quiet =
+        !selected && !item.expanded && card.state == ToolCardState::Settled(ToolOutcome::Ok);
+    let color = if quiet { MUTED } else { color };
+    let marker = if selected { "▸ " } else { "▹ " };
     let size = card
         .output
         .as_ref()
@@ -79,18 +82,22 @@ fn header(view: &View, item: &CardView, width: usize) -> Line<'static> {
     } else {
         format!(" · {state}{size}")
     };
-    let owner = format!(
-        " · #{} · {}",
-        card.ordinal,
-        clipped(&single_line(&short_name(view, &card.actor_id)), 14)
-    );
+    let actor = clipped(&single_line(&short_name(view, &card.actor_id)), 14);
     let space = width.saturating_sub(marker.width());
+    let owner = format!(" · #{} · {actor}", card.ordinal);
+    // A call in the side column can give the caller and outcome their own
+    // row. Keep a single clickable summary in the stacked transcript.
+    let split = side && owner.width() + status.width() + 18 > space;
     let owner = if owner.width() + status.width() + 18 <= space {
-        &owner
+        owner
     } else {
-        ""
+        String::new()
     };
-    let budget = space.saturating_sub(status.width() + owner.width());
+    let budget = if split {
+        space
+    } else {
+        space.saturating_sub(status.width() + owner.width())
+    };
     let target = card
         .target
         .as_deref()
@@ -98,24 +105,61 @@ fn header(view: &View, item: &CardView, width: usize) -> Line<'static> {
         .map(|text| format!(" {}", single_line(text)))
         .unwrap_or_default();
     let label = card.mcp.as_ref().map(ToString::to_string);
-    let name = clipped(
-        &single_line(label.as_deref().unwrap_or(&card.name)),
-        budget.saturating_sub(target.width().min(budget / 3)),
-    );
+    let name = clipped(&single_line(label.as_deref().unwrap_or(&card.name)), budget);
     let target = clipped(&target, budget.saturating_sub(name.width()));
-    Line::from(vec![
+    let mut line = Line::from(vec![
         Span::styled(marker, style(theme, color)),
-        Span::styled(name, bold(theme, color)),
+        Span::styled(
+            name,
+            if quiet {
+                style(theme, color)
+            } else {
+                bold(theme, color)
+            },
+        ),
         Span::styled(target, style(theme, TEXT)),
-        Span::styled(owner.to_owned(), style(theme, MUTED)),
-        Span::styled(clipped(&status, space), style(theme, color)),
-    ])
+    ]);
+    if split {
+        flow.literal(line);
+        if flow.done() {
+            return;
+        }
+        let mut prefix = format!("  #{} · ", card.ordinal);
+        if prefix.width() + actor.width() + status.width() > width {
+            prefix = format!("#{} ", card.ordinal);
+        }
+        line = Line::from(Span::styled(prefix, style(theme, MUTED)));
+        let tint = view
+            .parts
+            .iter()
+            .position(|(id, _)| id == &card.actor_id)
+            .map_or_else(
+                || style(theme, TEXT),
+                |index| scene::part_style(view, index),
+            );
+        line.push_span(Span::styled(actor, tint));
+    } else {
+        line.push_span(Span::styled(owner, style(theme, MUTED)));
+    }
+    let status = if split && line.width() + status.width() > width {
+        // Keep the count next to its unit and the outcome together, even
+        // when the caller and state need separate rows in the side column.
+        flow.literal(line);
+        line = Line::from("  ");
+        status.trim_start_matches(" · ").to_owned()
+    } else if split {
+        status
+    } else {
+        clipped(&status, space)
+    };
+    line.push_span(Span::styled(status, style(theme, color)));
+    flow.literal(line);
 }
 
-pub(super) fn draw(view: &View, card: &CardView, width: usize, flow: &mut Flow<'_>) {
+pub(super) fn draw(view: &View, card: &CardView, width: usize, side: bool, flow: &mut Flow<'_>) {
     let theme = &view.theme;
     let call = &card.card;
-    flow.literal(header(view, card, width));
+    header(view, card, width, side, flow);
     if !card.expanded || flow.done() {
         return;
     }
