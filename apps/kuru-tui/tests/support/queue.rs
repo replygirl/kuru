@@ -971,23 +971,20 @@ async fn mode_round_trip(case: ModeCase) -> Result<()> {
         &mut terminal,
         &[prefix, suffix, case.first.0, wide_title, "↵ send"],
     )?;
-    let screen = terminal.screen();
+    let screen = terminal.frame();
     let answer_column = screen
-        .lines()
-        .filter_map(|line| line.split_once('│'))
-        .map(|(_, right)| {
-            right
-                .trim_start()
-                .split("  ")
-                .next()
-                .unwrap_or_default()
-                .trim_end()
+        .rows(0, screen.size().1)
+        .filter_map(|line| {
+            let (_, right) = line.split_once('│')?;
+            let answer = right.trim_start().split("  ").next()?;
+            Some(answer.trim_end().to_owned())
         })
         .collect::<Vec<_>>()
         .join(" ");
     ensure!(
         answer_column.contains(reply),
-        "missing answer in its column: {screen}"
+        "missing answer in its column: {answer_column:?} in {}",
+        terminal.screen()
     );
     for (rows, cols) in [(48, 128), (24, 80)] {
         if cols == 80 {

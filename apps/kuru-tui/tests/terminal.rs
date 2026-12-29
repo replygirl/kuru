@@ -7277,7 +7277,7 @@ fn real_pty_batch_wave_keeps_completed_read_on_turn_and_member_cancellation() ->
             terminal.send(b"\x1b")?;
             terminal.wait_composer_frame(&["Cancelled", "Complete", "↵ send"], READY_TIMEOUT)?;
         }
-        batch_wave::check(&terminal.screen(), single)?;
+        batch_wave::check(terminal.frame(), single)?;
         terminal.send(b"/quit\r")?;
         terminal.wait_exit(EXIT_TIMEOUT)?;
         terminal.assert_restored()?;

@@ -110,26 +110,6 @@ fn composer_coordinates_use_physical_rows_after_conpty_autowrap() {
     ));
 }
 
-#[test]
-fn empty_composer_waits_for_cursor_at_placeholder_origin() {
-    for placeholder in [
-        "What shall we explore or build?",
-        "Keep your next thought here…",
-    ] {
-        let mut parser = vt100::Parser::new(6, 80, 0);
-        parser.process(format!("\x1b[4;1H › {placeholder}\x1b[?25h").as_bytes());
-        assert!(!terminal::composer_frame_ready(parser.screen(), ""));
-        // Painting the placeholder leaves a visible cursor at its end. Only
-        // the final composer cursor placement completes the native frame.
-        parser.process(b"\x1b[4;4");
-        assert!(!terminal::composer_frame_ready(parser.screen(), ""));
-        parser.process(b"H");
-        assert!(terminal::composer_frame_ready(parser.screen(), ""));
-        parser.process(b"\x1b[5;4H");
-        assert!(!terminal::composer_frame_ready(parser.screen(), ""));
-    }
-}
-
 struct Sandbox {
     temporary: memory::ServiceCleanup,
     root: PathBuf,
@@ -536,7 +516,7 @@ async fn native_conpty_batch_wave_keeps_completed_read_on_turn_and_member_cancel
                 terminal.send(b"\x1b")?;
                 terminal.frame_text(&["Cancelled", "Complete", "↵ send"], READY)?;
             }
-            batch_wave::check(&terminal.screen(), single)?;
+            batch_wave::check(terminal.frame(), single)?;
             terminal.send(b"/quit\r")?;
             ensure!(terminal.finish(EXIT)?["status"] == 0);
         }

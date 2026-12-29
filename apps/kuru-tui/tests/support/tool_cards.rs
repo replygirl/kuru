@@ -104,11 +104,12 @@ fn check_changes(screen: &vt100::Screen, cols: u16, enabled: bool) -> Result<()>
             .iter()
             .position(|row| row.contains(line))
             .with_context(|| format!("missing edit {line} in {rows:?}"))?;
-        let x = rows[y].find(line).unwrap();
+        let start = rows[y].find(line).unwrap();
         let cell = |part: &str| {
-            screen
-                .cell(y as u16, (x + line.find(part).unwrap()) as u16)
-                .unwrap()
+            // The three UTF-8 bytes of a live turn’s rule occupy one cell.
+            let byte = start + line.find(part).unwrap();
+            let column = unicode_width::UnicodeWidthStr::width(&rows[y][..byte]);
+            screen.cell(y as u16, column as u16).unwrap()
         };
         ensure!(
             cell(word).underline() && !cell(" ").underline(),
@@ -380,7 +381,12 @@ mod unix {
                     .wait_composer_frame(&["file_edit", "Complete", "esc cancel"], READY_TIMEOUT)?;
                 terminal.send(SELECT)?;
                 terminal.send(TOGGLE)?;
-                terminal.wait_composer_frame(&[WARM, COOL, "esc cancel"], READY_TIMEOUT)?;
+                terminal.wait_composer_frame(
+                    &[WARM, COOL, "+// new phrase", "esc cancel"],
+                    READY_TIMEOUT,
+                )?;
+                // Exercise the live rule and settled presentation independently.
+                check_changes(terminal.frame(), width, colors)?;
                 release.notify_one();
                 folded(&mut terminal, "file_edit", WARM)?;
                 terminal.wait_composer_frame(&["CARDS_FINAL", "↵ send"], READY_TIMEOUT)?;
@@ -449,6 +455,10 @@ async fn native_conpty_tool_cards_inspect_changes_and_resize() -> Result<()> {
                 &[("KURU_CARD_KEY", "fixture")],
             )?;
             terminal.frame_text(&["↵ send"], sandbox.startup)?;
+            // A folded call and its paired reply now fit even at 15 rows.
+            // Give both wheel checks genuine preceding local history.
+            terminal.command("/units")?;
+            terminal.frame_text(&["/units undo ID", "↵ send"], READY)?;
             terminal.committed_text("edit this file")?;
             terminal.composer("edit this file")?;
             terminal.committed_key(KeyCode::Enter, KeyModifiers::NONE)?;
@@ -464,7 +474,8 @@ async fn native_conpty_tool_cards_inspect_changes_and_resize() -> Result<()> {
             for width in [80, 136] {
                 terminal.resize(38, width)?;
                 terminal.wait("sidebar responds to resize", READY, |terminal| {
-                    terminal.screen().contains("Parts   ") == (width == 136)
+                    // The compact toolbar also has a Parts shortcut.
+                    terminal.screen().contains("Parts   3") == (width == 136)
                 })?;
                 terminal.frame_text(&[WARM, COOL, "+// new phrase", "↵ send"], READY)?;
                 crate::mouse::check_header(&mut terminal, WARM)?;
