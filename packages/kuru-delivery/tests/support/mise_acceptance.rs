@@ -14,7 +14,7 @@ use kuru::memory_activity::{CREATING, GETTING_READY, MARKER_PREFIX, MARKERS_ENV,
 use kuru_delivery::{
     archive,
     command::{self, Command},
-    published, published_windows, targets,
+    mise_isolation, published, published_windows, targets,
 };
 use kuru_memory::test_support::{self, TemplateCacheReceipt};
 use kuru_platform::fs::{Directory, NameRetention, Privacy};
@@ -31,8 +31,6 @@ use std::{
 
 #[path = "launch_budget.rs"]
 mod launch_budget;
-#[path = "../../src/mise_isolation.rs"]
-mod mise_isolation;
 #[path = "previous_updater.rs"]
 mod previous_updater;
 
@@ -489,7 +487,8 @@ impl Installation {
             CONFIG.replace("FIXTURE_BASE", base),
         )?;
         let engine_cache = root.join("cold-engine-cache");
-        fs::create_dir(root.join("appdata/kuru"))?;
+        let config_dir = mise_isolation::environment_path(&env, "APPDATA")?.join("kuru");
+        fs::create_dir(&config_dir)?;
         let config = std::collections::BTreeMap::from([(
             "memory",
             kuru_core::MemoryConfig {
@@ -498,10 +497,7 @@ impl Installation {
                 ..Default::default()
             },
         )]);
-        fs::write(
-            root.join("appdata/kuru/config.toml"),
-            toml::to_string(&config)?,
-        )?;
+        fs::write(config_dir.join("config.toml"), toml::to_string(&config)?)?;
         let kuru_data = root.join("cold-kuru-data");
         Ok(Self {
             root,

@@ -1,7 +1,8 @@
 //! Native post-publication acceptance for the exact Windows release.
 
 use crate::{
-    archive, command, mise_isolation,
+    archive, command,
+    mise_isolation::{self, environment_path},
     published::{METADATA_LIMIT, PublicGitHub, PublishedRelease, REPOSITORY},
     release, targets,
 };
@@ -493,14 +494,6 @@ fn within(path: &Path, root: &Path, description: &str) -> Result<PathBuf> {
         "{description} escaped its isolated root"
     );
     Ok(path)
-}
-
-fn environment_path(environment: &[(OsString, OsString)], name: &str) -> Result<PathBuf> {
-    environment
-        .iter()
-        .find(|(key, _)| key == name)
-        .map(|(_, value)| PathBuf::from(value))
-        .with_context(|| format!("missing isolated {name}"))
 }
 
 struct MiseInstall {
@@ -1585,6 +1578,33 @@ mod tests {
         configured_command(OsStr::new("mise"), &[], &directory, environment)
             .unwrap()
             .executable
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn isolated_profile_resolves_windows_app_data() {
+        let temporary = tempfile::tempdir().unwrap();
+        let powershell = kuru_platform::windows::process::system_directory()
+            .unwrap()
+            .join(r"WindowsPowerShell\v1.0\powershell.exe");
+        let mut install = MiseInstall::new(temporary.path(), &powershell).unwrap();
+        // Sigstore discovers its cache through Windows known folders. Setting
+        // environment variables alone can leave the native lookup empty.
+        let probe = r"
+            if ([Environment]::GetFolderPath('LocalApplicationData') -ne $env:LOCALAPPDATA) {
+                throw 'LocalAppData does not resolve inside the profile'
+            }
+            if ([Environment]::GetFolderPath('ApplicationData') -ne $env:APPDATA) {
+                throw 'RoamingAppData does not resolve inside the profile'
+            }
+        ";
+        install
+            .success(
+                "windows-app-data",
+                &["-NoProfile", "-NonInteractive", "-Command", probe],
+            )
+            .await
+            .unwrap();
     }
 
     #[cfg(windows)]

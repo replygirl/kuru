@@ -1,9 +1,12 @@
 //! Minimal native mise environment shared by published and candidate acceptance.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 #[cfg(windows)]
 use std::fs;
-use std::{ffi::OsString, path::Path};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 /// Windows `PROCESSOR_ARCHITECTURE` value of the native machine this
 /// executable was compiled for. Native test and acceptance executables run
@@ -25,6 +28,15 @@ pub fn native_processor_architecture() -> &'static str {
 #[cfg(all(windows, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
 compile_error!("native_processor_architecture supports only x86_64 and aarch64 hosts");
 
+/// Resolve a path from the prepared child environment without consulting the host.
+pub fn environment_path(environment: &[(OsString, OsString)], name: &str) -> Result<PathBuf> {
+    environment
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| PathBuf::from(value))
+        .with_context(|| format!("missing isolated {name}"))
+}
+
 /// Create empty user, configuration, cache and state roots and return the
 /// complete environment for an `env_clear`ed native mise child.
 pub fn prepare(root: &Path, project: &Path) -> Result<Vec<(OsString, OsString)>> {
@@ -37,12 +49,15 @@ pub fn prepare(root: &Path, project: &Path) -> Result<Vec<(OsString, OsString)>>
     {
         use kuru_platform::windows::process::system_directory;
 
+        // Sigstore's trust refresh uses Windows known folders. They must
+        // already exist beneath USERPROFILE, even with APPDATA set.
+        let roaming = r"home\AppData\Roaming";
         let mut environment = Vec::new();
         for (name, relative) in [
             ("HOME", "home"),
             ("USERPROFILE", "home"),
-            ("APPDATA", "appdata"),
-            ("LOCALAPPDATA", "local"),
+            ("APPDATA", roaming),
+            ("LOCALAPPDATA", r"home\AppData\Local"),
             ("TMP", "tmp"),
             ("TEMP", "tmp"),
             ("MISE_CONFIG_DIR", "mise-config"),
@@ -53,7 +68,7 @@ pub fn prepare(root: &Path, project: &Path) -> Result<Vec<(OsString, OsString)>>
             ("MISE_SYSTEM_CONFIG_DIR", "system-config"),
             ("MISE_SYSTEM_DATA_DIR", "system-data"),
             ("GH_CONFIG_DIR", "gh"),
-            ("XDG_CONFIG_HOME", "appdata"),
+            ("XDG_CONFIG_HOME", roaming),
             ("XDG_CACHE_HOME", "xdg-cache"),
             ("XDG_DATA_HOME", "xdg-data"),
             ("XDG_STATE_HOME", "xdg-state"),

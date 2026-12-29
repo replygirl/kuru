@@ -826,6 +826,12 @@ captured database repository belongs to no store, so the fixture root's
 depth budget (`TempDir::with_depth_budget`) is the cache directory's own depth
 plus `test_support::TEMPLATE_DEPTH`.
 
+The Windows mise fixtures and the published download verifier use a fresh
+profile. Keep `AppData\Local` and `AppData\Roaming` under its `USERPROFILE`
+and point `LOCALAPPDATA` and `APPDATA` there. When a timestamp signer changes,
+mise can refresh its trust metadata. Sigstore finds its cache through Windows
+known folders, which must already exist even with `MISE_CACHE_DIR` set.
+
 The native mise fixture (`windows_mise`, through the delivery package's
 `mise_acceptance` support) keeps its cold-cache assertion, then warms its own
 engine cache before its first launch, as `prefetch` warms the shared one: it
