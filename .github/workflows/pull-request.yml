@@ -255,3 +255,46 @@ jobs:
     steps:
       - name: Require every selected check
         run: test "${{ needs.plan.result }}" = success && test "${{ needs.checks.result }}" = success
+
+  diagnose-windows-profile:
+    name: Check v0.13.0 public download (${{ matrix.target }})
+    if: github.head_ref == 'fix/windows-mise-trust-cache' && github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      MISE_NO_HOOKS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          experimental: true
+          version: 2026.9.18
+          install_args: rust
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Verify the exact public download and cold offline reopen
+        env:
+          RELEASE_VERSION: 0.13.0
+          RELEASE_SHA: 095ed2e77846830d0a82528c43e571f7b44e0e93
+          RELEASE_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          KURU_PUBLISHED_TARGET: ${{ matrix.target }}
+          KURU_PUBLISHED_WINDOWS_RECEIPT: ${{ runner.temp }}/published-windows-${{ matrix.target }}-receipt.json
+        run: mise run //packages/kuru-delivery:verify:published-windows
+      - name: Retain public-download verification evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: published-windows-${{ matrix.target }}-0.13.0-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/published-windows-${{ matrix.target }}-receipt.json
+          if-no-files-found: error
