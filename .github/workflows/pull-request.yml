@@ -23,6 +23,69 @@ env:
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
 jobs:
+
+  check-arm-recovery:
+    name: Verify native ARM64 recovery failures
+    if: github.head_ref == 'fix/windows-bootstrap-recovery' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: read
+    env:
+      MISE_NO_HOOKS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          experimental: true
+          version: 2026.9.18
+          install_args: rust github:aligned-team/cospec
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Verify native Rust and prepare delivery tools
+        run: |
+          test "$(rustc --print host-tuple)" = aarch64-pc-windows-msvc
+          mise run //packages/kuru-delivery:setup:test-tools
+      - name: Confirm the original bootstrap loses the move error
+        run: |
+          test_name=native_junction_and_incompatible_destination_sharing_preserve_old_bytes
+          bootstrap=packages/kuru-delivery/support/install.ps1
+          git show "HEAD^1:$bootstrap" > "$bootstrap"
+          if mise run //packages/kuru-delivery:test -- -- --exact "$test_name" 2>&1 | tee "$RUNNER_TEMP/old.log"; then
+            echo "Old installer unexpectedly passed the new regression"
+            exit 1
+          fi
+          grep -F "test $test_name ... FAILED" "$RUNNER_TEMP/old.log"
+          grep -F "publication failed; existing executable unchanged" "$RUNNER_TEMP/old.log"
+          git show "HEAD:$bootstrap" > "$bootstrap"
+          git diff --exit-code -- "$bootstrap"
+      - name: Verify the saved error, child failure, interruption and execution controls
+        run: |
+          tests=(
+            native_junction_and_incompatible_destination_sharing_preserve_old_bytes
+            early_crash_gap_exit_preserves_the_child_error
+            observer_stdin_eof_after_old_move_recovers_exact_original_identity
+            loaded_image_acknowledges_exact_new_bytes_while_old_process_is_still_alive
+          )
+          mise run //packages/kuru-delivery:test -- -- --exact "${tests[@]}" 2>&1 | tee "$RUNNER_TEMP/controls.log"
+          for test_name in "${tests[@]}"; do
+            grep -F "test $test_name ... ok" "$RUNNER_TEMP/controls.log"
+          done
+      - name: Run eight independent large-image recoveries
+        run: |
+          test_name=recovery_keeps_distinct_release_and_local_receipt_limits
+          for trial in {1..8}; do
+            echo "ARM64 recovery trial $trial"
+            mise run //packages/kuru-delivery:test -- -- --exact "$test_name" 2>&1 | tee "$RUNNER_TEMP/trial.log"
+            grep -F "test $test_name ... ok" "$RUNNER_TEMP/trial.log"
+          done
+
   plan:
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -178,7 +178,10 @@ If an earlier update needs trusted recovery, the installer waits for that
 helper to exit before proceeding.
 
 Add `-Verbose` when running the saved PowerShell script to see bootstrap stages
-while troubleshooting installation.
+while troubleshooting installation. If Windows refuses to move the executable,
+the error includes the `MoveFileExW` code, the system message and the outcome
+the installer could verify. If that outcome is uncertain, inspect the retained
+installation and stage before trying again.
 
 ## Sign in after installation
 
