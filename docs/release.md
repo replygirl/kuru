@@ -421,9 +421,12 @@ under `native-PLATFORM` tags. Only after all five match does it publish
 the stable launcher as `latest`. A connection failure after a successful
 write can be recovered from the registry's recorded integrity alone.
 The publisher requests the current registry document with `?write=true`.
-Each read has a 30-second limit. If an expected version is still missing
-after a publish, the job reads again after 1, 2, 4 and 8 seconds. It reports
-each wait and makes no second publish attempt for those bytes in that run.
+Each read has a 30-second limit. After each upload the job checks immediately,
+then waits 1, 2, 4 and 8 seconds between reads if the version is still missing.
+When npm reports success, the job allows another 15 seconds and then checks
+every 30 seconds, up to ten minutes of scheduled waits per version. A client
+failure keeps the shorter 15-second window. Each wait is logged. The first
+matching inventory lets the job proceed. It never repeats a write in that run.
 
 The pinned client sets a five-minute registry request limit. The job allows
 six minutes between client diagnostics, including HTTP stage reports.
