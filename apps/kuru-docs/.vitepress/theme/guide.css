@@ -22,7 +22,15 @@
 .VPNavBar .VPNavBarMenu {
   justify-content: center;
 }
+/* All links share the bar until VitePress measures them, or indefinitely
+   without scripts. Fit both rows inside the existing header. */
+.VPNavBarMenu .list {
+  height: var(--vp-nav-height);
+  flex-wrap: wrap;
+}
 .VPNavBar .VPNavBarMenuLink {
+  min-height: 0;
+  height: 100%;
   font-weight: 530;
   padding-inline: clamp(8px, 0.835vw, 15px);
 }
@@ -275,6 +283,7 @@
   color: var(--vp-code-color);
 }
 .vp-doc kbd {
+  display: inline-block;
   font: 400 0.81em/1.43 var(--vp-font-family-mono);
   border: 1px solid var(--vp-c-border);
   background: var(--vp-c-bg-alt);
@@ -326,9 +335,6 @@
   .vp-doc h2 {
     margin-top: 23px;
     padding-top: 20px;
-  }
-  .vp-doc kbd {
-    white-space: normal;
   }
 }
 
