@@ -1598,28 +1598,6 @@ mod tests {
                 throw 'RoamingAppData does not resolve inside the profile'
             }
         ";
-        // Temporary control with the original, disjoint profile layout.
-        let empty = temporary.path().join("empty-profile");
-        fs::create_dir(&empty).unwrap();
-        let before = tempfile::tempdir().unwrap();
-        let mut original = MiseInstall::new(before.path(), &powershell).unwrap();
-        for (name, value) in &mut original.environment {
-            if name == "HOME" || name == "USERPROFILE" {
-                *value = empty.clone().into_os_string();
-            }
-        }
-        let err = original
-            .success(
-                "previous-profile",
-                &["-NoProfile", "-NonInteractive", "-Command", probe],
-            )
-            .await
-            .unwrap_err();
-        assert!(
-            err.to_string()
-                .contains("does not resolve inside the profile"),
-            "{err:#}"
-        );
         install
             .success(
                 "windows-app-data",

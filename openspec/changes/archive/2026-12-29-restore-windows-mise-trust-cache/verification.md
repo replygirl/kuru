@@ -1,0 +1,11 @@
+# Verification
+
+## 1. Native Windows trust refresh [critical]
+
+- [x] 1.1 @regression (agent) exercise both Windows known-folder lookups in a child running with the acceptance environment -> [Native Windows tests](https://github.com/replygirl/kuru/actions/runs/52459261186/job/162284836201) passed. The temporary control used the earlier layout with app data outside USERPROFILE and the child failed the known-folder comparison as expected. With the corrected layout the same probe resolved both directories. The permanent regression checks the working profile.
+- [x] 1.2 @runtime (agent) run the pinned public verifier against v0.13.0 on Windows x64 and ARM64 -> [Release 52439590025](https://github.com/replygirl/kuru/actions/runs/52439590025/attempts/2) failed on both architectures while refreshing the trust cache. At 06ec684e9 the same public verifier with the corrected profile passed on [x64](https://github.com/replygirl/kuru/actions/runs/52459261186/job/162283916872) and [ARM64](https://github.com/replygirl/kuru/actions/runs/52459261186/job/162283916883) for release commit 095ed2e77. Verified both receipt ZIP digests (18119675454 and 18119341132), all 23 commands per runner, native executable against the public ZIP, pinned engine and licenses, distinct revisions and confirmed cleanup.
+
+## 2. Shared acceptance environment
+
+- [x] 2.1 @integration (agent) run delivery checks for the new profile and the candidate configuration path -> The native Windows delivery job recorded 532 passes and one opt-in test. The host delivery suite passed 547 tests. Four separate opt-in cases cover external manager or previous-release inputs. Host lint and Windows-target Clippy passed, including the TUI integration wrapper. The ordinary app suite runs in CI. No new publication was initiated.
+- [x] 2.2 @integration (agent) review the final branch and verification artifacts -> Removed the temporary controls and confirmed the final .github tree matches 8cd5dcef3. Formatting, workflow tooling, documentation checks, both Windows lint targets and 76 release contracts passed. The contracts excluded the three separate Homebrew, npm and pnpm install cases. The diagnostic receipts remain separate from the earlier Release status.
