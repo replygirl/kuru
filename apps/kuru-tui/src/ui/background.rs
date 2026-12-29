@@ -252,9 +252,9 @@ mod tests {
             assert_eq!(
                 view.theme.color(Role::Background),
                 Some(if light {
-                    Color::Rgb(248, 250, 252)
+                    Color::Rgb(248, 240, 237)
                 } else {
-                    Color::Rgb(15, 19, 30)
+                    Color::Rgb(24, 19, 27)
                 })
             );
         }
@@ -272,7 +272,7 @@ mod tests {
         view.theme_command("auto");
         assert_eq!(
             view.theme.color(Role::Background),
-            Some(Color::Rgb(248, 250, 252))
+            Some(Color::Rgb(248, 240, 237))
         );
     }
 

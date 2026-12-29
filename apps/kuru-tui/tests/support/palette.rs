@@ -22,7 +22,7 @@ pub(super) fn press(terminal: &mut Terminal, key: KeyCode) -> Result<()> {
 pub(super) fn draft(terminal: &mut Terminal, text: &str, expected: &[&str]) -> Result<()> {
     #[cfg(unix)]
     {
-        let composer = format!("› {text}");
+        let composer = format!("│ {text}");
         let mut words = expected.to_vec();
         words.push(&composer);
         frame(terminal, &words)

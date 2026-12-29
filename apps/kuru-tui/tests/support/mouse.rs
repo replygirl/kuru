@@ -21,6 +21,20 @@ fn row(terminal: &Terminal, text: &str) -> Result<u16> {
         .with_context(|| format!("missing {text:?} in completed frame\n{}", screen.contents()))
 }
 
+fn click_text(terminal: &mut Terminal, text: &str) -> Result<()> {
+    let y = row(terminal, text)?;
+    let screen = terminal.frame();
+    let x = screen
+        .rows(0, screen.size().1)
+        .nth(usize::from(y))
+        .and_then(|line| {
+            line.find(text)
+                .map(|i| unicode_width::UnicodeWidthStr::width(&line[..i]) as u16)
+        })
+        .context("target outside the visible row")?;
+    click(terminal, x, y)
+}
+
 pub(super) fn wait(
     terminal: &mut Terminal,
     label: &str,
@@ -77,8 +91,7 @@ pub(super) fn toggle_capture(terminal: &mut Terminal) -> Result<()> {
 
 pub(super) fn check_header(terminal: &mut Terminal, detail: &str) -> Result<()> {
     for folded in [true, false] {
-        let header = row(terminal, "▸ file_edit")?;
-        click(terminal, 7, header)?;
+        click_text(terminal, "▸ file_edit")?;
         wait(
             terminal,
             "click toggles only the marked header",
@@ -122,7 +135,8 @@ pub(super) fn exact_copy(terminal: &mut Terminal, start: usize, text: &str) -> R
 /// The ten-card Unix fixture and shorter ConPTY fixture both have history
 /// above this viewport. Keep the same pending draft through the next actions.
 pub(super) fn exercise(terminal: &mut Terminal, width: u16) -> Result<()> {
-    terminal.resize(19, width)?;
+    // A short frame must still overflow when the prompt and reply share rows.
+    terminal.resize(15, width)?;
     for _ in 0..8 {
         wheel(terminal, false)?;
     }
@@ -131,7 +145,7 @@ pub(super) fn exercise(terminal: &mut Terminal, width: u16) -> Result<()> {
         idle(terminal)
             && text.contains("CARDS_FINAL")
             && !text.contains("↑ history")
-            && terminal.frame().cursor_position().0 == 12
+            && row(terminal, "1│ ").ok() == Some(terminal.frame().cursor_position().0)
     })?;
     wheel(terminal, true)?;
     wait(terminal, "wheel scrolls into history", |terminal| {
@@ -143,8 +157,7 @@ pub(super) fn exercise(terminal: &mut Terminal, width: u16) -> Result<()> {
             && !terminal.screen().contains("↑ history")
             && terminal.screen().contains("CARDS_FINAL")
     })?;
-    let reply = row(terminal, "CARDS_FINAL")?;
-    click(terminal, 5, reply)?;
+    click_text(terminal, "CARDS_FINAL")?;
     wait(terminal, "click marks reply", |terminal| {
         let screen = terminal.screen();
         idle(terminal) && screen.contains("Selected") && screen.contains('▌')
@@ -194,7 +207,7 @@ pub(super) fn exercise(terminal: &mut Terminal, width: u16) -> Result<()> {
         |terminal| {
             idle(terminal)
                 && terminal.screen().contains("Mouse released")
-                && terminal.frame().cursor_position().0 == 18
+                && row(terminal, "1│ ").ok() == Some(terminal.frame().cursor_position().0)
         },
     )?;
     toggle_capture(terminal)?;

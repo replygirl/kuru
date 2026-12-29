@@ -53,7 +53,7 @@ impl Navigation {
         self.selection.message = Some(item.clone());
         if keyboard {
             self.pending_rows = 0;
-            self.position = Position::Reading(Anchor { item, row: 0 });
+            self.position = Position::Reading(Anchor::text(item, 0));
         }
     }
 }

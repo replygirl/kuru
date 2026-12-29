@@ -455,7 +455,8 @@ async fn user_guidance_stays_fixed_after_the_first_interactive_frame() -> Result
                 .env("KURU_FIXTURE_KEY", "fixture")
                 .env("KURU_REDUCED_MOTION", "1");
             let mut terminal = Terminal::spawn(command, 35, 120)?;
-            terminal.wait_composer_frame(&["KURU", "↵ send"], fixture.sandbox.startup_timeout)?;
+            terminal
+                .wait_composer_frame(&["⠎⣥ kuru", "↵ send"], fixture.sandbox.startup_timeout)?;
             fs::write(&user, "USER_AFTER_LAUNCH")?;
             terminal.send(b"verify guidance\r")?;
             terminal.wait_composer_frame(&["PUBLIC_HTTP_ANSWER", "↵ send"], READY_TIMEOUT)?;
@@ -1521,7 +1522,8 @@ async fn native_continuity_in_a_live_terminal_recovers_once_without_disclosure()
                 .env("KURU_FIXTURE_KEY", "fixture")
                 .env("KURU_REDUCED_MOTION", "1");
             let mut terminal = Terminal::spawn(command, 35, 120)?;
-            terminal.wait_composer_frame(&["KURU", "↵ send"], fixture.sandbox.startup_timeout)?;
+            terminal
+                .wait_composer_frame(&["⠎⣥ kuru", "↵ send"], fixture.sandbox.startup_timeout)?;
             terminal.submit("initial")?;
             terminal.wait_composer_frame(&[ANSWER, "↵ send"], READY_TIMEOUT)?;
             let boundary = fixture.provider.requests.lock().unwrap().len();

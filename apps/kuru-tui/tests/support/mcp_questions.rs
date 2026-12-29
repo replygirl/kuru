@@ -269,9 +269,7 @@ async fn real_pty_a_retried_turn_asks_its_private_questions() -> Result<()> {
         });
         std::fs::write(&path, toml::to_string(&config)?)?;
         let held = async || -> Result<_> {
-            let (mut attempt, _) = tokio::time::timeout(READY_TIMEOUT, gate.accept())
-                .await
-                .context("no turn reached its hook")??;
+            let (mut attempt, _) = gate.accept().await.context("no turn reached its hook")?;
             ensure!(attempt.read_u8().await? == b'x', "no active hook");
             Ok(attempt)
         };
@@ -283,14 +281,14 @@ async fn real_pty_a_retried_turn_asks_its_private_questions() -> Result<()> {
         let mut terminal = Terminal::spawn(command, 24, 80)?;
         terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
         terminal.submit("choose label")?;
-        let first = held().await?;
+        let first = terminal.drain_until(READY_TIMEOUT, held()).await?;
         terminal.send(b"\x1b")?;
         terminal.wait_composer_frame(&["Turn interrupted", "↵ send"], READY_TIMEOUT)?;
         drop(first);
         ensure!(fixture.provider.lock().unwrap().is_empty());
 
         terminal.submit("/retry")?;
-        held().await?.write_all(b"ok\n").await?;
+        terminal.drain_until(READY_TIMEOUT, held()).await?.write_all(b"ok\n").await?;
         fixture.release.notify_one();
         for (question, answer) in [
             ("EDIT_LABEL", &b"EDITED_PRIVATE"[..]),

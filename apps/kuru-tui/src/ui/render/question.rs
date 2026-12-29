@@ -17,9 +17,7 @@ pub(super) fn draw(
     } else {
         "Private question"
     };
-    let border = panel(theme, title, AMBER);
-    let inner = border.inner(area);
-    frame.render_widget(border, area);
+    let inner = sheet(frame, theme, area, title, AMBER);
     if inner.height < 8 || inner.width < 44 {
         frame.render_widget(
             Paragraph::new(legend!(keys, "Enlarge to review · ", Dismiss => "Esc", " dismiss")),

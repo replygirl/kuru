@@ -2,6 +2,7 @@
 
 use super::*;
 use crossterm::event::{KeyCode as Key, KeyModifiers as Modifiers};
+use unicode_segmentation::UnicodeSegmentation;
 
 const LITERAL_DRAFT: &str = "literal draft e\u{301} 猫";
 const NATIVE_DRAFT_ANCHOR: &str = "literal draft e";
@@ -167,7 +168,12 @@ async fn native_conpty_recall_search_and_key_history_preserve_literal_prompts() 
             let draft = LITERAL_DRAFT;
             terminal.committed_text(draft)?;
             if columns >= 90 {
-                terminal.text(&[&format!("{} chars", draft.chars().count())], READY)?;
+                // The counter follows the logical grapheme position. The native
+                // cursor and exported scalar sequence are checked separately.
+                terminal.text(
+                    &[&format!("1,{}", draft.graphemes(true).count() + 1)],
+                    READY,
+                )?;
             }
             draft_frame(&mut terminal, draft, &["↵ send"])?;
             for (key, prompt, label) in [

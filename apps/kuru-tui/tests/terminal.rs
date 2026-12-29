@@ -48,6 +48,8 @@ mod accounts;
 mod batch_wave;
 #[path = "support/checkin_fixture.rs"]
 mod checkin_fixture;
+#[path = "support/composer_frame.rs"]
+mod composer_frame;
 #[path = "support/composer_shell.rs"]
 mod composer_shell;
 #[path = "support/digest.rs"]
@@ -199,7 +201,7 @@ async fn real_pty_theme_depth_and_no_color_preserve_the_completed_composer() -> 
         default_terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
         ensure!(color_escapes(&default_terminal.output).rgb);
         ensure!(
-            String::from_utf8_lossy(&default_terminal.output).contains("131;231;199"),
+            String::from_utf8_lossy(&default_terminal.output).contains("216;248;146"),
             "default dark accent changed"
         );
         default_terminal.send(b"/quit\r")?;
@@ -1802,7 +1804,7 @@ fn terminal_fixture_process() -> Result<()> {
             let frame = |status: &str, composer: &str, dock: &str| {
                 format!(
                     "\x1b[2J\x1b[1;1HActivity\x1b[2;1Hdream \u{b7} pool \u{b7} parts are consolidating\
-                     \x1b[4;3H{status}\x1b[5;1H.    .    .    .\x1b[6;3H\u{203a} {composer}\
+                     \x1b[5;3H{status}\x1b[6;2H1│ {composer}\
                      \x1b[8;3H{dock}\x1b[?25h\x1b[6;5H"
                 )
             };
@@ -2295,7 +2297,7 @@ fn real_pty_codex_part_choices_survive_pickers_clear_and_relaunch() -> Result<()
             terminal.wait_composer_frame(&["≥$0.001000 est", "↵ send"], READY_TIMEOUT)?;
             let compact = terminal.screen();
             ensure!(
-                !compact.contains("PRIVATE_COST_DRAFT") && !compact.contains("PARTS /"),
+                !compact.contains("PRIVATE_COST_DRAFT") && !compact.contains("Parts and roles"),
                 "{compact}"
             );
         }
@@ -2989,12 +2991,25 @@ async fn real_pty_public_pages_literal_search_and_deep_item_anchor_at_120_and_80
             &[
                 "old question SEARCH_OLD_003",
                 "via fixture · group-40",
-                "check-in via fixture · group-41",
+                "check-in via fixture",
+                "group-41",
                 "Match",
                 "literal draft 猫",
             ],
             READY_TIMEOUT,
         )?;
+        // A channel name can wrap within the prompt column alongside
+        // the reply. Verify the entire attribution in reading order.
+        let screen = terminal.screen();
+        let prompts = screen
+            .lines()
+            .filter_map(|line| line.split_once('│').map(|(prompt, _)| prompt.trim()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        ensure!(
+            prompts.contains("check-in via fixture · group-41"),
+            "{screen}"
+        );
         capture(&terminal, 120)?;
         terminal.resize(24, 80)?;
         terminal.send(b"\x1b")?;
@@ -3633,10 +3648,15 @@ async fn real_pty_commands_complete_and_clear_only_the_visible_conversation() ->
         terminal.send(b"\r")?;
         terminal.wait_composer_frame(&["Fork name"], READY_TIMEOUT)?;
         terminal.send(b"\r")?;
-        terminal.wait_composer_frame(
-            &["current project memory remains shared", "↵ send"],
-            READY_TIMEOUT,
-        )?;
+        terminal.wait_composer_frame(&["Forked session", "shared", "↵ send"], READY_TIMEOUT)?;
+        ensure!(
+            terminal
+                .screen()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains("current project memory remains shared")
+        );
         ensure!(
             requests.lock().unwrap().len() == before_lifecycle,
             "session picker fork made a provider request"
@@ -4069,13 +4089,17 @@ async fn cli_and_pty_session_actions_share_catalog_identity_and_public_transcrip
         terminal.wait_composer_frame(&["Side trail", "Fork name"], READY_TIMEOUT)?;
         terminal.send(b"\r")?;
         terminal.wait_composer_frame(
-            &[
-                "current project memory remains shared",
-                "CLI-PARITY-ORIGIN",
-                "↵ send",
-            ],
+            &["Forked session", "shared", "CLI-PARITY-ORIGIN", "↵ send"],
             READY_TIMEOUT,
         )?;
+        ensure!(
+            terminal
+                .screen()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains("current project memory remains shared")
+        );
         ensure!(requests.load(Ordering::SeqCst) == 0);
         let listed = sandbox.command("demo").arg("sessions").output()?;
         ensure!(
@@ -4703,7 +4727,7 @@ async fn real_pty_skill_selection_reviews_body_before_provider_continuation() ->
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 35, 120)?;
-        terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
+        terminal.wait_text_with_timeout(&["⠎⣥ kuru", "↵ send"], &[], sandbox.startup_timeout)?;
         terminal.send(b"Select the review skill\r")?;
         terminal.wait_composer_frame(
             &[
@@ -4772,14 +4796,25 @@ fn real_pty_status_bar_holds_all_six_session_facts_at_80_and_120_columns() -> Re
         terminal.command("/cost", None)?;
         terminal.wait_composer_frame(&["↵ send"], READY_TIMEOUT)?;
         let screen = terminal.screen();
+        let mode = if cols == 80 {
+            "IFS"
+        } else {
+            "Internal Family Systems"
+        };
+        ensure!(
+            screen
+                .lines()
+                .next()
+                .is_some_and(|line| line.contains("F4 Mode") && line.contains(mode)),
+            "missing active mode in the header at {cols}x{rows}: {screen}"
+        );
         let standing = dock(&screen);
         for (element, token) in [
             ("model", "demo"),
             ("effort", "default"),
-            ("mode", "IFS"),
             ("context use", "ctx ≈"),
             ("cost", "cost unknown"),
-            ("permission state", "Permissions · 0 session · 0 always"),
+            ("permission state", "F5 0 session · 0 always"),
         ] {
             ensure!(
                 standing.contains(token),
@@ -4797,13 +4832,13 @@ fn real_pty_status_bar_holds_all_six_session_facts_at_80_and_120_columns() -> Re
             "status bar cost must agree with /cost at {cols}x{rows}: {screen}"
         );
 
-        // /permissions reports the same grants the dock counts.
-        terminal.command("/permissions", None)?;
+        // /permissions holds the draft until the inspector closes.
+        terminal.submit("/permissions")?;
         terminal.wait_composer_frame(&["Permissions · ↑↓ select"], READY_TIMEOUT)?;
         let screen = terminal.screen();
         ensure!(screen.contains("No session or always grants."), "{screen}");
         ensure!(
-            dock(&screen).contains("Permissions · 0 session · 0 always"),
+            dock(&screen).contains("F5 0 session · 0 always"),
             "the dock must keep agreeing with /permissions at {cols}x{rows}: {screen}"
         );
         terminal.send(b"\x1b")?;
@@ -5011,7 +5046,7 @@ async fn check_price_projection(source: Rates) -> Result<()> {
         command.env("KURU_TEST_MODEL_CATALOG_PATH", &catalog_override);
     }
     let mut terminal = Terminal::spawn(command, 35, 120)?;
-    terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
+    terminal.wait_text_with_timeout(&["⠎⣥ kuru", "↵ send"], &[], sandbox.startup_timeout)?;
     terminal.send(b"Priced fixture turn\r")?;
     terminal.wait_composer_frame(&["PRICED_RESPONSE_MARKER", "↵ send"], READY_TIMEOUT)?;
 
@@ -5426,8 +5461,10 @@ async fn headless_compaction_notices_keep_streams_clean_after_success_and_sigint
         let mut terminal = Terminal::spawn(command, 48, 80)?;
         terminal.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
         terminal.submit("accepted interactive compaction cancellation")?;
-        tokio::time::timeout(sandbox.startup_timeout + READY_TIMEOUT, ordinary_started.notified()).await
-            .context("interactive ordinary request did not follow accepted compaction")?;
+        terminal.drain_until(sandbox.startup_timeout + READY_TIMEOUT, async {
+            ordinary_started.notified().await;
+            Ok(())
+        }).await.context("interactive ordinary request did not follow accepted compaction")?;
         terminal.send(b"\x1b")?;
         terminal.wait_composer_frame(
             &["Compacted", "source sequences", "remain stored", "Cancelled", "↵ send"],
@@ -5619,9 +5656,9 @@ fn smoke(sandbox: &Sandbox, reduced: bool, full: bool, expect_notice: bool) -> R
         assert_creating_kept(&terminal.output)?;
     }
     let expected = if expect_notice {
-        vec!["KURU", "↵ send", "Memory ready ·"]
+        vec!["⠎⣥ kuru", "↵ send", "Memory ready ·"]
     } else {
-        vec!["KURU", "↵ send"]
+        vec!["⠎⣥ kuru", "↵ send"]
     };
     terminal.wait_text_with_timeout(
         &expected,
@@ -5758,7 +5795,7 @@ fn real_pty_redirected_standard_error_still_shows_the_sentence_on_the_terminal()
         };
     }
     let mut terminal = Terminal::spawn(command, 35, 120)?;
-    terminal.wait_composer_frame(&["KURU", "↵ send"], sandbox.startup_timeout)?;
+    terminal.wait_composer_frame(&["⠎⣥ kuru", "↵ send"], sandbox.startup_timeout)?;
     let startup = primary_screen_bytes(&terminal.output)?;
     ensure!(
         contains_bytes(startup, OPENING.as_bytes()),
@@ -5810,7 +5847,7 @@ fn real_pty_marker_lines_never_share_a_row_with_the_sentence() -> Result<()> {
         |terminal| Ok(contains_bytes(&terminal.output, WAITING.as_bytes())),
     )?;
     held.release()?;
-    terminal.wait_composer_frame(&["KURU", "↵ send"], sandbox.startup_timeout)?;
+    terminal.wait_composer_frame(&["⠎⣥ kuru", "↵ send"], sandbox.startup_timeout)?;
     let startup = primary_screen_bytes(&terminal.output)?;
     // A marker comes before the sentence it introduces.
     for (event, sentence) in [("open-start", OPENING), ("waiting-ownership", WAITING)] {
@@ -5924,7 +5961,7 @@ fn real_pty_first_launch_shows_the_creating_sentence_while_the_template_builds()
             "the creating sentence is not on the screen while the template builds"
         );
         assert_creating_kept(&terminal.output)?;
-        terminal.wait_composer_frame(&["KURU", "↵ send"], sandbox.startup_timeout)?;
+        terminal.wait_composer_frame(&["⠎⣥ kuru", "↵ send"], sandbox.startup_timeout)?;
         let startup = primary_screen_bytes(&terminal.output)?;
         assert_creating_kept(startup)?;
         assert_sentence_erased(startup)?;
@@ -6066,7 +6103,7 @@ async fn real_pty_cancels_manual_compaction_before_later_identities() -> Result<
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 35, 120)?;
-        terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
+        terminal.wait_text_with_timeout(&["⠎⣥ kuru", "↵ send"], &[], sandbox.startup_timeout)?;
         terminal.command(&format!("/focus {actor}"), None)?;
         terminal.wait_composer_frame(&["Speaking focus", "↵ send"], READY_TIMEOUT)?;
         terminal.command("manual compact cancellation source", None)?;
@@ -7240,7 +7277,7 @@ fn real_pty_batch_wave_keeps_completed_read_on_turn_and_member_cancellation() ->
             terminal.send(b"\x1b")?;
             terminal.wait_composer_frame(&["Cancelled", "Complete", "↵ send"], READY_TIMEOUT)?;
         }
-        batch_wave::check(&terminal.screen(), single)?;
+        batch_wave::check(terminal.frame(), single)?;
         terminal.send(b"/quit\r")?;
         terminal.wait_exit(EXIT_TIMEOUT)?;
         terminal.assert_restored()?;
@@ -7359,7 +7396,11 @@ async fn real_pty_permission_choices_show_exact_file_scope_and_revoke_grants() -
                 .env("KURU_FIXTURE_KEY", "fixture")
                 .env("KURU_REDUCED_MOTION", "1");
             let mut terminal = Terminal::spawn(command, dimensions.0, dimensions.1)?;
-            terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
+            terminal.wait_text_with_timeout(
+                &["⠎⣥ kuru", "↵ send"],
+                &[],
+                sandbox.startup_timeout,
+            )?;
             terminal.send(b"Permission fixture turn\r")?;
             terminal.wait_composer_frame(
                 &[
@@ -7704,7 +7745,7 @@ async fn real_pty_nested_read_and_search_activate_only_used_subtrees() -> Result
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 35, 120)?;
-        terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
+        terminal.wait_text_with_timeout(&["⠎⣥ kuru", "↵ send"], &[], sandbox.startup_timeout)?;
         terminal.send(b"Nested path reads\r")?;
         terminal.wait_composer_frame(
             &["Workspace instruction review", "src/AGENTS.md"],
@@ -7801,7 +7842,7 @@ async fn real_pty_nested_instruction_review_is_separate_and_precedes_write() -> 
                 .env_remove("STY")
                 .env_remove("ZELLIJ");
             let mut terminal = Terminal::spawn(command, 35, 120)?;
-            terminal.wait_composer_frame(&["KURU", "↵ send"], sandbox.startup_timeout)?;
+            terminal.wait_composer_frame(&["⠎⣥ kuru", "↵ send"], sandbox.startup_timeout)?;
             terminal.send(b"\x1b[ONested instruction turn\r")?;
             terminal.wait_composer_frame(
                 &[
@@ -7919,7 +7960,7 @@ async fn real_pty_shell_permission_cancel_closes_reply_and_preserves_draft() -> 
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 24, 80)?;
-        terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
+        terminal.wait_text_with_timeout(&["⠎⣥ kuru", "↵ send"], &[], sandbox.startup_timeout)?;
         terminal.send(b"First shell turn\r")?;
         terminal.wait_composer_frame(
             &[
@@ -8010,7 +8051,7 @@ async fn real_pty_long_literal_permission_scope_survives_resize_and_inspection()
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 24, 48)?;
-        terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
+        terminal.wait_text_with_timeout(&["⠎⣥ kuru", "↵ send"], &[], sandbox.startup_timeout)?;
         terminal.send(b"Long literal path turn\r")?;
         terminal.wait_composer_frame(
             &[
@@ -8267,7 +8308,7 @@ async fn real_pty_activity_line_tracks_a_streaming_tool_call() -> Result<()> {
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 24, 80)?;
-        terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
+        terminal.wait_text_with_timeout(&["⠎⣥ kuru", "↵ send"], &[], sandbox.startup_timeout)?;
         terminal.send(b"Call a tool\r")?;
         terminal.wait("selected provider request started", READY_TIMEOUT, |_| {
             Ok(started.load(Ordering::SeqCst))
@@ -8342,7 +8383,7 @@ async fn real_pty_previews_delayed_native_selected_stream_at_three_sizes() -> Re
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 24, 80)?;
-        terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
+        terminal.wait_text_with_timeout(&["⠎⣥ kuru", "↵ send"], &[], sandbox.startup_timeout)?;
         let prompt = format!(
             "Stream to the user\n{}",
             (0..40)
@@ -8368,7 +8409,7 @@ async fn real_pty_previews_delayed_native_selected_stream_at_three_sizes() -> Re
             .screen()
             .split_whitespace()
             .find(|token| token.starts_with("PUBLIC_READING_"))
-            .context("held-stream public anchor missing")?
+            .with_context(|| format!("held-stream public anchor missing: {}", terminal.screen()))?
             .to_owned();
         for (rows, cols) in [(24, 80), (40, 120), (18, 40)] {
             if (rows, cols) != (24, 80) {
@@ -8512,7 +8553,7 @@ async fn real_pty_cancels_provisional_stream_then_retries_only_completed_answer(
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 24, 80)?;
-        terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
+        terminal.wait_text_with_timeout(&["⠎⣥ kuru", "↵ send"], &[], sandbox.startup_timeout)?;
         terminal.send(b"First turn\r")?;
         terminal.wait("selected provider request started", READY_TIMEOUT, |_| {
             Ok(selected_started.load(Ordering::SeqCst))
@@ -8590,7 +8631,7 @@ async fn real_pty_cancels_provider_work_preserves_draft_and_accepts_the_next_tur
             .env("KURU_FIXTURE_KEY", "fixture")
             .env("KURU_REDUCED_MOTION", "1");
         let mut terminal = Terminal::spawn(command, 35, 120)?;
-        terminal.wait_text_with_timeout(&["KURU", "↵ send"], &[], sandbox.startup_timeout)?;
+        terminal.wait_text_with_timeout(&["⠎⣥ kuru", "↵ send"], &[], sandbox.startup_timeout)?;
         terminal.send(b"Slow request\r")?;
         terminal.wait("provider started", READY_TIMEOUT, |_| {
             Ok(started.load(Ordering::SeqCst))
@@ -8615,8 +8656,7 @@ async fn real_pty_cancels_provider_work_preserves_draft_and_accepts_the_next_tur
             &[
                 "Turn interrupted",
                 "FRESH_RESPONSE_MARKER",
-                "32 input tokens",
-                "20 output tokens",
+                "32 in   20 out",
             ],
             READY_TIMEOUT,
         )?;
@@ -9006,7 +9046,7 @@ async fn terminal_selections_survive_restarts_picker_changes_and_failed_database
         let initial = sandbox.config()?;
         preferences_session(
             &sandbox,
-            &["demo", "ifs"],
+            &["demo", "f4 mode", "internal family systems"],
             &[
                 Selection {
                     keys: b"/mode jungian\r",

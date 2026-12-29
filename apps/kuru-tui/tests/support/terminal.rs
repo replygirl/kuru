@@ -332,6 +332,27 @@ impl Terminal {
             .recv_timeout(timeout))
     }
 
+    /// Keep consuming real PTY output while an external fixture decides
+    /// when to release the turn. With no reader, a full redraw can block
+    /// Kuru before it reaches the hook or provider we are waiting for.
+    #[allow(dead_code)] // Shared between integration test binaries.
+    pub async fn drain_until<T>(
+        &mut self,
+        timeout: Duration,
+        event: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let event = tokio::time::timeout(timeout, event);
+        tokio::pin!(event);
+        loop {
+            tokio::select! {
+                result = &mut event => return result.with_context(|| format!(
+                    "fixture did not advance in {timeout:?}\n{}", self.diagnostics()
+                ))?,
+                _ = tokio::time::sleep(TICK) => self.read_for(TICK)?,
+            }
+        }
+    }
+
     pub fn read_for(&mut self, duration: Duration) -> Result<()> {
         let deadline = Instant::now() + duration;
         while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
@@ -575,7 +596,12 @@ impl Terminal {
         if let Some(picker) = picker {
             self.wait_text(&[picker, "Esc back"], &[])
         } else {
-            self.wait_text(&["What shall we explore or build?", "↵ send"], &[])
+            self.wait("draft cleared after command", READY_TIMEOUT, |terminal| {
+                let screen = terminal.screen();
+                Ok(screen.contains("↵ send")
+                    && (screen.contains("What shall we explore or build?")
+                        || screen.contains("Write a message")))
+            })
         }
     }
 
@@ -590,17 +616,24 @@ impl Terminal {
             &format!("draft contains {text:?}"),
             READY_TIMEOUT,
             |terminal| {
-                let screen = terminal.screen();
-                let rows = screen.lines().collect::<Vec<_>>();
-                // The dock grows as controls are added. Find the rendered
-                // separator instead of assuming a fixed number of bottom rows.
-                let separator = rows
+                let screen = terminal.parser.screen();
+                // A completed command above the editor cannot acknowledge
+                // a second submission of the same text. Match physical rows
+                // up to the visible caret even when the input wraps.
+                let row = usize::from(screen.cursor_position().0);
+                let rows = screen
+                    .rows(0, screen.size().1)
+                    .take(row + 1)
+                    .collect::<Vec<_>>();
+                let start = rows
                     .iter()
-                    .rposition(|row| row.trim_start().starts_with(".    ."));
-                Ok(separator.is_some_and(|row| {
-                    rows.get(row + 1..rows.len().saturating_sub(1))
-                        .is_some_and(|composer| composer.join("\n").contains(text))
-                }))
+                    .rposition(|line| line.contains("1│ "))
+                    .unwrap_or(row);
+                let draft = rows[start..]
+                    .iter()
+                    .filter_map(|line| line.split_once("│ ").map(|(_, draft)| draft.trim_end()))
+                    .collect::<String>();
+                Ok(!screen.hide_cursor() && draft.contains(text))
             },
         )?;
         self.send(b"\r")
@@ -612,7 +645,7 @@ impl Terminal {
     /// READY_TIMEOUT). The welcome placeholder and `↵ send` return only
     /// when the operation clears `busy`; the activity panel keeps its
     /// `dream · …` entry and a later event can replace the busy status label,
-    /// so the status row above the separator must also no longer lead with
+    /// so the status row above the editor must also no longer lead with
     /// `dream · `. Expiry reports the captured screen.
     #[allow(dead_code)] // Used by terminal.rs; each integration test compiles this support module alone.
     pub fn wait_dream_settled(&mut self, timeout: Duration) -> Result<()> {
@@ -621,14 +654,17 @@ impl Terminal {
             let rows = screen.lines().collect::<Vec<_>>();
             let dreaming = rows
                 .iter()
-                .rposition(|row| row.trim_start().starts_with(".    ."))
-                .and_then(|separator| separator.checked_sub(1))
-                .and_then(|status| rows.get(status))
-                .is_some_and(|row| {
-                    // The busy row is `{spinner} {status}  ·  {seconds}s`.
-                    row.trim_start()
-                        .split_once(' ')
-                        .is_some_and(|(_, label)| label.starts_with("dream · "))
+                .rposition(|row| row.contains("1│ "))
+                .is_some_and(|editor| {
+                    // The sidebar meters can start up to two rows above the
+                    // draft. Only the status has a spinner before "dream".
+                    rows[..editor].iter().rev().take(3).any(|row| {
+                        row.trim_start()
+                            .split_once(' ')
+                            .is_some_and(|(mark, label)| {
+                                mark.chars().count() == 1 && label.starts_with("dream · ")
+                            })
+                    })
                 });
             Ok(!dreaming
                 && screen.contains("What shall we explore or build?")
@@ -785,6 +821,8 @@ impl Terminal {
     }
 
     pub fn close(&mut self, timeout: Duration) -> Result<()> {
+        // Unblock a reader sending a final frame before waiting for the child.
+        drop(self.receive.take());
         let mut issue = None;
         match self.child.try_wait() {
             Ok(Some(_)) => {}
@@ -803,8 +841,7 @@ impl Terminal {
             }
         }
 
-        // Disconnect a sender blocked on the bounded queue before waiting. A
-        // reader blocked in the kernel retains its own handle until the last
+        // A reader blocked in the kernel retains its own handle until the last
         // inherited slave closes.
         let reader = close_reader(
             &mut self.receive,

@@ -212,7 +212,7 @@ async fn message_lines_are_drawn_as_the_server_wrote_them() {
             .unwrap();
         let shown = rows[first..first + 5]
             .iter()
-            .map(|row| row.trim_matches(['│', ' ']))
+            .map(|row| row.trim())
             .collect::<Vec<_>>();
         assert_eq!(
             shown,
@@ -224,7 +224,11 @@ async fn message_lines_are_drawn_as_the_server_wrote_them() {
                 "Open in browser · example.invalid"
             ]
         );
-        assert!(rows[first + 3].contains("│    - region: eu"));
+        // The literal tab adds four cells relative to the preceding bullet.
+        assert_eq!(
+            rows[first + 3].find("- region: eu").unwrap(),
+            rows[first + 2].find("- service: api").unwrap() + 4
+        );
     })
     .await
 }

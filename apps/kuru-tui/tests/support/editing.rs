@@ -96,27 +96,27 @@ async fn real_pty_edit_select_undo_and_recall_after_relaunch_at_80_and_120() -> 
             };
             let mut terminal = start()?;
             let prefix = format!("anchor {} e\u{301} 👩‍💻 ", "a".repeat(usize::from(columns)));
-            terminal.send(format!("{prefix}change").as_bytes())?;
-            terminal.wait_composer_frame(&["anchor", "change", "↵ send"], READY_TIMEOUT)?;
+            terminal.send(format!("{prefix}revise").as_bytes())?;
+            terminal.wait_composer_frame(&["anchor", "revise", "↵ send"], READY_TIMEOUT)?;
             // Ctrl+Left, then Ctrl+Shift+Right. A single explicit write
             // must contain the selected word alone, even without color.
             terminal.send(b"\x1b[1;5D\x1b[1;6C")?;
             terminal.wait_composer_frame(&["Selection", "Ctrl+X cut"], READY_TIMEOUT)?;
-            ensure!(marked(&terminal).contains("change"));
+            ensure!(marked(&terminal).contains("revise"));
             let before = terminal.output.len();
             terminal.send(b"\x1by")?;
-            mouse::exact_copy(&mut terminal, before, "change")?;
+            mouse::exact_copy(&mut terminal, before, "revise")?;
             let before = terminal.output.len();
             terminal.send(b"\x18")?;
-            mouse::exact_copy(&mut terminal, before, "change")?;
+            mouse::exact_copy(&mut terminal, before, "revise")?;
             terminal.wait_composer_frame(&["anchor", "↵ send"], READY_TIMEOUT)?;
-            ensure!(!terminal.screen().contains("change"));
+            ensure!(!terminal.screen().contains("revise"));
             terminal.send(b"\x1a")?;
-            terminal.wait_composer_frame(&["change", "Selection"], READY_TIMEOUT)?;
+            terminal.wait_composer_frame(&["revise", "Selection"], READY_TIMEOUT)?;
             terminal.send(b"fixed")?;
             terminal.wait_composer_frame(&["fixed", "↵ send"], READY_TIMEOUT)?;
             terminal.send(b"\x1a")?;
-            terminal.wait_composer_frame(&["change", "Selection"], READY_TIMEOUT)?;
+            terminal.wait_composer_frame(&["revise", "Selection"], READY_TIMEOUT)?;
             terminal.send(b"\x19")?;
             terminal.wait_composer_frame(&["fixed", "↵ send"], READY_TIMEOUT)?;
             // Ctrl+W and Alt+D are also accepted on terminals with no
@@ -136,7 +136,11 @@ async fn real_pty_edit_select_undo_and_recall_after_relaunch_at_80_and_120() -> 
                 .wait_composer_frame(&["fixed[paste ·", "Ctrl+G expand/compact"], READY_TIMEOUT)?;
             terminal.send(b"\x07\x1b[1;2A")?;
             terminal.wait_composer_frame(&["chip", "cat", "end", "Selection"], READY_TIMEOUT)?;
-            ensure!(marked(&terminal).contains("end"));
+            ensure!(
+                marked(&terminal).contains("end"),
+                "{columns} columns: {}",
+                terminal.screen()
+            );
             terminal.send(b"\x1b[1;6H")?;
             mouse::wait(
                 &mut terminal,

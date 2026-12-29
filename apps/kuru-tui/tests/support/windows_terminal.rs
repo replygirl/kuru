@@ -24,33 +24,10 @@ pub const EXIT: Duration = Duration::from_secs(30);
 const TICK: Duration = Duration::from_millis(20);
 const OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
 
-pub fn composer_frame_ready(screen: &vt100::Screen, draft: &str) -> bool {
-    let cursor = screen.cursor_position();
-    // contents() joins autowrapped rows into logical lines. ConPTY emits those
-    // wraps while painting its grid, so cursor coordinates require real rows.
-    screen
-        .rows(0, screen.size().1)
-        .enumerate()
-        .any(|(row, line)| {
-            let end = if draft.is_empty() {
-                [
-                    "What shall we explore or build?",
-                    "Keep your next thought here…",
-                ]
-                .into_iter()
-                .find_map(|placeholder| line.find(placeholder))
-            } else {
-                line.find(draft).map(|byte| byte + draft.len())
-            };
-            end.is_some_and(|end| {
-                let col: usize = line[..end]
-                    .chars()
-                    .map(|ch| unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0))
-                    .sum();
-                cursor == (row as u16, col as u16) && !screen.hide_cursor()
-            })
-        })
-}
+#[path = "composer_frame.rs"]
+mod composer_frame;
+
+pub(super) use composer_frame::ready as composer_frame_ready;
 
 pub struct Terminal {
     child: Box<dyn Child + Send + Sync>,
@@ -563,7 +540,7 @@ impl Terminal {
                 .enumerate()
                 .find_map(|(row, line)| {
                     let start = line.find(anchor)?;
-                    if !line[..start].trim_end().ends_with('›') {
+                    if !line[..start].trim_end().ends_with('│') {
                         return None;
                     }
                     let column = unicode_width::UnicodeWidthStr::width(&line[..start])

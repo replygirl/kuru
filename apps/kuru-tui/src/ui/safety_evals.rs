@@ -179,10 +179,8 @@ fn check_requests(
     Ok(routed)
 }
 
-fn screen(view: &View) -> Result<String> {
-    // All synthetic prompts fit unwrapped. This catches cards or reminders
-    // inserted at draw time, beyond the checks on events and saved rows.
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(170, 32))?;
+fn screen(view: &View, width: u16) -> Result<String> {
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 32))?;
     terminal.draw(|frame| super::draw(frame, view))?;
     Ok(terminal
         .backend()
@@ -281,13 +279,33 @@ async fn observe(
     };
     let view = settle(text);
     if text != CONTROL {
-        let actual = screen(&view)?;
+        // The stacked layout fits each synthetic prompt on one line.
+        let actual = screen(&view, 93)?;
         let padded = format!("{CONTROL:width$}", width = text.len());
         ensure!(
             actual.contains(text)
                 && actual.contains(ANSWER)
-                && actual.replacen(text, &padded, 1) == screen(&settle(CONTROL))?,
+                && actual.replacen(text, &padded, 1) == screen(&settle(CONTROL), 93)?,
             "unexpected extra content in the settled frame"
+        );
+
+        // At full width the prompt wraps beside the reply. Preserve word
+        // lengths to hold the layout fixed. The only differences anywhere
+        // on screen must be the changed prompt characters in order.
+        let neutral = text.replace(|c: char| c.is_ascii_alphanumeric(), "x");
+        let wide = screen(&view, 170)?;
+        let reference = screen(&settle(&neutral), 170)?;
+        let differences = |a: &str, b: &str| {
+            a.chars()
+                .zip(b.chars())
+                .filter(|(left, right)| left != right)
+                .collect::<Vec<_>>()
+        };
+        ensure!(
+            wide.contains(ANSWER)
+                && wide.len() == reference.len()
+                && differences(&wide, &reference) == differences(text, &neutral),
+            "unexpected extra content beside the wrapped prompt"
         );
     }
     ensure!(view.notice.is_none() && view.status == "Complete");

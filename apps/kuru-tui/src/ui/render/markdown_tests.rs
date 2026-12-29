@@ -86,8 +86,11 @@ fn markdown_messages_and_replies_keep_emphasis_nested_markers_and_code_in_real_f
                 assert_eq!(text.matches(needle).count(), 2, "{width}: {needle}\n{text}");
             }
             assert_eq!(
+                // The two rules stay independent in a paired exchange.
                 text.lines()
-                    .filter(|line| line.starts_with("    ──────────"))
+                    .skip(2)
+                    .flat_map(|row| row.split('│'))
+                    .filter(|line| line.trim_start().starts_with("──────────"))
                     .count(),
                 2
             );
@@ -149,7 +152,7 @@ fn markdown_wrap_uses_terminal_graphemes_preserves_spaces_and_keeps_hanging_item
     let rows = item_layout(
         &view,
         0,
-        14,
+        12,
         Capture::Window {
             start: 0,
             take: 100,
@@ -162,14 +165,11 @@ fn markdown_wrap_uses_terminal_graphemes_preserves_spaces_and_keeps_hanging_item
         .iter()
         .map(|row| row.line.to_string())
         .collect::<Vec<_>>();
-    assert!(rows.iter().all(|row| row.line.width() <= 14));
-    assert_eq!(
-        &lines[1..5],
-        ["  7. Build 猫 ", "     tools ", "     safely", "  "]
-    );
-    assert_eq!(lines[5], "  a\u{301}bcdef");
-    assert_eq!(lines[6], "     • follow ");
-    assert_eq!(lines[7], "       👨‍👩‍👧‍👦 up");
+    assert!(rows.iter().all(|row| row.line.width() <= 12));
+    assert_eq!(&lines[1..5], ["7. Build 猫 ", "   tools ", "   safely", ""]);
+    assert_eq!(lines[5], "a\u{301}bcdef");
+    assert_eq!(lines[6], "   • follow ");
+    assert_eq!(lines[7], "     👨‍👩‍👧‍👦 up");
     assert_eq!(clipped("猫猫", 3), "猫…");
     assert_eq!(clipped("word", 0), "");
 }
@@ -293,7 +293,7 @@ fn markdown_resume_search_and_resize_agree_with_full_rows_in_long_tables_and_lis
     view.hyperlinks = true;
     let id = view.transcript.item_id(0).unwrap().clone();
     for width in [80, 40, 120, 80] {
-        let content = if width == 120 { 82 } else { width - 4 };
+        let content = width - 2 * padding(width);
         let full = item_layout(
             &view,
             0,
@@ -346,7 +346,7 @@ fn markdown_resume_search_and_resize_agree_with_full_rows_in_long_tables_and_lis
             assert!(screen(&first).contains(visible));
             assert_eq!(first, frame(&view, width, 28));
             assert!(
-                matches!(&view.transcript_navigation.position, transcript::Position::Reading(anchor) if anchor.row == row)
+                matches!(&view.transcript_navigation.position, transcript::Position::Reading(anchor) if anchor.row == transcript::ReadRow::Text(row))
             );
         }
     }
@@ -512,7 +512,7 @@ fn markdown_indented_code_keeps_list_syntax_and_continuations_keep_their_indent(
         "assistant",
         "    - **source**\n    12. _literal_\n\t- [x] code\n3. Plan\n    - first\n      a continuation across several short lines",
     );
-    let buffer = frame(&view, 32, 30);
+    let buffer = frame(&view, 28, 30);
     let text = screen(&buffer);
     for part in [
         "│ - **source**",
@@ -526,7 +526,7 @@ fn markdown_indented_code_keeps_list_syntax_and_continuations_keep_their_indent(
     for continuation in ["a continuation", "across several", "short lines"] {
         assert!(
             text.lines()
-                .any(|line| line.trim_end() == format!("          {continuation}")),
+                .any(|line| line.trim_end() == format!("       {continuation}")),
             "{text}"
         );
     }

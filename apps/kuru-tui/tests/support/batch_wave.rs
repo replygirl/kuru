@@ -115,17 +115,27 @@ async fn wave_fixture() -> Result<()> {
     .await
 }
 
-pub fn check(screen: &str, continued: bool) -> Result<()> {
-    ensure!(
+pub fn check(frame: &vt100::Screen, continued: bool) -> Result<()> {
+    // The Windows console can autowrap the entire frame into one logical
+    // line. Check neighboring physical rows to keep each state on its call.
+    let screen = frame.rows(0, frame.size().1).collect::<Vec<_>>().join("\n");
+    // Inline cards keep the state on the title row. In the rail the
+    // immediately following row identifies the same call by its ordinal.
+    let has_state = |tool: &str, number: usize, state: &str| {
+        let metadata = format!("#{number} · Desire · {state}");
         screen
             .lines()
-            .any(|line| line.contains("file_read") && line.contains("Complete")),
+            .zip(screen.lines().skip(1))
+            .any(|(row, next)| {
+                row.contains(tool) && (row.contains(state) || next.contains(&metadata))
+            })
+    };
+    ensure!(
+        has_state("file_read", 2, "Complete"),
         "completed read lost its result: {screen}"
     );
     ensure!(
-        screen
-            .lines()
-            .any(|line| line.contains("web_fetch") && line.contains("Cancelled")),
+        has_state("web_fetch", 1, "Cancelled"),
         "the stopped read lost its cancellation: {screen}"
     );
     ensure!(
@@ -133,4 +143,18 @@ pub fn check(screen: &str, continued: bool) -> Result<()> {
         "unexpected continuation: {screen}"
     );
     Ok(())
+}
+
+#[test]
+fn wrapped_console_rows_keep_the_result_with_its_own_call() {
+    let screen = |first: &str, second: &str| {
+        let mut parser = vt100::Parser::new(5, 40, 0);
+        let read = format!("file_read #2 · Desire · {first}");
+        let fetch = format!("#1 · Desire · {second}");
+        parser.process(format!("{read:40}{:40}{fetch:40}WAVE_CONTINUED", "web_fetch").as_bytes());
+        assert!(parser.screen().row_wrapped(0));
+        parser
+    };
+    assert!(check(screen("Complete", "Cancelled").screen(), true).is_ok());
+    assert!(check(screen("Cancelled", "Complete").screen(), true).is_err());
 }

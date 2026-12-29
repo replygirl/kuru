@@ -99,7 +99,8 @@ impl Flow<'_> {
         resume: Option<BodyResume>,
     ) -> Option<BodyResume> {
         let draft = matches!(format, Format::Draft { .. });
-        let margin = if draft { "" } else { "  " };
+        // The conversation columns and draft pane already own their insets.
+        let margin = "";
         let complete_line = |line: &str| {
             !draft || line.as_ptr() as usize + line.len() < body.as_ptr() as usize + body.len()
         };

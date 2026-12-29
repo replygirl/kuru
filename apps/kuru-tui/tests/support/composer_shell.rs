@@ -239,6 +239,7 @@ async fn user_shell_reaches_only_the_next_request_and_resumes_redacted() -> Resu
         let draft = r#"!read -r line || printf 'stdin-closed/%s ' "$KURU_ESCAPE_TEST"; printf 'sk-%s' abcdefghijklmnop; printf problem >&2; exit 7 # sk-zyxwvutsrqponmlk"#;
         terminal.send(format!("\x1b[200~{draft}\x1b[201~").as_bytes())?;
         terminal.wait_composer_frame(&["!read -r", "0 turns", "↵ run shell"], READY_TIMEOUT)?;
+        ensure!(composer_frame::wrapped_command(terminal.frame(), draft), "wrapped command or caret differs");
         ensure!(provider.requests.lock().unwrap().is_empty());
         terminal.send(b"\r")?;
         let evidence = ["User shell command · exit 7", "stdin-closed/ [REDACTED", "problem"];

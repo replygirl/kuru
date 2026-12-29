@@ -109,12 +109,13 @@ const TOKEN_ROLES: [(Token, &str, Role); 10] = [
     (Token::Punctuation, "punctuation", Role::Muted),
 ];
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Theme {
     depth: Depth,
     pub(super) automatic: bool,
     colors: [Option<Color>; ROLE_NAMES.len()],
     tokens: [Option<Color>; TOKEN_ROLES.len()],
+    parts: [Option<Color>; PART_ROLES.len()],
 }
 
 impl Theme {
@@ -176,12 +177,32 @@ impl Theme {
                 preferred
             };
         }
+        // A named override wins over the matching swatch. Restricted and
+        // alternate palettes use their own tested foreground roles throughout.
+        let parts = std::array::from_fn(|index| {
+            let role = PART_ROLES[index] as usize;
+            if config.color_override(ROLE_NAMES[role]).is_some() {
+                return colors[role];
+            }
+            match (depth, rgb) {
+                (Depth::Rgb, DARK) => resolve(DARK_PARTS[index]),
+                (Depth::Rgb, LIGHT) => resolve(LIGHT_PARTS[index]),
+                (Depth::Ansi256, DARK) => Some(Color::Indexed(DARK_PARTS_256[index])),
+                (Depth::Ansi256, LIGHT) => Some(Color::Indexed(LIGHT_PARTS_256[index])),
+                _ => colors[role],
+            }
+        });
         Self {
             depth,
             automatic: depth != Depth::None && config.theme == UiThemeName::Auto,
             colors,
             tokens,
+            parts,
         }
+    }
+
+    pub(super) fn part(&self, slot: usize) -> Option<Color> {
+        self.parts[slot % self.parts.len()]
     }
 
     pub(super) fn code(&self, token: Token) -> Style {
@@ -290,35 +311,65 @@ fn format_human_status(
     format!("{prefix}{text}\x1b[39m")
 }
 
+const PART_ROLES: [Role; 7] = [
+    Role::Accent,
+    Role::Info,
+    Role::Secondary,
+    Role::Text,
+    Role::Warning,
+    Role::Muted,
+    Role::Error,
+];
+const DARK_PARTS: [[u8; 3]; PART_ROLES.len()] = [
+    [195, 236, 146],
+    [190, 172, 255],
+    [255, 157, 197],
+    [148, 204, 250],
+    [255, 208, 128],
+    [117, 231, 203],
+    [248, 167, 129],
+];
+const LIGHT_PARTS: [[u8; 3]; PART_ROLES.len()] = [
+    [67, 98, 14],
+    [103, 52, 140],
+    [156, 23, 86],
+    [19, 89, 140],
+    [130, 67, 0],
+    [0, 102, 80],
+    [157, 57, 40],
+];
+const DARK_PARTS_256: [u8; PART_ROLES.len()] = [156, 147, 218, 117, 222, 116, 216];
+const LIGHT_PARTS_256: [u8; PART_ROLES.len()] = [58, 54, 125, 24, 94, 23, 124];
+
 const DARK: [[u8; 3]; ROLE_NAMES.len()] = [
-    [15, 19, 30],
-    [21, 27, 42],
-    [30, 38, 57],
-    [57, 69, 92],
-    [222, 231, 244],
-    [145, 161, 184],
-    [131, 231, 199],
-    [193, 166, 247],
-    [241, 200, 129],
-    [135, 191, 250],
-    [242, 149, 173],
-    [43, 57, 76],
-    [62, 81, 104],
+    [24, 19, 27],
+    [35, 28, 39],
+    [40, 31, 44],
+    [71, 52, 73],
+    [250, 244, 236],
+    [197, 183, 202],
+    [216, 248, 146],
+    [255, 171, 203],
+    [255, 197, 118],
+    [200, 166, 255],
+    [248, 167, 129],
+    [71, 52, 73],
+    [140, 99, 154],
 ];
 const LIGHT: [[u8; 3]; ROLE_NAMES.len()] = [
-    [248, 250, 252],
-    [255, 255, 255],
-    [233, 238, 245],
-    [195, 204, 216],
-    [21, 32, 51],
-    [71, 85, 105],
-    [15, 118, 110],
-    [109, 40, 217],
-    [146, 64, 14],
-    [29, 78, 216],
-    [185, 28, 28],
-    [203, 213, 225],
-    [148, 163, 184],
+    [248, 240, 237],
+    [241, 231, 231],
+    [238, 228, 229],
+    [200, 182, 190],
+    [41, 28, 43],
+    [96, 78, 93],
+    [71, 93, 20],
+    [157, 30, 94],
+    [131, 68, 0],
+    [112, 63, 155],
+    [157, 57, 40],
+    [200, 182, 190],
+    [187, 132, 181],
 ];
 const CONTRAST_DARK: [[u8; 3]; ROLE_NAMES.len()] = [
     [0, 0, 0],
@@ -373,10 +424,10 @@ const CONTRAST_LIGHT_256: [u8; ROLE_NAMES.len()] =
 const EMBER_256: [u8; ROLE_NAMES.len()] =
     [233, 234, 235, 95, 224, 181, 216, 183, 222, 80, 211, 238, 95];
 const DARK_256: [u8; ROLE_NAMES.len()] = [
-    233, 234, 236, 239, 255, 246, 121, 183, 222, 117, 211, 238, 241,
+    233, 234, 235, 238, 255, 182, 192, 218, 222, 183, 216, 238, 96,
 ];
 const LIGHT_256: [u8; ROLE_NAMES.len()] =
-    [255, 15, 254, 250, 233, 241, 29, 92, 94, 25, 124, 251, 247];
+    [231, 255, 254, 250, 235, 240, 58, 125, 94, 54, 124, 250, 139];
 const DARK_16: [Color; ROLE_NAMES.len()] = [
     Color::Black,
     Color::Black,
@@ -559,7 +610,7 @@ mod tests {
     }
 
     #[test]
-    fn high_contrast_themes_preserve_readability_on_all_three_surfaces() {
+    fn normal_and_high_contrast_themes_preserve_readability_on_all_three_surfaces() {
         fn luminance(rgb: [u8; 3]) -> f64 {
             let [r, g, b] = rgb.map(|n| {
                 let v = f64::from(n) / 255.0;
@@ -573,18 +624,33 @@ mod tests {
         }
         // Classic ANSI slots are terminal-defined. The fixed 256-color
         // cube and grayscale ramp can be checked against the RGB palettes.
-        for palette in [
-            CONTRAST_DARK,
-            CONTRAST_LIGHT,
-            CONTRAST_DARK_256.map(xterm_rgb),
-            CONTRAST_LIGHT_256.map(xterm_rgb),
+        for (palette, parts, minimum) in [
+            (CONTRAST_DARK, None, 7.0),
+            (CONTRAST_LIGHT, None, 7.0),
+            (CONTRAST_DARK_256.map(xterm_rgb), None, 7.0),
+            (CONTRAST_LIGHT_256.map(xterm_rgb), None, 7.0),
+            (DARK, Some(DARK_PARTS), 4.5),
+            (LIGHT, Some(LIGHT_PARTS), 4.5),
+            (
+                DARK_256.map(xterm_rgb),
+                Some(DARK_PARTS_256.map(xterm_rgb)),
+                4.5,
+            ),
+            (
+                LIGHT_256.map(xterm_rgb),
+                Some(LIGHT_PARTS_256.map(xterm_rgb)),
+                4.5,
+            ),
         ] {
             for background in &palette[..=Role::Raised as usize] {
                 let a = luminance(*background) + 0.05;
-                for foreground in &palette[Role::Text as usize..=Role::Error as usize] {
+                for foreground in palette[Role::Text as usize..=Role::Error as usize]
+                    .iter()
+                    .chain(parts.iter().flatten())
+                {
                     let b = luminance(*foreground) + 0.05;
                     assert!(
-                        a.max(b) / a.min(b) >= 7.0,
+                        a.max(b) / a.min(b) >= minimum,
                         "{foreground:?} on {background:?}"
                     );
                 }
@@ -635,6 +701,39 @@ mod tests {
             none.background(Style::default(), Role::Raised),
             Style::default()
         );
+    }
+
+    #[test]
+    fn part_swatches_follow_the_theme_and_individual_overrides() {
+        for light in [false, true] {
+            let mut config = UiConfig {
+                theme: UiThemeName::Auto,
+                ..UiConfig::default()
+            };
+            let rgb = Theme::resolve(&config, Depth::Rgb, light);
+            let expected = if light {
+                Color::Rgb(156, 23, 86)
+            } else {
+                Color::Rgb(255, 157, 197)
+            };
+            assert_eq!(rgb.part(2), Some(expected));
+            for depth in [Depth::Rgb, Depth::Ansi256] {
+                let palette = Theme::resolve(&config, depth, light);
+                for (index, swatch) in palette.parts.iter().enumerate() {
+                    assert!(swatch.is_some());
+                    assert!(!palette.parts[..index].contains(swatch));
+                    assert!(!palette.colors[..=Role::Raised as usize].contains(swatch));
+                }
+            }
+            config.palette.insert("secondary".into(), "#123456".into());
+            let changed = Theme::resolve(&config, Depth::Rgb, light);
+            assert_eq!(changed.part(2), Some(Color::Rgb(18, 52, 86)));
+            assert_eq!(changed.part(4), rgb.part(4));
+            for depth in [Depth::None, Depth::Ansi16, Depth::Ansi256] {
+                let palette = Theme::resolve(&config, depth, light);
+                assert_eq!(palette.part(2), palette.color(Role::Secondary));
+            }
+        }
     }
 
     #[test]

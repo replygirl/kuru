@@ -272,9 +272,11 @@ includes just the path. Reading the file still requires a separate tool call.
 
 During a running prompt, press <kbd>Enter</kbd> to add a message at the
 next model request. <kbd>F9</kbd> queues a separate turn. During a dream,
-compaction or other work, both keys queue ordinary prompts. The numbered
-previews mark additions waiting to join with a plus. If the turn finishes
-first, those messages run next, ahead of the separate queue.
+compaction or other work, both keys queue ordinary prompts. In the numbered
+previews, `join` marks a message waiting to enter the current turn. If the
+turn finishes first, those messages run next, ahead of the separate queue.
+When another client has a message waiting, the queue shows sender IDs and
+order. A `+` beside a number marks an addition.
 
 The current request or tool call finishes normally. A pre-turn hook can
 deny or rewrite the message. Denial shows the reason, returns the

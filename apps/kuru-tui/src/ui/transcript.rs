@@ -42,10 +42,28 @@ pub(super) enum MessageSlot {
     Terminal(usize),
 }
 
+/// Text and tool positions reflow independently when the activity column
+/// appears. Keep a row inside its original region across those transitions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ReadRow {
+    Text(usize),
+    Detail(usize),
+    Following(usize),
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Anchor {
     pub(super) item: ItemId,
-    pub(super) row: usize,
+    pub(super) row: ReadRow,
+}
+
+impl Anchor {
+    pub(super) fn text(item: ItemId, row: usize) -> Self {
+        Self {
+            item,
+            row: ReadRow::Text(row),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -134,6 +152,8 @@ pub(super) struct Item {
     /// when the durable message ID stays the same (for example a hook rewrite).
     pub(super) projection: uuid::Uuid,
     pub(super) turn_key: Option<String>,
+    /// Public admission time, present only on dated input records.
+    pub(super) admitted_at_unix_ms: Option<u64>,
     /// Raw speaker id of an assistant reply, kept so its display label can be
     /// derived again whenever the roster or relationships change.
     pub(super) speaker: Option<String>,
@@ -317,6 +337,7 @@ impl Transcript {
                 id: ItemId::Local(uuid::Uuid::new_v4()),
                 origin,
                 plain: true,
+                admitted_at_unix_ms: None,
                 turn_key: None,
                 speaker,
                 local: true,
@@ -553,6 +574,22 @@ impl Transcript {
         None
     }
 
+    /// A search result can have no forward cursor and still describe an
+    /// earlier page. Only a contiguous tail can use the session turn count.
+    pub(super) fn at_head(&self) -> bool {
+        if self.newer_target().is_some() || self.local_omitted > 0 {
+            return false;
+        }
+        let Some(head) = self.pages.back().and_then(|page| page.head.as_ref()) else {
+            return true;
+        };
+        self.items
+            .iter()
+            .rev()
+            .find(|item| !item.local)
+            .is_some_and(|item| matches!(&item.id, ItemId::Turn {node,..} if node == head))
+    }
+
     pub(super) fn newer_target(&self) -> Option<PublicTranscriptCursor> {
         self.pages.back().and_then(|page| page.entry.clone())
     }
@@ -740,6 +777,7 @@ impl Transcript {
                             id: ItemId::Legacy(sequence),
                             origin: Origin::from_role(&message.role),
                             plain: message.plain_text().is_some(),
+                            admitted_at_unix_ms: None,
                             turn_key: None,
                             speaker: None,
                             local: false,
@@ -798,6 +836,7 @@ impl Transcript {
                     },
                     origin,
                     plain: message.plain_text().is_some(),
+                    admitted_at_unix_ms: record.admitted_at_unix_ms,
                     turn_key: (record.kind != kuru_memory::PublicTurnKind::ShellEvidence)
                         .then(|| key.clone()),
                     speaker: None,
@@ -836,6 +875,7 @@ impl Transcript {
                                         node: record.node_id.clone(),
                                         slot,
                                     },
+                                    admitted_at_unix_ms: None,
                                     turn_key: None,
                                     speaker: None,
                                     local: false,
@@ -856,6 +896,7 @@ impl Transcript {
                                 node: record.node_id.clone(),
                                 slot: MessageSlot::Added(drafts),
                             },
+                            admitted_at_unix_ms: None,
                             turn_key: None,
                             speaker: None,
                             local: false,
@@ -901,6 +942,7 @@ impl Transcript {
                         node: record.node_id.clone(),
                         slot: MessageSlot::Terminal(slot),
                     },
+                    admitted_at_unix_ms: None,
                     turn_key: Some(key.clone()),
                     speaker,
                     local: false,
@@ -1037,6 +1079,23 @@ mod tests {
             records,
             ..page(0, None, true)
         }
+    }
+
+    #[test]
+    fn search_results_only_use_turn_numbers_when_the_head_is_present() {
+        let mut older = page(3, Some(cursor(2)), true);
+        let head = kuru_memory::public_turn_node_id("session", "9").unwrap();
+        older.head_node_id = Some(head.clone());
+        let mut transcript = Transcript::from_page(older, &same);
+        assert!(transcript.newer_target().is_none());
+        assert!(!transcript.at_head());
+
+        let mut current = page(9, Some(cursor(8)), true);
+        current.head_node_id = Some(head);
+        transcript.install_newest(current, &same);
+        assert!(transcript.at_head());
+        transcript.local_omitted = 1;
+        assert!(!transcript.at_head());
     }
 
     fn texts(transcript: &Transcript) -> Vec<&str> {

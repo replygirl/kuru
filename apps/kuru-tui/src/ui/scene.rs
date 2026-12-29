@@ -1,8 +1,12 @@
 //! Framework portraits: ornamental contours and factual peer activity are separate layers.
 
-use std::f64::consts::{FRAC_PI_2, TAU};
+use std::{
+    collections::BTreeMap,
+    f64::consts::{FRAC_PI_2, TAU},
+    sync::LazyLock,
+};
 
-use kuru_core::{Mode, RelationshipKind};
+use kuru_core::{Framework, Mode, RelationshipKind};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -14,6 +18,8 @@ use unicode_width::UnicodeWidthStr;
 
 use super::{View, theme};
 use theme::{Role, Theme};
+
+mod dots;
 
 const INK: Role = Role::Background;
 const MINT: Role = Role::Accent;
@@ -33,52 +39,49 @@ pub(super) struct Identity<'a> {
     pub description: &'a str,
     pub symbol: &'static str,
     pub accent: Role,
-    contour: Option<fn(&Theme, &mut Canvas, f64, Color)>,
+}
+
+fn mode_id(mode: &str) -> Option<Mode> {
+    mode.parse::<Mode>().ok().filter(|id| id.as_str() == mode)
 }
 
 pub(super) fn identity<'a>(view: &'a View, mode: &'a str) -> Identity<'a> {
-    match mode.parse::<Mode>().ok().filter(|id| id.as_str() == mode) {
+    match mode_id(mode) {
         Some(Mode::Ifs) => Identity {
             title: "IFS",
             description: "Parts in relationship",
             symbol: "◌",
             accent: MINT,
-            contour: Some(orbit),
         },
         Some(Mode::Polyvagal) => Identity {
             title: "Polyvagal",
             description: "Connection, action, conservation",
             symbol: "~",
             accent: BLUE,
-            contour: Some(flowing_traces),
         },
         Some(Mode::Freudian) => Identity {
             title: "Freudian",
             description: "Impulse, reality, standards",
             symbol: "△",
             accent: AMBER,
-            contour: Some(triangle),
         },
         Some(Mode::Jungian) => Identity {
             title: "Jungian",
             description: "Patterns, shadow, shared memory",
             symbol: "✧",
             accent: LILAC,
-            contour: Some(rosette),
         },
         Some(Mode::Transactional) => Identity {
             title: "Transactional Analysis",
             description: "Question, reply, one repair",
             symbol: "⇄",
             accent: AMBER,
-            contour: Some(crossing),
         },
         Some(Mode::Dialogical) => Identity {
             title: "Dialogical Self",
             description: "Positions and coalitions",
             symbol: "◔",
             accent: BLUE,
-            contour: Some(open_arcs),
         },
         Some(id @ Mode::Authored(_)) => {
             let title = view.modes.title(id);
@@ -90,8 +93,6 @@ pub(super) fn identity<'a>(view: &'a View, mode: &'a str) -> Identity<'a> {
                     .unwrap_or("Authored mode"),
                 symbol: "◇",
                 accent: BLUE,
-                // File-backed modes show their actual members and links alone.
-                contour: None,
             }
         }
         None => Identity {
@@ -99,9 +100,6 @@ pub(super) fn identity<'a>(view: &'a View, mode: &'a str) -> Identity<'a> {
             description: "Current participants",
             symbol: "◇",
             accent: Role::Muted,
-            contour: Some(|_, canvas, _, accent| {
-                canvas.put(canvas.point(0.5, 0.5), '◇', accent);
-            }),
         },
     }
 }
@@ -175,9 +173,10 @@ fn interpolate(a: Point, b: Point, t: f64) -> Point {
     }
 }
 
-fn mix(a: Color, b: Color, amount: f32) -> Color {
+pub(super) fn mix(a: Color, b: Color, amount: f32) -> Color {
     let (Color::Rgb(ar, ag, ab), Color::Rgb(br, bg, bb)) = (a, b) else {
-        return a;
+        // Keep both endpoints visible on terminals with discrete colors.
+        return if amount < 0.5 { a } else { b };
     };
     let channel = |left: u8, right: u8| {
         (f32::from(left) + (f32::from(right) - f32::from(left)) * amount.clamp(0.0, 1.0)).round()
@@ -194,17 +193,55 @@ fn name(label: &str) -> &str {
     label.rsplit_once(" · ").map_or(label, |(name, _)| name)
 }
 
-fn color(theme: &Theme, label: &str) -> Color {
-    themed(
-        theme,
-        match role(label) {
-            "self" | "ego" | "ventral_vagal" | "adult" | "participant" => MINT,
-            "manager" | "persona" | "superego" | "parent" | "future_reader" => BLUE,
-            "firefighter" | "id" | "sympathetic" | "child" | "other_position" => AMBER,
-            "exile" | "shadow" | "dorsal_vagal" | "meta_position" => LILAC,
-            _ => ROSE,
-        },
-    )
+/// The built-in order identifies the swatches, even when a peer retires,
+/// changes its display name or moves to another row in the runtime snapshot.
+fn part_slot(mode: Mode, index: usize) -> usize {
+    let slots: &[usize] = match mode {
+        Mode::Ifs => &[0, 1, 2, 3, 4, 5, 6],
+        Mode::Polyvagal => &[1, 3, 0],
+        Mode::Freudian => &[1, 4, 2],
+        Mode::Jungian => &[0, 1, 2, 5, 4],
+        Mode::Transactional => &[1, 2, 0],
+        Mode::Dialogical => &[2, 4, 0, 1],
+        Mode::Authored(_) => &[2, 0, 1],
+    };
+    slots.get(index).copied().unwrap_or(index)
+}
+
+pub(super) fn working(view: &View, id: &str) -> bool {
+    view.busy
+        && matches!(
+            view.part_activity.get(id).map(String::as_str),
+            Some("active" | "tool")
+        )
+}
+
+pub(super) fn part_style(view: &View, index: usize) -> Style {
+    let Some((id, _)) = view.parts.get(index) else {
+        return view.theme.foreground(Style::default(), Role::Text);
+    };
+    swatch(&view.theme, &view.mode, id, index)
+}
+
+pub(super) fn swatch(theme: &Theme, mode: &str, id: &str, index: usize) -> Style {
+    static SWATCHES: LazyLock<BTreeMap<String, usize>> = LazyLock::new(|| {
+        Mode::ALL
+            .into_iter()
+            .flat_map(|mode| {
+                Framework::authored_identity_order(mode)
+                    .into_iter()
+                    .enumerate()
+                    .map(move |(i, id)| (id, part_slot(mode, i)))
+            })
+            .collect()
+    });
+    let slot = SWATCHES
+        .get(id)
+        .copied()
+        .unwrap_or_else(|| mode_id(mode).map_or(index, |mode| part_slot(mode, index)));
+    theme
+        .part(slot)
+        .map_or_else(Style::default, |color| Style::default().fg(color))
 }
 
 fn relationship_color(theme: &Theme, kind: RelationshipKind) -> Color {
@@ -247,207 +284,41 @@ pub(super) fn draw(frame: &mut Frame<'_>, view: &View, area: Rect) {
     } else {
         0.0
     };
-    let portrait = identity(view, &view.mode);
-    if let Some(draw_contour) = portrait.contour {
-        draw_contour(theme, &mut canvas, phase, themed(theme, portrait.accent));
+    match mode_id(&view.mode) {
+        Some(Mode::Authored(_)) => {}
+        Some(_) => example(frame, view, area),
+        None => canvas.put(canvas.point(0.5, 0.5), '◇', themed(theme, Role::Muted)),
     }
     draw_relationships(&mut canvas, view, &positions, phase);
     canvas.paint(theme, frame, area);
     draw_peers(frame, view, area, &positions, compact);
 }
 
-// Time changes only dim color, never contour cells or glyphs. A full pass
-// takes 24 seconds, independent of typing and the busy-indicator frame rate.
-fn ambient_color(theme: &Theme, base: Color, phase: f64, offset: f64, accent: Color) -> Color {
-    let light = ((phase * TAU / 24.0 - offset).sin() + 1.0) as f32 / 2.0;
-    mix(base, mix(themed(theme, TRACE), accent, 0.12), light)
+/// Decoration for the welcome screen or preview, separate from peer labels.
+pub(super) fn example(frame: &mut Frame<'_>, view: &View, area: Rect) {
+    preview(frame, view, area, &view.mode, view.parts.len());
 }
 
-fn ornament(
-    theme: &Theme,
-    canvas: &mut Canvas,
-    point: Point,
-    index: usize,
-    phase: f64,
-    accent: Color,
-) {
-    canvas.put(
-        point,
-        '.',
-        ambient_color(
-            theme,
-            themed(theme, GHOST),
-            phase,
-            index as f64 * 0.025,
-            accent,
-        ),
+/// Preview another mode without copying a session, its transcript or draft.
+pub(super) fn preview(frame: &mut Frame<'_>, view: &View, area: Rect, mode: &str, parts: usize) {
+    dots::draw(
+        frame,
+        view,
+        area,
+        dots::Figure::Example(mode_id(mode), parts),
     );
 }
 
-fn orbit(theme: &Theme, canvas: &mut Canvas, phase: f64, accent: Color) {
-    // Four interrupted orbits suggest regions without inventing network edges.
-    for region in 0..4 {
-        let start = region as f64 * FRAC_PI_2 + 0.16;
-        for step in 0..48 {
-            let angle = start + step as f64 / 47.0 * 1.06;
-            let point = canvas.point(0.5 + 0.45 * angle.cos(), 0.48 + 0.43 * angle.sin());
-            ornament(theme, canvas, point, region * 48 + step, phase, accent);
-        }
-    }
-    for step in 0..76 {
-        let angle = step as f64 / 75.0 * TAU;
-        if angle.sin().abs() > 0.88 {
-            continue;
-        }
-        let point = canvas.point(0.5 + 0.24 * angle.cos(), 0.48 + 0.24 * angle.sin());
-        ornament(theme, canvas, point, step + 90, phase, accent);
-    }
+/// One graphic beside the roster, with one or two physical rows per member.
+pub(super) fn roster(frame: &mut Frame<'_>, view: &View, area: Rect) {
+    dots::draw(frame, view, area, dots::Figure::Roster);
 }
 
-fn flowing_traces(theme: &Theme, canvas: &mut Canvas, phase: f64, accent: Color) {
-    for band in 0..3 {
-        let baseline = 0.19 + band as f64 * 0.30;
-        for x in 0..canvas.width {
-            let t = f64::from(x) / f64::from(canvas.width.saturating_sub(1).max(1));
-            let wave = (t * TAU * 1.2 + band as f64 * 0.8).sin() * 0.065;
-            let point = canvas.point(t, baseline + wave);
-            canvas.put(
-                point,
-                '-',
-                ambient_color(
-                    theme,
-                    themed(theme, GHOST),
-                    phase,
-                    t * TAU + band as f64,
-                    accent,
-                ),
-            );
-            if x % 4 == band {
-                let echo = canvas.point(t, baseline + wave + 0.08);
-                ornament(
-                    theme,
-                    canvas,
-                    echo,
-                    usize::from(x) + usize::from(band) * 19,
-                    phase,
-                    accent,
-                );
-            }
-        }
-    }
+/// In-progress graphic in the answer column. Never a transcript entry.
+pub(super) fn ribbon(frame: &mut Frame<'_>, view: &View, area: Rect) {
+    dots::draw(frame, view, area, dots::Figure::Ribbon);
 }
 
-fn triangle(theme: &Theme, canvas: &mut Canvas, phase: f64, accent: Color) {
-    for layer in 0..2 {
-        let inset = layer as f64 * 0.085;
-        let vertices = [
-            canvas.point(0.5, 0.06 + inset),
-            canvas.point(0.08 + inset, 0.86 - inset),
-            canvas.point(0.92 - inset, 0.86 - inset),
-        ];
-        for side in 0..3 {
-            let start = vertices[side];
-            let end = vertices[(side + 1) % 3];
-            let samples = usize::from(canvas.height).saturating_mul(2).clamp(12, 72);
-            for step in 0..samples {
-                let t = step as f64 / (samples - 1) as f64;
-                if (0.44..0.59).contains(&t) {
-                    continue;
-                }
-                let point = interpolate(start, end, t);
-                let glyph = if side == 1 {
-                    '-'
-                } else if side == 0 {
-                    '/'
-                } else {
-                    '\\'
-                };
-                canvas.put(
-                    point,
-                    glyph,
-                    ambient_color(
-                        theme,
-                        themed(theme, if layer == 0 { TRACE } else { GHOST }),
-                        phase,
-                        t * TAU + side as f64,
-                        accent,
-                    ),
-                );
-            }
-        }
-    }
-}
-
-fn rosette(theme: &Theme, canvas: &mut Canvas, phase: f64, accent: Color) {
-    for ring in 0..2 {
-        for step in 0..128 {
-            let angle = step as f64 / 127.0 * TAU;
-            let radius = 0.26 + ring as f64 * 0.11 + 0.075 * (angle * 4.0).cos();
-            let point = canvas.point(
-                0.5 + radius * angle.cos(),
-                0.47 + radius * 0.91 * angle.sin(),
-            );
-            ornament(theme, canvas, point, step + ring * 23, phase, accent);
-        }
-    }
-    // A broken outer field keeps the rosette open rather than enclosing the peers.
-    for step in 0..90 {
-        if step % 5 > 2 {
-            continue;
-        }
-        let angle = step as f64 / 89.0 * TAU;
-        let point = canvas.point(0.5 + 0.47 * angle.cos(), 0.47 + 0.45 * angle.sin());
-        canvas.put(point, '.', themed(theme, GHOST));
-    }
-}
-
-fn crossing(theme: &Theme, canvas: &mut Canvas, phase: f64, accent: Color) {
-    // Two opposite paths. The third crosses both, then curls partway back.
-    for (row, end, tip) in [(0.34, 0.91, '>'), (0.62, 0.09, '<')] {
-        for step in 0..canvas.width {
-            let t = f64::from(step) / f64::from(canvas.width.saturating_sub(1).max(1));
-            let x = if tip == '>' { t } else { 1.0 - t };
-            let color = ambient_color(theme, themed(theme, GHOST), phase, t * TAU, accent);
-            canvas.put(canvas.point(0.09 + x * 0.82, row), '-', color);
-        }
-        canvas.put(canvas.point(end, row), tip, themed(theme, TRACE));
-    }
-    for step in 0..80 {
-        let t = f64::from(step) / 79.0;
-        let point = canvas.point(0.29 + 0.32 * t, 0.92 - 0.75 * t);
-        let color = ambient_color(theme, themed(theme, TRACE), phase, t * TAU, accent);
-        canvas.put(point, '/', color);
-    }
-    for step in 0..32 {
-        let angle = step as f64 * FRAC_PI_2 / 20.0;
-        let point = canvas.point(0.52 + 0.09 * angle.cos(), 0.17 - 0.11 * angle.sin());
-        ornament(theme, canvas, point, step, phase, accent);
-    }
-}
-
-fn open_arcs(theme: &Theme, canvas: &mut Canvas, phase: f64, accent: Color) {
-    for segment in 0..4 {
-        let start = segment as f64 * FRAC_PI_2 - FRAC_PI_2 / 2.0 + 0.13;
-        for step in 0..48 {
-            let angle = start + step as f64 / 47.0 * (FRAC_PI_2 - 0.26);
-            let point = canvas.point(0.50 + 0.45 * angle.cos(), 0.49 + 0.44 * angle.sin());
-            ornament(theme, canvas, point, segment * 48 + step, phase, accent);
-        }
-    }
-    // An emerging fifth arc continues inwards from the upper right.
-    for step in 0..40 {
-        let angle = step as f64 / 39.0 * 2.75 - 0.4;
-        let point = canvas.point(0.66 + 0.16 * angle.cos(), 0.25 + 0.2 * angle.sin());
-        canvas.put(
-            point,
-            ':',
-            ambient_color(theme, themed(theme, TRACE), phase, angle, accent),
-        );
-    }
-}
-
-/// Try the mode portrait first. A crowded portrait uses roster order so that
-/// relation lines, activity markers and list numbers still refer to one peer.
 fn peer_layout(view: &View, canvas: &Canvas) -> Option<(Vec<Point>, bool)> {
     let count = view.parts.len();
     if count == 0 {
@@ -634,10 +505,8 @@ fn draw_peers(frame: &mut Frame<'_>, view: &View, area: Rect, positions: &[Point
             .background(
                 if state == Some("error") {
                     theme.foreground(Style::default(), ROSE)
-                } else if theme.depth() != theme::Depth::None {
-                    Style::default().fg(color(theme, label))
                 } else {
-                    Style::default()
+                    part_style(view, index)
                 },
                 INK,
             )
@@ -717,7 +586,12 @@ mod tests {
         view
     }
 
-    fn render(view: &View, width: u16, height: u16) -> Buffer {
+    fn render_figure(
+        draw: fn(&mut Frame<'_>, &View, Rect),
+        view: &View,
+        width: u16,
+        height: u16,
+    ) -> Buffer {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
             .draw(|frame| draw(frame, view, frame.area()))
@@ -725,8 +599,142 @@ mod tests {
         terminal.backend().buffer().clone()
     }
 
+    fn render(view: &View, width: u16, height: u16) -> Buffer {
+        render_figure(draw, view, width, height)
+    }
+
     fn text(buffer: &Buffer) -> String {
         buffer.content.iter().map(|cell| cell.symbol()).collect()
+    }
+
+    #[test]
+    fn a_parts_swatch_follows_its_id_across_renaming_and_a_smaller_roster() {
+        let mut view = view(Mode::Ifs);
+        let before = part_style(&view, 2);
+        assert_eq!(before.fg, Some(Color::Rgb(255, 157, 197)));
+        assert_ne!(part_style(&view, 1), before);
+        view.parts.remove(0);
+        view.parts[1].1 = "Renamed · manager".into();
+        assert_eq!(part_style(&view, 1), before);
+        assert_eq!(part_style(&view, 99).fg, view.theme.color(Role::Text));
+    }
+
+    #[test]
+    fn mode_examples_and_rosters_hold_their_dots_through_the_ambient_cycle() {
+        for mode in Mode::ALL {
+            let mut view = view(mode);
+            for drawing in [example, roster] {
+                view.frame = 0;
+                let original = render_figure(drawing, &view, 40, 9);
+                assert!(!text(&original).trim().is_empty());
+                view.frame = 150;
+                let later = render_figure(drawing, &view, 40, 9);
+                assert_eq!(text(&original), text(&later));
+                assert_ne!(original, later, "{mode} should change color");
+                view.frame = 300;
+                assert_eq!(original, render_figure(drawing, &view, 40, 9));
+            }
+        }
+    }
+
+    #[test]
+    fn motion_joins_only_known_endpoints_of_an_observed_exchange() {
+        let mut view = view(Mode::Ifs);
+        let from = view.parts[4].0.clone();
+        let to = view.parts[2].0.clone();
+        view.busy = true;
+        view.part_activity.insert(from.clone(), "tool".into());
+        view.part_activity.insert(to.clone(), "active".into());
+        for drawing in [roster, ribbon] {
+            view.routes.clear();
+            view.motion = true;
+            let single = render_figure(drawing, &view, 31, 7);
+            view.routes.push((from.clone(), "unknown".into()));
+            assert_eq!(single, render_figure(drawing, &view, 31, 7));
+            view.routes.push((from.clone(), to.clone()));
+            let joined = render_figure(drawing, &view, 31, 7);
+            assert_ne!(text(&single), text(&joined));
+            view.frame += 17;
+            assert_ne!(joined, render_figure(drawing, &view, 31, 7));
+            view.motion = false;
+            let frozen = render_figure(drawing, &view, 31, 7);
+            view.frame += 17;
+            assert_eq!(frozen, render_figure(drawing, &view, 31, 7));
+        }
+    }
+
+    #[test]
+    fn decorated_frames_respect_color_capabilities_and_custom_themes() {
+        use kuru_core::{UiConfig, UiThemeName};
+        use theme::Depth;
+
+        let mut view = view(Mode::Ifs);
+        view.busy = true;
+        view.motion = false;
+        view.routes
+            .push((view.parts[4].0.clone(), view.parts[2].0.clone()));
+        let mut config = UiConfig {
+            theme: UiThemeName::Light,
+            ..UiConfig::default()
+        };
+        config.palette.insert("secondary".into(), "#611367".into());
+        for drawing in [example, roster, ribbon] {
+            let mut baseline = None;
+            for depth in [Depth::Rgb, Depth::Ansi256, Depth::Ansi16, Depth::None] {
+                view.theme = Theme::new(&config, depth);
+                let frame = render_figure(drawing, &view, 48, 7);
+                assert_eq!(text(&frame), *baseline.get_or_insert_with(|| text(&frame)));
+                for cell in frame.content {
+                    for color in [cell.fg, cell.bg] {
+                        match depth {
+                            Depth::None => assert_eq!(color, Color::Reset),
+                            Depth::Ansi16 => {
+                                assert!(!matches!(color, Color::Rgb(..) | Color::Indexed(_)))
+                            }
+                            Depth::Ansi256 => {
+                                assert!(matches!(color, Color::Reset | Color::Indexed(_)))
+                            }
+                            Depth::Rgb => assert!(matches!(color, Color::Reset | Color::Rgb(..))),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn file_modes_use_only_their_own_parts_and_all_figures_clip_to_the_supplied_region() {
+        let mut view = view(Mode::Ifs);
+        view.mode = "@workshop".into();
+        view.parts = vec![
+            ("maker".into(), "Maker · builder".into()),
+            ("reader".into(), "Reader · reviewer".into()),
+        ];
+        let custom = render_figure(example, &view, 45, 8);
+        assert_ne!(part_style(&view, 0), part_style(&view, 1));
+        assert!(!text(&custom).trim().is_empty());
+        view.parts.clear();
+        assert!(
+            text(&render_figure(example, &view, 45, 8))
+                .trim()
+                .is_empty()
+        );
+        view.mode = "unknown".into();
+        assert_eq!(text(&render_figure(example, &view, 9, 3)).trim(), "◇");
+        for drawing in [example, roster, ribbon] {
+            let mut terminal = Terminal::new(TestBackend::new(9, 3)).unwrap();
+            terminal
+                .draw(|frame| {
+                    drawing(frame, &view, Rect::new(0, 1, 2, 2));
+                    drawing(frame, &view, Rect::new(5, 1, 20, 12));
+                })
+                .unwrap();
+            for (index, cell) in terminal.backend().buffer().content.iter().enumerate() {
+                if index < 9 || index % 9 < 5 {
+                    assert_eq!(cell.symbol(), " ");
+                }
+            }
+        }
     }
 
     #[test]
@@ -757,7 +765,11 @@ mod tests {
                 .content
                 .iter()
                 .map(|cell| {
-                    if matches!(cell.symbol(), "." | ":" | "-" | "/" | "\\") {
+                    if cell
+                        .symbol()
+                        .chars()
+                        .any(|c| ('\u{2801}'..='\u{28ff}').contains(&c))
+                    {
                         cell.symbol()
                     } else {
                         " "

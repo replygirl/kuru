@@ -277,8 +277,8 @@ never retries automatically and does not provide an arbitrary turn-history
 browser.
 
 During a turn, press Enter to add a correction at the next model request.
-Requests and tools already running finish normally. The row above the model
-controls shows `Waiting to join` until the message enters the turn. If Kuru
+Requests and tools already running finish normally. The queue above your
+draft marks [messages waiting to join](interface.md#choose-when-to-send). If Kuru
 finishes first, the correction starts the next turn ahead of queued messages.
 Press F9 for a separate turn. During compaction or a dream, either key queues.
 
@@ -687,20 +687,20 @@ an exact provider count. Matching common prompt prefixes do not establish a cach
 hit. Different model or effort choices split cache keys. Only a provider's
 reported cached-input tokens count as observed cache use,
 and an absent report remains unknown. Assumed window limits and omitted history
-are labelled. The composer keeps a
-standing row with that context estimate and the session cost estimate, beside the
-model, effort, framework and permission controls, so one frame carries all six.
-Its figures are the ones `/cost` and `/permissions` report. Earlier conversation
+are labelled. The header shows the active mode.
+The composer keeps model, effort and permission controls next to the
+context and session cost estimates. The figures agree with `/cost` and
+`/permissions`. Earlier conversation
 rows omitted from the bounded display remain in storage. See
 [context budget](configuration.md#context-budget) for fitting and reserve settings.
 
 ## The live interface
 
-Kuru uses an ink background with distinct accents for roles, speakers and activity.
-On wide terminals the sidebar shows the parts, their current phases and
-relationship memberships. When names overlap in a portrait, Kuru arranges
-them in roster order or uses numbers. If space runs short, use `/parts` to
-see the full list. Narrow panes prioritize chat and the editor.
+On wide terminals, questions sit beside replies. The side column aligns
+tool calls and token counts with their turn and shows the roster where it
+fits. Narrow panes stack the conversation above the editor. Use `/parts`
+for the full list or see [Working during a turn](interface.md) for how
+to send a correction, check a read or review a request.
 
 Activity shows peer routing and phase changes without printing private peer
 messages or state notes. A `draft omitted` entry means the draft did not fit
@@ -740,13 +740,12 @@ counts; F5 or `/permissions` opens their inspection and revocation view.
 Use Up/Down to select a grant, PgUp/PgDn to read a long scope, and Delete to
 revoke it. Up/Down scrolls long scopes in a pending permission prompt.
 
-The portraits distinguish IFS orbits, polyvagal flows, the Freudian
-triangle, the Jungian rosette, Transactional Analysis crossing paths and
-Dialogical Self open arcs. Quiet ASCII contours animate while the pane has
-focus, at up to four frames per second. A faint color highlight moves through
-fixed contour characters over 24 seconds. Typing leaves that rhythm and the composer
-decoration alone. Active work indicators can update at up to 12.5 frames per second.
-Motion stays on by default.
+Each [framework portrait](interface.md#framework-portraits) draws a
+different pattern with braille characters. On a truecolor terminal, a faint
+highlight travels through the dots over 24 seconds. The dots stay in place
+while you type. The focused pane refreshes this highlight up to four times
+per second. During a turn, activity can update up to 12.5 times per second.
+Motion is on by default.
 `KURU_REDUCED_MOTION=1 kuru` is an accessibility startup override that makes
 ornament static. The actual operation timer still updates. No special icon font
 is required.
@@ -757,18 +756,19 @@ Escape to go back. This keeps your draft intact and works during a turn.
 [terminal presentation](configuration.md#terminal-presentation) to
 choose a default, make your own theme or match your terminal background.
 
-F2, F3 and F4 display the current value beside its shortcut in the composer.
-Pickers accept typed or pasted filters and keep your unsent draft. F4 previews
-the selected framework in wider panes. The version line shows short digests
-for the highlighted profile and the shared prompts, with any author label.
-Enter applies the selection. The effort picker always
-includes `default`, which clears an explicit effort selection. Choices are saved
-for the current project and survive quit/relaunch. A new launch opens a new
-conversation; `--resume` restores an existing one. See [configuration precedence](configuration.md)
-for how temporary command-line and explicit configuration overrides interact with
-remembered choices.
+Look beside the draft for the model (F2) and effort (F3). The header shows
+the framework (F4). Pickers accept typed or pasted filters and keep your
+unsent draft. In wider panes, F4 previews the selected framework. The version
+line shows short digests for the highlighted profile and the shared prompts,
+with any author label. Enter applies the selection. Choose `default` in the
+effort picker to clear an explicit effort setting.
 
-See [terminal design](interface.md) for the visual system and its implementation.
+Kuru remembers your choices for the current project across launches. A new
+launch opens a new conversation. Use `--resume` to restore an existing one.
+See [configuration precedence](configuration.md) for how temporary command-line
+and explicit configuration overrides interact with remembered choices.
+
+See [terminal design](interface.md#terminal-design) for the visual system and its implementation.
 
 ## Scripted conversations and sessions
 

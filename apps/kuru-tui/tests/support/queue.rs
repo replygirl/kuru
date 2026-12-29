@@ -779,7 +779,7 @@ async fn native_added_input_joins_once_before_the_separate_turn_and_exact_retry(
 async fn native_ifs_recovers_a_protective_voice_after_switching_back() -> Result<()> {
     kuru_memory::test_support::closing(mode_round_trip(ModeCase {
         mode: "ifs",
-        title: "IFS F4",
+        title: "IFS",
         first: ("Guardian", "manager"),
         register: "a quick fix",
         followup: "Check the rollback.",
@@ -792,7 +792,7 @@ async fn native_ifs_recovers_a_protective_voice_after_switching_back() -> Result
 async fn native_polyvagal_coordinates_on_return_after_a_blocked_request() -> Result<()> {
     kuru_memory::test_support::closing(mode_round_trip(ModeCase {
         mode: "polyvagal",
-        title: "Polyvagal F4",
+        title: "Polyvagal",
         first: ("Mobilization", "sympathetic"),
         register: "terse, reversible step",
         followup: "Give more detail about the checkpoint.",
@@ -805,7 +805,7 @@ async fn native_polyvagal_coordinates_on_return_after_a_blocked_request() -> Res
 async fn native_freudian_uses_the_requested_outcome_after_returning() -> Result<()> {
     kuru_memory::test_support::closing(mode_round_trip(ModeCase {
         mode: "freudian",
-        title: "Freudian F4",
+        title: "Freudian",
         first: ("Desire", "id"),
         register: "outcome worth keeping",
         followup: "Which part can we still ship?",
@@ -818,7 +818,7 @@ async fn native_freudian_uses_the_requested_outcome_after_returning() -> Result<
 async fn native_jungian_restarts_the_opening_pair_after_switching_back() -> Result<()> {
     kuru_memory::test_support::closing(mode_round_trip(ModeCase {
         mode: "jungian",
-        title: "Jungian F4",
+        title: "Jungian",
         first: ("Continuity", "ego"),
         register: "present account",
         followup: "What should we tell the team?",
@@ -833,7 +833,7 @@ async fn native_jungian_restarts_the_opening_pair_after_switching_back() -> Resu
 async fn native_transactional_checks_a_rule_against_a_real_restore() -> Result<()> {
     kuru_memory::test_support::closing(mode_round_trip(ModeCase {
         mode: "transactional",
-        title: "Transactional Analysis F4",
+        title: "Transactional Analysis",
         first: ("Inheritance", "parent"),
         register: "precedent from evidence",
         followup: "What is the policy?",
@@ -846,7 +846,7 @@ async fn native_transactional_checks_a_rule_against_a_real_restore() -> Result<(
 async fn native_dialogical_asks_for_an_unheard_position_after_returning() -> Result<()> {
     kuru_memory::test_support::closing(mode_round_trip(ModeCase {
         mode: "dialogical",
-        title: "Dialogical Self F4",
+        title: "Dialogical Self",
         first: ("Maker", "participant"),
         register: "make it easy to hand off",
         followup: "We still disagree.",
@@ -871,16 +871,23 @@ async fn mode_round_trip(case: ModeCase) -> Result<()> {
     let (mut terminal, mut requests, _server) = launch(&sandbox).await?;
     terminal.resize(48, 128)?;
     let title = case.title;
+    let wide_title = if case.mode == "ifs" {
+        "Internal Family Systems"
+    } else {
+        title
+    };
     let speaker = |(name, role)| format!("You are {name} (role {role},");
     let choose = format!("/mode {}\r", case.mode);
     if case.mode == "freudian" {
         // The queue fixture starts here. Exercise an actual transition.
         terminal.send(b"/mode ifs\r")?;
-        frame(&mut terminal, &["IFS F4", "↵ send"])?;
+        frame(
+            &mut terminal,
+            &["F4 Mode", "Internal Family Systems", "↵ send"],
+        )?;
     }
     if matches!(case.mode, "transactional" | "dialogical") {
         terminal.send(b"\x1bOS")?;
-        let title = case.title.strip_suffix(" F4").unwrap();
         let preview = ["Modes", title, "↵ selects"];
         #[cfg(unix)]
         terminal.wait_text(&preview, &[])?;
@@ -928,7 +935,12 @@ async fn mode_round_trip(case: ModeCase) -> Result<()> {
     }
     frame(
         &mut terminal,
-        &[&format!("Mode: {}", case.mode), title, "↵ send"],
+        &[
+            &format!("Mode: {}", case.mode),
+            "F4 Mode",
+            wide_title,
+            "↵ send",
+        ],
     )?;
     let prompt = "The migration failed halfway through. I promised the team we’d ship today. \
                       Help me decide whether to roll back.";
@@ -952,7 +964,28 @@ async fn mode_round_trip(case: ModeCase) -> Result<()> {
         "First preserve the new writes."
     };
     response.finish.send(Some(reply)).unwrap();
-    frame(&mut terminal, &[reply, case.first.0, title, "↵ send"])?;
+    // In a paired turn the prompt and calls can occupy the same
+    // physical rows as a wrapped reply. Check its full reading order.
+    let (prefix, suffix) = reply.rsplit_once(' ').unwrap();
+    frame(
+        &mut terminal,
+        &[prefix, suffix, case.first.0, wide_title, "↵ send"],
+    )?;
+    let screen = terminal.frame();
+    let answer_column = screen
+        .rows(0, screen.size().1)
+        .filter_map(|line| {
+            let (_, right) = line.split_once('│')?;
+            let answer = right.trim_start().split("  ").next()?;
+            Some(answer.trim_end().to_owned())
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    ensure!(
+        answer_column.contains(reply),
+        "missing answer in its column: {answer_column:?} in {}",
+        terminal.screen()
+    );
     for (rows, cols) in [(48, 128), (24, 80)] {
         if cols == 80 {
             terminal.resize(rows, cols)?;
@@ -965,14 +998,14 @@ async fn mode_round_trip(case: ModeCase) -> Result<()> {
         }
     }
     let (away, other) = if case.mode == "ifs" {
-        ("/mode jungian\r", "Jungian F4")
+        ("/mode jungian\r", "Jungian")
     } else {
-        ("/mode ifs\r", "IFS F4")
+        ("/mode ifs\r", "IFS")
     };
     terminal.send(away.as_bytes())?;
-    frame(&mut terminal, &[other, "↵ send"])?;
+    frame(&mut terminal, &["F4", other, "↵ send"])?;
     terminal.send(choose.as_bytes())?;
-    frame(&mut terminal, &[title, "↵ send"])?;
+    frame(&mut terminal, &["F4", title, "↵ send"])?;
     terminal.send(format!("{}\r", case.followup).as_bytes())?;
     let request = next_request(&mut terminal, &mut requests, case.followup, "fixture")?;
     ensure!(

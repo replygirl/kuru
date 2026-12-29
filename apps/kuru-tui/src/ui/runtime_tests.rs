@@ -1199,8 +1199,9 @@ async fn first_run_indicator_is_drawn_before_input_then_recorded_outside_the_tra
         let input = Box::pin(stream::unfold(input_rx, |mut input_rx| async move {
             input_rx.recv().await.map(|event| (Ok(event), input_rx))
         }));
+        const WIDTH: u16 = 120;
         let backend = RecordingBackend {
-            inner: TestBackend::new(120, 45),
+            inner: TestBackend::new(WIDTH, 45),
             frames: frames.clone(),
         };
         let loop_task = tokio::spawn(async move {
@@ -1280,10 +1281,11 @@ async fn first_run_indicator_is_drawn_before_input_then_recorded_outside_the_tra
             status.iter().all(|row| !row.contains("Memory ready ·")),
             "{status:#?}"
         );
-        // The transcript column, unwrapped: rows end at the side panel border.
+        // Read just the transcript. The parts alongside it have their own rows.
+        let body = usize::from(WIDTH - super::render::side_width(WIDTH));
         let compact = status
             .iter()
-            .flat_map(|row| row.split('│').next().unwrap_or_default().chars())
+            .flat_map(|row| row.chars().take(body))
             .filter(|character| !character.is_whitespace())
             .collect::<String>();
         let expected = crate::memory_notice::status_line(&directory)

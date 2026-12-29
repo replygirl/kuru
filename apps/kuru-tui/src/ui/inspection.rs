@@ -651,6 +651,29 @@ impl Panel {
         self.request.as_ref().map(|_| "/relationships".into())
     }
 
+    pub(super) fn is_roster(&self) -> bool {
+        matches!(self.screen, Screen::Parts | Screen::Live)
+    }
+
+    pub(super) fn part_index(&self, view: &View, index: usize) -> Option<usize> {
+        let row = self.rows.get(index)?;
+        match self.screen {
+            Screen::Parts => {
+                let member = row.id.as_ref()?;
+                view.parts.iter().position(|(id, _)| id == member)
+            }
+            Screen::Live
+                if view
+                    .parts
+                    .get(index)
+                    .is_some_and(|(_, label)| label == &row.label) =>
+            {
+                Some(index)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn roster_changed(&self) -> bool {
         matches!(&self.screen, Screen::Dreams(page) if page.roster_changed())
     }
@@ -735,7 +758,20 @@ mod tests {
         view.insert("/parts");
         assert_eq!(key(&mut view, KeyCode::Enter).as_deref(), Some("/parts"));
         view.open_busy_roster();
-        assert!(frame(&mut view, 80, 24).contains("Active roster"));
+        for (width, height) in [(80, 24), (144, 48)] {
+            let screen = frame(&mut view, width, height);
+            for label in [
+                "Active roster",
+                "Activity",
+                "Self",
+                "Planner",
+                "Guardian",
+                "/parts",
+            ] {
+                assert!(screen.contains(label), "{screen}");
+            }
+            assert!(!screen.contains("Ctrl+P"));
+        }
         view.terminal_event(TerminalEvent::Paste("untouched".into()));
         assert_eq!(view.input, "");
         assert!(key(&mut view, KeyCode::Tab).is_none());
