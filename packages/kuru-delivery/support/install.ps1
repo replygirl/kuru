@@ -40,7 +40,9 @@ Write-Verbose 'Kuru bootstrap phase: entered'
 # IsWow64Process2 (Windows 10 1511+) reports the native machine even to an
 # emulated or WOW64 process, whose environment reports the emulated view:
 # https://learn.microsoft.com/windows/win32/api/wow64apiset/nf-wow64apiset-iswow64process2
-if (-not ('Kuru.Bootstrap.Native' -as [type])) {
+# Add-Type definitions survive script invocations. Keep this bridge distinct
+# from the 128 MiB helper that an earlier installer may have already loaded.
+if (-not ('Kuru.Bootstrap.NativeV2' -as [type])) {
 if ($PSBoundParameters.ContainsKey('Verbose') -and [bool]$PSBoundParameters['Verbose']) {
     [Console]::Error.WriteLine('Kuru bootstrap direct checkpoint: native bridge starting')
     [Console]::Error.Flush()
@@ -62,7 +64,7 @@ using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 namespace Kuru.Bootstrap {
-public static class Native {
+public static class NativeV2 {
     public const int Limit = 512 * 1024 * 1024;
     public const int LocalImageLimit = 1024 * 1024 * 1024;
     public const int LegacyHelperLimit = 128 * 1024 * 1024;
@@ -645,10 +647,10 @@ Write-Verbose 'Kuru bootstrap phase: native bridge ready'
 
 function Read-KuruReceipt($State, $Parent) {
     $receiptPath = $State.Child('receipt.json')
-    if (-not [Kuru.Bootstrap.Native]::Exists($receiptPath)) { return $null }
-    $file = [Kuru.Bootstrap.Native+FileLease]::new($receiptPath, $true, $false, 3)
+    if (-not [Kuru.Bootstrap.NativeV2]::Exists($receiptPath)) { return $null }
+    $file = [Kuru.Bootstrap.NativeV2+FileLease]::new($receiptPath, $true, $false, 3)
     try {
-        $bytes = [Kuru.Bootstrap.Native]::ReadBytes($file, 65536)
+        $bytes = [Kuru.Bootstrap.NativeV2]::ReadBytes($file, 65536)
         $text = [Text.UTF8Encoding]::new($false, $true).GetString($bytes)
         $receipt = $text | ConvertFrom-Json
     } finally { $file.Dispose() }
@@ -658,15 +660,15 @@ function Read-KuruReceipt($State, $Parent) {
     if ($receipt.schema_version -ne 1 -or -not [Guid]::TryParseExact($receipt.operation, 'D', [ref]$operation) -or
         $receipt.installed -cne 'kuru.exe' -or $receipt.displaced -cne ".kuru-old-$($receipt.operation).exe" -or
         $receipt.candidate -cne "candidate-$($receipt.operation).exe" -or $receipt.backup -cne "backup-$($receipt.operation).exe" -or
-        -not [String]::Equals([Kuru.Bootstrap.Native]::PathName($receipt.parent), $Parent.Path, [StringComparison]::OrdinalIgnoreCase) -or
-        -not [Kuru.Bootstrap.Native]::Equal([byte[]]$receipt.parent_identity, $Parent.Id) -or
+        -not [String]::Equals([Kuru.Bootstrap.NativeV2]::PathName($receipt.parent), $Parent.Path, [StringComparison]::OrdinalIgnoreCase) -or
+        -not [Kuru.Bootstrap.NativeV2]::Equal([byte[]]$receipt.parent_identity, $Parent.Id) -or
         $receipt.phase -cnotin @('prepared','old_moved','published','rolled_back','cleanup_pending','complete')) { throw 'Update receipt identity or schema is invalid.' }
     # A local build and its recovery copies can exceed the release ceiling.
     $roles = @('original', 'replacement', 'rollback', 'helper_image')
     if ($receipt.PSObject.Properties.Name -contains 'restored' -and $null -ne $receipt.restored) { $roles += 'restored' }
     foreach ($role in $roles) {
         $image = $receipt.$role
-        $limit = if ($role -ceq 'replacement') { [Kuru.Bootstrap.Native]::Limit } else { [Kuru.Bootstrap.Native]::LocalImageLimit }
+        $limit = if ($role -ceq 'replacement') { [Kuru.Bootstrap.NativeV2]::Limit } else { [Kuru.Bootstrap.NativeV2]::LocalImageLimit }
         if ($image.identity.Count -ne 24 -or $image.sha256 -cnotmatch '^[0-9a-f]{64}$' -or
             ($image.bytes -isnot [int] -and $image.bytes -isnot [long]) -or
             $image.bytes -le 0 -or $image.bytes -gt $limit) { throw 'Update image record is invalid.' }
@@ -680,55 +682,55 @@ try {
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or -not [Environment]::Is64BitProcess) { throw 'Use 64-bit Windows PowerShell 5.1 on Windows x64 or Windows 11 on Arm64.' }
     # The operating system reports the native machine. Architecture environment
     # variables describe an emulated or WOW64 process's view and are ignored.
-    $nativeTarget = [Kuru.Bootstrap.Native]::MachineTarget([Kuru.Bootstrap.Native]::NativeMachine())
+    $nativeTarget = [Kuru.Bootstrap.NativeV2]::MachineTarget([Kuru.Bootstrap.NativeV2]::NativeMachine())
     if (-not $Target) { $Target = $nativeTarget }
     if ($Target -cne $nativeTarget) { throw "Requested target $Target does not match the native machine target $nativeTarget; nothing was downloaded or installed." }
-    $machine = [Kuru.Bootstrap.Native]::TargetMachine($Target)
+    $machine = [Kuru.Bootstrap.NativeV2]::TargetMachine($Target)
     if (-not $InstallDir) { $InstallDir = $env:KURU_INSTALL_DIR }
     if (-not $InstallDir) {
         if (-not $env:LOCALAPPDATA) { throw 'Provide -InstallDir when LOCALAPPDATA is unset.' }
         $InstallDir = Join-Path $env:LOCALAPPDATA 'Programs/kuru/bin'
     }
-    $parent = [Kuru.Bootstrap.Native+DirectoryLease]::new($InstallDir, $true, $false)
-    $state = [Kuru.Bootstrap.Native+DirectoryLease]::new($parent.Child('.kuru-update'), $true, $true)
-    $lease = [Kuru.Bootstrap.Native]::Lock($state)
+    $parent = [Kuru.Bootstrap.NativeV2+DirectoryLease]::new($InstallDir, $true, $false)
+    $state = [Kuru.Bootstrap.NativeV2+DirectoryLease]::new($parent.Child('.kuru-update'), $true, $true)
+    $lease = [Kuru.Bootstrap.NativeV2]::Lock($state)
     Write-Verbose 'Kuru bootstrap phase: installation state locked'
     $receipt = Read-KuruReceipt $state $parent
     if ($null -ne $receipt -and $receipt.phase -cnotin @('complete','rolled_back')) {
-        $helperPath = [Kuru.Bootstrap.Native]::RecordedLaunchPath($receipt.helper)
+        $helperPath = [Kuru.Bootstrap.NativeV2]::RecordedLaunchPath($receipt.helper)
         # The helper keeps the target of the executable that recorded it (an
         # emulated x64 kuru.exe on Arm64 records an x64 helper), independent of
         # the native target selected for installation.
         $helperTarget = $null
-        foreach ($windowsTarget in [Kuru.Bootstrap.Native]::WindowsTargets()) {
+        foreach ($windowsTarget in [Kuru.Bootstrap.NativeV2]::WindowsTargets()) {
             if ([IO.Path]::GetFileName($helperPath) -ceq "$windowsTarget-$($receipt.helper_image.sha256).exe") { $helperTarget = $windowsTarget }
         }
         if ($null -eq $helperTarget -or
             $receipt.helper_image.sha256 -cne $receipt.original.sha256 -or $receipt.helper_image.bytes -ne $receipt.original.bytes) { throw 'Receipt does not name a trusted original helper.' }
-        $helperParent = [Kuru.Bootstrap.Native+DirectoryLease]::new([IO.Path]::GetDirectoryName($helperPath), $false, $true)
+        $helperParent = [Kuru.Bootstrap.NativeV2+DirectoryLease]::new([IO.Path]::GetDirectoryName($helperPath), $false, $true)
         $helper = $null
         try {
-            $helper = [Kuru.Bootstrap.Native+FileLease]::new($helperPath, $true, $false, 3)
-            if (-not [Kuru.Bootstrap.Native]::Equal($helper.Id, [byte[]]$receipt.helper_image.identity) -or $helper.Stream.Length -ne $receipt.helper_image.bytes -or [Kuru.Bootstrap.Native]::FileHash($helper) -cne $receipt.helper_image.sha256) { throw 'Trusted helper identity or checksum changed; refusing execution.' }
-            if ([Kuru.Bootstrap.Native]::MachineTarget([Kuru.Bootstrap.Native]::ImageMachine($helper)) -cne $helperTarget) { throw 'Recorded helper name and executable machine disagree; refusing execution.' }
+            $helper = [Kuru.Bootstrap.NativeV2+FileLease]::new($helperPath, $true, $false, 3)
+            if (-not [Kuru.Bootstrap.NativeV2]::Equal($helper.Id, [byte[]]$receipt.helper_image.identity) -or $helper.Stream.Length -ne $receipt.helper_image.bytes -or [Kuru.Bootstrap.NativeV2]::FileHash($helper) -cne $receipt.helper_image.sha256) { throw 'Trusted helper identity or checksum changed; refusing execution.' }
+            if ([Kuru.Bootstrap.NativeV2]::MachineTarget([Kuru.Bootstrap.NativeV2]::ImageMachine($helper)) -cne $helperTarget) { throw 'Recorded helper name and executable machine disagree; refusing execution.' }
             $request = @{ recovery = $parent.Path } | ConvertTo-Json -Compress
             $lease.Dispose(); $lease = $null
-            [Kuru.Bootstrap.Native]::Recover($helperPath, $request, $parent.Path)
+            [Kuru.Bootstrap.NativeV2]::Recover($helperPath, $request, $parent.Path)
         } finally { if ($null -ne $helper) { $helper.Dispose() }; $helperParent.Dispose() }
-        $lease = [Kuru.Bootstrap.Native]::Lock($state)
+        $lease = [Kuru.Bootstrap.NativeV2]::Lock($state)
         $receipt = Read-KuruReceipt $state $parent
         if ($null -eq $receipt -or $receipt.phase -cnotin @('complete','rolled_back')) { throw 'Update recovery remains unresolved; installation was not attempted.' }
     }
     if ($null -ne $receipt) {
         $expected = if ($receipt.phase -ceq 'complete') { $receipt.replacement } elseif ($receipt.PSObject.Properties.Name -contains 'restored' -and $null -ne $receipt.restored) { $receipt.restored } else { $receipt.original }
-        $installed = [Kuru.Bootstrap.Native+FileLease]::new($parent.Child('kuru.exe'), $false, $false, 3)
+        $installed = [Kuru.Bootstrap.NativeV2+FileLease]::new($parent.Child('kuru.exe'), $false, $false, 3)
         try {
-            if (-not [Kuru.Bootstrap.Native]::Equal($installed.Id, [byte[]]$expected.identity) -or $installed.Stream.Length -ne $expected.bytes -or [Kuru.Bootstrap.Native]::FileHash($installed) -cne $expected.sha256) { throw 'Recovered executable does not match the recorded installed image.' }
+            if (-not [Kuru.Bootstrap.NativeV2]::Equal($installed.Id, [byte[]]$expected.identity) -or $installed.Stream.Length -ne $expected.bytes -or [Kuru.Bootstrap.NativeV2]::FileHash($installed) -cne $expected.sha256) { throw 'Recovered executable does not match the recorded installed image.' }
         } finally { $installed.Dispose() }
         # A fresh install will change the verified identity. Recovery alone
         # also retires a completed receipt whose helper older updaters reject.
-        if (-not $Recover -or ($receipt.phase -ceq 'complete' -and $receipt.helper_image.bytes -gt [Kuru.Bootstrap.Native]::LegacyHelperLimit)) {
-            [Kuru.Bootstrap.Native]::RetireReceipt($state)
+        if (-not $Recover -or ($receipt.phase -ceq 'complete' -and $receipt.helper_image.bytes -gt [Kuru.Bootstrap.NativeV2]::LegacyHelperLimit)) {
+            [Kuru.Bootstrap.NativeV2]::RetireReceipt($state)
         }
     }
     if ($Recover) {
@@ -746,9 +748,9 @@ try {
             $uri = [Uri]$ReleaseBase
             if ($uri.Scheme -ne 'https' -or $uri.UserInfo -or $uri.Query -or $uri.Fragment -or $ReleaseBase -match '[\s\\]') { throw 'Release base must be HTTPS without credentials, whitespace, a query or fragment.' }
             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        } else { $ReleaseBase = [Kuru.Bootstrap.Native]::PathName($ReleaseBase) }
+        } else { $ReleaseBase = [Kuru.Bootstrap.NativeV2]::PathName($ReleaseBase) }
         Write-Verbose 'Kuru bootstrap phase: loading release manifest'
-        $manifestBytes = [Kuru.Bootstrap.Native]::Fetch($ReleaseBase, 'SHA256SUMS', 65536)
+        $manifestBytes = [Kuru.Bootstrap.NativeV2]::Fetch($ReleaseBase, 'SHA256SUMS', 65536)
         $manifest = [Text.UTF8Encoding]::new($false, $true).GetString($manifestBytes)
         if ($manifest.Contains([string][char]0)) { throw 'Checksum manifest contains NUL.' }
         $chosen = @()
@@ -772,13 +774,13 @@ try {
         $Version = $chosen[0].version
         if ($defaultBase) { $ReleaseBase = "https://github.com/replygirl/kuru/releases/download/v$Version" }
         Write-Verbose 'Kuru bootstrap phase: loading release archive'
-        $archive = [Kuru.Bootstrap.Native]::Fetch($ReleaseBase, $chosen[0].name, [Kuru.Bootstrap.Native]::Limit)
-        if ([Kuru.Bootstrap.Native]::Hash($archive) -cne $chosen[0].hash) { throw 'Release archive checksum mismatch; existing executable unchanged.' }
+        $archive = [Kuru.Bootstrap.NativeV2]::Fetch($ReleaseBase, $chosen[0].name, [Kuru.Bootstrap.NativeV2]::Limit)
+        if ([Kuru.Bootstrap.NativeV2]::Hash($archive) -cne $chosen[0].hash) { throw 'Release archive checksum mismatch; existing executable unchanged.' }
         Write-Verbose 'Kuru bootstrap phase: release archive verified'
         Write-Output 'Verifying Kuru release archive.'
-        $core = [Kuru.Bootstrap.Native]::Members($archive, $false, $machine)
+        $core = [Kuru.Bootstrap.NativeV2]::Members($archive, $false, $machine)
         $payload = $core['kuru.exe']
-        $requiresSupport = [Kuru.Bootstrap.Native]::RequiresSupport($core['README.md'])
+        $requiresSupport = [Kuru.Bootstrap.NativeV2]::RequiresSupport($core['README.md'])
         if ($requiresSupport) {
             $supportName = "kuru-$Version-$Target-shell-support.zip"
             $supportMatches = @()
@@ -789,16 +791,16 @@ try {
                 if ($Matches[2] -ceq $supportName) { $supportMatches += $Matches[1].ToLowerInvariant() }
             }
             if ($supportMatches.Count -ne 1) { throw 'Checksum manifest must name the paired shell-support archive exactly once; existing executable unchanged.' }
-            $supportArchive = [Kuru.Bootstrap.Native]::Fetch($ReleaseBase, $supportName, 4 * 1024 * 1024)
-            if ([Kuru.Bootstrap.Native]::Hash($supportArchive) -cne $supportMatches[0]) { throw 'Shell-support archive checksum mismatch; existing executable unchanged.' }
-            $supportFiles = [Kuru.Bootstrap.Native]::Members($supportArchive, $true, $machine)
-            [Kuru.Bootstrap.Native]::PublishSupport($parent, $Version, $Target, $supportFiles)
+            $supportArchive = [Kuru.Bootstrap.NativeV2]::Fetch($ReleaseBase, $supportName, 4 * 1024 * 1024)
+            if ([Kuru.Bootstrap.NativeV2]::Hash($supportArchive) -cne $supportMatches[0]) { throw 'Shell-support archive checksum mismatch; existing executable unchanged.' }
+            $supportFiles = [Kuru.Bootstrap.NativeV2]::Members($supportArchive, $true, $machine)
+            [Kuru.Bootstrap.NativeV2]::PublishSupport($parent, $Version, $Target, $supportFiles)
         }
         Write-Verbose 'Kuru bootstrap phase: release archive validated'
-        $stage = [Kuru.Bootstrap.Native+DirectoryLease]::new($parent.Child(".kuru-install-$([Guid]::NewGuid().ToString('D'))"), $true, $true)
+        $stage = [Kuru.Bootstrap.NativeV2+DirectoryLease]::new($parent.Child(".kuru-install-$([Guid]::NewGuid().ToString('D'))"), $true, $true)
         Write-Verbose 'Kuru bootstrap phase: installation stage opened'
         Write-Verbose 'Kuru bootstrap phase: publication starting'
-        [Kuru.Bootstrap.Native]::Publish($stage, $parent, $payload)
+        [Kuru.Bootstrap.NativeV2]::Publish($stage, $parent, $payload)
         Write-Verbose 'Kuru bootstrap phase: installation published'
         Write-Output "Installed Kuru $Version at $($parent.Child('kuru.exe')); add $($parent.Path) to PATH."
     }
@@ -806,7 +808,7 @@ try {
     try {
         if ($null -ne $stage) {
             if ($stage.PublicationUncertain) { Write-Warning "Publication is uncertain; checked stage retained at $($stage.Path)." }
-            else { [Kuru.Bootstrap.Native]::RemoveStage($stage) }
+            else { [Kuru.Bootstrap.NativeV2]::RemoveStage($stage) }
         }
     }
     finally {
