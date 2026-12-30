@@ -225,7 +225,82 @@ pub(super) fn introduction<'a>(view: &'a View, mode: &'a str) -> &'a str {
     }
 }
 
-pub(super) fn draw_welcome(frame: &mut Frame<'_>, view: &View, area: Rect) {
+fn recent_rows(
+    frame: &mut Frame<'_>,
+    view: &View,
+    area: Rect,
+    targets: &mut Targets,
+    roomy: bool,
+) -> u16 {
+    let theme = &view.theme;
+    let entries = view.recent.as_deref().unwrap_or_default();
+    ends(
+        frame,
+        row(area, 0),
+        Span::styled(
+            if entries.is_empty() {
+                "Start a conversation"
+            } else {
+                "Recent conversations"
+            },
+            bold(theme, TEXT),
+        ),
+        Span::styled("/sessions", bold(theme, MINT)),
+    );
+    targets.sessions = Rect::new(area.right() - 9, area.y, 9, 1);
+    let mut y = 1 + u16::from(roomy);
+    for entry in entries {
+        if y + 2 > area.height {
+            break;
+        }
+        let id = entry.id.chars().take(8).collect::<String>();
+        let mode = if entry.mode == kuru_core::Mode::Ifs {
+            "IFS"
+        } else {
+            entry.mode.as_str()
+        };
+        let mut detail = mode.to_string();
+        if let Some(ms) = entry.admitted_at_unix_ms {
+            detail.push_str(&format!(
+                " · {:02}:{:02}Z",
+                ms / 3_600_000 % 24,
+                ms / 60_000 % 60
+            ));
+        }
+        let remaining = usize::from(area.width).saturating_sub(detail.width() + 2);
+        let title =
+            if entry.label.is_empty() || entry.prompt.as_deref() == Some(entry.label.as_str()) {
+                format!("Session {id}")
+            } else {
+                format!("{id}  {}", entry.label)
+            };
+        ends(
+            frame,
+            row(area, y),
+            Span::styled(clipped(&title, remaining), bold(theme, TEXT)),
+            Span::styled(detail, style(theme, LILAC)),
+        );
+        let preview = entry.prompt.as_deref().unwrap_or("No public text preview");
+        frame.render_widget(
+            Line::from(vec![
+                Span::styled("› ", bold(theme, MINT)),
+                Span::styled(
+                    clipped(preview, usize::from(area.width - 2)),
+                    style(theme, MUTED),
+                ),
+            ]),
+            row(area, y + 1),
+        );
+        targets.recent.push((
+            Rect::new(area.x, area.y + y, area.width, 2),
+            entry.id.clone(),
+        ));
+        y += 2 + u16::from(roomy);
+    }
+    y
+}
+
+pub(super) fn draw_welcome(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &mut Targets) {
     if area.is_empty() {
         return;
     }
@@ -236,7 +311,29 @@ pub(super) fn draw_welcome(frame: &mut Frame<'_>, view: &View, area: Rect) {
     if rail.width > 0 {
         draw_parts(frame, view, rail, true);
     }
+    targets.welcome = space.width >= 36 && space.height >= 7;
+    let has_recent = targets.welcome && view.recent.as_ref().is_some_and(|rows| !rows.is_empty());
     if !rich {
+        let shortcuts_height = u16::from(space.height >= 12) * 3;
+        let mut content = Rect {
+            height: space.height - shortcuts_height,
+            ..space
+        };
+        if has_recent {
+            let used = recent_rows(frame, view, content, targets, false) + 1;
+            content.y += used.min(content.height);
+            content.height = content.height.saturating_sub(used);
+        }
+        if shortcuts_height > 0 {
+            shortcuts(
+                frame,
+                view,
+                Rect::new(space.x, space.bottom() - 3, space.width, 3),
+            );
+        }
+        if content.height < 3 && has_recent {
+            return;
+        }
         let identity = scene::identity(view, &view.mode);
         let title = if space.width >= 36 {
             "Parts and roles"
@@ -245,7 +342,7 @@ pub(super) fn draw_welcome(frame: &mut Frame<'_>, view: &View, area: Rect) {
         };
         ends(
             frame,
-            row(space, 0),
+            row(content, 0),
             Span::styled(title, bold(theme, TEXT)),
             Span::styled(
                 format!(
@@ -256,49 +353,39 @@ pub(super) fn draw_welcome(frame: &mut Frame<'_>, view: &View, area: Rect) {
                 style(theme, MUTED),
             ),
         );
-        let height = space
-            .height
-            .saturating_sub(1 + u16::from(space.height >= 12) * 3);
-        let graph = Rect::new(space.x, space.y.saturating_add(1), space.width, height);
+        let graph = Rect::new(
+            content.x,
+            content.y.saturating_add(1),
+            content.width,
+            content.height.saturating_sub(1),
+        );
         if rail.width > 0 {
             scene::example(frame, view, graph);
         } else {
             scene::draw(frame, view, graph);
         }
-        if space.height >= 12 {
-            shortcuts(
-                frame,
-                view,
-                Rect::new(space.x, space.bottom() - 3, space.width, 3),
-            );
-        }
         return;
     }
     let left = space.width * 58 / 100;
     let start = Rect::new(space.x, space.y, left, space.height);
-    // Opening a session must not initiate a history lookup. Session and
-    // draft text stay behind their existing explicit recall operations.
-    ends(
-        frame,
-        row(start, 0),
-        Span::styled("Recent conversations", bold(theme, TEXT)),
-        Span::styled("/sessions", bold(theme, MINT)),
-    );
-    let actions = [
-        ("/resume", "Continue a session by ID"),
-        ("/new", "Start a new session"),
-        ("/parts", "Inspect parts and relationships"),
-        ("/help", "Look up a command or shortcut"),
-    ];
-    for (i, (command, description)) in actions.iter().enumerate() {
-        let line = Line::from(vec![
-            Span::styled(
-                format!("{command:<11}"),
-                bold(theme, if i == 0 { MINT } else { LILAC }),
-            ),
-            Span::styled(*description, style(theme, MUTED)),
-        ]);
-        frame.render_widget(line, row(start, 2 + i as u16 * 2));
+    recent_rows(frame, view, start, targets, true);
+    if !has_recent {
+        let actions = [
+            ("/resume", "Continue a session by ID"),
+            ("/new", "Start a new session"),
+            ("/parts", "Inspect parts and relationships"),
+            ("/help", "Look up a command or shortcut"),
+        ];
+        for (i, (command, description)) in actions.iter().enumerate() {
+            let line = Line::from(vec![
+                Span::styled(
+                    format!("{command:<11}"),
+                    bold(theme, if i == 0 { MINT } else { LILAC }),
+                ),
+                Span::styled(*description, style(theme, MUTED)),
+            ]);
+            frame.render_widget(line, row(start, 2 + i as u16 * 2));
+        }
     }
     let right = Rect::new(
         start.right() + 4,

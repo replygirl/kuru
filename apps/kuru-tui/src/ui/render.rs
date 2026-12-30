@@ -477,7 +477,7 @@ fn draw_base(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &mut Targe
     draw_header(frame, view, screen.header);
     targets.personal_recipient = draw_personal(frame, view, screen.header);
     if view.show_scene && view.transcript.is_empty() {
-        draw_welcome(frame, view, screen.chat);
+        draw_welcome(frame, view, screen.chat, targets);
     } else {
         draw_conversation(frame, view, screen.chat, targets);
     }

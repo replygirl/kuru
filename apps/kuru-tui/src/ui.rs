@@ -452,6 +452,8 @@ pub struct View {
     pub selected: usize,
     pub models: Vec<ModelInfo>,
     pub sessions: Vec<SessionSummary>,
+    // None until a welcome with room for the list completes its first frame.
+    recent: Option<Vec<kuru_runtime::RecentConversation>>,
     session_boundaries: Vec<SessionBoundary>,
     session_boundaries_session: Option<String>,
     session_boundaries_next: Option<String>,
@@ -504,6 +506,8 @@ impl View {
             self.images = Default::default();
             self.review = None;
             self.session = session;
+            self.recent = None;
+            self.targets.clear();
             self.tool_cards.clear();
             self.selected_tool_card = None;
             self.tool_cards_omitted = 0;
@@ -589,6 +593,7 @@ impl View {
             selected: 0,
             models,
             sessions: Vec::new(),
+            recent: None,
             session_boundaries: Vec::new(),
             session_boundaries_session: None,
             session_boundaries_next: None,
@@ -725,7 +730,22 @@ impl View {
         self.operation_ms = 0;
     }
 
+    fn accept_recent(&mut self, (session, rows): WelcomeRead) {
+        // A session switch or /clear invalidates even a read that finishes
+        // after the same welcome has been drawn again.
+        if self.recent.is_some()
+            && self.session == session
+            && self.show_scene
+            && self.transcript.is_empty()
+            && !self.linear
+        {
+            self.recent = Some(rows);
+        }
+    }
+
     fn clear_visible_conversation(&mut self) {
+        self.recent = None;
+        self.targets.clear();
         self.transcript.clear();
         self.completion_metadata.clear();
         self.transcript_navigation.reset();
@@ -1558,6 +1578,9 @@ impl View {
                     crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
                         if event.modifiers.is_empty() =>
                     {
+                        if let Some(command) = self.recent_command(event.column, event.row) {
+                            return (true, Some(command));
+                        }
                         return (self.click(event.column, event.row), None);
                     }
                     crossterm::event::MouseEventKind::ScrollUp => {
@@ -3347,7 +3370,10 @@ async fn next_task<T: std::future::Future + Unpin>(slot: &mut Option<T>) -> T::O
     }
 }
 
+type WelcomeRead = (String, Vec<kuru_runtime::RecentConversation>);
+
 enum LoopWake {
+    Welcome(std::result::Result<WelcomeRead, tokio::task::JoinError>),
     History(std::result::Result<history::Loaded, tokio::task::JoinError>),
     Mention(Option<mentions::Finished>),
     Approval(Option<ApprovalRequest>),
@@ -4111,6 +4137,7 @@ where
     let mut diff_job: Option<JoinHandle<tool_cards::DiffResult>> = None;
     let mut diff_tag: Option<tool_cards::DiffResult> = None;
     let mut history_read: Option<JoinHandle<history::Loaded>> = None;
+    let mut welcome_read: Option<JoinHandle<WelcomeRead>> = None;
     let mut public_read: Option<JoinHandle<PublicRead>> = None;
     let mut public_read_tag: Option<(String, String, u64)> = None;
     let mut tool_updates = tool_feed.subscribe();
@@ -4219,6 +4246,17 @@ where
                 speech.before_frame(&mut view).await;
                 dirty = display.paint(&mut view, &terminal_signals, &mut background, notice.as_ref())?;
                 dirty |= speech.after_frame(&mut view).await;
+                if !view.show_scene || !view.transcript.is_empty() {
+                    view.recent = None;
+                } else if !view.linear && view.targets.welcome && view.recent.is_none() && welcome_read.is_none() {
+                    // Never load the picker catalog or wait on memory before first paint.
+                    view.recent = Some(Vec::new());
+                    let source = public_source.clone();
+                    welcome_read = Some(tokio::spawn(async move {
+                        let rows = source.recent().await.unwrap_or_default();
+                        (source.session, rows)
+                    }));
+                }
                 if preview_paint.pending {
                     preview_paint.painted(TokioInstant::now());
                 }
@@ -4344,6 +4382,7 @@ where
                 page = next_task(&mut public_read) => LoopWake::PublicRead(Box::new(page)),
                 diff = next_task(&mut diff_job) => LoopWake::ToolDiff(diff),
                 history = next_task(&mut history_read) => LoopWake::History(history),
+                welcome = next_task(&mut welcome_read) => LoopWake::Welcome(welcome),
                 Some(finished) = checkins.join_next(), if !checkins.is_empty() => {
                     let line=match finished {
                         Ok(Ok(line))=>line,
@@ -4443,6 +4482,14 @@ where
                     diff_job = None;
                     let unavailable = diff_tag.take();
                     if let Some(result) = result.ok().or(unavailable) { view.accept_diff(result); }
+                    dirty = true;
+                    continue;
+                }
+                LoopWake::Welcome(result) => {
+                    welcome_read = None;
+                    if let Ok(result) = result {
+                        view.accept_recent(result);
+                    }
                     dirty = true;
                     continue;
                 }
@@ -5182,6 +5229,9 @@ where
     // owned read before final shutdown can release the fixture/project root.
     if let Some(read) = public_read.take() {
         read.abort();
+        let _ = read.await;
+    }
+    if let Some(read) = welcome_read {
         let _ = read.await;
     }
     if let Some(read) = history_read {

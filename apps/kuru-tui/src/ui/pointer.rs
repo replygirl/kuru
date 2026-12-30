@@ -10,6 +10,9 @@ use super::{
 
 #[derive(Debug, Default, Clone)]
 pub(super) struct Targets {
+    pub(super) welcome: bool,
+    pub(super) sessions: Rect,
+    pub(super) recent: Vec<(Rect, String)>,
     pub(super) messages: Vec<(Rect, uuid::Uuid)>,
     /// A partially visible prompt keeps its keyboard action even if
     /// the button itself is outside the viewport.
@@ -38,6 +41,9 @@ pub(super) struct Targets {
 
 impl Targets {
     pub(super) fn clear(&mut self) {
+        self.welcome = false;
+        self.sessions = Rect::default();
+        self.recent.clear();
         self.messages.clear();
         self.prompts.clear();
         self.latest = Rect::default();
@@ -107,6 +113,31 @@ impl View {
         nav.follow();
         nav.newest_needed = !self.transcript.at_head();
         self.scroll = 0;
+    }
+
+    pub(super) fn recent_command(&self, column: u16, row: u16) -> Option<String> {
+        let point = Position::new(column, row);
+        if !self.targets.welcome
+            || !self.show_scene
+            || !self.transcript.is_empty()
+            || self.targets.overlay.contains(point)
+            || !self.idle_composer()
+        {
+            return None;
+        }
+        if self.targets.sessions.contains(point) {
+            return Some("/sessions".into());
+        }
+        let (_, id) = self
+            .targets
+            .recent
+            .iter()
+            .find(|(area, _)| area.contains(point))?;
+        self.recent
+            .as_ref()?
+            .iter()
+            .find(|entry| entry.id == *id)
+            .map(|entry| format!("/resume {}", entry.id))
     }
 
     pub(super) fn click(&mut self, column: u16, row: u16) -> bool {

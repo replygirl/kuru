@@ -95,6 +95,8 @@ use tracing::Instrument;
 use uuid::Uuid;
 
 mod notes;
+mod recent;
+pub use recent::RecentConversation;
 pub(crate) mod outside;
 mod revision;
 pub use revision::{

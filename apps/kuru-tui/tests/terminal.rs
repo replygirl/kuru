@@ -1127,6 +1127,104 @@ fn real_pty_file_checkpoint_inspect_and_selected_undo() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_pty_welcome_resumes_a_visible_conversation_and_rechecks_a_removed_choice()
+-> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let sandbox = Sandbox::warmed().await?;
+        let create = |prompt: &str| -> Result<String> {
+            let out = sandbox
+                .command("demo")
+                .args(["run", prompt, "--json"])
+                .output()?;
+            ensure!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let value: Value = serde_json::from_slice(&out.stdout)?;
+            Ok(value["session"]
+                .as_str()
+                .context("session ID missing")?
+                .to_owned())
+        };
+        let older = create("walnut field notes")?;
+        let newer = create("inspect the migration")?;
+        for stale in [false, true] {
+            let mut command = sandbox.command("demo");
+            command.env("KURU_REDUCED_MOTION", "1");
+            let mut term = Terminal::spawn(command, 35, 120)?;
+            term.wait_composer_frame(
+                &[
+                    "Recent conversations",
+                    "walnut field notes",
+                    "inspect the migration",
+                    "↵ send",
+                ],
+                sandbox.startup_timeout,
+            )?;
+            term.send("unfinished 猫".as_bytes())?;
+            for (height, width) in [(35, 120), (24, 80)] {
+                term.resize(height, width)?;
+                term.wait_composer_frame(
+                    &[
+                        "Recent conversations",
+                        "walnut field notes",
+                        "inspect the migration",
+                        "unfinished 猫",
+                        "↵ send",
+                    ],
+                    READY_TIMEOUT,
+                )?;
+                if let Some(dir) = std::env::var_os("KURU_VISUAL_ARTIFACTS") {
+                    std::fs::create_dir_all(&dir)?;
+                    std::fs::write(
+                        PathBuf::from(dir).join(format!("welcome-recent-{width}.txt")),
+                        term.screen(),
+                    )?;
+                }
+            }
+            if stale {
+                // Attached terminals share the project service. A standalone
+                // catalog mutation would need exclusive project ownership.
+                let mut other = Terminal::spawn(sandbox.command("demo"), 35, 150)?;
+                other.wait_composer_frame(&["↵ send"], sandbox.startup_timeout)?;
+                other.command(&format!("/session-remove {newer}"), Some("Sessions"))?;
+                other.wait_text(&[&newer, "removed"], &[])?;
+                other.send(b"\x1b")?;
+                other.wait_composer_frame(&["↵ send"], READY_TIMEOUT)?;
+                other.send(b"\x03")?;
+                other.wait_exit(EXIT_TIMEOUT)?;
+                other.assert_restored()?;
+                mouse::click_text(&mut term, "inspect the migration")?;
+                term.wait_composer_frame(
+                    &["session is removed", "unfinished 猫", "↵ send"],
+                    READY_TIMEOUT,
+                )?;
+                ensure!(!term.screen().contains("Resumed session"));
+            } else {
+                mouse::click_text(&mut term, "walnut field notes")?;
+                term.wait_composer_frame(
+                    &[
+                        "Resumed session",
+                        &older[..8],
+                        "walnut field notes",
+                        "unfinished 猫",
+                        "↵ send",
+                    ],
+                    READY_TIMEOUT,
+                )?;
+                ensure!(!term.screen().contains("inspect the migration"));
+            }
+            term.send(b"\x03")?;
+            term.wait_exit(EXIT_TIMEOUT)?;
+            term.assert_restored()?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof() -> Result<()> {
     kuru_memory::test_support::closing(async {
         let sandbox = Sandbox::warmed().await?;

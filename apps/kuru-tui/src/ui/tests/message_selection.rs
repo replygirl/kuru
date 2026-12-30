@@ -223,6 +223,90 @@ fn row(rows: &[String], marker: &str) -> u16 {
         .unwrap_or_else(|| panic!("No {marker} in\n{}", rows.join("\n"))) as u16
 }
 
+fn recent_fixture(view: &View) -> WelcomeRead {
+    (
+        view.session.clone(),
+        vec![
+            kuru_runtime::RecentConversation {
+                id: "81e4c6d3-long-id".into(),
+                label: "Project notes".into(),
+                mode: kuru_core::Mode::Jungian,
+                prompt: Some("Inspect the change 猫".into()),
+                admitted_at_unix_ms: Some(86_400_000 + 3_660_000),
+            },
+            kuru_runtime::RecentConversation {
+                id: "legacy".into(),
+                label: String::new(),
+                mode: kuru_core::Mode::Ifs,
+                prompt: None,
+                admitted_at_unix_ms: None,
+            },
+        ],
+    )
+}
+
+#[test]
+fn welcome_recents_respond_only_to_visible_rows_and_keep_the_draft() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let mut view = fixture();
+    view.paste("unsubmitted 猫");
+    view.recent = Some(Vec::new());
+    view.accept_recent(recent_fixture(&view));
+    for (width, height) in [(120, 35), (80, 24), (48, 19)] {
+        let rows = paint(&mut view, width, height);
+        assert!(rows[usize::from(row(&rows, "81e4c6d3"))].contains("jungian · 01:01Z"));
+        let legacy = &rows[usize::from(row(&rows, "legacy"))];
+        assert!(legacy.contains("IFS") && !legacy.contains('Z'));
+        row(&rows, "No public text preview");
+        let picker = view.targets.sessions;
+        assert_eq!(
+            view.recent_command(picker.x, picker.y).as_deref(),
+            Some("/sessions")
+        );
+        let area = view.targets.recent[0].0;
+        assert_eq!(row(&rows, "Inspect the change"), area.y + 1);
+        for y in area.top()..area.bottom() {
+            let (_, cmd) = view.terminal_event(TerminalEvent::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: area.x + 1,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            }));
+            assert_eq!(cmd.as_deref(), Some("/resume 81e4c6d3-long-id"));
+            assert_eq!(view.input, "unsubmitted 猫");
+        }
+        view.targets.overlay = area;
+        assert!(view.recent_command(area.x, area.y).is_none());
+        view.terminal_event(TerminalEvent::Resize(12, 4));
+        assert!(view.recent_command(area.x, area.y).is_none());
+        paint(&mut view, 12, 4);
+        assert!(!view.targets.welcome && view.targets.recent.is_empty());
+    }
+}
+
+#[test]
+fn welcome_recents_ignore_late_reads_and_an_unavailable_catalog() {
+    let mut view = fixture();
+    view.recent = Some(Vec::new());
+    let read = recent_fixture(&view);
+    view.select_session("changed".into());
+    view.recent = Some(Vec::new());
+    view.accept_recent(read);
+    assert!(view.recent.as_ref().unwrap().is_empty());
+    view.clear_visible_conversation();
+    view.accept_recent(recent_fixture(&view));
+    assert!(view.recent.is_none());
+    view.recent = Some(Vec::new());
+    view.accept_recent((view.session.clone(), Vec::new()));
+    let rows = paint(&mut view, 140, 40);
+    row(&rows, "Start a conversation");
+    assert!(view.targets.recent.is_empty());
+    view.transcript
+        .push(("user".into(), "in conversation".into()));
+    view.accept_recent(recent_fixture(&view));
+    assert!(view.recent.as_ref().unwrap().is_empty());
+}
+
 #[test]
 fn mouse_selects_only_visible_messages_and_headers_through_wrap_resize_and_scroll() {
     let mut view = fixture();

@@ -2790,6 +2790,49 @@ async fn dreaming_uses_isolated_actor_histories_and_runs_periodically() {
 }
 
 #[tokio::test]
+async fn welcome_recents_preserve_public_prompt_mode_and_active_session_order() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let (dir, mut harness) = fixture(Mode::Ifs, Fake::new(|_| answer("answer only"))).await;
+        let oldest = harness.session.id.clone();
+        harness.run("initial question").await?;
+        harness.run("last\nquestion 猫").await?;
+        harness
+            .rename_session(&oldest, "First conversation")
+            .await?;
+        let removed = harness.new_session().await?;
+        harness.run("removed question").await?;
+        let newest = harness.new_session().await?;
+        harness.set_mode(Mode::Jungian).await?;
+        harness.run("new question").await?;
+        let current = harness.new_session().await?;
+        harness.run("current session").await?;
+        harness.remove_session(&removed).await?;
+        let rows =
+            Harness::recent_conversations(harness.memory(), harness.workspace_project(), &current)
+                .await?;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, newest);
+        assert_eq!(rows[0].prompt.as_deref(), Some("new question"));
+        assert_eq!(rows[0].mode, Mode::Jungian);
+        assert_eq!(rows[1].id, oldest);
+        assert_eq!(rows[1].label, "First conversation");
+        assert_eq!(rows[1].prompt.as_deref(), Some("last question 猫"));
+        assert_eq!(rows[1].mode, Mode::Ifs);
+        assert!(rows.iter().all(|row| row.admitted_at_unix_ms.is_some()));
+        let other = kuru_memory::test_support::linked_checkout(&dir.path().canonicalize()?)?;
+        assert!(
+            Harness::recent_conversations(harness.memory(), &other, "fresh")
+                .await?
+                .is_empty()
+        );
+        assert_eq!(harness.session.id, current);
+        harness.shutdown(false).await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn sessions_resume_mode_and_memory_and_projects_do_not_share_namespaces() {
     kuru_memory::test_support::closing(async {
         let dir = tempfile::tempdir().unwrap();
