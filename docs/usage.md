@@ -703,6 +703,12 @@ shows up to three active sessions in this checkout, with their framework,
 public prompt preview and UTC time where available. Use `/sessions` to
 browse the full list, including on a small screen.
 
+Click a toolbar shortcut to use it, or click a setting and choose a row
+in the picker. Command suggestions fill the draft for review. Files insert
+a path. In the composer, click to position the caret and Shift-click to
+select text. During a turn, click a queued draft and choose **edit** or
+**discard**. Press F12 to give the mouse back to your terminal.
+
 On wide terminals, questions sit beside replies. The side column aligns
 tool calls and token counts with their turn and shows the roster where it
 fits. Narrow panes stack the conversation above the editor. Use `/parts`

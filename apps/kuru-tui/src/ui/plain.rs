@@ -58,7 +58,7 @@ where
 
     pub(super) fn input(&mut self, view: &mut View, event: TerminalEvent) -> Option<TerminalEvent> {
         match self {
-            Self::Screen(_) => Some(event),
+            Self::Screen(_) => view.screen_input(event),
             Self::Linear(state) => {
                 if let TerminalEvent::Resize(cols, _) = &event {
                     state.echo.columns = usize::from(*cols);

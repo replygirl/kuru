@@ -70,7 +70,8 @@ session in the sessions list. Ctrl+C always cancels active work or quits.
 | <kbd>Alt</kbd>+<kbd>8</kbd>                                              | Expand or collapse a long prompt                                                |
 | <kbd>Ctrl</kbd>+<kbd>Page Down</kbd>                                     | Jump to the latest message and follow new output                                |
 | Mouse wheel                                                              | Scroll the public transcript (enabled by default)                               |
-| Click                                                                    | Select text, inspect a turn or part, toggle a tool header or place the caret    |
+| Click                                                                    | Use a shortcut, pick a row, inspect a turn or part, or move the caret           |
+| <kbd>Shift</kbd> + click                                                 | Extend the draft selection from its anchor or the caret                         |
 | <kbd>F11</kbd>                                                           | Enter or leave message selection                                                |
 | <kbd>Up</kbd> / <kbd>Down</kbd> in message selection                     | Select an older or newer public message                                         |
 | <kbd>Enter</kbd> / <kbd>Escape</kbd> in message selection                | Copy the selected text to the terminal clipboard or clear the selection         |
@@ -357,6 +358,12 @@ match, a scan still in progress, completion and an unavailable or stale scan.
 Restart a stale search to read the current revision. Search does not inspect
 private peer history or current provisional output.
 
+Click a toolbar setting and choose a row to apply it. Click a file result to
+insert its path or a command suggestion to fill the draft without running it.
+The composer buttons follow the shortcuts printed on them, including any
+custom bindings. While a turn runs, click a queued message to select it,
+then **edit** to bring it back or **discard** to remove it.
+
 Mouse capture and focus reporting start enabled and are restored on exit.
 When the terminal reports focus loss, a new answer or a review request can
 trigger a bell and a “Kuru is ready” notification. Where the previous title
@@ -376,7 +383,9 @@ controls exclude tool details, private messages and notices.
 To use the keyboard, press <kbd>F11</kbd>, move with <kbd>Up</kbd> or
 <kbd>Down</kbd> across messages and saved pages, then press <kbd>Enter</kbd>
 to send the selection. Press <kbd>Escape</kbd> to clear it. Your unsent draft
-stays in place. Click in the composer to move the caret without editing text.
+stays in place. Click in the composer to move the caret. Hold <kbd>Shift</kbd>
+and click the other end of the text to select it. Some terminals reserve
+that gesture for their own text selection.
 
 Kuru sends one OSC 52 request to the terminal, including over a remote shell.
 It cannot confirm that the clipboard changed and never reads it. Some terminals

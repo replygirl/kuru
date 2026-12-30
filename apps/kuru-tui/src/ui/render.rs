@@ -15,7 +15,9 @@ use unicode_width::UnicodeWidthStr;
 
 use super::{
     KeyAction, KeyContext, Keys, Picker, View, counted, editor_height, editor_layout,
-    pointer::Targets, scene, theme, transcript::Origin,
+    pointer::{Control, Targets},
+    scene, theme,
+    transcript::Origin,
 };
 use theme::{Role, Theme};
 
@@ -411,7 +413,13 @@ pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mu
                 Rect::new(area.x, editor.bottom(), area.width, 1),
             );
         }
-        let height = draw_palette(frame, view, editor, editor.bottom().saturating_sub(1));
+        let height = draw_palette(
+            frame,
+            view,
+            editor,
+            editor.bottom().saturating_sub(1),
+            targets,
+        );
         editor.y += height;
         editor.height -= height;
         draw_tiny(frame, view, editor, targets);
@@ -430,7 +438,7 @@ pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mu
             return;
         }
     }
-    let covered = draw_palette(frame, view, area, bottom);
+    let covered = draw_palette(frame, view, area, bottom, targets);
     targets.overlay = Rect::new(area.x, bottom - covered, area.width, covered);
     if targets.overlay.intersects(screen.header) || view.picker.is_some() {
         targets.personal_recipient = false;
@@ -443,7 +451,7 @@ pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mu
         } else {
             area
         };
-        draw_picker(frame, view, bounds, picker);
+        draw_picker(frame, view, bounds, picker, targets);
     }
     let overlay = Rect::new(
         area.x.saturating_add(1),
@@ -475,7 +483,7 @@ fn draw_base(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &mut Targe
         Block::default().style(bg(theme, style(theme, TEXT), SURFACE)),
         side,
     );
-    draw_header(frame, view, screen.header);
+    draw_header(frame, view, screen.header, targets);
     targets.personal_recipient = draw_personal(frame, view, screen.header);
     if view.show_scene && view.transcript.is_empty() {
         draw_welcome(frame, view, screen.chat, targets);
@@ -1390,6 +1398,7 @@ fn draw_mentions(
     picker: &super::mentions::Picker,
     area: Rect,
     bottom: u16,
+    targets: &mut Targets,
 ) -> u16 {
     let available = usize::from(bottom.saturating_sub(area.y)).min(8);
     if available == 0 {
@@ -1409,6 +1418,7 @@ fn draw_mentions(
             view.keys.hint(KeyAction::ShowIgnored, "F10")
         )
     };
+    let mut toggle_cells = heading.width();
     let mut lines = Vec::new();
     let few_rows = available <= 1 + usize::from(picker.count() > 0);
     if status.is_empty() || heading.width() + status.width() + 3 <= usize::from(area.width) {
@@ -1417,6 +1427,7 @@ fn draw_mentions(
             heading.push_str(&status);
         }
     } else if few_rows {
+        toggle_cells = 0;
         heading = status;
     } else {
         lines.push((status, bold(theme, AMBER), false));
@@ -1424,6 +1435,7 @@ fn draw_mentions(
     if available > 1 || picker.count() == 0 {
         lines.insert(0, (heading, bold(theme, MINT), false));
     }
+    let first_path = lines.len();
     let count = picker.count().min(available - lines.len());
     let offset = picker
         .selected
@@ -1455,6 +1467,25 @@ fn draw_mentions(
         let row = Rect::new(area.x, top + i as u16, area.width, 1);
         frame.render_widget(Clear, row);
         let color = if active { RAISED } else { SURFACE };
+        if i == 0 && available > 1 && first_path > 0 && toggle_cells > 0 {
+            let prefix = if area.width >= 30 {
+                " @ Files · "
+            } else {
+                "@ "
+            };
+            targets.cells(
+                row,
+                prefix.width(),
+                toggle_cells - prefix.width(),
+                KeyAction::ShowIgnored,
+            );
+        }
+        if let Some(index) = i.checked_sub(first_path).map(|n| offset + n)
+            && let Some(path) = picker.path(index)
+            && row.width > 7
+        {
+            targets.button(row, Control::Path(index, path.to_owned()));
+        }
         frame.render_widget(
             Paragraph::new(clipped(&text, area.width.into())).style(bg(theme, fg, color)),
             row,
@@ -1463,7 +1494,13 @@ fn draw_mentions(
     height
 }
 
-fn draw_palette(frame: &mut Frame<'_>, view: &View, area: Rect, bottom: u16) -> u16 {
+fn draw_palette(
+    frame: &mut Frame<'_>,
+    view: &View,
+    area: Rect,
+    bottom: u16,
+    targets: &mut Targets,
+) -> u16 {
     use super::{commands::BusyAction, palette::Hit};
     if let Some(picker) = &view.mentions
         && !view.transcript_navigation.selection.keyboard
@@ -1472,7 +1509,7 @@ fn draw_palette(frame: &mut Frame<'_>, view: &View, area: Rect, bottom: u16) -> 
         && view.permission_rows.is_none()
         && view.picker.is_none()
     {
-        return draw_mentions(frame, view, picker, area, bottom);
+        return draw_mentions(frame, view, picker, area, bottom, targets);
     }
     let Some(list) = view.palette() else { return 0 };
     let count = list
@@ -1517,6 +1554,12 @@ fn draw_palette(frame: &mut Frame<'_>, view: &View, area: Rect, bottom: u16) -> 
             Hit::Value(value) => (value.as_str(), "", ""),
         };
         let width = usize::from(area.width).saturating_sub(mark.width() + policy.width());
+        if width > 1 {
+            targets.button(
+                Rect::new(area.x, top + row as u16, area.width, 1),
+                Control::Suggestion(offset + row, usage.to_owned()),
+            );
+        }
         let usage = clipped(usage, width);
         let left = width.saturating_sub(usage.width());
         let mut spans = vec![

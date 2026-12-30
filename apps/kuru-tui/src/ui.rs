@@ -717,6 +717,8 @@ impl View {
     }
 
     fn begin_operation(&mut self) {
+        // The same composer row changes meaning between send, join and queue.
+        self.targets.controls.clear();
         // The rename or fork is now owned by dispatch. Restore its underlying
         // draft before any busy edits or queue actions can take place.
         if let Some(((input, cursor, chips), edits)) = self.saved_input.take() {
@@ -866,6 +868,7 @@ impl View {
     }
 
     fn settle(&mut self) {
+        self.targets.controls.clear();
         self.close_busy_roster();
         self.queue.settled();
         self.operation_start = None;
@@ -1474,6 +1477,10 @@ impl View {
     }
 
     fn modal_input(&self) -> bool {
+        self.picker.is_some() || self.dialog_open()
+    }
+
+    fn dialog_open(&self) -> bool {
         self.images.panel.is_some()
             || self.account.reviewing
             || self.review.is_some()
@@ -1482,7 +1489,6 @@ impl View {
             || self.instruction_prompt.is_some()
             || self.permission_prompt.is_some()
             || self.permission_rows.is_some()
-            || self.picker.is_some()
     }
 
     fn idle_composer(&self) -> bool {
@@ -1594,9 +1600,15 @@ impl View {
             {
                 match event.kind {
                     crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
-                        if event.modifiers.is_empty() =>
+                        if event.modifiers.is_empty() || event.modifiers == KeyModifiers::SHIFT =>
                     {
-                        if let Some(command) = self.recent_command(event.column, event.row) {
+                        if event.modifiers == KeyModifiers::SHIFT {
+                            return (self.place_caret(event.column, event.row, true), None);
+                        }
+                        if let Some(command) = self
+                            .control_command(event.column, event.row)
+                            .or_else(|| self.recent_command(event.column, event.row))
+                        {
                             return (true, Some(command));
                         }
                         return (self.click(event.column, event.row), None);
@@ -6137,6 +6149,7 @@ async fn dispatch_command(
     reason = "unexpected fixture branches must fail the test"
 )]
 mod tests {
+    mod controls;
     mod details;
     mod editing;
     mod message_selection;

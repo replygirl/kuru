@@ -1,5 +1,5 @@
 //! Selection and preview share the live picker's options and bindings.
-use super::*;
+use super::{dock::shortcuts, *};
 
 fn version_caption(view: &View, selected: &str, width: u16) -> Option<String> {
     use kuru_core::{Mode, ModeProfile, ModeVersion};
@@ -28,7 +28,13 @@ fn version_caption(view: &View, selected: &str, width: u16) -> Option<String> {
     Some(clipped(&text, usize::from(width)))
 }
 
-pub(super) fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect, picker: Picker) {
+pub(super) fn draw_picker(
+    frame: &mut Frame<'_>,
+    view: &View,
+    area: Rect,
+    picker: Picker,
+    targets: &mut Targets,
+) {
     let theme = &view.theme;
     let options = view.options();
     let modes = picker == Picker::Modes;
@@ -88,7 +94,13 @@ pub(super) fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect, picker
     let mut heading = Line::from(Span::raw(clipped(&title, budget)));
     if heading.width() + close.width() < budget {
         heading.push_span(" ".repeat(budget - heading.width() - close.width()));
-        heading.push_span(Span::raw(close));
+        targets.label(
+            Rect::new(popup.x + 1, popup.y, popup.width - 2, 1),
+            budget - close.width(),
+            &close,
+            KeyAction::PickerCancel,
+        );
+        heading.push_span(Span::raw(close.clone()));
     }
     let inner = inset(sheet(frame, theme, popup, heading, color), 1, 0);
     if inner.height == 0 || inner.width == 0 {
@@ -203,6 +215,23 @@ pub(super) fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect, picker
             columns[0],
             &mut selected,
         );
+        // Ratatui chooses the first visible row while rendering the list.
+        // Respect that exact offset after filtering and keyboard scrolling.
+        let list = columns[0];
+        if list.width >= 6 {
+            for (index, value) in options
+                .iter()
+                .enumerate()
+                .skip(selected.offset())
+                .take(usize::from(list.height))
+            {
+                let y = list.y + (index - selected.offset()) as u16;
+                targets.button(
+                    Rect::new(list.x, y, list.width, 1),
+                    Control::Pick(picker, index, value.clone()),
+                );
+            }
+        }
     }
     if let Some(preview_area) = columns.get(1)
         && let Some(mode) = options.get(view.selected)
@@ -210,7 +239,7 @@ pub(super) fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect, picker
         preview(frame, view, inset(*preview_area, 1, 0), mode);
     }
     let guide = if view.picker == Some(Picker::Themes) && rows[2].width >= 42 {
-        legend!(view.keys, " ", PickerPrevious/PickerNext => "↑↓", " preview · ", PickerAccept => "↵", " apply for run · ", PickerCancel => "Esc", " back")
+        shortcuts!(targets, rows[2],view.keys, " ", PickerPrevious/PickerNext => "↑↓", " preview · ", PickerAccept => "↵", " apply for run · ", PickerCancel => "Esc", " back")
     } else if view.picker == Some(Picker::Sessions) {
         if rows[2].width >= 53 {
             legend!(view.keys, " ", Remove => "Del", " remove · ", Restore => "Ctrl+R", " restore · ", Rename => "Ctrl+L", " rename · ", PickerCancel => "Esc", " back")
@@ -218,10 +247,26 @@ pub(super) fn draw_picker(frame: &mut Frame<'_>, view: &View, area: Rect, picker
             legend!(view.keys, " ", Remove => "Del", " remove · ", Restore => "^R", " restore\n ", Rename => "^L", " rename · ", PickerCancel => "Esc", " back")
         }
     } else if rows[2].width >= 54 && view.picker != Some(Picker::NoteOwners) {
-        legend!(view.keys, " ", PickerPrevious/PickerNext => "↑↓", " move · ", PickerAccept => "↵", " selects · ", PickerCancel => "Esc", " back · saved for project")
+        shortcuts!(targets, rows[2],view.keys, " ", PickerPrevious/PickerNext => "↑↓", " move · ", PickerAccept => "↵", " selects · ", PickerCancel => "Esc", " back · saved for project")
     } else {
-        legend!(view.keys, " ", PickerAccept => "↵", " selects · ", PickerCancel => "Esc", " back")
+        shortcuts!(targets, rows[2],view.keys, " ", PickerAccept => "↵", " selects · ", PickerCancel => "Esc", " back")
     };
+    if picker == Picker::Sessions {
+        // The session lifecycle actions still require their keyboard gestures.
+        for (i, line) in guide.lines().take(usize::from(rows[2].height)).enumerate() {
+            if line.ends_with(close.trim()) {
+                targets.label(
+                    Rect {
+                        y: rows[2].y + i as u16,
+                        ..rows[2]
+                    },
+                    line.width() - close.trim().width(),
+                    close.trim(),
+                    KeyAction::PickerCancel,
+                );
+            }
+        }
+    }
     let mut footer = ratatui::text::Text::from(guide);
     if modes
         && rows[2].height >= 2
