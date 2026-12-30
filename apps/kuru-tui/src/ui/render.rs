@@ -21,6 +21,7 @@ use theme::{Role, Theme};
 
 mod cards;
 pub(super) use cards::linear_result;
+mod detail;
 mod dock;
 use dock::{draw_footer, window_provenance};
 mod chrome;
@@ -481,6 +482,7 @@ fn draw_base(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &mut Targe
     } else {
         draw_conversation(frame, view, screen.chat, targets);
     }
+    detail::draw(frame, view, screen.chat, targets);
     draw_preview(frame, view, screen.preview);
     draw_status(frame, view, screen.status);
     screen

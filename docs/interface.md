@@ -459,7 +459,15 @@ arguments, waiting for a graphical editor and privacy.
 ### Selection and terminal clipboard
 
 Click targets come from the completed frame. A bar marks the selected public
-message even with color and motion disabled. Header clicks toggle tool cards.
+message even with color and motion disabled. Click a turn number, speaker
+or token count to inspect the exchange in place. Click the same target again
+or press Escape to dismiss the detail. Tool card headers still toggle the card.
+
+On wide screens, click a name in the parts sidebar to highlight that part,
+see its role and read a short excerpt of its latest public reply in this
+session. Shared replies name the joint speaker. Looking up older replies
+keeps your reading position, draft and conversation focus intact.
+
 Composer clicks reuse the grapheme and wrapping rules used for keyboard
 movement. A compact paste treats each edge as a caret position.
 

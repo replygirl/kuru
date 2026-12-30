@@ -314,7 +314,7 @@ pub(super) fn draw_welcome(frame: &mut Frame<'_>, view: &View, area: Rect, targe
     let space = inset(main, padding(main.width), u16::from(main.height > 22));
     let rich = space.width >= 74 && space.height >= 21;
     if rail.width > 0 {
-        draw_parts(frame, view, rail, true);
+        draw_parts(frame, view, rail, true, targets);
     }
     targets.welcome = !view.modal_input() && space.width >= 36 && space.height >= 7;
     let has_recent = targets.welcome && view.recent.as_ref().is_some_and(|rows| !rows.is_empty());
@@ -498,7 +498,13 @@ fn shortcuts(frame: &mut Frame<'_>, view: &View, area: Rect) {
 
 /// Use only activity announced for this operation. The speaker id alone can
 /// still name the previous reply while the next one is starting.
-pub(super) fn draw_parts(frame: &mut Frame<'_>, view: &View, area: Rect, welcome: bool) {
+pub(super) fn draw_parts(
+    frame: &mut Frame<'_>,
+    view: &View,
+    area: Rect,
+    welcome: bool,
+    targets: &mut Targets,
+) {
     if area.width < 16 || area.height < 3 {
         return;
     }
@@ -577,7 +583,10 @@ pub(super) fn draw_parts(frame: &mut Frame<'_>, view: &View, area: Rect, welcome
         let id = &view.parts[i].0;
         let selected = scene::working(view, id);
         let tint = scene::part_style(view, i);
-        let (mark, style) = if selected {
+        let inspecting = view.inspecting_part(id);
+        let (mark, style) = if inspecting {
+            ("▌", tint.add_modifier(Modifier::BOLD | Modifier::REVERSED))
+        } else if selected {
             ("●", tint.add_modifier(Modifier::BOLD))
         } else if view.part_activity.get(id).is_some_and(|v| v == "error") {
             ("!", bold(theme, ROSE))
@@ -596,6 +605,15 @@ pub(super) fn draw_parts(frame: &mut Frame<'_>, view: &View, area: Rect, welcome
         );
         let label = Span::styled(format!("{mark} {name}"), style);
         let line = row(inner, (y + stride - 1) as u16);
+        let hit = if welcome {
+            line
+        } else {
+            Rect {
+                width: label.width() as u16,
+                ..line
+            }
+        };
+        targets.parts.push((hit, id.clone()));
         if welcome && role.width() + label.width() < width {
             ends(
                 frame,

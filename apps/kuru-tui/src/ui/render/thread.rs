@@ -716,6 +716,11 @@ fn window(view: &View, mut area: Rect) -> Rect {
 }
 
 pub(in crate::ui) fn clamp_scroll(view: &mut View, mut size: Rect) {
+    if let Some(super::super::detail::Detail::Turn(selection)) = view.detail
+        && selection.range(&view.transcript).is_none()
+    {
+        view.detail = None;
+    }
     if view.voice.visible() && size.height > 0 {
         size.y += 1;
         size.height -= 1;
@@ -853,6 +858,25 @@ struct Painting<'a, 'b> {
 }
 
 impl Painting<'_, '_> {
+    fn exchange(&mut self, rect: Rect, group: &Exchange, index: usize) {
+        if rect.is_empty() {
+            return;
+        }
+        let items = &self.view.transcript.items;
+        if matches!(items[index].origin, Origin::Notice | Origin::Shell) {
+            return;
+        }
+        let exchange = super::super::detail::Exchange {
+            first: items[group.range.start].projection,
+            last: items[group.range.end - 1].projection,
+            number: group.number,
+            live: group.live.is_some(),
+        };
+        self.targets
+            .exchanges
+            .push((rect, exchange, items[index].projection));
+    }
+
     fn message(&mut self, index: usize, msg: &mut Message, group: &Exchange) {
         let view = self.view;
         let theme = &view.theme;
@@ -935,6 +959,19 @@ impl Painting<'_, '_> {
                     first.line = Line::from(label);
                 }
             }
+            if start == 0
+                && let Some(first) = flow.rows.front()
+            {
+                self.exchange(
+                    Rect {
+                        width: first.line.width().min(usize::from(rect.width)) as u16,
+                        height: 1,
+                        ..rect
+                    },
+                    group,
+                    index,
+                );
+            }
             markdown::paint(self.frame, view, rect, flow.rows);
             if item.selectable() {
                 let mut bounds = rect;
@@ -967,6 +1004,18 @@ impl Painting<'_, '_> {
                 },
                 &mut msg.cards,
             );
+            if msg.metadata.is_some() {
+                // Card headers have their own actions and bodies deliberately
+                // do nothing. Only the preceding facts inspect the exchange.
+                let end = msg
+                    .cards
+                    .first()
+                    .map_or(msg.details.height, |c| c.rows.start);
+                for (i, row) in flow.rows.iter().take(end.saturating_sub(start)).enumerate() {
+                    let width = row.line.width().min(usize::from(rect.width)) as u16;
+                    self.exchange(Rect::new(rect.x, rect.y + i as u16, width, 1), group, index);
+                }
+            }
             for card in &msg.cards {
                 if let Some(row) = card.rows.start.checked_sub(start)
                     && row < flow.rows.len()
@@ -1166,6 +1215,7 @@ pub(super) fn draw_conversation(
                 vertical(paint.frame, area.x, area, "│", style(theme, MINT));
                 if let Some((rect, _)) = live.visible(content, offset) {
                     paint.live(rect);
+                    paint.exchange(Rect { height: 1, ..rect }, group, group.range.end - 1);
                 }
             }
             if let Some(end) = group.divider_end
@@ -1232,7 +1282,7 @@ pub(super) fn draw_conversation(
                     gap.y = gap.bottom() - need;
                     gap.height = need;
                 }
-                chrome::draw_parts(paint.frame, view, gap, false);
+                chrome::draw_parts(paint.frame, view, gap, false, paint.targets);
             }
         }
         if total > usize::from(content.height) && main.width > 4 && content.height > 1 {

@@ -13,6 +13,10 @@ pub(super) struct Targets {
     pub(super) welcome: bool,
     pub(super) sessions: Rect,
     pub(super) recent: Vec<(Rect, String)>,
+    pub(super) exchanges: Vec<(Rect, super::detail::Exchange, uuid::Uuid)>,
+    pub(super) parts: Vec<(Rect, String)>,
+    pub(super) detail: Rect,
+    pub(super) close_detail: Rect,
     pub(super) messages: Vec<(Rect, uuid::Uuid)>,
     /// A partially visible prompt keeps its keyboard action even if
     /// the button itself is outside the viewport.
@@ -40,10 +44,18 @@ pub(super) struct Targets {
 }
 
 impl Targets {
+    pub(super) fn clear_details(&mut self) {
+        self.parts.clear();
+        self.exchanges.clear();
+        self.detail = Rect::default();
+        self.close_detail = Rect::default();
+    }
+
     pub(super) fn clear(&mut self) {
         self.welcome = false;
         self.sessions = Rect::default();
         self.recent.clear();
+        self.clear_details();
         self.messages.clear();
         self.prompts.clear();
         self.latest = Rect::default();
@@ -107,6 +119,7 @@ impl View {
     }
 
     pub(super) fn jump_to_latest(&mut self) {
+        self.detail = None;
         let nav = &mut self.transcript_navigation;
         nav.epoch = nav.epoch.wrapping_add(1);
         nav.restore = None;
@@ -121,6 +134,7 @@ impl View {
             || !self.show_scene
             || !self.transcript.is_empty()
             || self.targets.overlay.contains(point)
+            || self.targets.detail.contains(point)
             || !self.idle_composer()
         {
             return None;
@@ -143,10 +157,19 @@ impl View {
     pub(super) fn click(&mut self, column: u16, row: u16) -> bool {
         let point = Position::new(column, row);
         let targets = &self.targets;
-        if targets.overlay.contains(point) {
+        if self.modal_input() || targets.overlay.contains(point) {
+            return false;
+        }
+        if targets.detail.contains(point) {
+            if targets.close_detail.contains(point) {
+                self.detail = None;
+                self.transcript_navigation.end_selection();
+                return true;
+            }
             return false;
         }
         if targets.input.contains(point) {
+            self.detail = None;
             let x = usize::from(column - targets.input.x);
             let y = targets.scroll + usize::from(row - targets.input.y);
             let (projected, _) = self.paste_chips.project(&self.input, self.cursor);
@@ -161,6 +184,16 @@ impl View {
         }
         if self.mentions.is_some() || self.palette().is_some() {
             return false;
+        }
+        if let Some((_, id)) = targets.parts.iter().find(|(area, _)| area.contains(point)) {
+            return self.inspect_part(id.clone());
+        }
+        if let Some(&(_, exchange, projection)) = targets
+            .exchanges
+            .iter()
+            .find(|(area, ..)| area.contains(point))
+        {
+            return self.inspect_exchange(exchange, projection);
         }
         if targets.latest.contains(point) {
             self.jump_to_latest();
@@ -180,6 +213,7 @@ impl View {
                 .any(|card| card.card.id == *id && card.anchor.is_some())
         {
             self.transcript_navigation.end_selection();
+            self.detail = None;
             self.selected_tool_card = Some(id.clone());
             self.toggle_tool_card();
             self.transcript_navigation.card_focus = true;
@@ -195,6 +229,7 @@ impl View {
                 .iter()
                 .find(|item| item.projection == *projection && item.selectable())
         {
+            self.detail = None;
             self.edits.deselect();
             self.transcript_navigation
                 .select_message(item.id.clone(), false);
