@@ -2900,6 +2900,49 @@ fn touched() { check(3); }
         )]
     );
 
+    // A subprocess test can observe a heading without naming its renderer.
+    // Match the actual changed lines, including a multi-line alternative.
+    let renderer = "apps/kuru-tui/src/panel.rs";
+    let panel = r#"fn heading(empty: bool) {
+    draw("Another section");
+    draw(if empty {
+        "Start a session"
+    } else {
+        "Saved sessions"
+    });
+}
+"#;
+    let readers = r#"#[test]
+fn old_heading() { expect("Saved sessions"); }
+fn check_heading() { expect("Recent sessions"); }
+#[test]
+fn new_heading() { check_heading(); }
+#[test]
+fn neighbor() { expect("Start a session"); }
+#[test]
+fn unchanged() { expect("Another section"); }
+#[test]
+fn incomplete() { expect("Recent"); }
+#[test]
+fn touched() { check(1); }
+"#;
+    repo.write(renderer, panel);
+    repo.write(consumer, readers);
+    let before = tree().await;
+    repo.write(
+        renderer,
+        &panel.replace("Saved sessions", "Recent sessions"),
+    );
+    assert_eq!(
+        select_for(&before, &tree().await, task, "ok", 0).await,
+        [format!("run {task}")]
+    );
+    repo.write(consumer, &readers.replace("check(1)", "check(2)"));
+    assert_eq!(
+        select_for(&before, &tree().await, task, "ok", 0).await,
+        [format!("run {task} -- -- new_heading old_heading touched")]
+    );
+
     // A native test sees only the assembled status line. The same label
     // can move or disappear without changing any Rust references.
     let captions = r#"fn caption(running: bool, path: &str) -> String {

@@ -123,21 +123,27 @@ function label_reader() {
     if (name in tests) uses_label[name] = 1
     else if (unit) helper_reader[unit, name] = 1
 }
-function labels(line,    token, keys, i, n, choice, counted) {
+function labels(line, edited,    token, keys, i, n, choice, counted) {
     # A formatter may reorder fields while leaving status words unchanged.
     # Bare nouns such as "turn" are common elsewhere in Rust. An inline
     # pair of alternatives counts only with a rendered decimal prefix.
     choice = diff && !data
     if (choice) {
         counted = match(line, /[{] *"[^"\\]+" *[}] *else *[{] *"[^"\\]+" *[}]/)
-        if (!counted && !match(line, /=> *"[^"\\]+"/)) return
-        line = substr(line, RSTART, RLENGTH)
+        if (counted || match(line, /=> *"[^"\\]+"/)) {
+            line = substr(line, RSTART, RLENGTH)
+        } else if (edited && !test_unit && line !~ /^ *\/\//) {
+            # Only match multiword labels on the edited lines. Slash-only
+            # values in calls may be RPC methods with their own trace.
+            choice = 0
+        } else return
     }
     while (match(line, /"[^"\\]+"/)) {
         token = substr(line, RSTART + 1, RLENGTH - 2)
         line = substr(line, RSTART + RLENGTH)
         if (diff) {
-            if (choice ? length(token) < 4 : (length(token) < 5 || token !~ /[ \/]/)) continue
+            if (length(token) < (choice ? 4 : 5)) continue
+            if (!choice && (data ? token !~ /[ \/]/ : token !~ /[^ ] +[^ ]/)) continue
             if (counted) {
                 counts = 1
                 token = SUBSEP token
@@ -281,7 +287,8 @@ function scan(line, edited,    id, token, rest, before, form, on_self, callee) {
     if (!workspace && index(line, "\"")) {
         if (data) labels(line)
         else if (diff) {
-            if (name && !(name in tests) && (index(line, "=>") || index(line, "else"))) labels(line)
+            if (name && !(name in tests) && (edited || index(line, "=>") || index(line, "else")))
+                labels(line, edited)
         } else if (has_labels && name) labels(line)
     }
     if (name && (arm || (binaries && index(line, "\"")) || index(line, "Command::") || index(line, ".args([")))
@@ -436,7 +443,7 @@ function binary(line,    fields) {
         removed = 0
     }
     wire_edit(substr($0, 2))
-    if (!workspace && name && !(name in tests)) labels(substr($0, 2))
+    if (!workspace && name && !(name in tests)) labels(substr($0, 2), 1)
     if (name) mark_edit()
     next
 }
