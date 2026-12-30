@@ -1,6 +1,12 @@
+<script setup>
+import InstallMethods from "../.vitepress/theme/InstallMethods.vue";
+</script>
+
 # Installation & updates
 
-Kuru ships native executables for macOS, Linux and Windows, with the verified full-Dolt engine and its licenses included. Install with mise or your platform's bootstrap, then run `kuru`.
+Kuru ships native executables for macOS, Linux and Windows, with the verified full-Dolt engine and its licenses included. Choose a release installer or [build from source](#build-from-source), then run `kuru`.
+
+<InstallMethods />
 
 ## Install with mise
 
