@@ -233,6 +233,11 @@ fn recent_rows(
     roomy: bool,
 ) -> u16 {
     let theme = &view.theme;
+    // A floating dialog leaves the edges of its background readable.
+    // Never paint another session's title or prompt in those margins.
+    if !targets.welcome {
+        return 0;
+    }
     let entries = view.recent.as_deref().unwrap_or_default();
     ends(
         frame,
@@ -311,7 +316,7 @@ pub(super) fn draw_welcome(frame: &mut Frame<'_>, view: &View, area: Rect, targe
     if rail.width > 0 {
         draw_parts(frame, view, rail, true);
     }
-    targets.welcome = space.width >= 36 && space.height >= 7;
+    targets.welcome = !view.modal_input() && space.width >= 36 && space.height >= 7;
     let has_recent = targets.welcome && view.recent.as_ref().is_some_and(|rows| !rows.is_empty());
     if !rich {
         let shortcuts_height = u16::from(space.height >= 12) * 3;

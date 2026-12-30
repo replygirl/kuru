@@ -285,6 +285,27 @@ fn welcome_recents_respond_only_to_visible_rows_and_keep_the_draft() {
 }
 
 #[test]
+fn a_dialog_hides_previews_even_when_the_read_finishes_behind_it() {
+    for (width, height) in [(120, 35), (80, 24), (48, 19)] {
+        let mut view = fixture();
+        view.recent = Some(Vec::new());
+        view.open_picker(Picker::Models);
+        view.accept_recent(recent_fixture(&view));
+        let behind = paint(&mut view, width, height).join("\n");
+        assert!(!behind.contains("81e4c6d3") && !behind.contains("Inspect the change"));
+        assert!(!view.targets.welcome && view.targets.recent.is_empty());
+        view.key(key(KeyCode::Esc));
+        let back = paint(&mut view, width, height);
+        let area = view.targets.recent[0].0;
+        assert_eq!(row(&back, "Inspect the change"), area.y + 1);
+        assert_eq!(
+            view.recent_command(area.x, area.y).as_deref(),
+            Some("/resume 81e4c6d3-long-id")
+        );
+    }
+}
+
+#[test]
 fn welcome_recents_ignore_late_reads_and_an_unavailable_catalog() {
     let mut view = fixture();
     view.recent = Some(Vec::new());
