@@ -1644,33 +1644,77 @@ async fn verify_legacy_core_only_repair(
     let home = root.join("legacy isolated home");
     fs::create_dir(&install_dir)?;
     fs::create_dir(&home)?;
-    fs::write(install_dir.join("kuru"), b"legacy installed executable")?;
-    let old_script = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../packages/kuru-delivery/tests/fixtures/install-v0.4.2.sh");
-    let mut installer = Command::new("/bin/bash");
-    installer
-        .env_clear()
-        .env("HOME", &home)
-        .env("PATH", "/usr/bin:/bin")
-        .arg(old_script)
-        .args(["--version", version, "--target", target, "--release-base"])
-        .arg(releases)
-        .arg("--install-dir")
-        .arg(&install_dir);
-    let output = execute(&mut installer)
+    const PREVIOUS: &[u8] = b"legacy installed executable";
+    const LEGACY_LIMIT: u64 = 128 * 1024 * 1024;
+    let mut installed = install_dir.join("kuru");
+    fs::write(&installed, PREVIOUS)?;
+    let installer = |script: &str| {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/kuru-delivery")
+            .join(script);
+        let mut command = Command::new("/bin/bash");
+        command
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", "/usr/bin:/bin")
+            .arg(script)
+            .args(["--version", version, "--target", target, "--release-base"])
+            .arg(releases)
+            .arg("--install-dir")
+            .arg(&install_dir);
+        command
+    };
+    let core = releases.join(archive::archive_name(version, target)?);
+    let expanded = archive::release_inventory_bytes(fs::metadata(packaged)?.len())
+        .context("invalid expanded inventory")?;
+    let refusal = if fs::metadata(core)?.len() > LEGACY_LIMIT {
+        Some("local release asset exceeds size limit")
+    } else if expanded > LEGACY_LIMIT {
+        Some("expanded release archive exceeds size limit")
+    } else {
+        None
+    };
+    let output = execute(&mut installer("tests/fixtures/install-v0.4.2.sh"))
         .await
         .context("step: retained v0.4.1/v0.4.2 installer")?;
-    ensure!(
-        output.status.success(),
-        "retained v0.4.1/v0.4.2 installer could not install the new core: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let installed = install_dir.join("kuru");
     ensure!(
         !install_dir.join("share").exists(),
         "legacy installer unexpectedly installed support"
     );
-    verify_publication(&installed, &digest(packaged)?, developer).context("legacy installation")?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if let Some(reason) = refusal {
+        ensure!(
+            !output.status.success()
+                && stderr.contains(reason)
+                && fs::read(&installed)? == PREVIOUS,
+            "expected legacy installer to refuse the larger core without replacement: {stderr}"
+        );
+        let current = execute(&mut installer("support/install.sh"))
+            .await
+            .context("step: current installer after legacy size refusal")?;
+        ensure!(
+            current.status.success(),
+            "current installer failed after legacy refusal: {}",
+            String::from_utf8_lossy(&current.stderr)
+        );
+        let support = install_dir.join("share/kuru").join(version).join(target);
+        ensure!(
+            &shell_support::read_generated(&support)? == expected_support,
+            "current installer did not restore paired support"
+        );
+        // Exercise manual repair with the verified executable alone, as
+        // with a legacy core-only installation. Leave managed files behind.
+        let standalone = root.join("standalone bin");
+        fs::create_dir(&standalone)?;
+        fs::rename(&installed, standalone.join("kuru"))?;
+        installed = standalone.join("kuru");
+    } else {
+        ensure!(
+            output.status.success(),
+            "legacy installer rejected a compatible core: {stderr}"
+        );
+    }
+    verify_publication(&installed, &digest(packaged)?, developer).context("core-only repair")?;
 
     let repair = root.join("explicit user shell repair");
     let project = root.join("legacy repair project");
@@ -1706,10 +1750,10 @@ async fn verify_legacy_core_only_repair(
         }
         let output = execute(&mut generator)
             .await
-            .with_context(|| format!("step: legacy-upgraded Kuru generating {name}"))?;
+            .with_context(|| format!("step: core-only Kuru generating {name}"))?;
         ensure!(
             output.status.success() && output.stderr.is_empty(),
-            "legacy-upgraded Kuru could not generate {name} without authority: {}",
+            "core-only Kuru could not generate {name} without authority: {}",
             String::from_utf8_lossy(&output.stderr)
         );
         fs::write(repair.join(name), output.stdout)?;

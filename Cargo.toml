@@ -158,47 +158,9 @@ kuru-platform = { path = "packages/kuru-platform" }
 kuru-archive = { path = "packages/kuru-archive" }
 
 [profile.release]
-# Existing updaters bound the expanded archive, including both engines.
-opt-level = "z"
 lto = "thin"
 strip = true
 codegen-units = 1
-
-# Drawing and diffing terminal cells run on every frame.
-[profile.release.package.ratatui-core]
-opt-level = 3
-
-[profile.release.package.ratatui-widgets]
-opt-level = 3
-
-# Counting and fitting local history repeatedly tokenizes serialized requests.
-[profile.release.package.tiktoken-rs]
-opt-level = 3
-
-[profile.release.package.fancy-regex]
-opt-level = 3
-
-[profile.release.package.regex]
-opt-level = 3
-
-[profile.release.package.regex-automata]
-opt-level = 3
-
-# Keep verification, engine extraction and local dictation fast.
-[profile.release.package."sha2:0.11.0"]
-opt-level = 3
-
-[profile.release.package.flate2]
-opt-level = 3
-
-[profile.release.package."miniz_oxide:0.9.1"]
-opt-level = 3
-
-[profile.release.package."miniz_oxide:0.8.9"]
-opt-level = 3
-
-[profile.release.package.roest-whisper]
-opt-level = 3
 
 # Full-image update verification must also remain responsive in development.
 # Tests inherit this dependency optimization.

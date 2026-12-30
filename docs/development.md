@@ -2391,15 +2391,18 @@ The delivery package keeps three independent limits in `src/archive.rs`.
 | --- | ---: | --- |
 | `MAX_BUILD_BYTES` | 1 GiB | Private compiler snapshots, test-only mise ZIPs and Windows recovery copies |
 | `MAX_ARCHIVE_BYTES` | 512 MiB | Client downloads, expanded inventories and incoming replacements |
-| `MAX_RELEASE_BYTES` | 128 MiB | Signing inputs, new and retained packages and release verification |
+| `MAX_RELEASE_BYTES` | 256 MiB | Signing inputs, new and retained packages and release verification |
 
-Clients through v0.13.1 check both the download and the expanded inventory,
-including documentation and tar padding. Keep the first release carrying the
-larger client bound within their existing budget. See the
-[update transition](release.md#update-size-transition) before increasing it.
-The Cargo release profile optimizes for size with speed overrides for
-tokenization and regex matching, SHA-256, DEFLATE, Whisper and Ratatui.
-Check the overrides against `Cargo.lock` when changing these dependencies.
+Both download size and expanded inventory count. Include documentation,
+headers and padding when sizing a tar archive. The npm packages have a
+separate 160 MiB compressed limit, checked during candidate assembly and
+again before npm publication.
+
+The [v0.14.0 transition](release.md#update-size-transition) lets older
+installations reach the current profile. Release builds use Cargo's default
+speed optimization, thin LTO, one codegen unit and stripped symbols. Check
+startup, offline speech, token sizing and terminal rendering when changing
+these settings.
 
 Use `mise run build:release` and select the resulting executable by absolute
 path with `KURU_EMBEDDED_TEST_BINARY` for

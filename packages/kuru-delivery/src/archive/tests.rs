@@ -7,13 +7,15 @@ use files::symlink;
 #[test]
 fn inventory_includes_both_documents_headers_and_record_padding() {
     let exact = MAX_RELEASE_BYTES as u64 - 1024 - 3 * 512 - 2 * 512;
-    assert!(within_expanded_limit(exact, 1, 512));
-    assert!(!within_expanded_limit(exact + 1, 1, 512));
-    assert!(!within_expanded_limit(exact, 1, 513));
+    let limit = MAX_RELEASE_BYTES as u64;
+    assert_eq!(inventory_bytes(exact, 1, 512), Some(limit));
+    assert_eq!(inventory_bytes(exact + 1, 1, 512), Some(limit + 512));
+    assert_eq!(inventory_bytes(exact, 1, 513), Some(limit + 512));
     assert!(!fits_release_inventory(MAX_RELEASE_BYTES as u64));
     assert!(!fits_release_inventory(u64::MAX));
     assert!(fits_release_inventory(98_505_728));
-    assert!(!fits_release_inventory(156_759_512));
+    // An optimized CLI that the pre-transition packager rejected.
+    assert!(fits_release_inventory(156_759_512));
 }
 
 #[test]

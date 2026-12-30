@@ -232,6 +232,11 @@ Installation documentation SHALL name the supported completion shells, stable Un
 - **WHEN** an older client upgraded only the unchanged executable archive
 - **THEN** the docs show how to rerun the current installer to obtain managed support or generate and place matching user-managed shell/man bytes with the newly installed binary, without claiming that the older updater installed them.
 
+#### Scenario: Update across a release size change
+- **WHEN** a user with a direct installation through v0.13.1 wants a core above the old 128 MiB download or expansion limit
+- **THEN** both installation guides SHALL show the verified v0.14.0 intermediate command, the final target command and the current bootstrap alternative for the same installation directory.
+- **AND** package-manager installations SHALL retain their manager-specific upgrade instructions.
+
 ### Requirement: Lifecycle-hook documentation states authority and settlement limits
 
 User documentation SHALL describe every hook event, declaration order, typed input/output, supported decision, bound, trust requirement, permission revalidation, annotation visibility, failure and cancellation behavior, and platform support.

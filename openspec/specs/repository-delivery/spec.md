@@ -222,7 +222,7 @@ Current direct installers and the native updater SHALL verify and stage the sele
 - **WHEN** an install or update handles the shell support inventory
 - **THEN** They SHALL publish only its exact versioned support directory before the binary, then update a stable owned Unix man file by checked regular-file publication only after confirmed executable replacement.
 - **AND** They SHALL preserve the existing executable replacement receipt and report failed, uncertain or partial support publication without claiming a complete new installation. They MUST NOT modify shell profiles or unselected filesystem roots.
-- **AND** The existing three-member platform executable archive and its strict validation SHALL remain unchanged, so previously published clients can still upgrade the executable.
+- **AND** The existing three-member platform executable archive and its strict validation SHALL remain unchanged, so previously published clients can still upgrade the executable within their size limits.
 - **AND** New clients SHALL parse one bounded shell-support-format marker in the core README only after verifying the core archive; a verified unmarked historical README retains the legacy executable-only path, while a marked release requires its selected target's paired sidecar and malformed, duplicate or unsupported markers are rejected.
 - **AND** Current release packaging and verification MUST require the supported marker in every new core archive.
 
@@ -247,8 +247,13 @@ Current direct installers and the native updater SHALL verify and stage the sele
 - **THEN** release assembly or installation refuses it without weakening the three-member core archive inventory.
 
 #### Scenario: Upgrade from an older strict reader
-- **WHEN** an already-published v0.4.1 or v0.4.2 updater selects a new release
-- **THEN** its unchanged three-member core archive remains acceptable; missing shell assets are not misrepresented as installed, and a current verified installer or the new binary's pure local generation offers explicit repair.
+- **WHEN** an already-published v0.4.1 or v0.4.2 updater selects a release within its download and expansion limits
+- **THEN** its unchanged three-member core archive remains acceptable. Missing shell assets are never reported as installed. A current verified installer or the new binary's pure local generation offers explicit repair.
+
+#### Scenario: Upgrade past the original receiver limit
+- **WHEN** a directly installed client through v0.13.1 encounters a core beyond its 128 MiB download or expansion limit
+- **THEN** rejection preserves the existing executable. The verified v0.14.0 release MUST remain available within both old limits for each supported target so users can update through it to the larger release.
+- **AND** the current verified bootstrap SHALL also install the larger release and its paired support directly. The actual previous release's own updater MUST continue to install each candidate during native acceptance.
 
 #### Scenario: New direct installation
 - **WHEN** a current Unix or Windows bootstrap installs a release with support envelopes into an explicit destination
