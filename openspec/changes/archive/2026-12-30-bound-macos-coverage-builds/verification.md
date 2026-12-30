@@ -1,0 +1,7 @@
+# Verification
+
+## 1. Coverage test profile
+
+- [x] 1.1 @regression (agent) exercise the checked coverage partition settings and seed identity in the delivery workflow tests -> The workflow test rejected the old profile and separately caught the missing seed key input. After the fix, all 547 enabled delivery tests passed. Four opt-in installation checks were outside this local run. Formatting, actionlint, repository checks, delivery Clippy and the docs build and link checks passed.
+- [x] 1.2 @integration (agent) run the instrumented embedded runtime suite on macOS and inspect the application and profile -> On macOS Arm64, the instrumented CLI including the approval controls measured 245,644,208 bytes against the 268,435,456-byte limit. All ten embedded-runtime tests passed, including exact verification of a separate developer test payload at installation and update and offline conversation recovery. The checked child alone recorded 29 lines in main.rs and 152 in cli.rs. Seven native terminal cases passed using the same profile and instrumented supervisor. LLVM read the matching CLI profiles with counts in the inspection, approval, controls and transcript paths.
+- [~] 1.3 @runtime (agent) inspect the merged workflow on GitHub Actions macOS and its required CI gate -> defer: The instrumented partitions run on pushes to main after the required archive. Follow the exact merged revision through packaging and the 95% coverage gate.

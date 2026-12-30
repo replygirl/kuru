@@ -1648,7 +1648,7 @@ fn native_workflow_partitions_every_os_and_keeps_the_aggregate_fail_closed() {
     for required in [
         "uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0",
         "path: ${{ runner.temp }}/kuru-coverage-seed\n",
-        "key: kuru-coverage-seed-v1-${{ inputs.os }}-${{ env.KURU_NATIVE_MODE }}-${{ hashFiles('Cargo.toml', 'apps/*/Cargo.toml', 'packages/*/Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'mise.toml', 'mise.lock') }}",
+        "key: kuru-coverage-seed-v1-${{ inputs.os }}-${{ env.KURU_NATIVE_MODE }}-${{ env.CARGO_PROFILE_TEST_DEBUG }}-${{ hashFiles('Cargo.toml', 'apps/*/Cargo.toml', 'packages/*/Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'mise.toml', 'mise.lock') }}",
         "restore-keys: kuru-coverage-seed-v1-${{ inputs.os }}-${{ env.KURU_NATIVE_MODE }}-",
     ] {
         assert!(restore.contains(required), "seed restore lost {required}");
@@ -1751,8 +1751,18 @@ fn native_workflow_partitions_every_os_and_keeps_the_aggregate_fail_closed() {
         deadlines,
         [format!("      KURU_COVERAGE_JOB_MINUTES: {}", timeout[0])]
     );
-    // The Linux secret-store leg and the other runners run the same
-    // partition under an identical environment, selected by runner.os.
+    // Both steps must inherit the profile that keyed the dependency seed.
+    // Instrumented macOS and Ubuntu share the smaller test build.
+    let profiles: Vec<_> = shards
+        .lines()
+        .filter(|line| line.trim_start().starts_with("CARGO_PROFILE_TEST_DEBUG:"))
+        .collect();
+    assert_eq!(
+        profiles,
+        [
+            "      CARGO_PROFILE_TEST_DEBUG: ${{ (inputs.os == 'ubuntu-latest' || inputs.os == 'macos-latest') && '0' || 'line-tables-only' }}"
+        ]
+    );
     let other = named_step(&steps, "Run one checked coverage partition");
     let linux = named_step(
         &steps,
@@ -1763,9 +1773,6 @@ fn native_workflow_partitions_every_os_and_keeps_the_aggregate_fail_closed() {
     ));
     assert!(linux.contains("if: runner.os == 'Linux'"));
     assert_eq!(step_env(other), step_env(linux));
-    assert!(step_env(other).contains(
-        "CARGO_PROFILE_TEST_DEBUG: ${{ runner.os == 'Linux' && '0' || 'line-tables-only' }}\n"
-    ));
     // An older successful attempt must not stand in for a partition whose
     // latest attempt failed: the merge runs even after failures, then
     // refuses before any other step unless every partition job succeeded.

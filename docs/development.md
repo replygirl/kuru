@@ -575,13 +575,13 @@ and installation job import the source-built engine from the
 `dolt-windows-arm64` job before building (see
 [source-built engine inputs](#source-built-engine-inputs)).
 
-Ubuntu's partition steps disable Rust test-profile debug information to
-keep compiler metadata within the private snapshot budget. The value is
-part of the test-profile identity and artifact inventory on which every
-partition's receipt must agree. Coverage maps, the full test graph, and the
-merged line threshold remain enabled. Panic text is retained, but Ubuntu coverage
-backtraces may omit source file and line details; use a focused local run or
-another native job when those details are needed.
+Ubuntu and macOS coverage partitions disable Rust test-profile debug
+information to keep the instrumented executable within the
+[private copy limit](#change-checks). Each OS's partitions must agree on
+the test profile and artifact inventory. The full test graph, LLVM coverage
+maps and counters, and merged line threshold stay enabled. Panic messages
+remain available, but backtraces on these jobs may omit file names and
+line numbers. Use a focused local run for those details.
 
 CI installs only each job's tools before task activation, disables automatic
 installation of unrelated root tools, and uses `MISE_NO_HOOKS=1` because validation jobs do not create Git
@@ -2480,7 +2480,8 @@ uninstrumented) target directories live at one fixed path in
 never restored from a cache. Instead, a separate dependency seed per OS and mode
 is restored under `${{ runner.temp }}`. Its key includes the workspace and
 member Cargo manifests, Cargo lockfile, Rust toolchain and root mise
-configuration and lockfile. Profile or feature edits can therefore publish
+configuration and lockfile. The native test workflow also includes the
+shard's test-profile debug setting. Profile or feature edits can publish
 a fresh seed even when Cargo.lock stays unchanged. The OS and mode prefix
 still allows partial reuse. Before the first build the orchestrator imports
 only allow-listed outputs of non-workspace dependencies. It never imports workspace
