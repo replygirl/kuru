@@ -184,8 +184,13 @@ MUST preserve draft text and modal ownership.
 
 #### Scenario: Prompt ownership
 
-- **WHEN** a permission, instruction or picker overlay owns the screen
+- **WHEN** a permission or instruction overlay owns the screen
 - **THEN** clicks cannot answer it or change the underlying draft or transcript selection.
+
+#### Scenario: Menu ownership
+
+- **WHEN** a picker, path list or command palette owns the interaction
+- **THEN** only visible entries and applicable controls respond. Covered conversation targets remain inactive.
 
 ### Requirement: Copy only original public text on request
 
@@ -286,3 +291,17 @@ The interactive terminal SHALL highlight the chosen sidebar part and show its ro
 
 - **WHEN** the session or roster changes during a lookup
 - **THEN** no stale result can appear under a different part or conversation.
+
+### Requirement: Direct toolbar and menu selection
+
+Visible shortcut labels and menu entries SHALL target the displayed action or choice in the active context. A click MUST keep the existing restrictions on remapping, draft delivery, provider access and review ownership. Clipped, obsolete or hidden targets and released mouse capture MUST NOT trigger a different action.
+
+#### Scenario: Choose a setting
+
+- **WHEN** a reader clicks a toolbar setting and then an item in the filtered picker
+- **THEN** the ordinary picker applies the displayed item and the draft stays intact.
+
+#### Scenario: Insert suggestions
+
+- **WHEN** a person clicks a visible command suggestion or file result
+- **THEN** the selected suggestion fills the editor without executing a command or reading the selected file.

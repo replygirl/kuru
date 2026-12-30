@@ -644,6 +644,32 @@ fn facts<'a>(
 
 const SIDE_KEYS: [&str; 2] = ["F6 next  Shift+F6 previous", "F7 toggle     F8 stop read"];
 
+/// Only the generated tool legend passes through here. Match complete
+/// labels in the visible, wrapped rows, never text in a tool's output.
+fn call_buttons(view: &View, targets: &mut Targets, area: Rect, label: &str) {
+    for (action, usual, tail) in [
+        (KeyAction::NextTool, "F6", " next"),
+        (KeyAction::PreviousTool, "Shift+F6", " previous"),
+        (KeyAction::ToggleTool, "F7", " toggle"),
+        (KeyAction::CancelRead, "F8", " stop read"),
+    ] {
+        let key = view.keys.hint(action, usual);
+        for (x, _) in label.match_indices(key) {
+            let before = &label[..x];
+            if (before.is_empty() || before.ends_with(' '))
+                && label[x + key.len()..].starts_with(tail)
+            {
+                targets.cells(
+                    area,
+                    before.width(),
+                    key.width() + tail.width(),
+                    Control::Tool(action, view.selected_tool_card.clone()),
+                );
+            }
+        }
+    }
+}
+
 fn call_keys(view: &View, width: u16, capture: Capture) -> Flow<'_> {
     let mut flow = Flow::new(view, usize::from(width), capture);
     let theme = &view.theme;
@@ -1259,7 +1285,20 @@ pub(super) fn draw_conversation(
                 free = rect.bottom();
                 let keys = SIDE_KEYS[start..]
                     .iter()
-                    .map(|line| Line::styled(*line, style(theme, MUTED)))
+                    .take(usize::from(rect.height))
+                    .enumerate()
+                    .map(|(i, line)| {
+                        call_buttons(
+                            view,
+                            paint.targets,
+                            Rect {
+                                y: rect.y + i as u16,
+                                ..rect
+                            },
+                            line,
+                        );
+                        Line::styled(*line, style(theme, MUTED))
+                    })
                     .collect::<Vec<_>>();
                 paint.frame.render_widget(Paragraph::new(keys), rect);
             } else {
@@ -1271,6 +1310,19 @@ pub(super) fn draw_conversation(
                         take: usize::from(rect.height),
                     },
                 );
+                for (i, row) in flow.rows.iter().enumerate() {
+                    if let [span] = row.line.spans.as_slice() {
+                        call_buttons(
+                            view,
+                            paint.targets,
+                            Rect {
+                                y: rect.y + i as u16,
+                                ..rect
+                            },
+                            &span.content,
+                        );
+                    }
+                }
                 markdown::paint(paint.frame, view, rect, flow.rows);
             }
         }

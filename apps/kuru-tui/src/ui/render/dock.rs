@@ -13,7 +13,7 @@ pub(super) struct Dock {
     numbered: bool,
     queue: u16,
     hint: u16,
-    controls: Vec<Line<'static>>,
+    controls: Toolbar,
 }
 
 impl Dock {
@@ -45,7 +45,7 @@ impl Dock {
         };
         let rows = editor_height(view, input_width).max(if short { 1 } else { 2 });
         let draft = rows + 1 + queue + hint;
-        let facts = controls.len() as u16;
+        let facts = controls.rows.len() as u16;
         let height = if side.is_empty() {
             draft + facts
         } else {
@@ -74,7 +74,7 @@ impl Dock {
         }
         let theme = &view.theme;
         let (mut region, side) = main_and_side(area);
-        let count = self.controls.len() as u16;
+        let count = self.controls.rows.len() as u16;
         let facts = if side.is_empty() {
             // Preserve input plus one line of context-sensitive shortcuts.
             let n = count.min(region.height.saturating_sub(2));
@@ -87,7 +87,16 @@ impl Dock {
             let n = side.height.min(count);
             inset(Rect::new(side.x, side.bottom() - n, side.width, n), 2, 0)
         };
-        frame.render_widget(Paragraph::new(self.controls), facts);
+        if !held(view) {
+            for (mut rect, action) in self.controls.buttons {
+                if rect.right() <= facts.width && rect.y < facts.height {
+                    rect.x += facts.x;
+                    rect.y += facts.y;
+                    targets.button(rect, action);
+                }
+            }
+        }
+        frame.render_widget(Paragraph::new(self.controls.rows), facts);
 
         let queue = self.queue.min(region.height.saturating_sub(2));
         let hint = self.hint.min(region.height.saturating_sub(queue + 2));
@@ -104,6 +113,7 @@ impl Dock {
                     0,
                 ),
                 self.rail,
+                targets,
             );
         }
         if hint > 0
@@ -163,7 +173,7 @@ impl Dock {
                 self.rail - if numbered { digits + 3 } else { 1 },
                 strip.height,
             );
-            draw_actions(frame, view, actions, mcp);
+            draw_actions(frame, view, actions, mcp, targets);
         }
         for row in top..strip.bottom() {
             let color = if row == active { MINT } else { EDGE };
@@ -211,9 +221,9 @@ impl Dock {
         if hints > 0 {
             let row = Rect::new(input.x, input.bottom(), input.width, 1);
             if self.rail == 0 && !view.mouse_released {
-                draw_actions(frame, view, row, mcp);
+                draw_actions(frame, view, row, mcp, targets);
             } else {
-                draw_hints(frame, view, row, &guide, visible == 1, mcp);
+                draw_hints(frame, view, row, &guide, visible == 1, mcp, targets);
             }
         }
         if scroll > 0 {
@@ -248,7 +258,7 @@ fn held(view: &View) -> bool {
 
 /// The first line mirrors the body gutters. Only local entries expose text;
 /// a shared queue shows the public order and sender identifiers instead.
-fn draw_queue(frame: &mut Frame<'_>, view: &View, area: Rect, rail: u16) {
+fn draw_queue(frame: &mut Frame<'_>, view: &View, area: Rect, rail: u16, targets: &mut Targets) {
     if area.is_empty() {
         return;
     }
@@ -264,6 +274,11 @@ fn draw_queue(frame: &mut Frame<'_>, view: &View, area: Rect, rail: u16) {
             .enumerate()
         {
             let row = Rect::new(area.x, area.y + i as u16, area.width, 1);
+            if !held(view)
+                && let Some(ticket) = view.queue.ticket(position - 1)
+            {
+                targets.button(row, Control::Waiting(position - 1, ticket));
+            }
             let color = if position <= waiting { MINT } else { BLUE };
             let description = if position <= waiting {
                 "join"
@@ -313,15 +328,34 @@ fn draw_queue(frame: &mut Frame<'_>, view: &View, area: Rect, rail: u16) {
         }
     };
     let mut line = Line::from(Span::styled(summary, bold(theme, BLUE)));
-    if !held(view) && view.queue.len() > 0 {
-        let actions = if view.queue.len() > 1 {
-            legend!(view.keys, "", QueuePrevious => "Alt+K", " ↑  ", QueueNext => "Alt+J", " ↓  ", QueueEdit => "Alt+E", " edit  ", QueueDiscard => "Alt+D", " discard")
-        } else {
-            legend!(view.keys, "", QueueEdit => "Alt+E", " edit  ", QueueDiscard => "Alt+D", " discard")
-        };
-        if !push_right(&mut line, area.width, &actions, style(theme, MUTED)) {
-            let compact = legend!(view.keys, "", QueueEdit => "Alt+E", " edit  ", QueueDiscard => "Alt+D", " discard");
-            push_right(&mut line, area.width, &compact, style(theme, MUTED));
+    if !held(view)
+        && let Some(ticket) = view.queue.current_ticket()
+    {
+        let actions = [
+            (KeyAction::QueuePrevious, "Alt+K", "↑"),
+            (KeyAction::QueueNext, "Alt+J", "↓"),
+            (KeyAction::QueueEdit, "Alt+E", "edit"),
+            (KeyAction::QueueDiscard, "Alt+D", "discard"),
+        ]
+        .map(|(action, key, word)| (action, format!("{} {word}", view.keys.hint(action, key))));
+        for options in [&actions[..], &actions[2..]] {
+            if options.len() == 4 && view.queue.len() == 1 {
+                continue;
+            }
+            let width = options.iter().map(|(_, s)| s.width() + 2).sum::<usize>() - 2;
+            if line.width() + width >= usize::from(area.width) {
+                continue;
+            }
+            let row = Rect::new(area.x, area.bottom() - 1, area.width, 1);
+            line.push_span(" ".repeat(usize::from(area.width) - width - line.width()));
+            for (i, (action, label)) in options.iter().enumerate() {
+                if i > 0 {
+                    line.push_span("  ");
+                }
+                targets.label(row, line.width(), label, Control::Queue(*action, ticket));
+                line.push_span(Span::styled(label.clone(), style(theme, MUTED)));
+            }
+            break;
         }
     }
     frame.render_widget(
@@ -390,18 +424,50 @@ fn push_right(row: &mut Line<'static>, width: u16, text: &str, paint: Style) -> 
     true
 }
 
-fn pair(width: u16, left: &str, a: Style, right: &str, b: Style) -> Line<'static> {
-    let n = usize::from(width);
-    let right = clipped(right, n.saturating_sub(left.width().min(6) + 1));
-    let left = clipped(left, n.saturating_sub(right.width() + 1));
-    let mut row = Line::from(Span::styled(left, a));
-    push_right(&mut row, width, &right, b);
-    row
+/// The dock is measured before its final position is known. Keep the
+/// actions beside their cells so provider-supplied text is never parsed.
+#[derive(Default)]
+struct Toolbar {
+    rows: Vec<Line<'static>>,
+    buttons: Vec<(Rect, Control)>,
+}
+
+impl Toolbar {
+    fn button(&mut self, x: usize, label: &str, action: impl Into<Control>) {
+        self.buttons.push((
+            Rect::new(x as u16, self.rows.len() as u16, label.width() as u16, 1),
+            action.into(),
+        ));
+    }
+
+    fn pair(
+        &mut self,
+        width: u16,
+        a: (&str, Style, Option<Control>),
+        b: (&str, Style, Option<Control>),
+    ) {
+        let n = usize::from(width);
+        let right = clipped(b.0, n.saturating_sub(a.0.width().min(6) + 1));
+        let left = clipped(a.0, n.saturating_sub(right.width() + 1));
+        if let Some(action) = a.2
+            && left == a.0
+        {
+            self.button(0, &left, action);
+        }
+        let mut row = Line::from(Span::styled(left, a.1));
+        if push_right(&mut row, width, &right, b.1)
+            && let Some(action) = b.2
+            && right == b.0
+        {
+            self.button(n - right.width(), &right, action);
+        }
+        self.rows.push(row);
+    }
 }
 
 /// Standby facts share a row where all labels fit. A second row protects
 /// context provenance and the complete cost, including partial estimates.
-fn controls(view: &View, width: u16, vertical: bool) -> Vec<Line<'static>> {
+fn controls(view: &View, width: u16, vertical: bool) -> Toolbar {
     let n = usize::from(width);
     let keys = &view.keys;
     let theme = &view.theme;
@@ -441,6 +507,11 @@ fn controls(view: &View, width: u16, vertical: bool) -> Vec<Line<'static>> {
     } else {
         "/help".into()
     };
+    let end = if view.busy {
+        Control::Press(KeyAction::Cancel)
+    } else {
+        Control::Command("/help")
+    };
     let action_style = if view.busy { bold(theme, AMBER) } else { muted };
     let cost = view
         .usage
@@ -458,11 +529,11 @@ fn controls(view: &View, width: u16, vertical: bool) -> Vec<Line<'static>> {
         let name = clipped(&view.model, room.saturating_sub(level.width()));
         (format!("{model} {name}"), format!("{effort} {level}"))
     };
-    let mut rows = Vec::with_capacity(if vertical { 4 } else { 2 });
+    let mut toolbar = Toolbar::default();
     if vertical {
         let context = context_meter(view, n);
         if context.width() + cost.width() < n {
-            rows.push(pair(width, &context, muted, &cost, muted));
+            toolbar.pair(width, (&context, muted, None), (&cost, muted, None));
             let parts = if view.busy && !held(view) {
                 "/parts".into()
             } else if view.idle_composer() {
@@ -470,36 +541,64 @@ fn controls(view: &View, width: u16, vertical: bool) -> Vec<Line<'static>> {
             } else {
                 "".into()
             };
-            rows.push(pair(
+            let link = if view.busy {
+                Control::Command("/parts")
+            } else {
+                KeyAction::Parts.into()
+            };
+            toolbar.pair(
                 width,
-                &parts,
-                if view.busy { muted } else { bold(theme, LILAC) },
-                &action,
-                action_style,
-            ));
+                (
+                    &parts,
+                    if view.busy { muted } else { bold(theme, LILAC) },
+                    Some(link),
+                ),
+                (&action, action_style, Some(end)),
+            );
         } else if cost.width() + action.width() < n {
-            rows.push(Line::styled(context, muted));
-            rows.push(pair(width, &cost, muted, &action, action_style));
+            toolbar.rows.push(Line::styled(context, muted));
+            toolbar.pair(
+                width,
+                (&cost, muted, None),
+                (&action, action_style, Some(end)),
+            );
         } else {
             // Never truncate a price into a different amount. A very narrow
             // window keeps the interruption key and complete price first.
             if view.busy || held(view) {
-                rows.push(Line::styled(action.into_owned(), action_style));
+                toolbar.button(0, &action, end);
+                toolbar
+                    .rows
+                    .push(Line::styled(action.into_owned(), action_style));
             }
             let price = if cost.width() <= n {
                 cost
             } else {
                 "/cost".to_owned()
             };
-            rows.push(Line::styled(price, muted));
-            rows.push(Line::styled(context, muted));
+            if price == "/cost" {
+                toolbar.button(0, "/cost", Control::Command("/cost"));
+            }
+            toolbar.rows.push(Line::styled(price, muted));
+            toolbar.rows.push(Line::styled(context, muted));
         }
         let (model, effort) = selections(n.saturating_sub(model.width() + effort.width() + 3));
-        rows.push(pair(width, &model, muted, &effort, muted));
-        rows.push(pair(width, &theme_key, accent, &grants, grant_style));
-        return rows;
+        toolbar.pair(
+            width,
+            (&model, muted, Some(KeyAction::Model.into())),
+            (&effort, muted, Some(KeyAction::Effort.into())),
+        );
+        toolbar.pair(
+            width,
+            (&theme_key, accent, Some(KeyAction::Theme.into())),
+            (&grants, grant_style, Some(KeyAction::Permissions.into())),
+        );
+        return toolbar;
     }
 
+    if theme_key.width() <= n / 5 {
+        toolbar.button(0, &theme_key, KeyAction::Theme);
+    }
     let theme_key = clipped(&theme_key, n / 5);
     let room =
         n.saturating_sub(theme_key.width() + model.width() + effort.width() + grants.width() + 5);
@@ -516,40 +615,48 @@ fn controls(view: &View, width: u16, vertical: bool) -> Vec<Line<'static>> {
     } else {
         ((n.saturating_sub(used)) / 3).clamp(1, 4)
     };
-    for value in [model, effort] {
+    for (value, key) in [(model, KeyAction::Model), (effort, KeyAction::Effort)] {
         choices.push_span(" ".repeat(gap));
+        toolbar.button(choices.width(), &value, key);
         choices.push_span(Span::styled(value, muted));
     }
     if !single {
         let parts = legend!(view.keys, "", Parts => "^P", " Parts");
         if view.idle_composer() && choices.width() + grants.width() + parts.width() + gap < n {
             choices.push_span(" ".repeat(gap));
+            toolbar.button(choices.width(), &parts, KeyAction::Parts);
             choices.push_span(Span::styled(parts, bold(theme, LILAC)));
         }
-        push_right(&mut choices, width, &grants, grant_style);
-        rows.push(choices);
+        if push_right(&mut choices, width, &grants, grant_style) {
+            toolbar.button(n - grants.width(), &grants, KeyAction::Permissions);
+        }
+        toolbar.rows.push(choices);
         let reserve = cost.width() + action.width() + 4;
         let context = context_meter(view, n.saturating_sub(reserve));
         choices = Line::from(Span::styled(context, muted));
     } else {
         choices.push_span(" ");
+        toolbar.button(choices.width(), &grants, KeyAction::Permissions);
         choices.push_span(Span::styled(grants, grant_style));
         let parts = legend!(view.keys, "", Parts => "^P", " Parts");
         if view.idle_composer()
             && choices.width() + parts.width() + context.width() + cost.width() + action.width() + 4
                 <= n
         {
+            toolbar.button(choices.width() + 1, &parts, KeyAction::Parts);
             choices.push_span(Span::styled(format!(" {parts}"), bold(theme, LILAC)));
         }
         choices.push_span(Span::styled(format!(" {context}"), muted));
     }
     choices.push_span(Span::styled(format!(" {cost}"), muted));
-    push_right(&mut choices, width, &action, action_style);
-    rows.push(choices);
-    rows
+    if push_right(&mut choices, width, &action, action_style) {
+        toolbar.button(n - action.width(), &action, end);
+    }
+    toolbar.rows.push(choices);
+    toolbar
 }
 
-fn draw_actions(frame: &mut Frame<'_>, view: &View, area: Rect, mcp: bool) {
+fn draw_actions(frame: &mut Frame<'_>, view: &View, area: Rect, mcp: bool, targets: &mut Targets) {
     let theme = &view.theme;
     let keys = &view.keys;
     let combine = view.busy
@@ -558,26 +665,41 @@ fn draw_actions(frame: &mut Frame<'_>, view: &View, area: Rect, mcp: bool) {
         && view.mentions.is_none()
         && !keys.moved(KeyAction::Send)
         && !keys.moved(KeyAction::Queue);
-    let (primary, tone) = if held(view) {
-        ("Ⅱ Held".into(), AMBER)
+    let (action, primary, tone) = if held(view) {
+        (KeyAction::Unbound, "Ⅱ Held".into(), AMBER)
     } else if view.naming_fork.is_some() {
-        (legend!(view.keys, "", Send => "↵", " create"), MINT)
+        (
+            KeyAction::Send,
+            legend!(view.keys, "", Send => "↵", " create"),
+            MINT,
+        )
     } else if view.transcript_search.is_some() {
-        (legend!(view.keys, "", NextMatch => "↵", " next"), MINT)
+        (
+            KeyAction::NextMatch,
+            legend!(view.keys, "", NextMatch => "↵", " next"),
+            MINT,
+        )
     } else if view.transcript_navigation.selection.keyboard {
-        (legend!(view.keys, "", CopySelected => "↵", " copy"), MINT)
+        (
+            KeyAction::CopySelected,
+            legend!(view.keys, "", CopySelected => "↵", " copy"),
+            MINT,
+        )
     } else if view.recall.is_some() {
         (
+            KeyAction::RecallAccept,
             legend!(view.keys, "", RecallAccept => "↵", " restore"),
             MINT,
         )
     } else if view.mentions.is_some() {
         (
+            KeyAction::MentionInsert,
             legend!(view.keys, "", MentionInsert => "↵", " insert"),
             MINT,
         )
     } else if view.palette().is_some_and(|list| list.accepts_selection()) {
         (
+            KeyAction::PaletteAccept,
             legend!(view.keys, "", PaletteAccept => "↵", " accept"),
             MINT,
         )
@@ -585,26 +707,36 @@ fn draw_actions(frame: &mut Frame<'_>, view: &View, area: Rect, mcp: bool) {
         && (view.input.starts_with('!') || mcp || view.images_for_draft())
     {
         if view.busy {
-            ("Ⅱ Held".into(), AMBER)
+            (KeyAction::Unbound, "Ⅱ Held".into(), AMBER)
         } else {
+            let action = if cfg!(windows) {
+                KeyAction::Queue
+            } else {
+                KeyAction::Send
+            };
             let key = if cfg!(windows) {
                 keys.hint(KeyAction::Queue, "F9")
             } else {
                 keys.hint(KeyAction::Send, "↵")
             };
             if view.images_for_draft() {
-                (format!("{key} send").into(), MINT)
+                (action, format!("{key} send").into(), MINT)
             } else if view.input.starts_with('!') {
-                (format!("{key} Shell").into(), LILAC)
+                (action, format!("{key} Shell").into(), LILAC)
             } else {
-                (format!("{key} MCP").into(), LILAC)
+                (action, format!("{key} MCP").into(), LILAC)
             }
         }
     } else if view.busy && view.input.starts_with('/') {
-        (legend!(view.keys, "", Send => "↵", " command"), MINT)
+        (
+            KeyAction::Send,
+            legend!(view.keys, "", Send => "↵", " command"),
+            MINT,
+        )
     } else if view.queue.joining() {
         let label = legend!(view.keys, "", Send => "↵", " join");
         (
+            KeyAction::Send,
             match active_number(view) {
                 Some(n) => format!("{label} {n:02}").into(),
                 None => label,
@@ -612,11 +744,23 @@ fn draw_actions(frame: &mut Frame<'_>, view: &View, area: Rect, mcp: bool) {
             MINT,
         )
     } else if combine {
-        (legend!(view.keys, "", Send/Queue => "↵/F9", " queue"), MINT)
+        (
+            KeyAction::Send,
+            legend!(view.keys, "", Send/Queue => "↵/F9", " queue"),
+            MINT,
+        )
     } else if view.busy {
-        (legend!(view.keys, "", Send => "↵", " queue"), MINT)
+        (
+            KeyAction::Send,
+            legend!(view.keys, "", Send => "↵", " queue"),
+            MINT,
+        )
     } else {
-        (legend!(view.keys, "", Send => "↵", " send"), MINT)
+        (
+            KeyAction::Send,
+            legend!(view.keys, "", Send => "↵", " send"),
+            MINT,
+        )
     };
     let first = Rect { height: 1, ..area };
     let paint = if tone == AMBER {
@@ -624,25 +768,61 @@ fn draw_actions(frame: &mut Frame<'_>, view: &View, area: Rect, mcp: bool) {
     } else {
         bg(theme, bold(theme, INK), tone)
     };
+    if action != KeyAction::Unbound {
+        targets.label(first, 1, &primary, action);
+    }
     frame.render_widget(Paragraph::new(format!(" {primary}")).style(paint), first);
     if area.height > 1 && tone != AMBER {
-        let label = if view.transcript_search.is_some() {
-            legend!(view.keys, "", CloseSearch => "Esc", " close")
+        let (action, label) = if view.transcript_search.is_some() {
+            (
+                KeyAction::CloseSearch,
+                legend!(view.keys, "", CloseSearch => "Esc", " close"),
+            )
         } else if view.naming_fork.is_some() {
-            legend!(view.keys, "", Cancel => "Esc", " cancel")
+            (
+                KeyAction::Cancel,
+                legend!(view.keys, "", Cancel => "Esc", " cancel"),
+            )
         } else if view.transcript_navigation.selection.keyboard {
-            legend!(view.keys, "", ClearSelection => "Esc", " clear")
+            (
+                KeyAction::ClearSelection,
+                legend!(view.keys, "", ClearSelection => "Esc", " clear"),
+            )
         } else if view.recall.is_some() {
-            legend!(view.keys, "", RecallClose => "Esc", " draft")
+            (
+                KeyAction::RecallClose,
+                legend!(view.keys, "", RecallClose => "Esc", " draft"),
+            )
         } else if view.busy && !combine {
-            legend!(view.keys, "", Queue => "F9", " queue")
+            (
+                KeyAction::Queue,
+                legend!(view.keys, "", Queue => "F9", " queue"),
+            )
         } else if view.mentions.is_some() {
-            legend!(view.keys, "", MentionClose => "Esc", " close")
+            (
+                KeyAction::MentionClose,
+                legend!(view.keys, "", MentionClose => "Esc", " close"),
+            )
         } else if view.palette().is_some_and(|list| !list.hits.is_empty()) {
-            legend!(view.keys, "", PaletteClose => "Esc", " close")
+            (
+                KeyAction::PaletteClose,
+                legend!(view.keys, "", PaletteClose => "Esc", " close"),
+            )
         } else {
-            legend!(view.keys, "", History => "^R", " Recall")
+            (
+                KeyAction::History,
+                legend!(view.keys, "", History => "^R", " Recall"),
+            )
         };
+        targets.label(
+            Rect {
+                y: area.y + 1,
+                ..first
+            },
+            1,
+            &label,
+            action,
+        );
         let paint = if view.busy {
             bold(theme, BLUE)
         } else {
@@ -662,6 +842,15 @@ fn draw_actions(frame: &mut Frame<'_>, view: &View, area: Rect, mcp: bool) {
         && !view.transcript_navigation.selection.keyboard
         && view.recall.is_none()
     {
+        targets.label(
+            Rect {
+                y: area.bottom() - 1,
+                ..first
+            },
+            1,
+            "@ Files",
+            Control::Files,
+        );
         frame.render_widget(
             Paragraph::new(" @ Files").style(style(theme, MUTED)),
             Rect {
@@ -698,6 +887,36 @@ fn mouse_hint(frame: &mut Frame<'_>, view: &View, mut area: Rect) -> Rect {
     area
 }
 
+/// Keep the key and its description together. Separators are inert, and
+/// two directions sharing a legend have separate hit areas.
+macro_rules! shortcuts {
+    ($buttons:expr,$row:expr,$source:expr,$start:literal $(,$id:ident $(/ $other:ident)? => $usual:literal,$tail:literal)+ $(,)?) => {{
+        let keys = &$source;
+        let mut x = $start.width();
+        $(
+            {
+                let text = shortcuts!(@key keys,$id $(/ $other)?, $usual);
+                shortcuts!(@bind $buttons,$row,x,text,$tail,$id $(/ $other)?);
+                x += text.width() + $tail.width();
+            }
+        )+
+        let label = legend!($source,$start $(,$id $(/ $other)? => $usual,$tail)+);
+        debug_assert_eq!(x, label.width());
+        label
+    }};
+    (@key $keys:ident,$id:ident,$usual:literal) => {$keys.hint(KeyAction::$id,$usual)};
+    (@key $keys:ident,$id:ident/$other:ident,$usual:literal) => {$keys.pair(KeyAction::$id,KeyAction::$other,$usual)};
+    (@bind $buttons:expr,$row:expr,$x:expr,$key:ident,$n:expr,$id:ident) => {
+        let description = $n.split('·').next().unwrap_or_default().trim_end();
+        $buttons.cells($row,$x,$key.width()+description.width(),KeyAction::$id);
+    };
+    (@bind $buttons:expr,$row:expr,$x:expr,$key:ident,$n:expr,$id:ident/$other:ident) => {
+        $buttons.directions($row,$x,&$key,KeyAction::$id,KeyAction::$other);
+    };
+}
+
+pub(super) use shortcuts;
+
 fn draw_hints(
     frame: &mut Frame<'_>,
     view: &View,
@@ -705,6 +924,7 @@ fn draw_hints(
     guide: &EditorGuide,
     short: bool,
     mcp: bool,
+    targets: &mut Targets,
 ) {
     let area = mouse_hint(frame, view, area);
     let theme = &view.theme;
@@ -716,47 +936,50 @@ fn draw_hints(
         return;
     }
     if view.naming_fork.is_some() {
-        let hint = legend!(view.keys, "Fork name · ", Send => "↵", " create · ", Cancel => "Esc", " cancel · leave blank for default");
+        let hint = shortcuts!(targets,area,view.keys, "Fork name · ", Send => "↵", " create · ", Cancel => "Esc", " cancel · leave blank for default");
         frame.render_widget(Paragraph::new(hint).style(style(theme, MINT)), area);
         return;
     }
     if view.transcript_search.is_some() {
-        let hint = legend!(view.keys, "", NextMatch => "↵", " next match · ", CloseSearch => "Esc", " close");
+        let hint = shortcuts!(targets,area,view.keys, "", NextMatch => "↵", " next match · ", CloseSearch => "Esc", " close");
         frame.render_widget(Paragraph::new(hint).style(style(theme, MUTED)), area);
         return;
     }
     if !view.transcript_navigation.selection.keyboard && view.mentions.is_some() {
         let keys = if area.width >= 52 {
-            legend!(view.keys, " ", MentionPrevious/MentionNext => "↑↓", " select · ", MentionInsert => "↵/Tab", " insert · ", MentionClose => "Esc", " close · ", ShowIgnored => "F10", " ignored")
+            shortcuts!(targets,area,view.keys, " ", MentionPrevious/MentionNext => "↑↓", " select · ", MentionInsert => "↵/Tab", " insert · ", MentionClose => "Esc", " close · ", ShowIgnored => "F10", " ignored")
         } else if area.width >= 30 {
-            legend!(view.keys, " ", MentionPrevious/MentionNext => "↑↓", " ", MentionInsert => "↵/Tab", " ", MentionClose => "Esc", " · ", ShowIgnored => "F10", " ignored")
+            shortcuts!(targets,area,view.keys, " ", MentionPrevious/MentionNext => "↑↓", " ", MentionInsert => "↵/Tab", " ", MentionClose => "Esc", " · ", ShowIgnored => "F10", " ignored")
         } else {
-            legend!(view.keys, " ", MentionPrevious/MentionNext => "↑↓", " ", MentionInsert => "↵", " ", MentionClose => "Esc", " ", ShowIgnored => "F10", "")
+            shortcuts!(targets,area,view.keys, " ", MentionPrevious/MentionNext => "↑↓", " ", MentionInsert => "↵", " ", MentionClose => "Esc", " ", ShowIgnored => "F10", "")
         };
         frame.render_widget(Paragraph::new(keys).style(style(theme, MUTED)), area);
         return;
     }
     if let Some(list) = view.palette().filter(|list| !list.hits.is_empty()) {
         let current = list.selected.map_or(0, |i| i + 1);
+        let prefix = format!(" {current}/{}  ", list.hits.len());
+        let offset = prefix.width().min(usize::from(area.width)) as u16;
+        let buttons = Rect::new(area.x + offset, area.y, area.width - offset, area.height);
         let keys = if area.width >= 56 && !list.accepts_selection() {
-            legend!(view.keys, "", PalettePrevious/PaletteNext => "↑↓", " move · ", Fill => "Tab", " fill · ", Send => "↵", " run as typed · ", PaletteClose => "Esc", " close")
+            shortcuts!(targets,buttons,view.keys, "", PalettePrevious/PaletteNext => "↑↓", " move · ", Fill => "Tab", " fill · ", Send => "↵", " run as typed · ", PaletteClose => "Esc", " close")
         } else if area.width >= 56 {
-            legend!(view.keys, "", PalettePrevious/PaletteNext => "↑↓", " select · ", Fill => "Tab", " fill · ", PaletteAccept => "↵", " accept · ", PaletteClose => "Esc", " close")
+            shortcuts!(targets,buttons,view.keys, "", PalettePrevious/PaletteNext => "↑↓", " select · ", Fill => "Tab", " fill · ", PaletteAccept => "↵", " accept · ", PaletteClose => "Esc", " close")
         } else if area.width >= 34 {
-            legend!(view.keys, "", PalettePrevious/PaletteNext => "↑↓", " · ", Fill => "Tab", " fill · ", PaletteClose => "Esc", " close")
+            shortcuts!(targets,buttons,view.keys, "", PalettePrevious/PaletteNext => "↑↓", " · ", Fill => "Tab", " fill · ", PaletteClose => "Esc", " close")
         } else {
-            legend!(view.keys, "", PalettePrevious/PaletteNext => "↑↓", " ", Fill => "Tab", " ", PaletteClose => "Esc", "")
+            shortcuts!(targets,buttons,view.keys, "", PalettePrevious/PaletteNext => "↑↓", " ", Fill => "Tab", " ", PaletteClose => "Esc", "")
         };
-        let hint = format!(" {current}/{}  {keys}", list.hits.len());
+        let hint = format!("{prefix}{keys}");
         frame.render_widget(Paragraph::new(hint).style(style(theme, MUTED)), area);
         return;
     }
     if view.draft_selection().is_some() && !view.transcript_navigation.selection.keyboard {
         let full = legend!(view.keys, "  Selection · ", Copy => "Alt+Y", " copy · ", Cut => "Ctrl+X", " cut · ", Cancel => "Esc", " clear");
         let hint = if full.width() <= usize::from(area.width) {
-            full
+            shortcuts!(targets,area,view.keys, "  Selection · ", Copy => "Alt+Y", " copy · ", Cut => "Ctrl+X", " cut · ", Cancel => "Esc", " clear")
         } else {
-            legend!(view.keys, "  ", Copy => "Alt+Y", " copy · ", Cut => "Ctrl+X", " cut · ", Cancel => "Esc", " clear")
+            shortcuts!(targets,area,view.keys, "  ", Copy => "Alt+Y", " copy · ", Cut => "Ctrl+X", " cut · ", Cancel => "Esc", " clear")
         };
         frame.render_widget(Paragraph::new(hint).style(bold(theme, MINT)), area);
         return;
@@ -764,9 +987,9 @@ fn draw_hints(
     let selection = &view.transcript_navigation.selection;
     if selection.keyboard || selection.message.is_some() {
         let hint = if selection.keyboard {
-            legend!(view.keys, "  Copy · ", SelectionPrevious/SelectionNext => "↑↓", " select · ", CopySelected => "↵", " copy · ", ClearSelection => "Esc", " clear")
+            shortcuts!(targets,area,view.keys, "  Copy · ", SelectionPrevious/SelectionNext => "↑↓", " select · ", CopySelected => "↵", " copy · ", ClearSelection => "Esc", " clear")
         } else {
-            legend!(view.keys, "  Selected · ", Copy => "Alt+Y", " copy · ", CopyMode => "F11", " browse · ", ClearSelection => "Esc", " clear")
+            shortcuts!(targets,area,view.keys, "  Selected · ", Copy => "Alt+Y", " copy · ", CopyMode => "F11", " browse · ", ClearSelection => "Esc", " clear")
         };
         frame.render_widget(Paragraph::new(hint).style(bold(theme, MINT)), area);
         return;
@@ -787,17 +1010,31 @@ fn draw_hints(
         };
         let count = view.images.group.items().len();
         let size = super::super::attachments::size(last);
-        let hint = format!(
-            "  Images {count} · {size} · {} manage · {send}",
-            view.keys.hint(KeyAction::Images, "Alt+I")
-        );
+        let mut hint = format!("  Images {count} · {size} · ");
+        let manage = legend!(view.keys,"", Images => "Alt+I"," manage");
+        targets.label(area, hint.width(), &manage, KeyAction::Images);
+        hint.push_str(&manage);
+        hint.push_str(" · ");
+        if !view.busy {
+            targets.label(
+                area,
+                hint.width(),
+                &send,
+                if cfg!(windows) {
+                    KeyAction::Queue
+                } else {
+                    KeyAction::Send
+                },
+            );
+        }
+        hint.push_str(&send);
         frame.render_widget(Paragraph::new(hint).style(bold(theme, MINT)), area);
         return;
     }
     let shell = view.input.starts_with('!') && view.saved_input.is_none();
     if !shell && !mcp && view.paste_chips.get_at(&view.input, view.cursor).is_some() {
         frame.render_widget(
-            Paragraph::new(legend!(view.keys, "  paste · ", TogglePaste => "Ctrl+G", " expand/compact · ", Cut => "Ctrl+X", " remove"))
+            Paragraph::new(shortcuts!(targets,area,view.keys, "  paste · ", TogglePaste => "Ctrl+G", " expand/compact · ", Cut => "Ctrl+X", " remove"))
                 .style(style(theme, MUTED)),
             area,
         );
@@ -805,17 +1042,17 @@ fn draw_hints(
     }
     if mcp || shell {
         let hint = if view.busy && mcp {
-            legend!(view.keys, "MCP draft kept  ·  ", Cancel => "esc", " cancel")
+            shortcuts!(targets,area,view.keys, "MCP draft kept  ·  ", Cancel => "esc", " cancel")
         } else if view.busy {
-            legend!(view.keys, "shell draft kept  ·  ", Cancel => "esc", " cancel")
+            shortcuts!(targets,area,view.keys, "shell draft kept  ·  ", Cancel => "esc", " cancel")
         } else if cfg!(windows) && mcp {
-            legend!(view.keys, "", Queue => "F9", " fetch MCP content  ·  ", Send => "↵", " newline")
+            shortcuts!(targets,area,view.keys, "", Queue => "F9", " fetch MCP content  ·  ", Send => "↵", " newline")
         } else if mcp {
-            legend!(view.keys, "", Send => "↵", " fetch MCP content  ·  ", Newline => "Alt+↵", " New line")
+            shortcuts!(targets,area,view.keys, "", Send => "↵", " fetch MCP content  ·  ", Newline => "Alt+↵", " New line")
         } else if cfg!(windows) {
-            legend!(view.keys, "", Queue => "F9", " run shell  ·  ", Send => "↵", " newline")
+            shortcuts!(targets,area,view.keys, "", Queue => "F9", " run shell  ·  ", Send => "↵", " newline")
         } else {
-            legend!(view.keys, "", Send => "↵", " run shell  ·  ", Newline => "Alt+↵", " New line")
+            shortcuts!(targets,area,view.keys, "", Send => "↵", " run shell  ·  ", Newline => "Alt+↵", " New line")
         };
         frame.render_widget(Paragraph::new(hint).style(style(theme, MUTED)), area);
         return;
@@ -823,7 +1060,7 @@ fn draw_hints(
     let position = format!("{},{}", guide.line, guide.column);
     let room = usize::from(area.width).saturating_sub(position.width() + 1);
     let mut row = Line::default();
-    let mut add = |label: &str| {
+    let mut add = |label: &str, action: Option<Control>| {
         let gap = if row.spans.is_empty() {
             ""
         } else if room >= 73 {
@@ -832,25 +1069,57 @@ fn draw_hints(
             "  "
         };
         if row.width() + gap.width() + label.width() <= room {
+            if let Some(control) = action {
+                targets.label(area, row.width() + gap.width(), label, control);
+            }
             row.push_span(format!("{gap}{label}"));
         }
     };
     if short {
-        add("@ Files");
+        add("@ Files", Some(Control::Files));
     }
-    add("/ Commands");
-    add(&legend!(view.keys, "", Newline => "Alt+↵", " New line"));
+    add("/ Commands", Some(Control::Commands));
+    add(
+        &legend!(view.keys, "", Newline => "Alt+↵", " New line"),
+        Some(KeyAction::Newline.into()),
+    );
     if view.busy && view.queue.joining() {
-        add(&legend!(view.keys, "", History => "Ctrl+R", " Recall"));
+        add(
+            &legend!(view.keys, "", History => "Ctrl+R", " Recall"),
+            Some(KeyAction::History.into()),
+        );
     } else if !view.busy {
-        add(&legend!(view.keys, "", Images => "Alt+I", " images"));
+        add(
+            &legend!(view.keys, "", Images => "Alt+I", " images"),
+            Some(KeyAction::Images.into()),
+        );
     }
     if view.input.is_empty() {
-        add(&legend!(view.keys, "", Older/Newer => "PgUp/PgDn", " history"));
+        let history = view
+            .keys
+            .pair(KeyAction::Older, KeyAction::Newer, "PgUp/PgDn");
+        let label = format!("{history} history");
+        add(&label, None);
+        if row
+            .spans
+            .last()
+            .is_some_and(|s| s.content.ends_with(&label))
+        {
+            targets.directions(
+                area,
+                row.width() - label.width(),
+                &history,
+                KeyAction::Older,
+                KeyAction::Newer,
+            );
+        }
     } else {
-        add(&legend!(view.keys, "", Undo => "Ctrl+Z", " Undo"));
+        add(
+            &legend!(view.keys, "", Undo => "Ctrl+Z", " Undo"),
+            Some(KeyAction::Undo.into()),
+        );
         if room >= 66 {
-            add(&format!("{} chars", view.input.chars().count()));
+            add(&format!("{} chars", view.input.chars().count()), None);
         }
     }
     push_right(&mut row, area.width, &position, style(theme, MUTED));

@@ -70,6 +70,29 @@ async fn native_mentions_insert_a_fuzzy_path_and_dismiss_without_cancelling() ->
             .send(Some("literal received"))
             .unwrap();
         frame(&mut terminal, &["literal received", "↵ send"])?;
+        terminal.send(b"check @rvbk")?;
+        draft(
+            &mut terminal,
+            "check @rvbk",
+            &["F10 ignored off", "› file src/river_bank.rs"],
+        )?;
+        super::super::mouse::click_text(&mut terminal, "F10 ignored off")?;
+        draft(
+            &mut terminal,
+            "check @rvbk",
+            &["ignored on", "› file src/river_bank.rs"],
+        )?;
+        super::super::mouse::click_text(&mut terminal, "file src/river_bank.rs")?;
+        draft(&mut terminal, prompt, &["↵ send"])?;
+        ensure!(
+            requests.is_empty(),
+            "a click on a file should only insert its name"
+        );
+        press(&mut terminal, KeyCode::Enter)?;
+        next(&mut terminal, &mut requests, prompt, "fixture")?
+            .send(Some("clicked path received"))
+            .unwrap();
+        frame(&mut terminal, &["clicked path received", "↵ send"])?;
         quit(&mut terminal)
     })
     .await

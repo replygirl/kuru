@@ -469,7 +469,17 @@ session. Shared replies name the joint speaker. Looking up older replies
 keeps your reading position, draft and conversation focus intact.
 
 Composer clicks reuse the grapheme and wrapping rules used for keyboard
-movement. A compact paste treats each edge as a caret position.
+movement. Shift-click extends a selection from the existing anchor or
+the caret. A compact paste treats each edge as a caret position.
+
+Click a toolbar setting to open its picker, then click a visible row to
+apply it. Click a file name to insert its path, or a command suggestion to
+fill the composer. The **send**, **join** and **queue** buttons use the
+same rules as their displayed keys, including any personal remapping.
+
+Click a waiting message to select it, then click **edit** to bring it back
+to the composer or **discard** to remove it. If that entry has already
+moved on, the click leaves the next message alone.
 
 The clipboard writer accepts one bounded source text on an explicit request.
 It reports only the handoff to the terminal. Native selection remains available

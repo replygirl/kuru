@@ -304,3 +304,65 @@ async fn native_personal_keys_still_apply_in_the_persons_home_project() -> Resul
     })
     .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_mouse_uses_personal_shortcuts_picker_and_queue_tickets() -> Result<()> {
+    use super::super::mouse::click_text;
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = SERIAL.lock().await;
+        let sandbox = Sandbox::warmed().await?;
+        fs::write(file(&sandbox), EXAMPLE)?;
+        let (mut requests, _server) = scripted_provider(&sandbox, "").await?;
+        let mut terminal = spawn_terminal(&sandbox, false, &[])?;
+        #[cfg(unix)]
+        terminal
+            .wait_composer_frame(&["Ctrl+T send", "Ctrl+L fixture"], sandbox.startup_timeout)?;
+        #[cfg(windows)]
+        terminal.frame_text(&["Ctrl+T send", "Ctrl+L fixture"], sandbox.startup)?;
+        terminal.resize(24, 80)?;
+        terminal.send(b"visible draft")?;
+        palette::draft(&mut terminal, "visible draft", &["Ctrl+T send"])?;
+        click_text(&mut terminal, "Ctrl+L fixture")?;
+        let picker = ["Models", "later", "Type to filter"];
+        #[cfg(unix)]
+        terminal.wait_text(&picker, &[])?;
+        #[cfg(windows)]
+        terminal.text(&picker, READY)?;
+        capture(&terminal, "click-picker")?;
+        click_text(&mut terminal, "later")?;
+        palette::draft(
+            &mut terminal,
+            "visible draft",
+            &["Ctrl+L later", "Ctrl+T send"],
+        )?;
+        ensure!(requests.is_empty());
+        click_text(&mut terminal, "Ctrl+T send")?;
+        let opening = next(&mut terminal, &mut requests, "visible draft", "later")?;
+        frame(&mut terminal, &["F9 queue"])?;
+        terminal.resize(36, 120)?;
+        for text in ["DISCARD_THIS", "keep this"] {
+            terminal.send(text.as_bytes())?;
+            palette::draft(&mut terminal, text, &["F9 queue"])?;
+            click_text(&mut terminal, "F9 queue")?;
+            frame(&mut terminal, &[text, "Alt+D discard"])?;
+        }
+        frame(&mut terminal, &["Queued 2", "keep this", "DISCARD_THIS"])?;
+        click_text(&mut terminal, "DISCARD_THIS")?;
+        frame(&mut terminal, &["› 1", "Alt+D discard"])?;
+        capture(&terminal, "click-queue")?;
+        click_text(&mut terminal, "Alt+D discard")?;
+        frame(&mut terminal, &["Queued 1", "keep this"])?;
+        ensure!(!terminal.screen().contains("DISCARD_THIS"));
+        click_text(&mut terminal, "Alt+E edit")?;
+        palette::draft(&mut terminal, "keep this", &["F9 queue"])?;
+        ensure!(requests.is_empty());
+        opening.send(Some("MOUSE_DONE")).unwrap();
+        palette::draft(&mut terminal, "keep this", &["MOUSE_DONE", "Ctrl+T send"])?;
+        capture(&terminal, "click-draft")?;
+        ensure!(requests.is_empty());
+        control(&mut terminal, 'c')?;
+        finish(&mut terminal)
+    })
+    .await
+}

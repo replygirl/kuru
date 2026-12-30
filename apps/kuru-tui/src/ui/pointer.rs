@@ -8,8 +8,12 @@ use super::{
     transcript::{Anchor, Position as ReadingPosition},
 };
 
+mod controls;
+pub(super) use controls::Control;
+
 #[derive(Debug, Default, Clone)]
 pub(super) struct Targets {
+    pub(super) controls: Vec<(Rect, Control)>,
     pub(super) welcome: bool,
     pub(super) sessions: Rect,
     pub(super) recent: Vec<(Rect, String)>,
@@ -52,6 +56,7 @@ impl Targets {
     }
 
     pub(super) fn clear(&mut self) {
+        self.controls.clear();
         self.welcome = false;
         self.sessions = Rect::default();
         self.recent.clear();
@@ -154,6 +159,26 @@ impl View {
             .map(|entry| format!("/resume {}", entry.id))
     }
 
+    pub(super) fn place_caret(&mut self, column: u16, row: u16, extend: bool) -> bool {
+        let point = Position::new(column, row);
+        let targets = &self.targets;
+        if !targets.input.contains(point) || targets.overlay.contains(point) || self.modal_input() {
+            return false;
+        }
+        let x = usize::from(column - targets.input.x);
+        let y = targets.scroll + usize::from(row - targets.input.y);
+        let (projected, _) = self.paste_chips.project(&self.input, self.cursor);
+        let byte = editor_byte_at(&projected, usize::from(targets.input.width), x, y)
+            .unwrap_or(projected.len());
+        let target = self.paste_chips.original_cursor(&self.input, byte);
+        self.move_caret(target, extend);
+        self.detail = None;
+        self.mentions = None;
+        self.refresh_palette();
+        self.transcript_navigation.end_selection();
+        true
+    }
+
     pub(super) fn click(&mut self, column: u16, row: u16) -> bool {
         let point = Position::new(column, row);
         let targets = &self.targets;
@@ -169,18 +194,7 @@ impl View {
             return false;
         }
         if targets.input.contains(point) {
-            self.detail = None;
-            let x = usize::from(column - targets.input.x);
-            let y = targets.scroll + usize::from(row - targets.input.y);
-            let (projected, _) = self.paste_chips.project(&self.input, self.cursor);
-            let byte = editor_byte_at(&projected, usize::from(targets.input.width), x, y)
-                .unwrap_or(projected.len());
-            self.edits.deselect();
-            self.cursor = self.paste_chips.original_cursor(&self.input, byte);
-            self.mentions = None;
-            self.refresh_palette();
-            self.transcript_navigation.end_selection();
-            return true;
+            return self.place_caret(column, row, false);
         }
         if self.mentions.is_some() || self.palette().is_some() {
             return false;

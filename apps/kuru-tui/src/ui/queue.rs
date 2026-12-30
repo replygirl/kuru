@@ -125,6 +125,20 @@ impl Queue {
         self.reserved.saturating_add(draft_bytes) <= composer::DRAFT_BYTE_LIMIT
     }
 
+    pub(super) fn ticket(&self, index: usize) -> Option<Uuid> {
+        self.ids.get(index).copied()
+    }
+
+    pub(super) fn current_ticket(&self) -> Option<Uuid> {
+        self.ticket(self.selected)
+    }
+
+    pub(super) fn select_ticket(&mut self, index: usize, id: Uuid) {
+        if self.ticket(index) == Some(id) {
+            self.selected = index;
+        }
+    }
+
     pub(super) fn selected(&self) -> Option<(usize, &str)> {
         let (text, ..) = self.entries.get(self.selected)?;
         Some((self.selected, text))
@@ -403,15 +417,15 @@ impl View {
             KeyAction::QueuePrevious => {
                 self.queue.selected = (index + self.queue.len() - 1) % self.queue.len()
             }
+            KeyAction::QueueEdit if text.starts_with('/') && !self.input.is_empty() => {
+                self.notify("Empty the draft before taking back a command");
+            }
             KeyAction::QueueDiscard | KeyAction::QueueEdit if !self.queue.withdraw(index) => {
                 self.notify("Message already being recorded");
             }
             KeyAction::QueueDiscard => {
                 self.queue.remove(index);
                 self.notify("Discarded queued input");
-            }
-            KeyAction::QueueEdit if text.starts_with('/') && !self.input.is_empty() => {
-                self.notify("Empty the draft before taking back a command");
             }
             KeyAction::QueueEdit => {
                 if self.queue.has_images(index) {

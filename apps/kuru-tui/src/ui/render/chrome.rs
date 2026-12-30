@@ -74,7 +74,7 @@ pub(super) fn identity_row(view: &View, width: u16) -> bool {
     view.local_user.width() + view.profile.width() + "User  · Profile ".width() > usize::from(space)
 }
 
-pub(super) fn draw_header(frame: &mut Frame<'_>, view: &View, area: Rect) {
+pub(super) fn draw_header(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &mut Targets) {
     if area.height == 0 {
         return;
     }
@@ -99,6 +99,9 @@ pub(super) fn draw_header(frame: &mut Frame<'_>, view: &View, area: Rect) {
     } else {
         mode.to_owned()
     };
+    if hint.width() < usize::from(badge.width) {
+        targets.button(badge, KeyAction::Mode);
+    }
     let space = usize::from(badge.width).saturating_sub(hint.width() + 2);
     let title = mode_name(view, space.saturating_sub(2));
     let suffix = if title.width() + 2 <= space {
@@ -334,6 +337,7 @@ pub(super) fn draw_welcome(frame: &mut Frame<'_>, view: &View, area: Rect, targe
                 frame,
                 view,
                 Rect::new(space.x, space.bottom() - 3, space.width, 3),
+                targets,
             );
         }
         if content.height < 3 && has_recent {
@@ -389,7 +393,16 @@ pub(super) fn draw_welcome(frame: &mut Frame<'_>, view: &View, area: Rect, targe
                 ),
                 Span::styled(*description, style(theme, MUTED)),
             ]);
-            frame.render_widget(line, row(start, 2 + i as u16 * 2));
+            let area = row(start, 2 + i as u16 * 2);
+            targets.button(
+                area,
+                Control::Command(if *command == "/resume" {
+                    "/sessions"
+                } else {
+                    command
+                }),
+            );
+            frame.render_widget(line, area);
         }
     }
     let right = Rect::new(
@@ -398,14 +411,20 @@ pub(super) fn draw_welcome(frame: &mut Frame<'_>, view: &View, area: Rect, targe
         space.width - left - 4,
         space.height,
     );
+    let preview = format!("{}  Preview", view.keys.hint(KeyAction::Mode, "F4"));
+    if preview.width() + 1 < usize::from(right.width) {
+        targets.label(
+            row(right, 0),
+            usize::from(right.width) - preview.width(),
+            &preview,
+            KeyAction::Mode,
+        );
+    }
     ends(
         frame,
         row(right, 0),
         Span::styled("Example", style(theme, MUTED)),
-        Span::styled(
-            format!("{}  Preview", view.keys.hint(KeyAction::Mode, "F4")),
-            bold(theme, MINT),
-        ),
+        Span::styled(preview, bold(theme, MINT)),
     );
     let art = Rect::new(
         right.x,
@@ -430,6 +449,7 @@ pub(super) fn draw_welcome(frame: &mut Frame<'_>, view: &View, area: Rect, targe
         let y = details.bottom() + (bottom - details.bottom() - 5) / 2;
         let section = Rect::new(space.x, y, space.width, bottom - y);
         rule(frame, theme, row(section, 0));
+        targets.button(row(section, 1), KeyAction::History);
         ends(
             frame,
             row(section, 1),
@@ -461,13 +481,21 @@ pub(super) fn draw_welcome(frame: &mut Frame<'_>, view: &View, area: Rect, targe
             }
         }
     }
-    shortcuts(frame, view, Rect::new(space.x, bottom, space.width, 4));
+    shortcuts(
+        frame,
+        view,
+        Rect::new(space.x, bottom, space.width, 4),
+        targets,
+    );
 }
 
-fn shortcuts(frame: &mut Frame<'_>, view: &View, area: Rect) {
+fn shortcuts(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &mut Targets) {
     let theme = &view.theme;
     rule(frame, theme, row(area, 0));
     if area.width < 45 {
+        for (x, cmd) in [(0, "/sessions"), (12, "/parts"), (21, "/help")] {
+            targets.label(row(area, 1), x, cmd, Control::Command(cmd));
+        }
         frame.render_widget(
             Line::styled("/sessions   /parts   /help", style(theme, MINT)),
             row(area, 1),
@@ -491,6 +519,14 @@ fn shortcuts(frame: &mut Frame<'_>, view: &View, area: Rect) {
             area.width / 3,
             area.height,
         );
+        if binding.width() <= usize::from(cell.width) {
+            let control = match index {
+                0 => Control::Press(KeyAction::History),
+                1 => Control::Files,
+                _ => Control::Commands,
+            };
+            targets.button(Rect::new(cell.x, cell.y + 1, cell.width, 2), control);
+        }
         frame.render_widget(Line::styled(binding, bold(theme, MINT)), row(cell, 1));
         frame.render_widget(Line::styled(label, style(theme, TEXT)), row(cell, 2));
     }
@@ -543,6 +579,11 @@ pub(super) fn draw_parts(
             style(theme, MUTED),
         ),
     );
+    if view.busy && !view.modal_input() {
+        targets.button(row(inner, 0), Control::Command("/parts"));
+    } else if view.idle_composer() {
+        targets.button(row(inner, 0), KeyAction::Parts);
+    }
     let available = usize::from(inner.height);
     let first = if available >= count + 3 { 2 } else { 1 };
     let stride = if welcome && available >= count * 2 + 3 {
@@ -639,6 +680,7 @@ pub(super) fn draw_parts(
         );
     }
     if limit < count {
+        targets.button(row(inner, y as u16), Control::Command("/parts"));
         frame.render_widget(
             Line::styled(
                 format!("+{} more · /parts", count - limit),
