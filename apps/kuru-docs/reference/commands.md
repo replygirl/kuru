@@ -67,6 +67,8 @@ session in the sessions list. Ctrl+C always cancels active work or quits.
 | <kbd>Escape</kbd>                                                        | Close suggestions or a picker, then cancel active work                          |
 | <kbd>Ctrl</kbd>+<kbd>C</kbd>                                             | Cancel work; quit while idle                                                    |
 | <kbd>Page Up</kbd> / <kbd>Page Down</kbd>                                | Read older/newer public transcript pages; return to the tail at the newest edge |
+| <kbd>Alt</kbd>+<kbd>8</kbd>                                              | Expand or collapse a long prompt                                                |
+| <kbd>Ctrl</kbd>+<kbd>Page Down</kbd>                                     | Jump to the latest message and follow new output                                |
 | Mouse wheel                                                              | Scroll the public transcript (enabled by default)                               |
 | Click                                                                    | Select a message, toggle a tool header or place the caret                       |
 | <kbd>F11</kbd>                                                           | Enter or leave message selection                                                |
@@ -325,6 +327,15 @@ before the current draft and lists withdrawn commands separately. The queue
 is temporary. Quitting reports the unsent count and drops those entries.
 
 ## Read the conversation
+
+Long prompts show a preview and a count of hidden lines. Click the count
+to read the rest, then click **Collapse** to fold it again. Press
+<kbd>Alt</kbd>+<kbd>8</kbd> to toggle the selected prompt or the last
+foldable prompt in view. Search reveals hidden matches and copying
+includes the full original message.
+
+Click **↓ Latest** or press <kbd>Ctrl</kbd>+<kbd>Page Down</kbd> to jump
+back to live output from any earlier page. Your draft stays in place.
 
 Scrollback fetches bounded pages of the saved public transcript. The window
 reports the exact number of public records outside it. Reading an older item

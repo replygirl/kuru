@@ -123,7 +123,13 @@ impl Context {
             (other, action),
             (
                 Selection,
-                Action::CopyMode | Action::Copy | Action::Older | Action::Newer | Action::Editor
+                Action::CopyMode
+                    | Action::Copy
+                    | Action::Older
+                    | Action::Newer
+                    | Action::TogglePrompt
+                    | Action::Latest
+                    | Action::Editor
             ) | (Search, Action::Find | Action::Editor)
         ) || (action == Action::ClearSelection
             && matches!(other, Composer | Edit | Navigation | Queued))

@@ -67,6 +67,8 @@ if you need access control. See [local user profiles](../apps/kuru-docs/concepts
 | Escape | Close suggestions or a picker, then cancel active work |
 | Ctrl+C | Cancel active work; quit while idle |
 | Page Up / Page Down | Scroll the transcript |
+| Ctrl+Page Down or ↓ Latest | Jump back to the newest message and follow new output |
+| Alt+8 | Expand or collapse the selected or last visible long prompt |
 | Up / Down in suggestions | Move the highlight without editing |
 | Tab / Shift+Tab | Fill or cycle commands and local argument values |
 | `/help` | Show commands |

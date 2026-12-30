@@ -274,3 +274,106 @@ fn live_work_stays_with_its_own_prompt_after_local_history_eviction() {
         }
     }
 }
+
+#[test]
+fn prompt_fold_counts_wrapped_rows_and_reuses_measurements_through_resizes() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut view = fixture();
+    view.show_scene = false;
+    view.paste("draft 猫");
+    for turn in ["first", "second"] {
+        let prompt = format!("{turn}\n{}\nend-{turn}", "word ".repeat(180));
+        view.transcript.push(("user".into(), prompt));
+        view.transcript.bind_user(&view.session, turn, "main");
+        view.transcript
+            .push(("assistant".into(), format!("reply-{turn}")));
+        view.transcript.bind_answer(&view.session, turn, "main");
+    }
+    for (width, height) in [(80, 36), (140, 30), (188, 60), (80, 36)] {
+        let (lines, targets) = screen(&mut view, width, height);
+        let shown = lines.join("\n");
+        assert!(
+            shown.contains("reply-second") && !shown.contains("end-second"),
+            "{shown}"
+        );
+        assert_eq!(targets.prompts.len(), 2, "{shown}");
+        let measured = CHAT.with_borrow(|cache| cache.messages[0].measurements);
+        assert_eq!(screen(&mut view, width, height).0, lines);
+        CHAT.with_borrow(|cache| {
+            let msg = &cache.messages[0];
+            assert_eq!(msg.measurements, measured, "steady redraw at {width}");
+            let hidden = msg.full_height - msg.body.height + 1;
+            assert!(
+                shown.contains(&format!("Alt+8  +{hidden} lines")),
+                "{shown}"
+            );
+            assert_eq!(msg.fold, Some(hidden));
+            assert_eq!(msg.anchor_row(msg.body.end() - 1), Some(ReadRow::Fold));
+        });
+        view.targets = targets;
+        let button = view.targets.prompts[0].0;
+        assert!(view.click(button.x, button.y));
+        let (lines, targets) = screen(&mut view, width, height);
+        let shown = lines.join("\n");
+        assert!(
+            shown.contains("first") && !shown.contains("end-second"),
+            "{shown}"
+        );
+        assert!(
+            view.transcript_navigation
+                .expanded_prompts
+                .contains(&view.transcript.items[0].id)
+        );
+        assert_eq!(view.transcript_navigation.expanded_prompts.len(), 1);
+        view.targets = targets;
+        let message = view.targets.messages[0].0;
+        assert!(view.click(message.x, message.y));
+        view.key(KeyEvent::new(KeyCode::Char('8'), KeyModifiers::ALT));
+        assert!(view.transcript_navigation.expanded_prompts.is_empty());
+        view.jump_to_latest();
+    }
+    assert_eq!(view.input, "draft 猫");
+    let old = view.targets.prompts[0].0;
+    view.transcript = vec![("user".into(), "unrelated".into())].into();
+    assert!(!view.click(old.x, old.y));
+    assert!(screen(&mut view, 80, 24).1.prompts.is_empty());
+}
+
+#[test]
+fn latest_releases_the_reading_anchor_and_follows_new_activity() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut view = fixture();
+    view.show_scene = false;
+    view.paste("draft with spaces");
+    view.transcript.push((
+        "assistant".into(),
+        format!("{}last answer", "earlier\n".repeat(90)),
+    ));
+    for mouse in [false, true] {
+        view.transcript_navigation.scroll(-23);
+        let (lines, targets) = screen(&mut view, 80, 24);
+        assert!(!lines.join("\n").contains("last answer"));
+        let latest = targets.latest;
+        assert!(!latest.is_empty());
+        view.targets = targets;
+        if mouse {
+            assert!(view.click(latest.x, latest.y));
+        } else {
+            view.key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::CONTROL));
+        }
+        let (lines, targets) = screen(&mut view, 80, 24);
+        assert!(lines.join("\n").contains("last answer"));
+        assert!(targets.latest.is_empty());
+        assert_eq!(view.transcript_navigation.position, Position::FollowTail);
+        assert!(!view.transcript_navigation.newest_needed);
+        assert_eq!(view.input, "draft with spaces");
+    }
+    view.transcript
+        .push(("assistant".into(), "new activity".into()));
+    assert!(
+        screen(&mut view, 80, 24)
+            .0
+            .join("\n")
+            .contains("new activity")
+    );
+}

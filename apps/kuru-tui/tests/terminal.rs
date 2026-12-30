@@ -2871,11 +2871,15 @@ async fn real_pty_public_pages_literal_search_and_deep_item_anchor_at_120_and_80
             for index in 0..96 {
                 let turn = format!("navigation-{index:03}");
                 let marker = format!("SEARCH_OLD_{index:03}");
+                let mut prompt = format!("old question {marker}");
+                if index == 64 {
+                    prompt.push_str("\nsecond\nthird\nfourth\nfifth\nsixth\nfold-tail-64");
+                }
                 memory
                     .checkpoint_session_turn(
                         &namespace,
                         &session,
-                        &[Message::text("user", format!("old question {marker}"))],
+                        &[Message::text("user", prompt)],
                         &[],
                         &SessionTurnCheckpoint::Admit {
                             expected_generation: generation,
@@ -3043,13 +3047,41 @@ async fn real_pty_public_pages_literal_search_and_deep_item_anchor_at_120_and_80
         mouse::exact_copy(&mut terminal, start, EARLIER)?;
         ensure!(
             terminal.screen().contains("outside this window")
-                && terminal.screen().contains(" ↑ history · PgDn to return ")
+                && terminal.screen().contains("↑ history ·  ↓ Latest")
                 && terminal.screen().contains("↵ copy"),
             "copy controls overlapped the history counter: {}",
             terminal.screen()
         );
-        terminal.send(b"\x1b")?;
-        terminal.wait_composer_frame(&["↵ send", "literal draft 猫"], READY_TIMEOUT)?;
+        terminal.send(b"\x1b[B")?;
+        terminal.wait_composer_frame(
+            &[
+                "old question SEARCH_OLD_064",
+                "Alt+8  +",
+                "literal draft 猫",
+            ],
+            READY_TIMEOUT,
+        )?;
+        ensure!(!terminal.screen().contains("fold-tail-64"));
+        mouse::click_text(&mut terminal, "Alt+8  +")?;
+        terminal.wait_composer_frame(
+            &["fold-tail-64", "Alt+8  Collapse", "literal draft 猫"],
+            READY_TIMEOUT,
+        )?;
+        if let Some(dir) = std::env::var_os("KURU_VISUAL_ARTIFACTS") {
+            std::fs::write(
+                PathBuf::from(dir).join("expanded-80.txt"),
+                terminal.screen(),
+            )?;
+        }
+        terminal.send(b"\x1b8")?;
+        terminal.wait_composer_frame(&["Alt+8  +", "literal draft 猫"], READY_TIMEOUT)?;
+        ensure!(!terminal.screen().contains("fold-tail-64"));
+        mouse::click_text(&mut terminal, "↓ Latest")?;
+        terminal.wait_composer_frame(
+            &["END_SINGLE_ITEM", "↵ send", "literal draft 猫"],
+            READY_TIMEOUT,
+        )?;
+        ensure!(!terminal.screen().contains("↓ Latest"));
         terminal.send(b"\x03")?;
         terminal.wait_exit(EXIT_TIMEOUT)?;
         terminal.assert_restored()?;

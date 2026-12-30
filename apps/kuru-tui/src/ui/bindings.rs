@@ -192,6 +192,8 @@ bindings! {
         Find find [ctrl(Char('f'))],
         Older older [plain(PageUp)],
         Newer newer [plain(PageDown)],
+        TogglePrompt toggle_prompt [alt(Char('8'))],
+        Latest latest [ctrl(PageDown)],
     }
     Queued queued {
         QueuePrevious previous [alt(Char('k'))],

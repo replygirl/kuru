@@ -47,6 +47,7 @@ pub(super) enum MessageSlot {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ReadRow {
     Text(usize),
+    Fold,
     Detail(usize),
     Following(usize),
 }
@@ -79,6 +80,9 @@ pub(super) struct Navigation {
     pub(super) selection: super::selection::Selection,
     pub(super) pending_rows: i64,
     pub(super) card_focus: bool,
+    /// Only the current window's explicitly expanded public prompts.
+    pub(super) expanded_prompts: BTreeSet<ItemId>,
+    pub(super) reveal_prompt: Option<ItemId>,
     pub(super) match_byte: Option<(ItemId, usize)>,
     pub(super) older_needed: bool,
     pub(super) newer_needed: bool,
@@ -96,6 +100,7 @@ impl Navigation {
 
     pub(super) fn follow(&mut self) {
         self.end_selection();
+        self.reveal_prompt = None;
         self.position = Position::FollowTail;
         self.pending_rows = 0;
         self.card_focus = false;
@@ -108,6 +113,8 @@ impl Navigation {
 
     pub(super) fn reset(&mut self) {
         self.selection = Default::default();
+        self.expanded_prompts.clear();
+        self.reveal_prompt = None;
         self.position = Position::FollowTail;
         self.pending_rows = 0;
         self.card_focus = false;

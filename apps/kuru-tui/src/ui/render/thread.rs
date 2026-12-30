@@ -96,6 +96,11 @@ struct Message {
     metadata: Option<String>,
     cards: Vec<CardLayout>,
     body: Run,
+    full_height: usize,
+    #[cfg(test)]
+    measurements: usize,
+    // None for a short message, zero hidden rows for an expanded prompt.
+    fold: Option<usize>,
     // When a long prompt stacks, keep its measured column height too.
     // Repainting the same frame must never rewrap offscreen messages.
     narrow: Option<(u16, usize)>,
@@ -103,6 +108,41 @@ struct Message {
     details: Run,
     trailing: usize,
     resume: Option<BodyResume>,
+}
+
+/// Count the speaker row separately from the prompt preview. A fold must
+/// save at least one row after accounting for its control.
+fn prompt_height(view: &View, index: usize, full: usize, height: u16) -> (usize, Option<usize>) {
+    let item = &view.transcript.items[index];
+    let preview = prompt_preview(height);
+    let nav = &view.transcript_navigation;
+    let expanded = nav.expanded_prompts.contains(&item.id);
+    if !matches!(
+        item.origin,
+        Origin::Person | Origin::Channel | Origin::Added
+    ) || (!expanded && full <= preview + 1)
+    {
+        return (full, None);
+    }
+    let found = view
+        .transcript_search
+        .as_ref()
+        .and_then(|search| search.last_match.as_ref())
+        .or(nav.match_byte.as_ref())
+        .is_some_and(|(id, _)| *id == item.id);
+    if expanded || found {
+        (full + 1, Some(0))
+    } else {
+        (preview + 1, Some(full - preview))
+    }
+}
+
+fn prompt_preview(height: u16) -> usize {
+    1 + match height {
+        ..=18 => 3,
+        19..=40 => 4,
+        _ => 6,
+    }
 }
 
 impl Message {
@@ -116,7 +156,8 @@ impl Message {
 
     fn offset(&self, row: ReadRow) -> usize {
         let (run, offset) = match row {
-            ReadRow::Text(row) => (self.body, row),
+            ReadRow::Text(row) => (self.body, row.min(self.full_height.saturating_sub(1))),
+            ReadRow::Fold => return self.body.end().saturating_sub(1),
             ReadRow::Detail(row) if self.details.height > 0 => (self.details, row),
             ReadRow::Following(row) if self.trailing > 0 => {
                 return self.end() + row.min(self.trailing - 1);
@@ -128,7 +169,11 @@ impl Message {
 
     fn anchor_row(&self, offset: usize) -> Option<ReadRow> {
         if (self.body.top..self.body.end()).contains(&offset) {
-            Some(ReadRow::Text(offset - self.body.top))
+            if self.fold.is_some() && offset + 1 == self.body.end() {
+                Some(ReadRow::Fold)
+            } else {
+                Some(ReadRow::Text(offset - self.body.top))
+            }
         } else if (self.details.top..self.details.end()).contains(&offset) {
             Some(ReadRow::Detail(offset - self.details.top))
         } else {
@@ -243,7 +288,7 @@ impl Conversation {
                         .unwrap_or(0);
                 }
             } else if msg.body.column.width < body.width {
-                msg.narrow = Some((msg.body.column.width, msg.body.height));
+                msg.narrow = Some((msg.body.column.width, msg.full_height));
             }
             msg.projection = item.projection;
             msg.metadata = metadata.cloned();
@@ -259,7 +304,11 @@ impl Conversation {
                     rows: 0..0,
                 }
             }));
-            msg.body.height = item_layout(view, index, body.width, Capture::Count, None)
+            #[cfg(test)]
+            {
+                msg.measurements += 1;
+            }
+            msg.full_height = item_layout(view, index, body.width, Capture::Count, None)
                 .0
                 .row;
             msg.details.height = if metadata.is_some() || !msg.cards.is_empty() {
@@ -276,6 +325,7 @@ impl Conversation {
                 0
             };
         }
+        (msg.body.height, msg.fold) = prompt_height(view, index, msg.full_height, body.height);
         msg.body.column = body;
         msg.details.column = details;
         msg.trailing = 0;
@@ -304,12 +354,12 @@ impl Conversation {
                 .filter(|msg| msg.projection == item.projection)
                 .and_then(|msg| {
                     if msg.body.column.width == width {
-                        Some(msg.body.height)
+                        Some(msg.full_height)
                     } else {
                         msg.narrow.filter(|(w, _)| *w == width).map(|(_, h)| h)
                     }
                 });
-            let height = cached.unwrap_or_else(|| {
+            let full = cached.unwrap_or_else(|| {
                 let details = if columns.rail.width > 0 {
                     columns.rail
                 } else {
@@ -322,9 +372,9 @@ impl Conversation {
                     details,
                     calls.get(&item.id).map_or(&[], Vec::as_slice),
                 )
-                .body
-                .height
+                .full_height
             });
+            let height = prompt_height(view, index, full, columns.prompt.height).0;
             if self.messages[index].longest_word > usize::from(width) {
                 return false;
             }
@@ -675,7 +725,30 @@ pub(in crate::ui) fn clamp_scroll(view: &mut View, mut size: Rect) {
         view.scroll = 0;
         return;
     }
+    view.transcript_navigation
+        .expanded_prompts
+        .retain(|id| view.transcript.items.iter().any(|item| item.id == *id));
     let content = window(view, Screen::new(view, size).chat);
+    // A resize can put an existing reading anchor below the new cutoff.
+    // Distinguish that text from the control itself, which stays folded.
+    let navigation = &mut view.transcript_navigation;
+    if view.transcript_search.is_none()
+        && let Position::Reading(Anchor {
+            item,
+            row: ReadRow::Text(row),
+        }) = &navigation.position
+        && *row >= prompt_preview(content.height)
+        && !navigation.expanded_prompts.contains(item)
+        && view.transcript.items.iter().any(|entry| {
+            entry.id == *item
+                && matches!(
+                    entry.origin,
+                    Origin::Person | Origin::Channel | Origin::Added
+                )
+        })
+    {
+        navigation.expanded_prompts.insert(item.clone());
+    }
     CHAT.with_borrow_mut(|cache| {
         cache.layout(view, Columns::new(content));
         if let Some((item, byte)) = view.transcript_navigation.match_byte.take() {
@@ -727,6 +800,13 @@ pub(in crate::ui) fn clamp_scroll(view: &mut View, mut size: Rect) {
             Position::Reading(anchor) => cache.offset(&view.transcript, anchor),
         };
         let mut offset = initial;
+        // Expanding from the tail should reveal the beginning of the
+        // prompt, even when it now occupies several screens.
+        if let Some(id) = navigation.reveal_prompt.take()
+            && let Some(message) = cache.find(&view.transcript, &id)
+        {
+            offset = offset.min(message.body.top).min(maximum);
+        }
         // Keep earlier context visible when the entire card and the tail fit.
         if navigation.card_focus || navigation.selection.keyboard {
             offset = offset.min(maximum);
@@ -743,9 +823,8 @@ pub(in crate::ui) fn clamp_scroll(view: &mut View, mut size: Rect) {
             navigation.newer_needed = true;
             navigation.newer_scan.get_or_insert(None);
         }
-        if ((was_following && pending >= 0 && view.scroll == 0)
-            || (pending > 0 && offset >= maximum))
-            && view.transcript.newer_target().is_none()
+        if (was_following && pending == 0 && view.scroll == 0)
+            || (pending > 0 && offset >= maximum && view.transcript.newer_target().is_none())
         {
             navigation.position = Position::FollowTail;
             view.transcript.protected = None;
@@ -778,7 +857,40 @@ impl Painting<'_, '_> {
         let view = self.view;
         let theme = &view.theme;
         let item = &view.transcript.items[index];
-        if let Some((rect, start)) = msg.body.visible(self.window, self.offset) {
+        let mut text = msg.body;
+        if let Some(hidden) = msg.fold
+            && msg.body.visible(self.window, self.offset).is_some()
+        {
+            text.height -= 1;
+            let control = Run {
+                column: text.column,
+                top: text.end(),
+                height: 1,
+            };
+            let mut button = Rect::default();
+            if let Some((rect, _)) = control.visible(self.window, self.offset) {
+                let action = if hidden == 0 {
+                    "Collapse".to_owned()
+                } else {
+                    format!("+{hidden} lines")
+                };
+                let key = view.keys.hint(KeyAction::TogglePrompt, "Alt+8");
+                let label = format!("{key}  {action}");
+                let label = if label.width() <= usize::from(rect.width) {
+                    label
+                } else {
+                    action
+                };
+                button = Rect {
+                    width: (label.width() as u16).min(rect.width),
+                    ..rect
+                };
+                self.frame
+                    .render_widget(Line::styled(label, bold(theme, BLUE)), button);
+            }
+            self.targets.prompts.push((button, item.projection));
+        }
+        if let Some((rect, start)) = text.visible(self.window, self.offset) {
             let resume = msg.resume.filter(|r| r.row <= start);
             let (mut flow, remembered) = item_layout(
                 view,
@@ -998,9 +1110,13 @@ pub(super) fn draw_conversation(
     let columns = Columns::new(content);
     // A temporary history hint takes a row only while reading. Keep the
     // tail and wrap decisions fixed so PgUp followed by PgDn is reversible.
-    let history_hint =
-        area.height > 1 && view.scroll > 0 && area.width > 28 && view.transcript_search.is_none();
-    if history_hint && content == area && area.height > 1 {
+    let history_hint = area.height > 1
+        && area.width >= 10
+        && (view.scroll > 0
+            || view.transcript.newer_target().is_some()
+            || matches!(view.transcript_navigation.position, Position::Reading(_)))
+        && view.transcript_search.is_none();
+    if history_hint && content == area {
         content.y += 1;
         content.height -= 1;
     }
@@ -1132,6 +1248,32 @@ pub(super) fn draw_conversation(
             );
         }
     });
+    let outside = view.transcript.omitted_records();
+    let omitted = view.transcript.local_omitted;
+    let has_counts = outside > 0 || omitted > 0;
+    let mut info_width = area.width;
+    if history_hint {
+        let key = view.keys.hint(KeyAction::Latest, "Ctrl+PgDn");
+        let mut text = format!(" ↓ Latest  {key} ");
+        if text.width() > usize::from(area.width) || (has_counts && area.width < 56) {
+            text = " ↓ Latest ".into();
+        }
+        let width = text.width() as u16;
+        let button = Rect::new(area.right() - width, area.y, width, 1);
+        frame.render_widget(
+            Line::styled(text, bg(theme, bold(theme, INK), MINT)),
+            button,
+        );
+        targets.latest = button;
+        info_width -= width;
+        if info_width >= 12 && (!has_counts || info_width >= 46) {
+            info_width -= 12;
+            frame.render_widget(
+                Line::styled("↑ history · ", style(theme, AMBER)),
+                Rect::new(area.x + info_width, area.y, 12, 1),
+            );
+        }
+    }
     if let Some(search) = &view.transcript_search {
         let label = format!(
             " Find: {} · {} · {} next · {} return ",
@@ -1148,20 +1290,22 @@ pub(super) fn draw_conversation(
             )),
             Rect::new(area.x, area.y, area.width, 1),
         );
-    } else if view.transcript.omitted_records() > 0 || view.transcript.local_omitted > 0 {
-        let label = format!(
-            " {} public records outside this window · {} local notices omitted · {} · {} find ",
-            view.transcript.omitted_records(),
-            view.transcript.local_omitted,
-            view.keys
-                .pair(KeyAction::Older, KeyAction::Newer, "PgUp/PgDn"),
-            view.keys.hint(KeyAction::Find, "Ctrl-F")
-        );
-        let width = if history_hint {
-            area.width - 29
-        } else {
-            area.width
+    } else if has_counts {
+        let width = info_width;
+        let mut label = match (outside, omitted) {
+            (0, n) => format!(" {n} local notices omitted"),
+            (n, 0) => format!(" {n} public records outside this window"),
+            _ => format!(
+                " {outside} public records outside this window · {omitted} local notices omitted"
+            ),
         };
+        if label.width() > usize::from(width) {
+            label = format!(" {outside} outside · {omitted} local omitted");
+        }
+        let keys = legend!(view.keys, " · ", Older/Newer => "PgUp/PgDn", " · ", Find => "Ctrl-F", " find ");
+        if label.width() + keys.width() < usize::from(width) {
+            label.push_str(&keys);
+        }
         frame.render_widget(
             Paragraph::new(clipped(&label, usize::from(width))).style(bg(
                 theme,
@@ -1169,13 +1313,6 @@ pub(super) fn draw_conversation(
                 SURFACE,
             )),
             Rect::new(area.x, area.y, width, 1),
-        );
-    }
-    if history_hint {
-        frame.render_widget(
-            Paragraph::new(legend!(view.keys, "↑ history · ", Newer => "PgDn", " to return"))
-                .style(bg(theme, style(theme, AMBER), SURFACE)),
-            Rect::new(area.right() - 28, area.y, 28, 1),
         );
     }
 }

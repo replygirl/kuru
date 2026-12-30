@@ -3,11 +3,18 @@
 
 use ratatui::layout::{Position, Rect};
 
-use super::{View, editor_byte_at};
+use super::{
+    View, editor_byte_at,
+    transcript::{Anchor, Position as ReadingPosition},
+};
 
 #[derive(Debug, Default, Clone)]
 pub(super) struct Targets {
     pub(super) messages: Vec<(Rect, uuid::Uuid)>,
+    /// A partially visible prompt keeps its keyboard action even if
+    /// the button itself is outside the viewport.
+    pub(super) prompts: Vec<(Rect, uuid::Uuid)>,
+    pub(super) latest: Rect,
     pub(super) cards: Vec<(Rect, String)>,
     pub(super) input: Rect,
     pub(super) overlay: Rect,
@@ -32,6 +39,8 @@ pub(super) struct Targets {
 impl Targets {
     pub(super) fn clear(&mut self) {
         self.messages.clear();
+        self.prompts.clear();
+        self.latest = Rect::default();
         self.cards.clear();
         self.input = Rect::default();
         self.overlay = Rect::default();
@@ -48,6 +57,58 @@ impl Targets {
 }
 
 impl View {
+    pub(super) fn toggle_visible_prompt(&mut self) {
+        let selected = self
+            .transcript_navigation
+            .selection
+            .message
+            .as_ref()
+            .and_then(|id| self.transcript.items.iter().find(|item| &item.id == id));
+        let visible = &self.targets.prompts;
+        let target = selected
+            .and_then(|item| {
+                visible
+                    .iter()
+                    .find(|(_, projection)| *projection == item.projection)
+            })
+            .or_else(|| visible.last());
+        if let Some(&(_, projection)) = target {
+            self.toggle_prompt(projection);
+        } else {
+            self.notify("No foldable prompt in view");
+        }
+    }
+
+    fn toggle_prompt(&mut self, projection: uuid::Uuid) -> bool {
+        let Some(item) = self
+            .transcript
+            .items
+            .iter()
+            .find(|item| item.projection == projection)
+        else {
+            return false;
+        };
+        let nav = &mut self.transcript_navigation;
+        if !nav.expanded_prompts.remove(&item.id) {
+            nav.expanded_prompts.insert(item.id.clone());
+        }
+        if matches!(&nav.position, ReadingPosition::Reading(anchor) if anchor.item == item.id) {
+            nav.position = ReadingPosition::Reading(Anchor::text(item.id.clone(), 0));
+        }
+        nav.card_focus = false;
+        nav.reveal_prompt = Some(item.id.clone());
+        true
+    }
+
+    pub(super) fn jump_to_latest(&mut self) {
+        let nav = &mut self.transcript_navigation;
+        nav.epoch = nav.epoch.wrapping_add(1);
+        nav.restore = None;
+        nav.follow();
+        nav.newest_needed = !self.transcript.at_head();
+        self.scroll = 0;
+    }
+
     pub(super) fn click(&mut self, column: u16, row: u16) -> bool {
         let point = Position::new(column, row);
         let targets = &self.targets;
@@ -69,6 +130,17 @@ impl View {
         }
         if self.mentions.is_some() || self.palette().is_some() {
             return false;
+        }
+        if targets.latest.contains(point) {
+            self.jump_to_latest();
+            return true;
+        }
+        if let Some(&(_, projection)) = targets
+            .prompts
+            .iter()
+            .find(|(area, _)| area.contains(point))
+        {
+            return self.toggle_prompt(projection);
         }
         if let Some((_, id)) = targets.cards.iter().find(|(area, _)| area.contains(point))
             && self

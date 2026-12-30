@@ -105,7 +105,9 @@ impl View {
             }
             KeyAction::SelectionNext if selection.keyboard => self.step_message(Direction::Newer),
             _ if self.keys.matches(KeyAction::Older, key)
-                || self.keys.matches(KeyAction::Newer, key) =>
+                || self.keys.matches(KeyAction::Newer, key)
+                || self.keys.matches(KeyAction::TogglePrompt, key)
+                || self.keys.matches(KeyAction::Latest, key) =>
             {
                 return None;
             }

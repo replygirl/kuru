@@ -2042,6 +2042,12 @@ impl View {
             KeyAction::Mode => self.open_picker(Picker::Modes),
             KeyAction::Older => self.transcript_navigation.scroll(-10),
             KeyAction::Newer => self.transcript_navigation.scroll(10),
+            KeyAction::TogglePrompt if key.kind == KeyEventKind::Press && !self.linear => {
+                self.toggle_visible_prompt()
+            }
+            KeyAction::Latest if !self.linear && key.kind == KeyEventKind::Press => {
+                self.jump_to_latest()
+            }
             _ if queued != KeyAction::Unbound && self.queue.len() > 0 => self.queue_control(queued),
             _ => match composer {
                 KeyAction::Parts if self.idle_composer() => return Some("/parts".into()),
@@ -10064,7 +10070,7 @@ mod tests {
         assert_eq!(view.cursor, 0);
         assert!(view.key(key(KeyCode::Enter)).is_none());
         view.transcript
-            .push(("user".into(), "public scrollback\n".repeat(100)));
+            .push(("assistant".into(), "public scrollback\n".repeat(100)));
         view.key(key(KeyCode::PageUp));
         render::clamp_scroll(&mut view, ratatui::layout::Rect::new(0, 0, 120, 35));
         assert!(matches!(
@@ -10219,8 +10225,27 @@ mod tests {
         assert!(text.contains("⠎⣥ kuru"));
         assert!(text.contains("Parts   "));
         assert!(text.contains("Completed task"));
-        assert!(text.contains("8 input tokens"));
+        assert!(
+            text.contains("Alt+8") && text.contains("8 in   5 out"),
+            "{text}"
+        );
         assert!(text.contains("tool-call budget reached"));
+        // Expanding the prompt stacks the exchange and restores full counters.
+        view.transcript_navigation
+            .expanded_prompts
+            .insert(view.transcript.items[0].id.clone());
+        terminal.draw(|f| draw(f, &view)).unwrap();
+        let stacked: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(
+            stacked.contains("8 input tokens") && stacked.contains("tool-call budget reached"),
+            "{stacked}"
+        );
         view.picker = Some(Picker::Models);
         terminal.draw(|f| draw(f, &view)).unwrap();
         let text = terminal
