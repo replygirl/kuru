@@ -153,10 +153,45 @@ async fn native_theme_preview_and_switch_preserve_queued_turn_and_draft() -> Res
 }
 
 #[cfg(unix)]
+const QUERY: &[u8] = b"\x1b]11;?\x1b\\";
+
+#[cfg(unix)]
+fn dark_composer_before_query(output: &[u8], width: u16) -> bool {
+    // A single PTY read may contain the probe and a later welcome frame.
+    // Check the actual screen and cursor immediately before the first query.
+    let Some(index) = output.windows(QUERY.len()).position(|w| w == QUERY) else {
+        return false;
+    };
+    let before = &output[..index];
+    let mut parser = vt100::Parser::new(32, width, 0);
+    parser.process(before);
+    let screen = parser.screen();
+    let (y, x) = screen.cursor_position();
+    let trailer = format!("\x1b[?25h\x1b[{};{}H", y + 1, x + 1);
+    before.ends_with(trailer.as_bytes())
+        && screen.contents().contains("↵ send")
+        && screen.cell(0, 2).unwrap().bgcolor() == DARK
+}
+
+#[cfg(unix)]
+#[test]
+fn theme_query_can_share_a_read_with_a_later_paint() {
+    let composer = "\x1b[48;2;24;19;27m  kuru\r\n↵ send".as_bytes();
+    let cursor = b"\x1b[?25h\x1b[2;8H".as_slice();
+    let redraw = b"\x1b[0m\x1b[2J".as_slice();
+    let ready = |chunks: &[&[u8]]| dark_composer_before_query(&chunks.concat(), 80);
+    assert!(ready(&[composer, cursor, QUERY, redraw]));
+    assert!(!ready(&[composer, QUERY, cursor]));
+    assert!(!ready(&[QUERY, composer, cursor]));
+    assert!(!ready(&[composer, cursor]));
+    let plain = "  kuru\r\n↵ send".as_bytes();
+    assert!(!ready(&[plain, cursor, QUERY]));
+}
+
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_pty_theme_auto_reports_after_the_first_frame_or_never() -> Result<()> {
     use super::super::editing::{Provider, submit_exact};
-    const QUERY: &[u8] = b"\x1b]11;?\x1b\\";
     kuru_memory::test_support::closing(async {
         let sandbox = Sandbox::warmed().await?;
         let provider = Provider::start(&sandbox).await?;
@@ -176,12 +211,7 @@ async fn real_pty_theme_auto_reports_after_the_first_frame_or_never() -> Result<
             terminal.wait(
                 "first dark composer frame before background request",
                 sandbox.startup_timeout,
-                |terminal| {
-                    Ok(terminal.completed_frame_after(0)
-                        && terminal.output.ends_with(QUERY)
-                        && terminal.screen().contains("↵ send")
-                        && background(terminal) == DARK)
-                },
+                |terminal| Ok(dark_composer_before_query(&terminal.output, width)),
             )?;
             terminal.send(b"keep ")?;
             frame(&mut terminal, &["keep", "↵ send"])?;

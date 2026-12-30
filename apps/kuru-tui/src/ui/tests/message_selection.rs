@@ -250,8 +250,9 @@ fn welcome_recents_respond_only_to_visible_rows_and_keep_the_draft() {
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     let mut view = fixture();
     view.paste("unsubmitted 猫");
+    paint(&mut view, 120, 35);
     view.recent = Some(Vec::new());
-    view.accept_recent(recent_fixture(&view));
+    assert!(view.accept_recent(Some(recent_fixture(&view))));
     for (width, height) in [(120, 35), (80, 24), (48, 19)] {
         let rows = paint(&mut view, width, height);
         assert!(rows[usize::from(row(&rows, "81e4c6d3"))].contains("jungian · 01:01Z"));
@@ -290,7 +291,8 @@ fn a_dialog_hides_previews_even_when_the_read_finishes_behind_it() {
         let mut view = fixture();
         view.recent = Some(Vec::new());
         view.open_picker(Picker::Models);
-        view.accept_recent(recent_fixture(&view));
+        paint(&mut view, width, height);
+        assert!(!view.accept_recent(Some(recent_fixture(&view))));
         let behind = paint(&mut view, width, height).join("\n");
         assert!(!behind.contains("81e4c6d3") && !behind.contains("Inspect the change"));
         assert!(!view.targets.welcome && view.targets.recent.is_empty());
@@ -312,19 +314,21 @@ fn welcome_recents_ignore_late_reads_and_an_unavailable_catalog() {
     let read = recent_fixture(&view);
     view.select_session("changed".into());
     view.recent = Some(Vec::new());
-    view.accept_recent(read);
+    assert!(!view.accept_recent(Some(read)));
     assert!(view.recent.as_ref().unwrap().is_empty());
     view.clear_visible_conversation();
-    view.accept_recent(recent_fixture(&view));
+    paint(&mut view, 140, 40);
+    assert!(view.accept_recent(Some(recent_fixture(&view))));
     assert!(view.recent.is_none());
     view.recent = Some(Vec::new());
-    view.accept_recent((view.session.clone(), Vec::new()));
+    assert!(!view.accept_recent(None));
+    assert!(!view.accept_recent(Some((view.session.clone(), Vec::new()))));
     let rows = paint(&mut view, 140, 40);
     row(&rows, "Start a conversation");
     assert!(view.targets.recent.is_empty());
     view.transcript
         .push(("user".into(), "in conversation".into()));
-    view.accept_recent(recent_fixture(&view));
+    assert!(!view.accept_recent(Some(recent_fixture(&view))));
     assert!(view.recent.as_ref().unwrap().is_empty());
 }
 

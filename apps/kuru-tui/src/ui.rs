@@ -734,17 +734,24 @@ impl View {
         self.operation_ms = 0;
     }
 
-    fn accept_recent(&mut self, (session, rows): WelcomeRead) {
-        // A session switch or /clear invalidates even a read that finishes
-        // after the same welcome has been drawn again.
-        if self.recent.is_some()
+    fn accept_recent(&mut self, result: Option<WelcomeRead>) -> bool {
+        // A session switch or /clear can leave a new welcome waiting for
+        // the old read to free its slot. Repaint to start its own lookup.
+        if self.recent.is_none() {
+            return self.targets.welcome;
+        }
+        // The first paint already shows the empty state.
+        if let Some((session, rows)) = result
             && self.session == session
             && self.show_scene
             && self.transcript.is_empty()
             && !self.linear
+            && !rows.is_empty()
         {
             self.recent = Some(rows);
+            return self.targets.welcome;
         }
+        false
     }
 
     fn clear_visible_conversation(&mut self) {
@@ -4507,10 +4514,7 @@ where
                 }
                 LoopWake::Welcome(result) => {
                     welcome_read = None;
-                    if let Ok(result) = result {
-                        view.accept_recent(result);
-                    }
-                    dirty = true;
+                    dirty |= view.accept_recent(result.ok());
                     continue;
                 }
                 LoopWake::History(result) => {
