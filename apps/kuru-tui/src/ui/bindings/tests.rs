@@ -732,3 +732,20 @@ fn a_hidden_or_stale_gesture_never_decides_a_new_question() -> anyhow::Result<()
     );
     Ok(())
 }
+
+#[test]
+fn fold_and_latest_bindings_move_together_with_their_hints() -> anyhow::Result<()> {
+    let mut keys = Keys::default();
+    keys.configure("navigation.toggle_prompt = ['Alt+9']\nnavigation.latest = ['Alt+0']")?;
+    assert!(keys.help().contains("toggle_prompt=Alt+9"));
+    assert!(keys.help().contains("latest=Alt+0"));
+    assert_eq!(keys.hint(Action::Latest, "Ctrl+PgDn"), "Alt+0");
+    assert_eq!(keys.hint(Action::TogglePrompt, "Alt+8"), "Alt+9");
+    assert!(keys.matches(Action::TogglePrompt, press(alt(Char('9')))));
+    assert!(!keys.matches(Action::Latest, press(ctrl(PageDown))));
+    assert!(
+        keys.configure("navigation.toggle_prompt = ['Down']")
+            .is_err()
+    );
+    Ok(())
+}

@@ -266,6 +266,11 @@ fn mouse_selects_only_visible_messages_and_headers_through_wrap_resize_and_scrol
     view.transcript.push(("user".into(), "body\n".repeat(50)));
     view.transcript
         .bind_user("plain-session", "wrapped", "main");
+    let folded = paint(&mut view, 80, 24);
+    let button = view.targets.prompts[0].0;
+    assert!(click(&mut view, button.x, row(&folded, "Alt+8")));
+    assert!(paint(&mut view, 80, 24).join("\n").contains("● you"));
+    view.jump_to_latest();
     let rows = paint(&mut view, 80, 24);
     let middle = row(&rows, "body");
     assert!(!rows.iter().any(|line| line.contains("● you")));
@@ -375,4 +380,35 @@ fn mouse_respects_modal_ownership_and_release_across_resize() {
     assert!(click(&mut view, 8, row(&rows, "message")));
     assert_eq!(view.cursor, view.input.len());
     assert_eq!(view.input, "untouched");
+}
+
+#[test]
+fn folded_prompt_copies_all_bytes_and_find_temporarily_opens_the_hidden_match() {
+    let mut view = fixture();
+    view.show_scene = false;
+    let text = format!("{}猫 hidden-end-needle", "visible row\n".repeat(48));
+    let page = public_read_page(1, &text, None);
+    install_public_read(&mut view, PublicReadKind::Newest, Ok(page.clone()));
+    let size = ratatui::layout::Rect::new(0, 0, 80, 24);
+    render::clamp_scroll(&mut view, size);
+    assert!(rendered(&view).contains("Alt+8"));
+    assert!(!rendered(&view).contains("hidden-end-needle"));
+    view.key(key(KeyCode::F(11)));
+    let mut bytes = Vec::new();
+    view.request_copy(&mut bytes, true);
+    assert_eq!(bytes, clipboard(&text));
+    view.key(key(KeyCode::Esc));
+    view.key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+    view.terminal_event(TerminalEvent::Paste("needle".into()));
+    install_public_read(&mut view, PublicReadKind::Search("needle".into()), Ok(page));
+    render::clamp_scroll(&mut view, size);
+    assert!(
+        rendered(&view).contains("hidden-end-needle"),
+        "{}",
+        rendered(&view)
+    );
+    view.key(key(KeyCode::Esc));
+    render::clamp_scroll(&mut view, size);
+    assert!(!rendered(&view).contains("hidden-end-needle"));
+    assert!(view.transcript_navigation.expanded_prompts.is_empty());
 }

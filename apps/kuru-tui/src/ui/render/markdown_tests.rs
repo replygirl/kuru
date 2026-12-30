@@ -12,6 +12,13 @@ fn conversation(speaker: &str, body: &str) -> View {
     let mut view = fixture();
     view.show_scene = false;
     view.transcript.push((speaker.to_owned(), body.to_owned()));
+    // These fixtures inspect formatting and links across the entire body.
+    // Prompt previews and their controls are covered by the thread tests.
+    if speaker == "user" {
+        view.transcript_navigation
+            .expanded_prompts
+            .insert(view.transcript.items[0].id.clone());
+    }
     view
 }
 

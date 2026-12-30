@@ -90,7 +90,9 @@
           "copy_mode",
           "find",
           "older",
-          "newer"
+          "newer",
+          "toggle_prompt",
+          "latest"
         ]
       },
       "additionalProperties": {

@@ -100,6 +100,12 @@ and token counts. With less room, a long prompt or an expanded call,
 Kuru stacks the exchange in reading order. Scroll once to move the
 question, answer and tool details together.
 
+A long prompt shows a preview. Click its hidden line count to expand it
+or **Collapse** to fold it again. **Alt+8** toggles the selected prompt
+or the last foldable prompt in view. Search reveals a hidden match and
+copying still uses the full public message. Click **↓ Latest** or press
+**Ctrl+Page Down** to return to live output from an earlier page.
+
 The status line carries active work, elapsed time, cancellations, failures and
 brief saved-setting confirmations. It stays quiet on an untouched welcome screen.
 The composer shows the model, effort and permission controls beside their

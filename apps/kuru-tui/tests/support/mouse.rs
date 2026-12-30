@@ -21,7 +21,7 @@ fn row(terminal: &Terminal, text: &str) -> Result<u16> {
         .with_context(|| format!("missing {text:?} in completed frame\n{}", screen.contents()))
 }
 
-fn click_text(terminal: &mut Terminal, text: &str) -> Result<()> {
+pub(super) fn click_text(terminal: &mut Terminal, text: &str) -> Result<()> {
     let y = row(terminal, text)?;
     let screen = terminal.frame();
     let x = screen
@@ -155,6 +155,16 @@ pub(super) fn exercise(terminal: &mut Terminal, width: u16) -> Result<()> {
     wait(terminal, "wheel returns to the newest answer", |terminal| {
         idle(terminal)
             && !terminal.screen().contains("↑ history")
+            && terminal.screen().contains("CARDS_FINAL")
+    })?;
+    wheel(terminal, true)?;
+    wait(terminal, "latest button is visible", |terminal| {
+        idle(terminal) && terminal.screen().contains("↓ Latest")
+    })?;
+    click_text(terminal, "↓ Latest")?;
+    wait(terminal, "latest restores follow mode", |terminal| {
+        idle(terminal)
+            && !terminal.screen().contains("↓ Latest")
             && terminal.screen().contains("CARDS_FINAL")
     })?;
     click_text(terminal, "CARDS_FINAL")?;
