@@ -144,11 +144,15 @@ async fn decide(accept: bool) -> Result<()> {
         .notes;
     let branch = stage(&sandbox, &options).await?;
     let mut terminal = open(&sandbox, "decision")?;
+    // The first frame precedes the memory notice write. Input is admitted
+    // after it settles, so wait for the draft before sampling the live head.
+    terminal.send(b"draft")?;
+    composer(&mut terminal, "draft")?;
     let inspector = observe(&sandbox, &options).await?;
     let before = inspector.revision().await?;
     let initial = inspector.get(&membership).await?.unwrap();
     let staged = inspector.candidate_ref_status(&branch).await?;
-    terminal.send(b"draft\x10")?;
+    terminal.send(b"\x10")?;
     panel(&mut terminal, &["Parts", "d dreams"])?;
     terminal.send(b"d")?;
     panel(&mut terminal, &["Dream history", "Tab candidates"])?;
