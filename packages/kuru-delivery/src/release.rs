@@ -16,7 +16,7 @@ use std::{
 
 pub use crate::targets::TARGETS;
 pub mod provenance;
-const MAX_ARCHIVE: u64 = 256 * 1024 * 1024;
+const MAX_ARCHIVE: u64 = crate::archive::MAX_RELEASE_BYTES as u64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(pub [u64; 3]);
@@ -680,7 +680,7 @@ fn archive_assets(
         let (executable, marked) = crate::archive::extract_core(
             &read(&core_name)?,
             target,
-            crate::archive::MAX_ARCHIVE_BYTES,
+            crate::archive::MAX_RELEASE_BYTES,
         )?;
         ensure!(
             marked,
@@ -1017,7 +1017,7 @@ pub fn verify_package(directory: &Path, selected: Version, target: &str) -> Resu
         payloads.push(bytes);
     }
     let (_, marked) =
-        crate::archive::extract_core(&payloads[0], target, crate::archive::MAX_ARCHIVE_BYTES)?;
+        crate::archive::extract_core(&payloads[0], target, crate::archive::MAX_RELEASE_BYTES)?;
     ensure!(marked, "retained package lacks shell support marker");
     crate::shell_support::decode(&payloads[1], target)?;
     Ok(())

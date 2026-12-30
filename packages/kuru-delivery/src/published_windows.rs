@@ -828,7 +828,7 @@ pub async fn run(options: Options) -> Result<()> {
     let archive_bytes = github
         .get(
             &format!("{download_base}/{archive_name}"),
-            archive::MAX_ARCHIVE_BYTES,
+            archive::MAX_RELEASE_BYTES,
         )
         .await?;
     let archive_sha256 = archive::digest(&archive_bytes);
@@ -837,7 +837,7 @@ pub async fn run(options: Options) -> Result<()> {
         "published Windows archive differs from SHA256SUMS"
     );
     let (executable, marked) =
-        archive::extract_core(&archive_bytes, target, archive::MAX_ARCHIVE_BYTES)?;
+        archive::extract_core(&archive_bytes, target, archive::MAX_RELEASE_BYTES)?;
     ensure!(
         marked,
         "published core is missing its required shell support marker"
@@ -894,7 +894,7 @@ pub async fn run(options: Options) -> Result<()> {
         )?;
         let installed = read_bounded(
             &selected,
-            archive::MAX_ARCHIVE_BYTES,
+            archive::MAX_RELEASE_BYTES,
             "mise-installed executable",
         )?;
         let installed_sha256 = archive::digest(&installed);
@@ -1027,12 +1027,12 @@ pub async fn run(options: Options) -> Result<()> {
             .join(windows_target);
         let engine_bytes = read_bounded(
             &engine_root.join("dolt.exe"),
-            archive::MAX_ARCHIVE_BYTES,
+            crate::bundle::MAX_EXPANDED as usize,
             "extracted Dolt executable",
         )?;
         let license_bytes = read_bounded(
             &engine_root.join("LICENSES"),
-            archive::MAX_ARCHIVE_BYTES,
+            crate::bundle::MAX_EXPANDED as usize,
             "extracted Dolt licenses",
         )?;
         ensure!(
@@ -1048,7 +1048,7 @@ pub async fn run(options: Options) -> Result<()> {
         let notices = verify_engine_notices(&engine_entry, |name| {
             read_bounded(
                 &engine_root.join(name),
-                archive::MAX_ARCHIVE_BYTES,
+                crate::bundle::MAX_EXPANDED as usize,
                 "extracted Dolt notice",
             )
         })?;

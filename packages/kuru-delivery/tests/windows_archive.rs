@@ -77,7 +77,7 @@ fn mise_compiler_zip_keeps_the_real_inventory_and_rejects_excess_input() {
         .write(true)
         .open(&image)
         .unwrap()
-        .set_len(2 * MAX_ARCHIVE_BYTES as u64)
+        .set_len(archive::MAX_BUILD_BYTES as u64)
         .unwrap();
     let release_error = "expanded release archive exceeds size limit";
     assert_eq!(

@@ -51,7 +51,7 @@ const PREPARE_INPUT_TIMEOUT: Duration = Duration::from_secs(30);
 const PIPE_GRACE: Duration = Duration::from_secs(5);
 // Compiler snapshots may include extra metadata and instrumentation.
 // The independent release and replacement budgets never change.
-const MAX_FIXTURE_INPUT_BYTES: u64 = 2 * archive::MAX_ARCHIVE_BYTES as u64;
+const MAX_FIXTURE_INPUT_BYTES: u64 = archive::MAX_BUILD_BYTES as u64;
 const MANIFEST: &str = include_str!("../../../packages/kuru-memory/support/dolt-assets.json");
 #[cfg(windows)]
 const BOOTSTRAP_PHASES: &[&str] = &[
@@ -117,6 +117,8 @@ fn check_fixture_length(bytes: u64) -> Result<()> {
 fn compiler_metadata_is_allowed_only_in_a_bounded_exact_snapshot() -> Result<()> {
     // Raw macOS artifact that failed before the private copy could be stripped.
     check_fixture_length(202_007_064)?;
+    // Instrumented CLI with line tables, just above the old 256 MiB ceiling.
+    check_fixture_length(268_549_960)?;
     check_fixture_length(MAX_FIXTURE_INPUT_BYTES)?;
     assert!(check_fixture_length(0).is_err());
     assert!(check_fixture_length(MAX_FIXTURE_INPUT_BYTES + 1).is_err());
@@ -2057,7 +2059,7 @@ async fn packaged_roundtrip(root: &Path) -> Result<()> {
     } else {
         eprintln!(
             "embedded runtime packaging input: target={target} executable_bytes={executable_bytes} expanded_limit_bytes={}",
-            archive::MAX_ARCHIVE_BYTES
+            archive::MAX_RELEASE_BYTES
         );
         binary.clone()
     };
@@ -2065,7 +2067,7 @@ async fn packaged_roundtrip(root: &Path) -> Result<()> {
     let archive_path = archive::package(payload, target, version, &releases).with_context(|| {
         format!(
             "package embedded runtime: target={target} executable_bytes={executable_bytes} expanded_limit_bytes={}",
-            archive::MAX_ARCHIVE_BYTES
+            archive::MAX_RELEASE_BYTES
         )
     })?;
     let name = archive_path

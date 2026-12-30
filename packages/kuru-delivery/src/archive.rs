@@ -2,7 +2,7 @@
 
 use crate::targets::{ArchiveFormat, Target};
 use anyhow::{Context, Result, ensure};
-use flate2::{Compression, GzBuilder, read::GzDecoder};
+use flate2::{Compression, GzBuilder, bufread::GzDecoder};
 use kuru_archive::zip::{self, Archive, Limits, MemberKind, MemberSpec, WriteMember};
 use kuru_platform::fs::{
     Directory, FileInfo, NameRetention, Privacy, Publication, PublicationPhase, make_executable,
@@ -22,7 +22,14 @@ use std::{
 use url::Url;
 
 pub use crate::targets::TARGETS;
-pub const MAX_ARCHIVE_BYTES: usize = 128 * 1024 * 1024;
+/// Publishing budget for both the download and the expanded inventory.
+/// The transition release must still fit clients through v0.13.1.
+pub const MAX_RELEASE_BYTES: usize = 128 * 1024 * 1024;
+/// Receiver resource bound, including downloads, extraction and replacements.
+/// Installed clients need headroom for future releases.
+pub const MAX_ARCHIVE_BYTES: usize = 512 * 1024 * 1024;
+/// Private compiler inputs and copies of an already running developer build.
+pub const MAX_BUILD_BYTES: usize = 1024 * 1024 * 1024;
 pub const SHELL_SUPPORT_MARKER: &str = "<!-- kuru-shell-support-format: 1 -->";
 pub const MAX_README_BYTES: usize = 64 * 1024;
 /// Release and bundle downloads bound connection setup and each idle read
@@ -317,6 +324,10 @@ pub(crate) fn build_snapshot(binary: &Path) -> Result<Vec<u8>> {
     let name = binary.file_name().context("binary has no filename")?;
     let mut source = open_build_input(&parent, name)?;
     let before = regular_file_info(&source)?;
+    ensure!(
+        before.len <= MAX_ARCHIVE_BYTES as u64,
+        "local executable exceeds size limit"
+    );
     let bytes = bounded(&mut source, MAX_ARCHIVE_BYTES, "local executable")?;
     ensure!(!bytes.is_empty(), "local executable is empty");
     verify_build_snapshot(&parent, name, &mut source, before, &bytes)?;
@@ -357,6 +368,18 @@ pub async fn verified_release(
 fn install_archive(bytes: &[u8], destination: &Path, limit: usize) -> Result<PathBuf> {
     let target = crate::targets::find(TARGETS[0])?;
     install_binary(&extract_binary(bytes, target, limit)?, destination, target)
+}
+
+// Release archives contain one gzip stream. A decoder that stops after the
+// first stream alone would miss bytes counted by the shell installer's gzip.
+pub(crate) fn expand_gzip(bytes: &[u8], limit: usize, description: &str) -> Result<Vec<u8>> {
+    let mut decoder = GzDecoder::new(bytes);
+    let expanded = bounded(&mut decoder, limit, description)?;
+    ensure!(
+        decoder.into_inner().is_empty(),
+        "{description} has trailing data"
+    );
+    Ok(expanded)
 }
 
 fn zip_limits(limit: usize) -> Limits {
@@ -406,7 +429,7 @@ pub fn extract_core(bytes: &[u8], target: &Target, limit: usize) -> Result<(Vec<
         return Ok((binary, shell_support_marker(&readme)?));
     }
     // Bound all expanded bytes before the tar parser can allocate for PAX or GNU metadata.
-    let expanded = bounded(GzDecoder::new(bytes), limit, "expanded release archive")?;
+    let expanded = expand_gzip(bytes, limit, "expanded release archive")?;
     let mut archive = tar::Archive::new(expanded.as_slice());
     let mut seen = HashSet::new();
     let mut binary = None;
@@ -549,7 +572,7 @@ fn within_expanded_limit(binary: u64, license: u64, readme: u64) -> bool {
                 .and_then(|padded| padded.checked_add(512))
                 .and_then(|entry| total.checked_add(entry))
         });
-    expanded_size.is_some_and(|size| size <= MAX_ARCHIVE_BYTES as u64)
+    expanded_size.is_some_and(|size| size <= MAX_RELEASE_BYTES as u64)
 }
 
 fn package_with_docs(
@@ -598,7 +621,7 @@ fn package_with_docs(
     let contents = [
         (
             target.executable,
-            bounded(&mut input, MAX_ARCHIVE_BYTES, "release executable")?,
+            bounded(&mut input, MAX_RELEASE_BYTES, "release executable")?,
             0o755,
         ),
         ("LICENSE", license.to_vec(), 0o644),
@@ -635,14 +658,14 @@ fn package_with_docs(
                     executable: mode & 0o111 != 0,
                 })
                 .collect();
-            let bytes = zip::write(&members, zip_limits(MAX_ARCHIVE_BYTES))?;
+            let bytes = zip::write(&members, zip_limits(MAX_RELEASE_BYTES))?;
             let mut file = staging.directory().create_new(OsStr::new(&name))?;
             file.write_all(&bytes)?;
             file.sync_all()?;
         }
     }
     ensure!(
-        fs::metadata(&candidate)?.len() <= MAX_ARCHIVE_BYTES as u64,
+        fs::metadata(&candidate)?.len() <= MAX_RELEASE_BYTES as u64,
         "compressed release archive exceeds size limit"
     );
     let mut output_checksum = staging.directory().create_new(OsStr::new("SHA256SUMS"))?;

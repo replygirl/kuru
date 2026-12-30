@@ -196,9 +196,6 @@ jobs:
         if: matrix.batch.tests != ''
         env:
           TESTS: ${{ matrix.batch.tests }}
-          # Keep Linux app test inputs within the bounded private copy
-          # even without instrumentation. Scope this after cache lookup.
-          CARGO_PROFILE_TEST_DEBUG: ${{ runner.os == 'Linux' && contains(matrix.batch.tests, '//apps/kuru-tui:test') && '0' || 'line-tables-only' }}
           KEYRING: ${{ steps.secrets.outcome }}
           INSTRUMENT: ${{ steps.instrument.outcome }}
         run: |

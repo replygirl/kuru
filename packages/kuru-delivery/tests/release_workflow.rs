@@ -1751,17 +1751,13 @@ fn native_workflow_partitions_every_os_and_keeps_the_aggregate_fail_closed() {
         deadlines,
         [format!("      KURU_COVERAGE_JOB_MINUTES: {}", timeout[0])]
     );
-    // Both steps must inherit the profile that keyed the dependency seed.
-    // Instrumented macOS and Ubuntu share the smaller test build.
-    let profiles: Vec<_> = shards
-        .lines()
-        .filter(|line| line.trim_start().starts_with("CARGO_PROFILE_TEST_DEBUG:"))
-        .collect();
+    // All partitions and the dependency seed inherit the workflow's line tables.
     assert_eq!(
-        profiles,
-        [
-            "      CARGO_PROFILE_TEST_DEBUG: ${{ (inputs.os == 'ubuntu-latest' || inputs.os == 'macos-latest') && '0' || 'line-tables-only' }}"
-        ]
+        workflow
+            .lines()
+            .filter(|line| line.trim_start().starts_with("CARGO_PROFILE_TEST_DEBUG:"))
+            .collect::<Vec<_>>(),
+        ["  CARGO_PROFILE_TEST_DEBUG: line-tables-only"]
     );
     let other = named_step(&steps, "Run one checked coverage partition");
     let linux = named_step(
@@ -3952,6 +3948,50 @@ async fn retained_signatures_reuse_exact_identity_and_refuse_expired_or_deleted_
 }
 
 #[test]
+fn retained_and_staged_packages_enforce_the_public_expansion_budget() {
+    use kuru_delivery::archive;
+
+    let archives = Archives::new();
+    let target = "x86_64-pc-windows-msvc";
+    let core = archive::archive_name("0.1.0", target).unwrap();
+    let support = shell_support::archive_name("0.1.0", target).unwrap();
+    // Declare a core at the publication ceiling. Its two documents put the
+    // full inventory over budget. Match both ZIP headers and the checksum
+    // so the violation is caught before allocating or decoding the member.
+    let mut bytes = fs::read(archives.directory.join(&core)).unwrap();
+    let end = bytes.len() - 22;
+    let central = u32::from_le_bytes(bytes[end + 16..end + 20].try_into().unwrap()) as usize;
+    assert_eq!(&bytes[central + 46..central + 54], b"kuru.exe");
+    let limit = u32::try_from(archive::MAX_RELEASE_BYTES)
+        .unwrap()
+        .to_le_bytes();
+    bytes[22..26].copy_from_slice(&limit);
+    bytes[central + 24..central + 28].copy_from_slice(&limit);
+    fs::write(archives.directory.join(&core), &bytes).unwrap();
+    fs::write(
+        archives.directory.join(format!("{core}.sha256")),
+        format!("{}  {core}\n", digest(&bytes)),
+    )
+    .unwrap();
+
+    let retained = tempfile::tempdir().unwrap();
+    for name in [&core, &support] {
+        for file in [name.clone(), format!("{name}.sha256")] {
+            fs::copy(archives.directory.join(&file), retained.path().join(&file)).unwrap();
+        }
+    }
+    for error in [
+        release::verify_package(retained.path(), v("0.1.0"), target).unwrap_err(),
+        release::assets(&archives.directory, v("0.1.0")).unwrap_err(),
+    ] {
+        assert!(
+            error.to_string().contains("expanded ZIP exceeds limit"),
+            "{error:#}"
+        );
+    }
+}
+
+#[test]
 fn restored_native_package_has_a_closed_verified_inventory() {
     let archives = Archives::new();
     for target in release::TARGETS {
@@ -4306,7 +4346,7 @@ async fn missing_corrupt_assets_and_empty_notes_prevent_all_remote_writes() {
         .write(true)
         .open(&path)
         .unwrap()
-        .set_len(256 * 1024 * 1024 + 1)
+        .set_len(kuru_delivery::archive::MAX_RELEASE_BYTES as u64 + 1)
         .unwrap();
     assert!(
         release::assemble(&archives.directory, v("0.1.0"), &archives.notes)

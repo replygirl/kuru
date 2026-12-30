@@ -420,20 +420,7 @@ fn candidate_bytes(candidate: Candidate) -> Result<Vec<u8>> {
         Candidate::Bytes(bytes) => bytes,
         Candidate::BuildInput(path) => {
             ensure!(path.is_absolute(), "build input path must be absolute");
-            let parent = Directory::open(
-                path.parent().context("build input has no parent")?,
-                Privacy::Inherited,
-                NameRetention::Movable,
-            )?;
-            let name = path.file_name().context("build input has no name")?;
-            let mut input = crate::archive::open_build_input(&parent, name)?;
-            let before = regular_file_info(&input)?;
-            let mut bytes = Vec::new();
-            (&mut input)
-                .take(crate::archive::MAX_ARCHIVE_BYTES as u64 + 1)
-                .read_to_end(&mut bytes)?;
-            crate::archive::verify_build_snapshot(&parent, name, &mut input, before, &bytes)?;
-            bytes
+            crate::archive::build_snapshot(&path)?
         }
     };
     ensure!(

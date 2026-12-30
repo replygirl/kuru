@@ -3,7 +3,7 @@
 
 use anyhow::{Context, Result, ensure};
 use kuru_delivery::{
-    archive::{MAX_ARCHIVE_BYTES, digest, host_target},
+    archive::{digest, host_target},
     command::BlockingCommand as Command,
 };
 use kuru_platform::{
@@ -1051,9 +1051,9 @@ async fn large_local_helper_cannot_block_the_installed_releases_next_update() ->
 
     for block_cleanup in [false, true] {
         let fixture = Fixture::new();
-        // Extend only the local PE overlay. The replacement must still fit
-        // in a release, as must any helper an older updater has to re-open.
-        let local_size = MAX_ARCHIVE_BYTES as u64 + 1;
+        // Extend just past the old helper limit while staying inside the
+        // current receiver limit. A downgraded updater must still start.
+        let local_size = 128 * 1024 * 1024_u64 + 1;
         fs::OpenOptions::new()
             .write(true)
             .open(&fixture.current)?

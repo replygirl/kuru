@@ -63,7 +63,9 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Kuru.Bootstrap {
 public static class Native {
-    public const int Limit = 128 * 1024 * 1024;
+    public const int Limit = 512 * 1024 * 1024;
+    public const int LocalImageLimit = 1024 * 1024 * 1024;
+    public const int LegacyHelperLimit = 128 * 1024 * 1024;
     const uint Read = 0x80000000, Write = 0x40000000, ReadControl = 0x20000;
     const uint NoFollow = 0x00200000, DirectoryFlag = 0x02000000;
     const uint ShareRead = 1, ShareWrite = 2, ShareDelete = 4;
@@ -335,17 +337,18 @@ public static class Native {
     // every bit and expanded length before using that decoder. No reflection,
     // private runtime API or native zlib installation is required.
     sealed class Bits {
-        readonly byte[] bytes; readonly int start, length; int position;
+        // Above 256 MiB a bit offset no longer fits a signed 32-bit integer.
+        readonly byte[] bytes; readonly int start, length; long position;
         public Bits(byte[] bytes, int start, int length) { this.bytes=bytes; this.start=start; this.length=length; }
         public int Read(int count) {
-            Require(count >= 0 && count <= 16 && position <= length * 8 - count, "truncated DEFLATE block");
-            int value=0; for (int i=0;i<count;i++,position++) value |= ((bytes[start+(position>>3)] >> (position&7)) & 1) << i;
+            Require(count >= 0 && count <= 16 && position <= length * 8L - count, "truncated DEFLATE block");
+            int value=0; for (int i=0;i<count;i++,position++) value |= ((bytes[start+(int)(position>>3)] >> (int)(position&7)) & 1) << i;
             return value;
         }
         public int Stored() {
-            position = (position+7) & ~7;
+            position = (position+7) & ~7L;
             int count=Read(16), complement=Read(16);
-            Require((count ^ complement) == 65535 && position <= length*8-count*8, "invalid stored DEFLATE block");
+            Require((count ^ complement) == 65535 && position <= length*8L-count*8, "invalid stored DEFLATE block");
             position += count*8; return count;
         }
         public void End() { Require((position+7)/8 == length, "trailing bytes after final DEFLATE block"); }
@@ -663,7 +666,7 @@ function Read-KuruReceipt($State, $Parent) {
     if ($receipt.PSObject.Properties.Name -contains 'restored' -and $null -ne $receipt.restored) { $roles += 'restored' }
     foreach ($role in $roles) {
         $image = $receipt.$role
-        $limit = if ($role -ceq 'replacement') { [Kuru.Bootstrap.Native]::Limit } else { 2 * [Kuru.Bootstrap.Native]::Limit }
+        $limit = if ($role -ceq 'replacement') { [Kuru.Bootstrap.Native]::Limit } else { [Kuru.Bootstrap.Native]::LocalImageLimit }
         if ($image.identity.Count -ne 24 -or $image.sha256 -cnotmatch '^[0-9a-f]{64}$' -or
             ($image.bytes -isnot [int] -and $image.bytes -isnot [long]) -or
             $image.bytes -le 0 -or $image.bytes -gt $limit) { throw 'Update image record is invalid.' }
@@ -724,7 +727,7 @@ try {
         } finally { $installed.Dispose() }
         # A fresh install will change the verified identity. Recovery alone
         # also retires a completed receipt whose helper older updaters reject.
-        if (-not $Recover -or ($receipt.phase -ceq 'complete' -and $receipt.helper_image.bytes -gt [Kuru.Bootstrap.Native]::Limit)) {
+        if (-not $Recover -or ($receipt.phase -ceq 'complete' -and $receipt.helper_image.bytes -gt [Kuru.Bootstrap.Native]::LegacyHelperLimit)) {
             [Kuru.Bootstrap.Native]::RetireReceipt($state)
         }
     }

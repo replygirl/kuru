@@ -5,7 +5,7 @@
 )]
 #![cfg(feature = "tooling")]
 
-use kuru_delivery::{archive::MAX_ARCHIVE_BYTES, command::Command, signing};
+use kuru_delivery::{archive::MAX_RELEASE_BYTES, command::Command, signing};
 use kuru_platform::fs::{Directory, NameRetention, Privacy};
 #[cfg(any(target_os = "macos", windows))]
 use std::path::Path;
@@ -141,7 +141,7 @@ fn invalid_inputs_fail_before_creating_signing_state() {
     assert!(signing::prepare(&source, LINUX, &output).is_err());
     assert!(!output.exists());
     let file = fs::OpenOptions::new().write(true).open(&source).unwrap();
-    file.set_len(MAX_ARCHIVE_BYTES as u64 + 1).unwrap();
+    file.set_len(MAX_RELEASE_BYTES as u64 + 1).unwrap();
     drop(file);
     assert!(signing::prepare(&source, LINUX, &output).is_err());
     assert!(!output.exists());

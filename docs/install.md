@@ -493,6 +493,11 @@ It keeps the running executable's target, so an x64 `kuru.exe` running under
 emulation on Windows on Arm keeps updating to x64 builds.
 It requires no compiler or interpreter. Kuru does not install background updates.
 
+Kuru v0.13.1 and earlier can reject a release larger than 128 MiB when
+expanded, even if the download is smaller. If an update reports a size
+limit, rerun the current installer for your platform with the same install
+directory. The failed size check leaves the existing executable in place.
+
 On macOS and Linux, the native updater records checked replacement evidence
 beside the installation before preparing either image. An ordinary later Kuru
 invocation automatically reconciles a pending update before loading configuration
