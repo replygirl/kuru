@@ -4944,7 +4944,7 @@ async fn real_pty_skill_selection_reviews_body_before_provider_continuation() ->
             seen.lock().unwrap().len() == 1,
             "provider continued before skill review"
         );
-        terminal.send(b"1")?;
+        mouse::click_text(&mut terminal, "continue once")?;
         terminal.wait_text(
             &["SKILL_SELECTION_FINAL"],
             &["Workspace instruction review"],

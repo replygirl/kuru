@@ -460,14 +460,15 @@ pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mu
         screen.status.bottom().saturating_sub(screen.chat.y),
     );
     if view.instruction_prompt.is_some() {
-        targets.decision =
-            draw_instruction_prompt(frame, view, overlay).then_some(KeyContext::Instruction);
+        targets.decision = draw_instruction_prompt(frame, view, overlay, targets)
+            .then_some(KeyContext::Instruction);
     } else if view.permission_prompt.is_some() {
         targets.decision = draw_permission_prompt(
             frame,
             view,
             screen.request.unwrap_or(overlay),
             screen.request.is_some(),
+            targets,
         )
         .then_some(KeyContext::Approval);
     } else if view.permission_rows.is_some() {
@@ -919,13 +920,14 @@ fn item_layout(
 }
 
 fn decision_rows(width: u16, labels: &[String]) -> Option<Vec<Line<'static>>> {
-    joined_rows(width, labels.iter().map(String::as_str), " · ")
+    joined_rows(width, labels.iter().map(String::as_str), " · ", |_| {})
 }
 
 fn joined_rows<'a>(
     width: u16,
     labels: impl IntoIterator<Item = &'a str>,
     separator: &str,
+    mut place: impl FnMut(Rect),
 ) -> Option<Vec<Line<'static>>> {
     let width = usize::from(width);
     let mut rows = Vec::new();
@@ -941,6 +943,12 @@ fn joined_rows<'a>(
                 rows.push(Line::from(std::mem::take(&mut line)));
             }
         }
+        place(Rect::new(
+            line.width() as u16,
+            rows.len() as u16,
+            label.width() as u16,
+            1,
+        ));
         line.push_str(label);
     }
     rows.push(Line::from(line));
@@ -958,7 +966,7 @@ fn draw_inspection_help(
     targets: &mut Targets,
 ) {
     let text = if let Some(action) = view.confirmation() {
-        if let Some(lines) = joined_rows(area.width, help.split_whitespace(), " ")
+        if let Some(lines) = joined_rows(area.width, help.split_whitespace(), " ", |_| {})
             .filter(|lines| lines.len() <= usize::from(area.height))
         {
             targets.confirmation = Some(action);
@@ -1022,7 +1030,7 @@ fn compact_request(view: &View, chat: Rect, bottom: u16) -> Option<Rect> {
     ))
 }
 
-fn approval_line(theme: &Theme, width: u16) -> Line<'static> {
+fn approval_line(theme: &Theme, width: u16, mut place: impl FnMut(Rect)) -> Line<'static> {
     let used = APPROVAL_KEYS
         .iter()
         .map(|label| label.width())
@@ -1033,6 +1041,7 @@ fn approval_line(theme: &Theme, width: u16) -> Line<'static> {
         if i > 0 {
             line.push_span(" ".repeat(gap));
         }
+        place(Rect::new(line.width() as u16, 0, label.width() as u16, 1));
         let role = match i {
             0..=2 => TEXT,
             3 => AMBER,
@@ -1050,7 +1059,58 @@ fn approval_line(theme: &Theme, width: u16) -> Line<'static> {
     line
 }
 
-fn draw_permission_prompt(frame: &mut Frame<'_>, view: &View, area: Rect, compact: bool) -> bool {
+/// Only the choice layout contributes decision targets. A scope or tool
+/// preview may contain the same words. Publish nothing unless every label
+/// fits and the review has room for its body and any disabled reason.
+fn review_footer(
+    theme: &Theme,
+    inner: Rect,
+    labels: &[(KeyAction, String)],
+    reason_height: u16,
+    compact: bool,
+    targets: &mut Targets,
+) -> Option<(Rect, Vec<Line<'static>>)> {
+    let mut positions = Vec::with_capacity(labels.len());
+    let place = |rect| positions.push(rect);
+    let mut lines = if compact {
+        vec![approval_line(theme, inner.width, place)]
+    } else {
+        joined_rows(
+            inner.width,
+            labels.iter().map(|(_, label)| label.as_str()),
+            " · ",
+            place,
+        )?
+    };
+    if lines.len() + usize::from(reason_height) >= usize::from(inner.height)
+        || positions.iter().any(|pos| pos.right() > inner.width)
+    {
+        return None;
+    }
+    let height = lines.len() as u16;
+    let footer = Rect::new(inner.x, inner.bottom() - height, inner.width, height);
+    for (mut cell, (action, _)) in positions.into_iter().zip(labels) {
+        if *action != KeyAction::Unbound {
+            cell.x += footer.x;
+            cell.y += footer.y;
+            targets.choices.push((cell, *action));
+        }
+    }
+    if !compact {
+        for line in &mut lines {
+            line.style = bold(theme, AMBER);
+        }
+    }
+    Some((footer, lines))
+}
+
+fn draw_permission_prompt(
+    frame: &mut Frame<'_>,
+    view: &View,
+    area: Rect,
+    compact: bool,
+    targets: &mut Targets,
+) -> bool {
     let theme = &view.theme;
     let Some(prompt) = &view.permission_prompt else {
         return false;
@@ -1064,27 +1124,34 @@ fn draw_permission_prompt(frame: &mut Frame<'_>, view: &View, area: Rect, compac
     } else {
         "Permission request · Once only".into()
     };
-    let mut labels = if keys.changed(KeyContext::Approval) {
-        let mut labels = vec![keys.option(KeyAction::ApproveOnce, "once")];
-        if prompt.display.rememberable {
-            labels.push(keys.option(KeyAction::ApproveSession, "session"));
-            labels.push(keys.option(KeyAction::ApproveAlways, "always"));
-        }
-        labels.push(keys.option(KeyAction::Deny, "deny"));
-        labels
-    } else if prompt.display.rememberable {
-        APPROVAL_KEYS.into_iter().map(String::from).collect()
-    } else {
-        vec!["1 once".into(), "4 deny".into(), "(also Alt+digit)".into()]
+    let custom = keys.changed(KeyContext::Approval);
+    let option = |action, word, index: usize| {
+        (
+            action,
+            if custom {
+                keys.option(action, word)
+            } else {
+                APPROVAL_KEYS[index].to_owned()
+            },
+        )
     };
+    let mut labels = vec![option(KeyAction::ApproveOnce, "once", 0)];
+    if prompt.display.rememberable {
+        labels.push(option(KeyAction::ApproveSession, "session", 1));
+        labels.push(option(KeyAction::ApproveAlways, "always", 2));
+    }
+    labels.push(option(KeyAction::Deny, "deny", 3));
+    if !custom {
+        labels.push((KeyAction::Unbound, APPROVAL_KEYS[4].into()));
+    }
     if !prompt.display.rememberable {
-        labels.push("Session/Always unavailable".into());
+        labels.push((KeyAction::Unbound, "Session/Always unavailable".into()));
     }
     let content = permission_text(prompt);
     let inner = sheet(frame, theme, area, title, AMBER);
     let reason_height = u16::from(!prompt.display.rememberable);
-    let Some(choices) = decision_rows(inner.width, &labels)
-        .filter(|rows| rows.len() + usize::from(reason_height) < usize::from(inner.height))
+    let Some((footer, choices)) =
+        review_footer(theme, inner, &labels, reason_height, compact, targets)
     else {
         frame.render_widget(
             Paragraph::new("Enlarge to decide · Ctrl+C cancels").wrap(Wrap { trim: false }),
@@ -1092,8 +1159,7 @@ fn draw_permission_prompt(frame: &mut Frame<'_>, view: &View, area: Rect, compac
         );
         return false;
     };
-    let choices_height = choices.len() as u16;
-    let body_height = inner.height.saturating_sub(choices_height + reason_height);
+    let body_height = inner.height.saturating_sub(footer.height + reason_height);
     let body = Rect::new(inner.x, inner.y, inner.width, body_height);
     frame.render_widget(
         Paragraph::new(content)
@@ -1112,14 +1178,8 @@ fn draw_permission_prompt(frame: &mut Frame<'_>, view: &View, area: Rect, compac
             Rect::new(inner.x, body.bottom(), inner.width, reason_height),
         );
     }
-    let area = Rect::new(
-        inner.x,
-        inner.bottom() - choices_height,
-        inner.width,
-        choices_height,
-    );
+    frame.render_widget(Paragraph::new(choices), footer);
     if compact {
-        frame.render_widget(approval_line(theme, inner.width), area);
         let note = "Session is temporary. Always saves the grant for later sessions.";
         if note.width() <= usize::from(inner.width) {
             frame.render_widget(
@@ -1127,13 +1187,16 @@ fn draw_permission_prompt(frame: &mut Frame<'_>, view: &View, area: Rect, compac
                 Rect::new(inner.x, inner.bottom(), inner.width, 1),
             );
         }
-    } else {
-        frame.render_widget(Paragraph::new(choices).style(bold(theme, AMBER)), area);
     }
     true
 }
 
-fn draw_instruction_prompt(frame: &mut Frame<'_>, view: &View, area: Rect) -> bool {
+fn draw_instruction_prompt(
+    frame: &mut Frame<'_>,
+    view: &View,
+    area: Rect,
+    targets: &mut Targets,
+) -> bool {
     let theme = &view.theme;
     let Some(prompt) = &view.instruction_prompt else {
         return false;
@@ -1145,28 +1208,40 @@ fn draw_instruction_prompt(frame: &mut Frame<'_>, view: &View, area: Rect) -> bo
     let title =
         legend!(keys, "Workspace instruction review · ", TrustUp/TrustDown => "↑↓", " claims");
     let inner = sheet(frame, theme, area, title, AMBER);
-    let mut labels = vec![keys.option(KeyAction::TrustOnce, "continue once")];
-    if prompt.persistent_allowed {
-        labels.push(keys.option(KeyAction::TrustPersist, "approve complete manifest"));
+    let persistent = if prompt.persistent_allowed {
+        (
+            KeyAction::TrustPersist,
+            keys.option(KeyAction::TrustPersist, "approve complete manifest"),
+        )
     } else {
-        labels.push(keys.option(KeyAction::TrustPersist, "persistent unavailable"));
-    }
-    labels.push(keys.option(KeyAction::TrustDeny, "deny"));
-    let Some(choices) =
-        decision_rows(inner.width, &labels).filter(|rows| rows.len() < usize::from(inner.height))
-    else {
+        (
+            KeyAction::Unbound,
+            keys.option(KeyAction::TrustPersist, "persistent unavailable"),
+        )
+    };
+    let labels = [
+        (
+            KeyAction::TrustOnce,
+            keys.option(KeyAction::TrustOnce, "continue once"),
+        ),
+        persistent,
+        (
+            KeyAction::TrustDeny,
+            keys.option(KeyAction::TrustDeny, "deny"),
+        ),
+    ];
+    let Some((footer, choices)) = review_footer(theme, inner, &labels, 0, false, targets) else {
         frame.render_widget(
             Paragraph::new("Enlarge to decide · Ctrl+C cancels").wrap(Wrap { trim: false }),
             inner,
         );
         return false;
     };
-    let choices_height = choices.len() as u16;
     let body = Rect::new(
         inner.x,
         inner.y,
         inner.width,
-        inner.height.saturating_sub(choices_height),
+        inner.height.saturating_sub(footer.height),
     );
     frame.render_widget(
         Paragraph::new(prompt.display.as_str())
@@ -1174,15 +1249,7 @@ fn draw_instruction_prompt(frame: &mut Frame<'_>, view: &View, area: Rect) -> bo
             .scroll((prompt.scroll, 0)),
         body,
     );
-    frame.render_widget(
-        Paragraph::new(choices).style(bold(theme, AMBER)),
-        Rect::new(
-            inner.x,
-            inner.bottom().saturating_sub(choices_height),
-            inner.width,
-            choices_height,
-        ),
-    );
+    frame.render_widget(Paragraph::new(choices), footer);
     true
 }
 

@@ -79,6 +79,12 @@ keys below answer the request immediately. Finish the review before sending.
 | **3** or **Alt+3** | Remember this grant across sessions. |
 | **4** or **Alt+4** | Deny this request. |
 
+You can also click an enabled choice in a tool request or workspace
+instruction review. Press and release the primary mouse button on the
+same choice. Dragging, resizing the terminal or switching requests cancels
+the click. An unavailable option stays disabled. If the window says
+**Enlarge to decide**, make it larger to see the full list.
+
 A grant can cover one project file or an entire tool. If redaction or
 shortening hides part of the scope, you can allow the request once or
 deny it. Press **F5** or type `/permissions` to inspect grants. Select a

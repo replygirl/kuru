@@ -493,6 +493,7 @@ pub struct View {
     completion_locked: bool,
     notification_pending: bool,
     targets: pointer::Targets,
+    pressed_choice: Option<pointer::Choice>,
     mouse_released: bool,
     transcript_navigation: transcript::Navigation,
     transcript_search: Option<transcript::Search>,
@@ -632,6 +633,7 @@ impl View {
             completion_locked: false,
             notification_pending: false,
             targets: pointer::Targets::default(),
+            pressed_choice: None,
             mouse_released: false,
             transcript_navigation: transcript::Navigation::default(),
             transcript_search: None,
@@ -1512,17 +1514,16 @@ impl View {
     }
 
     pub fn terminal_event(&mut self, event: TerminalEvent) -> (bool, Option<String>) {
+        let pressed = self.pressed_choice.take();
         let command = match event {
+            TerminalEvent::Mouse(mouse) if self.decision_context().is_some() => {
+                let answer = self.pointer_decision(mouse, pressed);
+                return (answer.is_some(), answer);
+            }
             TerminalEvent::Key(key) if key.kind == KeyEventKind::Release => return (false, None),
             TerminalEvent::Key(key) => {
                 self.memory_notice = None;
-                let pending = if self.instruction_prompt.is_some() {
-                    Some(KeyContext::Instruction)
-                } else {
-                    self.permission_prompt
-                        .as_ref()
-                        .map(|_| KeyContext::Approval)
-                };
+                let pending = self.decision_context();
                 if let Some(context) = pending
                     && self.targets.decision != pending
                     && self.keys.lookup(context, key) != KeyAction::Unbound
@@ -1633,6 +1634,7 @@ impl View {
     }
 
     pub fn key(&mut self, key: KeyEvent) -> Option<String> {
+        self.pressed_choice = None;
         if key.kind == KeyEventKind::Release {
             return None;
         }
@@ -1675,11 +1677,7 @@ impl View {
                 KeyAction::TrustUp => prompt.scroll = prompt.scroll.saturating_sub(1),
                 KeyAction::TrustDown => prompt.scroll = prompt.scroll.saturating_add(1),
                 _ if key.kind != KeyEventKind::Press => {}
-                KeyAction::TrustOnce => return Some("/instruction-once".into()),
-                KeyAction::TrustPersist if prompt.persistent_allowed => return Some("/instruction-persist".into()),
-                KeyAction::TrustPersist => self.notify("Persistent approval needs a safe current approval record. Choose Once or revoke the old record."),
-                KeyAction::TrustDeny => return Some("/instruction-deny".into()),
-                _ => {}
+                action => return self.decision_answer(action),
             }
             return None;
         }
@@ -1695,18 +1693,7 @@ impl View {
                 }
                 KeyAction::Unbound => {}
                 _ if key.kind != KeyEventKind::Press => return None,
-                KeyAction::ApproveOnce => return Some("/approval-once".into()),
-                KeyAction::ApproveSession if prompt.display.rememberable => {
-                    return Some("/approval-session".into());
-                }
-                KeyAction::ApproveAlways if prompt.display.rememberable => {
-                    return Some("/approval-always".into());
-                }
-                KeyAction::Deny => return Some("/approval-deny".into()),
-                _ => {
-                    self.notify("Session and Always require the complete visible scope.");
-                    return None;
-                }
+                action => return self.decision_answer(action),
             }
             // Ordinary drafting is safe. Neither submitting nor editing
             // the queue can race the answer to the pending review.
@@ -4472,7 +4459,7 @@ where
                         view.notification_pending = !view.focused;
                         view.dismiss_theme_preview();
                         view.close_busy_roster();
-                        view.targets.decision = None;
+                        view.invalidate_decision();
                         view.permission_prompt = Some(PermissionPrompt {
                             display: request.display.clone(),
                             whole_tool: request.scope.target().is_none(),
@@ -4564,6 +4551,8 @@ where
                 }
                 Wake::Terminal(Some(Ok(event))) => {
                     scheduler.served(WakeSource::Terminal);
+                    // Input claimed by another owner can also break a press.
+                    if !matches!(event,TerminalEvent::Mouse(_)) { view.pressed_choice=None; }
                     if quit_pending { continue; }
                     #[cfg(unix)]
                     if !view.linear && background.capture(&mut view, &event, &mut dirty) { continue; }
@@ -6149,6 +6138,7 @@ async fn dispatch_command(
     reason = "unexpected fixture branches must fail the test"
 )]
 mod tests {
+    mod approval_clicks;
     mod controls;
     mod details;
     mod editing;

@@ -707,7 +707,9 @@ Click a toolbar shortcut to use it, or click a setting and choose a row
 in the picker. Command suggestions fill the draft for review. Files insert
 a path. In the composer, click to position the caret and Shift-click to
 select text. During a turn, click a queued draft and choose **edit** or
-**discard**. Press F12 to give the mouse back to your terminal.
+**discard**. On a [tool request](interface.md#review-a-tool-request) or
+workspace instruction review, click an enabled answer after reading the
+scope. Press F12 to give the mouse back to your terminal.
 
 On wide terminals, questions sit beside replies. The side column aligns
 tool calls and token counts with their turn and shows the roster where it

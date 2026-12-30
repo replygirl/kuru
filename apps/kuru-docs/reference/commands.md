@@ -59,6 +59,7 @@ session in the sessions list. Ctrl+C always cancels active work or quits.
 | <kbd>2</kbd> or <kbd>Alt</kbd>+<kbd>2</kbd> during approval              | Allow this scope for the session when available                                 |
 | <kbd>3</kbd> or <kbd>Alt</kbd>+<kbd>3</kbd> during approval              | Remember this grant across sessions when available                              |
 | <kbd>4</kbd> or <kbd>Alt</kbd>+<kbd>4</kbd> during approval              | Deny the request                                                                |
+| Click during approval                                                    | Choose an enabled tool permission or workspace instruction answer               |
 | <kbd>F8</kbd>                                                            | Stop the selected running parallel read and let the rest of the turn continue   |
 | <kbd>F2</kbd>                                                            | Choose a model                                                                  |
 | <kbd>F3</kbd>                                                            | Choose reasoning effort                                                         |
@@ -363,6 +364,11 @@ insert its path or a command suggestion to fill the draft without running it.
 The composer buttons follow the shortcuts printed on them, including any
 custom bindings. While a turn runs, click a queued message to select it,
 then **edit** to bring it back or **discard** to remove it.
+
+Read the scope before answering a tool permission or workspace instruction
+review. A click takes effect when you press and release on the same enabled
+choice. Dragging, resizing or a new request cancels an unfinished click.
+The numbered keyboard choices still work.
 
 Mouse capture and focus reporting start enabled and are restored on exit.
 When the terminal reports focus loss, a new answer or a review request can
@@ -988,7 +994,7 @@ Start `kuru gateway run --voice input` to accept English voice messages.
 Once paired, send a short recording up to 8 MiB. Kuru transcribes it
 locally and submits the words immediately. Check the transcript in the
 session. For sensitive requests, type the message so you can review it
-before sending. Type all approval decisions. A recording and its caption
+before sending. Use the keyboard or mouse to answer approvals. A recording and its caption
 cannot answer a tool question.
 
 Use `--voice both` to also receive a spoken copy of each new, complete
