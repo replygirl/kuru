@@ -210,7 +210,11 @@ catalog through its visible text. Within a package, the selector looks
 for matching double-quoted strings from the expanded declaration,
 including deleted labels and neighboring entries that can change search
 results. It compares whole, unescaped strings of at least five bytes
-containing a space or slash. Constructed strings can escape this check.
+containing a space or slash. In ordinary function bodies it also checks
+added and removed lines for exact multiword labels of at least five bytes,
+such as `"Recent conversations"`. A slash alone in a function call can be
+a protocol identifier, covered separately below. Constructed strings can
+escape this check.
 For a literal match result such as `=> "busy"` or an inline choice like
 `if n == 1 { "item" } else { "items" }` in an edited function, the selector
 also recognizes whole status fields of four or more bytes. A test can
