@@ -70,7 +70,7 @@ session in the sessions list. Ctrl+C always cancels active work or quits.
 | <kbd>Alt</kbd>+<kbd>8</kbd>                                              | Expand or collapse a long prompt                                                |
 | <kbd>Ctrl</kbd>+<kbd>Page Down</kbd>                                     | Jump to the latest message and follow new output                                |
 | Mouse wheel                                                              | Scroll the public transcript (enabled by default)                               |
-| Click                                                                    | Select a message, toggle a tool header or place the caret                       |
+| Click                                                                    | Select text, inspect a turn or part, toggle a tool header or place the caret    |
 | <kbd>F11</kbd>                                                           | Enter or leave message selection                                                |
 | <kbd>Up</kbd> / <kbd>Down</kbd> in message selection                     | Select an older or newer public message                                         |
 | <kbd>Enter</kbd> / <kbd>Escape</kbd> in message selection                | Copy the selected text to the terminal clipboard or clear the selection         |
@@ -336,6 +336,12 @@ includes the full original message.
 
 Click **↓ Latest** or press <kbd>Ctrl</kbd>+<kbd>Page Down</kbd> to jump
 back to live output from any earlier page. Your draft stays in place.
+
+Click a turn number, speaker label or token count to see the public prompt,
+reply and available activity together. Click a name in the parts sidebar
+to see its role and latest public reply, including shared replies. You can
+do this while Kuru works. The highlight leaves the addressed recipient
+unchanged. Click the same item again or press <kbd>Escape</kbd> to close.
 
 Scrollback fetches bounded pages of the saved public transcript. The window
 reports the exact number of public records outside it. Reading an older item

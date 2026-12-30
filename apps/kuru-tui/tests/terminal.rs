@@ -453,6 +453,80 @@ url="https://example.test/guide"
 }
 
 #[test]
+fn real_pty_inspects_public_turns_and_parts_without_replacing_the_draft() -> Result<()> {
+    let sandbox = Sandbox::new()?;
+    let mut command = sandbox.command("demo");
+    command.env("KURU_REDUCED_MOTION", "1");
+    let mut term = Terminal::spawn(command, 35, 120)?;
+    let capture = |term: &Terminal, name: &str| -> Result<()> {
+        if let Some(dir) = std::env::var_os("KURU_VISUAL_ARTIFACTS") {
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(
+                PathBuf::from(dir).join(format!("inspect-{name}.txt")),
+                term.screen(),
+            )?;
+        }
+        Ok(())
+    };
+    term.wait_composer_frame(&["· Guardian", "↵ send"], sandbox.startup_timeout)?;
+    mouse::click_text(&mut term, "· Guardian")?;
+    term.wait_composer_frame(
+        &[
+            "▌ Guardian",
+            "Part  ·  Guardian",
+            "No public reply",
+            "↵ send",
+        ],
+        READY_TIMEOUT,
+    )?;
+    capture(&term, "welcome")?;
+    mouse::click_text(&mut term, "Esc close")?;
+    term.wait_composer_frame(&["· Guardian", "↵ send"], READY_TIMEOUT)?;
+    term.submit("walnut exchange")?;
+    term.wait_composer_frame(
+        &["1 turn", "◆ ", "No model request", "↵ send"],
+        READY_TIMEOUT,
+    )?;
+    let screen = term.screen();
+    let name = screen
+        .split_once("◆ ")
+        .and_then(|(_, tail)| tail.split_whitespace().next())
+        .context("missing speaker")?;
+    term.send("unfinished 猫".as_bytes())?;
+    term.wait_composer_frame(&["unfinished 猫", "↵ send"], READY_TIMEOUT)?;
+    mouse::click_text(&mut term, &format!("◆ {name}"))?;
+    term.wait_composer_frame(
+        &[
+            "Turn 01",
+            "Reply",
+            "walnut exchange",
+            "Esc close",
+            "unfinished 猫",
+        ],
+        READY_TIMEOUT,
+    )?;
+    capture(&term, "wide")?;
+    mouse::click_text(&mut term, "Esc close")?;
+    term.wait_composer_frame(&["unfinished 猫", "↵ send"], READY_TIMEOUT)?;
+    mouse::click_text(&mut term, &format!("· {name}"))?;
+    term.wait_composer_frame(
+        &["Latest public reply", &format!("▌ {name}"), "unfinished 猫"],
+        READY_TIMEOUT,
+    )?;
+    capture(&term, "part")?;
+    term.send(b"\x1b")?;
+    term.wait_text(&["unfinished 猫"], &["Latest public reply"])?;
+    term.resize(24, 80)?;
+    term.wait_composer_frame(&["01  ", "● you", "unfinished 猫", "↵ send"], READY_TIMEOUT)?;
+    mouse::click_text(&mut term, "● you")?;
+    term.wait_composer_frame(&["Turn 01", "Esc close", "unfinished 猫"], READY_TIMEOUT)?;
+    capture(&term, "compact")?;
+    term.send(b"\x03")?;
+    term.wait_exit(EXIT_TIMEOUT)?;
+    term.assert_restored()
+}
+
+#[test]
 fn real_pty_part_arguments_never_replace_a_project_choice() -> Result<()> {
     let sandbox = Sandbox::new()?;
     let mut terminal = Terminal::spawn(sandbox.command("demo"), 36, 118)?;

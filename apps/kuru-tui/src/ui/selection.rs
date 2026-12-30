@@ -66,13 +66,16 @@ impl View {
         let selection = &self.transcript_navigation.selection;
         match self.keys.lookup(KeyContext::Selection, key) {
             KeyAction::ClearSelection
-                if selection.keyboard
+                if self.detail.is_some()
+                    || selection.keyboard
                     || selection.message.is_some()
                     || selection.lookup.is_some() =>
             {
+                self.detail = None;
                 self.transcript_navigation.end_selection();
             }
             _ if self.keys.matches(KeyAction::CopyMode, key) && key.kind == KeyEventKind::Press => {
+                self.detail = None;
                 if selection.keyboard {
                     self.transcript_navigation.end_selection();
                 } else if let Some(id) = &selection.message {

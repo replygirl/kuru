@@ -63,6 +63,7 @@ pub(crate) use bindings::{Action as KeyAction, Keys};
 mod composer;
 mod config;
 mod conversation;
+mod detail;
 mod edit;
 mod external_editor;
 mod history;
@@ -392,6 +393,7 @@ pub struct View {
     procedure: Option<kuru_runtime::ExerciseProgress>,
     tool_card_cache_identity: tool_cards::CacheIdentity,
     pub transcript: Transcript,
+    detail: Option<detail::Detail>,
     completion_metadata: BTreeMap<transcript::ItemId, String>,
     compaction_notices_seen: BTreeSet<(String, String)>,
     tool_cards: Vec<tool_cards::CardView>,
@@ -505,6 +507,7 @@ impl View {
             self.edits = edit::Edits::default();
             self.images = Default::default();
             self.review = None;
+            self.detail = None;
             self.session = session;
             self.recent = None;
             self.targets.clear();
@@ -533,6 +536,7 @@ impl View {
             keys: Keys::default(),
             linear: false,
             voice: voice::Panel::default(),
+            detail: None,
             completion_metadata: BTreeMap::new(),
             compaction_notices_seen: BTreeSet::new(),
             tool_cards: Vec::new(),
@@ -745,6 +749,7 @@ impl View {
 
     fn clear_visible_conversation(&mut self) {
         self.recent = None;
+        self.detail = None;
         self.targets.clear();
         self.transcript.clear();
         self.completion_metadata.clear();
@@ -802,6 +807,10 @@ impl View {
     }
 
     pub fn apply_runtime(&mut self, runtime: RuntimeSnapshot) {
+        if self.turns != runtime.turns || self.mode != runtime.mode {
+            self.detail = None;
+            self.targets.clear_details();
+        }
         self.turns = runtime.turns;
         self.profile = runtime.profile;
         self.exercise = runtime.exercise;
@@ -822,6 +831,8 @@ impl View {
             self.parts.iter().any(|(id, _)| id == from) && self.parts.iter().any(|(id, _)| id == to)
         });
         if roster_changed {
+            self.detail = None;
+            self.targets.clear_details();
             // A caller's new display name can reflow the cards attached
             // to an unchanged prompt, including the next clickable header.
             self.tool_card_cache_identity = tool_cards::CacheIdentity::default();
@@ -3286,6 +3297,11 @@ fn apply_public_read(
                     view.notify("Newer public page unavailable; return to the latest page");
                 }
             }
+            PublicReadKind::Contribution(tag) => {
+                let source = (page.session_id == read.session && page.view == source_view)
+                    .then(|| Transcript::from_page(page, &label));
+                view.contribution_page(tag, source.as_ref());
+            }
             PublicReadKind::Copy if page.session_id == read.session && page.view == source_view => {
                 view.copy_page(output, Transcript::from_page(page, &label));
             }
@@ -3323,6 +3339,9 @@ fn apply_public_read(
                 }
             }
         },
+        Err(_) if let PublicReadKind::Contribution(tag) = read.kind => {
+            view.contribution_page(tag, None);
+        }
         Err(_) => {
             view.transcript_navigation.selection.lookup = None;
             view.transcript_navigation.selection.stepping = None;
@@ -3344,6 +3363,7 @@ fn apply_public_read(
 #[derive(Clone)]
 enum PublicReadKind {
     Copy,
+    Contribution(uuid::Uuid),
     Older,
     Newest,
     Restore,
@@ -4226,7 +4246,7 @@ where
                         view.transcript.older_cursor().map(|cursor| (PublicReadKind::Older, Some(cursor)))
                     } else if std::mem::take(&mut view.transcript_navigation.newest_needed) {
                         Some((PublicReadKind::Newest, None))
-                    } else { None };
+                    } else { view.contribution_read() };
                     if let Some((kind, cursor)) = request {
                         let source = public_source.clone();
                         let epoch = view.transcript_navigation.epoch;
@@ -6113,6 +6133,7 @@ async fn dispatch_command(
     reason = "unexpected fixture branches must fail the test"
 )]
 mod tests {
+    mod details;
     mod editing;
     mod message_selection;
     use super::*;

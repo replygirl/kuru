@@ -709,6 +709,10 @@ fits. Narrow panes stack the conversation above the editor. Use `/parts`
 for the full list or see [Working during a turn](interface.md) for how
 to send a correction, check a read or review a request.
 
+Click a turn number, speaker or token count to inspect that exchange.
+Click a sidebar part to see its role and latest public reply in this session.
+Press Escape to close the detail. The selected recipient stays the same.
+
 Activity shows peer routing and phase changes without printing private peer
 messages or state notes. A `draft omitted` entry means the draft did not fit
 in the speaker’s input. Use `/drivers` for the recorded contributors when

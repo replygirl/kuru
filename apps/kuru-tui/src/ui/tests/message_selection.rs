@@ -188,7 +188,7 @@ fn copy_command_is_local_and_available_in_help_and_completion() {
     assert!(view.notice.as_ref().unwrap().contains("unavailable"));
 }
 
-fn paint(view: &mut View, width: u16, height: u16) -> Vec<String> {
+pub(super) fn paint(view: &mut View, width: u16, height: u16) -> Vec<String> {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     render::clamp_scroll(view, ratatui::layout::Rect::new(0, 0, width, height));
     let mut targets = pointer::Targets::default();
@@ -205,7 +205,7 @@ fn paint(view: &mut View, width: u16, height: u16) -> Vec<String> {
         .collect()
 }
 
-fn click(view: &mut View, x: u16, y: u16) -> bool {
+pub(super) fn click(view: &mut View, x: u16, y: u16) -> bool {
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     let (redraw, command) = view.terminal_event(TerminalEvent::Mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -217,7 +217,7 @@ fn click(view: &mut View, x: u16, y: u16) -> bool {
     redraw
 }
 
-fn row(rows: &[String], marker: &str) -> u16 {
+pub(super) fn row(rows: &[String], marker: &str) -> u16 {
     rows.iter()
         .position(|line| line.contains(marker))
         .unwrap_or_else(|| panic!("No {marker} in\n{}", rows.join("\n"))) as u16
