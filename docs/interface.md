@@ -291,7 +291,14 @@ Private peer messages and state notes stay out of the activity feed.
 Where available, the prompt shows its turn number and recorded admission
 time. A trailing `Z` means UTC.
 
-On the welcome screen you can open the session list or recall a prompt.
+Where space permits, the welcome screen shows up to three recent conversations
+from this checkout. Each row shows the session's framework and a short preview
+of its last public prompt. The time in UTC (such as `14:32Z`) comes from that
+prompt when recorded. Older or textless entries can lack a time or preview.
+Click the title or prompt to resume that session with your draft intact.
+Kuru checks that the session can still be opened. For the full list, use
+`/sessions`. **Ctrl+R** still recalls a prompt into the editor.
+
 In a wide conversation, the side column uses available space to show
 the roster and its activity. **Ctrl+P** opens the parts panel while idle.
 During a turn, use `/parts` to inspect the active roster.

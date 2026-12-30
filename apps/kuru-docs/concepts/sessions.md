@@ -4,6 +4,8 @@ A session is a conversation. Starting Kuru normally creates a new one while reta
 
 ## Resume a conversation
 
+On the welcome screen, click a recent conversation to resume it without losing your draft. When there's room, Kuru shows up to three active conversations from this checkout, with their framework, a short public prompt preview and the prompt's UTC time when available. Type `/sessions` to browse the full list.
+
 If a session is in use or a retry is refused, check the
 [session troubleshooting steps](../guide/troubleshooting#a-session-is-busy-or-a-retry-is-refused).
 

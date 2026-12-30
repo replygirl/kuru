@@ -698,6 +698,11 @@ rows omitted from the bounded display remain in storage. See
 
 ## The live interface
 
+On a fresh welcome screen, click a recent conversation to resume it. Kuru
+shows up to three active sessions in this checkout, with their framework,
+public prompt preview and UTC time where available. Use `/sessions` to
+browse the full list, including on a small screen.
+
 On wide terminals, questions sit beside replies. The side column aligns
 tool calls and token counts with their turn and shows the roster where it
 fits. Narrow panes stack the conversation above the editor. Use `/parts`
