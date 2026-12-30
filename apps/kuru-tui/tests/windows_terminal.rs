@@ -743,7 +743,19 @@ async fn native_conpty_chat_selectors_resize_focus_and_persistent_choices() -> R
     // Reopening memory is the authoritative persistence check. The storage-free
     // config snapshot intentionally omits project preferences.
     let mut reopened = sandbox.start("reopened", "app", &[], true, "demo", &[])?;
-    reopened.text(&["demo", "Jungian", "default", "↵ send"], sandbox.startup)?;
+    // The first composer is usable before the saved preview arrives.
+    // Measure idle output only after that change has reached the console.
+    reopened.frame_text(
+        &[
+            "demo",
+            "Jungian",
+            "default",
+            "↵ send",
+            "Recent conversations",
+            "hello from native Windows",
+        ],
+        sandbox.startup,
+    )?;
     reopened.send(b"reduced draft")?;
     reopened.composer("reduced draft")?;
     reopened.quiet_with_optional_style_reset(
