@@ -1,0 +1,12 @@
+# Verification
+
+## 1. Public readiness before and after publication [critical]
+
+- [x] 1.1 @regression (agent) serve a matching Windows x64 record with a delayed tarball in the loopback registry -> Before the fix the pinned-client test failed at the launcher write with zero of five downloads. Afterward Windows x64 returned 404 until five simulated minutes elapsed. The publisher fetched every native archive before offering the launcher, with no repeat of a successful download.
+- [x] 1.2 @integration (agent) exercise missing, mismatched and redirected downloads and a changed registry during the wait -> All 13 publisher cases passed. A persistent 404 stopped after 25 reads and 600 seconds of simulated waits. Changed contents and size, a redirect, timeout, unexpected URL, lost record and newer platform release all stopped progress. A concurrently published launcher was verified after a download retry. A launcher with incorrect bytes failed verification without an upload.
+- [x] 1.3 @integration (agent) run the pinned npm client against the synthetic OIDC registry through interruption and recovery -> The pinned npm client exchanged seven synthetic identities for six successful writes and one failed attempt. The rerun checked six downloads with zero writes. Every tarball GET was anonymous and the lifecycle marker remained absent.
+
+## 2. Release and operator checks
+
+- [x] 2.1 @runtime (agent) reconcile the independently prepared 0.13.1 archives against public npm with a write callback that fails the check -> On 2026-12-29 the publisher downloaded all six 0.13.1 tarballs anonymously (437,607,700 bytes total). Each matched the SHA-512 and length independently prepared from the GitHub release. No publish or retry occurred. Separate cold npm 12 installs from one upgraded lock fetched the launcher and one platform tarball for each of five OS and CPU selections. npm 10 and 11 each repeated all five selections on loopback with the same lock and verified release archives. The public results cover the verification host’s registry connection.
+- [x] 2.2 @integration (agent) run release contracts, tooling lint, format and documentation checks -> The release contract task passed 76 cases. The three opt-in native Homebrew and npm client cases are outside that task. Tooling lint, format checks, the docs build, link and content checks and git diff whitespace checks passed. The new publisher ran locally with loopback writes and read-only public checks. Its first production execution will require a future Release.

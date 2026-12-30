@@ -444,18 +444,29 @@ scripts disabled in an empty working directory.
 
 The publisher verifies each tarball's package name and version, then checks
 all six public registry records before the first write and after each upload.
-It publishes missing platform packages under their own `latest` tags. Only
-after all five names, versions, tags and integrity values match does it
-publish the launcher as `latest`. Older `native-PLATFORM` tags on the launcher
-remain untouched. An interrupted run can resume from matching registry
-records without uploading a version twice.
+It publishes missing platform packages under their own `latest` tags.
+Before publishing the launcher as `latest`, it downloads all five platform
+tarballs anonymously, checks each size and SHA-512 against the prepared
+archive and checks the registry records again. The job also verifies the
+launcher download before reporting success. Reruns repeat the download
+checks and skip matching uploads. Older `native-PLATFORM` tags on the
+launcher remain untouched.
+
 The publisher requests each current registry document with `?write=true`.
 Each read has a 30-second limit. After each upload the job checks immediately,
 then waits 1, 2, 4 and 8 seconds between reads if the version is still missing.
 When npm reports success, the job allows another 15 seconds and then checks
 every 30 seconds, up to ten minutes of scheduled waits per version. A client
-failure keeps the shorter 15-second window. Each wait is logged. The first
-matching inventory lets the job proceed. It never repeats a write in that run.
+failure keeps the shorter 15-second window. Each wait is logged. The job
+never repeats a write in that run.
+
+npm can list a version before its tarball is available. When a download
+fails for an optional dependency, `npm ci` can succeed without the binary.
+Each download has a two-minute limit and must use the expected public npm
+URL without redirects. For HTTP 404, 429 or server errors the job retries
+only the affected downloads on the same schedule, allowing ten minutes of
+waits for the native packages together and another ten for the launcher.
+The check observes what the release runner can fetch from its location.
 
 The pinned client sets a five-minute registry request limit. The job allows
 six minutes between client diagnostics, including HTTP stage reports.
@@ -467,11 +478,12 @@ npm errors without copying raw client output or issuer URLs into the log.
   accepted versions are visible. For an authentication error, check
   [publisher setup](#npm-publisher-setup) and package access. For a network
   or server error, check runner connectivity and registry availability.
-  Then rerun the failed jobs of the **original** Release. A matching version
-  is skipped.
-- If npm reports different bytes for an existing version, an unexpected
-  `latest` on any selected package version, or an incomplete published
-  launcher, stop and investigate the registry record. Never delete or
+  Then rerun the failed jobs of the **original** Release.
+- If a download remains unavailable, check the exact public tarball URL
+  from the registry record. Once it serves the expected bytes, rerun the
+  failed job on the original run, even if the launcher is already public.
+- Stop and investigate any mismatch in bytes, integrity, tarball URL or
+  `latest` tag, or a launcher with missing platform versions. Never delete or
   replace a published version to complete the run. An older rerun refuses
   to publish over a newer release.
 
@@ -486,9 +498,9 @@ For local verification, run `mise run //packages/kuru-delivery:setup:npm`
 then `mise run //packages/kuru-delivery:test:npm:publish` on Unix. The
 fixture uses the pinned client with a synthetic credential scoped to a
 disposable loopback listener. It exercises package-specific OIDC exchanges,
-delayed registry visibility, partial success, a lost reply, rejection of an
-older rerun, changed bytes and private error reporting without sending any
-package to npm.
+delayed metadata and tarball availability, partial success, a lost reply,
+rejection of an older rerun, changed bytes and private error reporting
+without sending any package to npm.
 
 ## Verify the staged candidate
 

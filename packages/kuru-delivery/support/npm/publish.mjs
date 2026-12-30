@@ -18,11 +18,12 @@ function check(ok, message) {
   if (!ok) throw new Error(message);
 }
 
-function inventory(version) {
+function inventory(version, base = registry) {
   check(semver.valid(version) === version && /^\d+\.\d+\.\d+$/.test(version), "Invalid npm release version");
   return ["darwin-arm64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64", null].map(id => {
     const name = id ? launcher + "-" + id : launcher;
-    return { name, version, file: name.split("/")[1] + "-" + version + ".tgz" };
+    const file = name.split("/")[1] + "-" + version + ".tgz";
+    return { name, version, file, tarball: new URL(name + "/-/" + file, base).href };
   });
 }
 
@@ -50,9 +51,9 @@ async function checkIdentity(path, entry) {
     "Unexpected npm package identity in " + entry.file);
 }
 
-export async function packages(directory, version, digest) {
+export async function packages(directory, version, digest, base = registry) {
   const manifest = join(directory, "SHA512SUMS");
-  const files = inventory(version);
+  const files = inventory(version, base);
   const names = readdirSync(directory);
   check(names.length === files.length + 1 && names.includes("SHA512SUMS"), "Unexpected npm archive count");
   const info = lstatSync(manifest);
@@ -71,6 +72,7 @@ export async function packages(directory, version, digest) {
     const actual = hash.digest();
     check(lines.includes(actual.toString("hex") + "  " + entry.file), "Changed npm archive " + entry.file);
     await checkIdentity(path, entry);
+    entry.size = stat.size;
     entry.integrity = "sha512-" + actual.toString("base64");
     entry.path = path;
   }
@@ -99,7 +101,7 @@ export async function publicMetadata(base, name, timeout = 30_000) {
   }
 }
 
-function published(doc, { name, version, integrity }) {
+function published(doc, { name, version, integrity, tarball }) {
   // npm lists individual maintainers even when the scope belongs to an organization.
   check(doc?.name === name, "Check public npm registration for " + name);
   const versions = doc.versions;
@@ -119,6 +121,7 @@ function published(doc, { name, version, integrity }) {
     (integrity === undefined || record.dist?.integrity === integrity),
     "Existing npm bytes differ for " + name + "@" + version);
   check(current === version, "Unexpected latest tag for " + name + "@" + version);
+  check(record.dist?.tarball === tarball, "Unexpected npm tarball URL for " + name + "@" + version);
   return true;
 }
 
@@ -205,21 +208,70 @@ export function client(base, work, entry, env, silence = 360_000) {
   });
 }
 
+// Successful uploads and their public downloads can take minutes to appear.
+// Allow ten minutes of waits, keeping the short window for client errors.
+function confirmationDelays(failure) {
+  const delays = [0, 1000, 2000, 4000, 8000];
+  if (!failure) delays.push(15_000, ...Array(19).fill(30_000));
+  return delays;
+}
+
+// Metadata can be visible while npm still returns 404 for the optional
+// dependency. Read only the URL built from our inventory, without credentials.
+export async function verifyDownload(entry, timeout = 120_000) {
+  const spec = entry.name + "@" + entry.version;
+  const hash = createHash("sha512");
+  let size = 0;
+  let status;
+  try {
+    const response = await fetch(entry.tarball, { redirect: "error", signal: AbortSignal.timeout(timeout) });
+    status = response.status;
+    if (status === 200) {
+      for await (const chunk of response.body) {
+        size += chunk.length;
+        if (size > entry.size) break;
+        hash.update(chunk);
+      }
+    } else {
+      await response.body?.cancel();
+    }
+  } catch {
+    throw new Error("Cannot download " + spec + ". Check connectivity and the public npm tarball.");
+  }
+  if (status === 404 || status === 429 || status >= 500) return false;
+  check(status === 200, "Cannot download " + spec + " (HTTP " + status + ").");
+  check(size === entry.size && "sha512-" + hash.digest("base64") === entry.integrity,
+    "Downloaded npm bytes differ for " + spec);
+  return true;
+}
+
+async function verifyDownloads(entries, pause) {
+  const pending = new Set(entries);
+  const missing = () => [...pending].map(entry => entry.file).join(", ");
+  for (const delay of confirmationDelays()) {
+    if (delay) {
+      console.log("Waiting " + delay / 1000 + "s for npm downloads of " + missing());
+      await pause(delay);
+    }
+    for (const entry of pending) {
+      if (await verifyDownload(entry)) pending.delete(entry);
+    }
+    if (!pending.size) return;
+  }
+  throw new Error("Cannot download " + missing() + ". Check public npm availability before rerunning the failed job.");
+}
+
 export async function reconcile(files, read, publish, pause = wait) {
   let known = await inspect(files, read);
-  for (const entry of files) {
-    if (known.has(entry.name)) continue;
+  async function publishMissing(entry) {
+    if (known.has(entry.name)) return;
     const spec = entry.name + "@" + entry.version;
     const failure = await publish(entry);
     const unconfirmed = "Cannot confirm " + spec + ". " +
       (failure ?? "npm reported success.") + " Check registry state before rerunning the failed job.";
     // Publication can outlive a disconnected client. Retry only the read,
     // and never act on a view that lost a previously confirmed version.
-    const delays = [0, 1000, 2000, 4000, 8000];
-    // Successful uploads can take minutes to appear. Allow ten minutes of
-    // waits in total, keeping the short window for client errors.
-    if (!failure) delays.push(15_000, ...Array(19).fill(30_000));
-    for (const delay of delays) {
+    for (const delay of confirmationDelays(failure)) {
       if (delay) {
         console.log("Waiting " + delay / 1000 + "s for npm to confirm " + spec);
         await pause(delay);
@@ -232,6 +284,17 @@ export async function reconcile(files, read, publish, pause = wait) {
     }
     check(known.has(entry.name), unconfirmed);
   }
+
+  const platforms = files.filter(entry => entry.name !== launcher);
+  const wrapper = files.find(entry => entry.name === launcher);
+  for (const entry of platforms) await publishMissing(entry);
+  await verifyDownloads(platforms, pause);
+  // A newer release or a competing launcher may have appeared while waiting.
+  const current = await inspect(files, read);
+  check(known.isSubsetOf(current), "Lost a confirmed npm version during download verification.");
+  known = current;
+  await publishMissing(wrapper);
+  await verifyDownloads([wrapper], pause);
 }
 
 async function workflow() {
