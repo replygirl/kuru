@@ -366,3 +366,65 @@ async fn native_mouse_uses_personal_shortcuts_picker_and_queue_tickets() -> Resu
     })
     .await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_mouse_approvals_use_remapped_buttons_and_the_exact_pending_tool() -> Result<()> {
+    use super::super::mouse::click_text;
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = SERIAL.lock().await;
+        let sandbox = Sandbox::warmed().await?;
+        fs::write(
+            file(&sandbox),
+            "approval.once=['7','Alt+7']\napproval.deny=['0','Alt+0']\n",
+        )?;
+        let target = sandbox.project.join("queued.txt");
+        let (mut terminal, mut requests, _server) = launch(&sandbox).await?;
+        for (text, write, button, result, width) in [
+            ("refuse this", "write:REFUSED", "0 deny", "DENIED_CLICK", 80),
+            (
+                "allow this",
+                "write:REVIEWED",
+                "7 once",
+                "ALLOWED_CLICK",
+                120,
+            ),
+        ] {
+            terminal.resize(30, width)?;
+            terminal.send(text.as_bytes())?;
+            palette::draft(&mut terminal, text, &["↵ send"])?;
+            palette::press(&mut terminal, KeyCode::Enter)?;
+            next(&mut terminal, &mut requests, text, "fixture")?
+                .send(Some(write))
+                .unwrap();
+            let review = [
+                "Permission request",
+                "queued.txt",
+                "7 once (Alt+7)",
+                "0 deny (Alt+0)",
+            ];
+            frame(&mut terminal, &review)?;
+            click_text(&mut terminal, "queued.txt")?;
+            terminal.send(b"draft held")?;
+            palette::draft(&mut terminal, "draft held", &review)?;
+            capture(&terminal, &format!("decision-{width}"))?;
+            ensure!(!target.exists() && requests.is_empty());
+            click_text(&mut terminal, button)?;
+            let continuation = next(&mut terminal, &mut requests, text, "fixture")?;
+            if width == 80 {
+                ensure!(!target.exists());
+            } else {
+                assert_eq!(fs::read_to_string(&target)?, "REVIEWED");
+            }
+            continuation.send(Some(result)).unwrap();
+            palette::draft(&mut terminal, "draft held", &[result, "↵ send"])?;
+            for _ in 0.."draft held".len() {
+                palette::press(&mut terminal, KeyCode::Backspace)?;
+            }
+            palette::draft(&mut terminal, "", &["↵ send"])?;
+        }
+        ensure!(requests.is_empty());
+        quit(&mut terminal)
+    })
+    .await
+}

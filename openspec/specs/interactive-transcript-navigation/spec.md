@@ -185,7 +185,7 @@ MUST preserve draft text and modal ownership.
 #### Scenario: Prompt ownership
 
 - **WHEN** a permission or instruction overlay owns the screen
-- **THEN** clicks cannot answer it or change the underlying draft or transcript selection.
+- **THEN** only a complete primary click on an enabled choice of that review can answer it. Pointer input cannot operate the covered controls or change the underlying draft or transcript selection.
 
 #### Scenario: Menu ownership
 

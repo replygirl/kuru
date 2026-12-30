@@ -8,7 +8,9 @@ use super::{
     transcript::{Anchor, Position as ReadingPosition},
 };
 
+mod approval;
 mod controls;
+pub(super) type Choice = (Rect, super::KeyAction);
 pub(super) use controls::Control;
 
 #[derive(Debug, Default, Clone)]
@@ -35,6 +37,7 @@ pub(super) struct Targets {
     pub(super) voice_status: bool,
     /// Approval keys are live only for a completed frame of that question.
     pub(super) decision: Option<super::KeyContext>,
+    pub(super) choices: Vec<Choice>,
     pub(super) confirmation: Option<super::KeyAction>,
     /// A new prompt or edit invalidates the previous frame. A visible
     /// intermediate page permits paging but never acceptance.
@@ -71,6 +74,7 @@ impl Targets {
         self.account_review = false;
         self.voice_status = false;
         self.decision = None;
+        self.choices.clear();
         self.confirmation = None;
         self.question = None;
         self.plain_question_shown = false;

@@ -169,7 +169,7 @@ impl Surface {
                 view.notification_pending = !view.focused;
                 view.dismiss_theme_preview();
                 view.close_busy_roster();
-                view.targets.decision = None;
+                view.invalidate_decision();
                 match scope {
                     Scope::Tool {
                         label,
@@ -205,10 +205,12 @@ impl Surface {
             Observation::Review(ReviewEvent::Closed(id)) => {
                 if self.tool == Some(id) {
                     self.tool = None;
+                    view.invalidate_decision();
                     view.permission_prompt = None;
                 }
                 if self.instructions == Some(id) {
                     self.instructions = None;
+                    view.invalidate_decision();
                     view.instruction_prompt = None;
                 }
                 true
