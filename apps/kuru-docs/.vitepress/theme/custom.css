@@ -162,7 +162,12 @@ select {
 .vp-doc div[class*="language-"] > button.copy.copied::after {
   content: "Copied";
 }
-.vp-doc div[class*="language-"] > button.copy.copied::before {
+.vp-doc div[class*="language-"] > button.copy.copied,
+.vp-doc div[class*="language-"] > button.copy.copied:hover {
+  background-image: none;
+}
+.vp-doc div[class*="language-"] > button.copy.copied::before,
+.vp-doc div[class*="language-"] > button.copy.copied:hover::before {
   display: none;
 }
 .vp-doc div[class*="language-"] > button.copy:hover {
