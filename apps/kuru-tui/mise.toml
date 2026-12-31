@@ -1,7 +1,5 @@
 [vars]
 kuru_tui_build_target = "{{env.CARGO_BUILD_TARGET | default(value='host')}}"
-# Linux needs the smaller runtime for the instrumented CLI copy.
-kuru_tui_test_profile = "{% if os() == 'macos' or os() == 'windows' %}--config profile.test.package.kuru-runtime.opt-level=0{% endif %}"
 
 [tasks."build"]
 shell = "{% if os() == 'windows' %}cmd /d /s /c{% else %}sh -c{% endif %}"
@@ -44,7 +42,7 @@ run_windows = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass
 env.RUST_TEST_THREADS = "2"
 env.KURU_TEST_SUPERVISOR_PREPARED = "1"
 depends = ["//packages/kuru-connectors:speech:prepare", "//packages/kuru-memory:prefetch"]
-run = "cargo test -p kuru {{vars.kuru_tui_test_profile}} --all-targets --all-features --locked --no-fail-fast"
+run = "cargo test -p kuru --all-targets --all-features --locked --no-fail-fast"
 
 [tasks."typecheck"]
 depends = ["//packages/kuru-connectors:speech:prepare", "//packages/kuru-memory:bundle:prepare"]
@@ -80,11 +78,11 @@ run_windows = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass
 [tasks."test:embedded-runtime"]
 description = "Verify packaged installation and update with fresh offline memory"
 depends = ["//packages/kuru-connectors:speech:prepare", "//packages/kuru-memory:bundle:prepare"]
-run = "cargo test -p kuru {{vars.kuru_tui_test_profile}} --test embedded_runtime --all-features --locked -- --nocapture"
+run = "cargo test -p kuru --test embedded_runtime --all-features --locked -- --nocapture"
 
 [tasks."test:installed-npm"]
 description = "Run the installed npm terminal case with the tools supplied by delivery's test:npm:native"
-run = "cargo test -p kuru {{vars.kuru_tui_test_profile}} --all-features --locked --test {% if os() == 'windows' %}windows_terminal{% else %}terminal{% endif %} -- --ignored --exact npm_install::installed_npm_launcher_works_offline --nocapture --test-threads=1"
+run = "cargo test -p kuru --all-features --locked --test {% if os() == 'windows' %}windows_terminal{% else %}terminal{% endif %} -- --ignored --exact npm_install::installed_npm_launcher_works_offline --nocapture --test-threads=1"
 
 [tasks."verify:windows-imports"]
 description = "Inspect the shipping Windows executable and its embedded Dolt for external DLL requirements"
