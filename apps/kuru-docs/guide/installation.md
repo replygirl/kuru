@@ -274,18 +274,33 @@ Update notices include the npm command.
 
 On Unix, `kuru update` refuses mise- and Homebrew-owned installations in both release and source modes before downloads or builds. It detects ownership from the resolved installation path, including aliases, and names the owning manager's command: `mise upgrade github:replygirl/kuru` or `brew upgrade kuru`. See [Install with Homebrew](#install-with-homebrew) for the tap.
 
-For a direct installation, rerun your platform's bootstrap to install latest, or select an explicit release with Kuru's native updater:
+**Upgrading a direct installation from v0.13.1 or earlier**
+
+The old updater rejects a download or expanded archive above 128 MiB.
+A size error leaves the existing executable in place. The simplest way to
+get the latest release is to rerun the current [shell installer](#install-with-the-shell-bootstrap)
+or [PowerShell installer](#install-with-powershell) with the same install
+directory.
+
+To use the native updater for a larger release, first install v0.14.0.
+This is the last release built to fit the old limit. Wait for each command
+to succeed and check that `kuru --version` reports `kuru 0.14.0`.
+
+```sh
+kuru update --version 0.14.0 --release-base https://github.com/replygirl/kuru/releases/download/v0.14.0
+kuru --version
+```
+
+**Selecting a release for a direct installation**
+
+From v0.14.0 onward, select the release you want in one step. You can also
+rerun the current installer to install the latest release.
 
 ```sh
 kuru update --version VERSION --release-base https://github.com/replygirl/kuru/releases/download/vVERSION
 ```
 
 Replace `VERSION` in both places with the desired version. This command also works in PowerShell; a local release directory also works. The updater validates the archive in Rust and replaces the running executable. It keeps the running executable's target, so an x64 `kuru.exe` running under emulation on Windows on Arm keeps updating to x64 builds. No compiler or interpreter is required. Updates are explicit; Kuru does not install background updates.
-
-Kuru v0.13.1 and earlier can reject a release larger than 128 MiB when
-expanded, even if the download is smaller. If an update reports a size
-limit, rerun the current installer for your platform with the same install
-directory. The failed size check leaves the existing executable in place.
 
 On macOS and Linux, the native updater records checked replacement evidence
 beside the installation before preparing either image. An ordinary later Kuru

@@ -536,25 +536,24 @@ anonymous rate limit does not fail the check.
 
 ## Update size transition
 
-Kuru through v0.13.1 accepts at most 128 MiB for both a core download and
-its expansion. The first release with the 512 MiB receiver must still fit
-that old limit on every target, including after signing. Its predecessor
-must install it through the normal acceptance checks. Keep the verified
-release, checksum manifest, cores and shell support available permanently.
+Keep v0.14.0, its checksum manifest and all matching cores and shell
+support publicly available. It fits the 128 MiB download and expansion
+limits in v0.13.1 and earlier and accepts up to 512 MiB as a client.
+For a larger release, older direct installations can
+[update through v0.14.0](install.md#updating) or rerun a current installer.
 
-Only increase the publication budget after that release is public and the
-new updater has installed a larger candidate on the native targets. Record
-the exact transition version in both installation guides before shipping
-larger packages. Clients that skipped the transition can first update to
-that version or use a current bootstrap. A larger receiver allowance alone
-does not authorize larger packages.
+The release budget is 256 MiB for both the download and expanded inventory,
+including documentation and tar padding. Signing and candidate checks use
+the same limit. Candidate assembly also checks the npm publisher's 160 MiB
+limit on each compressed tarball before promotion. For the first larger
+release, verify that v0.14.0 is public on every supported target and that
+its own updater installs the candidate on the native test platforms.
 
 ## Previous-release update acceptance
 
 Updating Kuru must always be possible and must succeed; migrations exist so that
 it does. As a floor under that policy, not a replacement for it, the previous
-published release's own updater must install every candidate. Ordinary PR and
-main CI runs `//packages/kuru-delivery:test:previous-release-update` natively on
+published release's own updater must install every candidate. Main CI runs `//packages/kuru-delivery:test:previous-release-update` natively on
 the platforms where it runs native behavior tests: Linux x86-64, macOS Apple
 Silicon, Windows x86-64 and Windows on Arm. Other published targets are built in CI but not
 exercised by this check. The task requires `KURU_UPDATE_CANDIDATE_BINARY`, the

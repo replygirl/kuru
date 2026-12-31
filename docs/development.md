@@ -102,10 +102,10 @@ A PR never saves to those caches. Each runner prepares its own private Dolt
 bundle directory.
 
 Package test tasks can speed up rebuilds by turning off optimization for
-the package under test. The TUI tests, embedded-runtime checks and
-installed npm terminal case share a test profile. They build `kuru-runtime`
-without optimization on macOS and Windows. Linux keeps the workspace
-settings for the instrumented CLI. The release executable stays optimized.
+the package under test. All native platforms use the default
+test setting for `kuru-runtime` in the TUI suite, embedded-runtime checks,
+installed npm terminal case and coverage partitions. The release executable
+stays optimized.
 Delivery's `test:npm:native` prepares the pinned client and forwards to the
 TUI task. Switching back to a different profile for that step triggered
 another runtime and app build that took
@@ -1683,15 +1683,13 @@ Development and test builds optimize the pinned SHA-2 0.11.0 dependency to
 keep full-executable verification responsive. Update the workspace profile
 selector alongside any SHA-2 version change.
 
-The test profile optimizes external dependencies and `kuru-runtime` for
-size, with level 1 for `kuru-memory` and `kuru-core`. The explicit SHA-2
-setting still takes precedence. This keeps the instrumented CLI within
-the [private copy limit](#change-checks). Application tests take longer to
-compile after changes to these libraries. For faster focused builds, the
-individual core, memory and runtime mise test tasks disable optimization
-for the package under test. The macOS and Windows workspace partitions
-use the same fast runtime setting when building the inventory and executing
-it. Ubuntu keeps the smaller runtime for its instrumented executable.
+The test profile optimizes external dependencies for size and sets level 1
+for `kuru-memory` and `kuru-core`. The explicit SHA-2 setting takes
+precedence. The individual core and memory mise test tasks disable
+optimization for the package under test to speed up focused rebuilds.
+The runtime uses Cargo's default unoptimized test setting everywhere.
+Coverage inventory and execution use the same profile, with room for line
+tables in the [private compiler copy](#change-checks).
 Debug assertions, overflow checks and coverage counters stay enabled. Use the [installed-runtime checks](#which-builds-have-recorded-a-readiness-failure)
 to distinguish the developer build from an installable release.
 
@@ -2391,15 +2389,18 @@ The delivery package keeps three independent limits in `src/archive.rs`.
 | --- | ---: | --- |
 | `MAX_BUILD_BYTES` | 1 GiB | Private compiler snapshots, test-only mise ZIPs and Windows recovery copies |
 | `MAX_ARCHIVE_BYTES` | 512 MiB | Client downloads, expanded inventories and incoming replacements |
-| `MAX_RELEASE_BYTES` | 128 MiB | Signing inputs, new and retained packages and release verification |
+| `MAX_RELEASE_BYTES` | 256 MiB | Signing inputs, new and retained packages and release verification |
 
-Clients through v0.13.1 check both the download and the expanded inventory,
-including documentation and tar padding. Keep the first release carrying the
-larger client bound within their existing budget. See the
-[update transition](release.md#update-size-transition) before increasing it.
-The Cargo release profile optimizes for size with speed overrides for
-tokenization and regex matching, SHA-256, DEFLATE, Whisper and Ratatui.
-Check the overrides against `Cargo.lock` when changing these dependencies.
+Both download size and expanded inventory count. Include documentation,
+headers and padding when sizing a tar archive. The npm packages have a
+separate 160 MiB compressed limit, checked during candidate assembly and
+again before npm publication.
+
+The [v0.14.0 transition](release.md#update-size-transition) lets older
+installations reach the current profile. Release builds use Cargo's default
+speed optimization, thin LTO, one codegen unit and stripped symbols. Check
+startup, offline speech, token sizing and terminal rendering when changing
+these settings.
 
 Use `mise run build:release` and select the resulting executable by absolute
 path with `KURU_EMBEDDED_TEST_BINARY` for

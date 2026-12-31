@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 use std::{fs::File, io::Write, path::Path};
 use tar::{Builder, Header};
 
+// Match support/npm/publish.mjs before the candidate can be promoted.
+const MAX_TARBALL_BYTES: u64 = 160 * 1024 * 1024;
 const LAUNCHER: &[u8] = include_bytes!("../../support/npm/kuru.cjs");
 const LICENSE: &[u8] = include_bytes!("../../../../LICENSE");
 
@@ -58,7 +60,17 @@ fn pack(output: &Path, metadata: &Value, name: &str, payload: &[u8]) -> Result<(
     )?;
     append(&mut archive, "LICENSE", 0o644, LICENSE)?;
     append(&mut archive, name, 0o755, payload)?;
-    archive.into_inner()?.finish()?.sync_all()?;
+    let file = archive.into_inner()?.finish()?;
+    check_tarball_size(file.metadata()?.len())?;
+    file.sync_all()?;
+    Ok(())
+}
+
+fn check_tarball_size(bytes: u64) -> Result<()> {
+    ensure!(
+        (1..=MAX_TARBALL_BYTES).contains(&bytes),
+        "invalid compressed npm archive size: {bytes} bytes (maximum {MAX_TARBALL_BYTES})"
+    );
     Ok(())
 }
 
@@ -170,4 +182,16 @@ pub async fn assemble_host(
     carrier(output, version, target, &bytes)?;
     launcher(output, version)?;
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publisher_limit_applies_to_compressed_bytes_before_staging() {
+        assert!(check_tarball_size(0).is_err());
+        assert!(check_tarball_size(MAX_TARBALL_BYTES).is_ok());
+        assert!(check_tarball_size(MAX_TARBALL_BYTES + 1).is_err());
+    }
 }

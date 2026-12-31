@@ -560,12 +560,15 @@ fn native_npm_and_embedded_tests_share_the_runtime_profile() -> Result<()> {
         ensure!(script.contains("mise run //apps/kuru-tui:test:installed-npm"));
     }
     let tui: toml::Value = toml::from_str(include_str!("../../../apps/kuru-tui/mise.toml"))?;
-    for name in ["test:embedded-runtime", "test:installed-npm"] {
+    for name in ["test", "test:embedded-runtime", "test:installed-npm"] {
         let script = tui["tasks"][name]["run"]
             .as_str()
             .context("installed app test")?;
         ensure!(
-            script.contains("{{vars.kuru_tui_test_profile}}") && script.contains("--all-features"),
+            script.contains("--all-features")
+                && !script.contains("profile.test.")
+                && !script.contains("--profile")
+                && !script.contains("--release"),
             "{name} must reuse the app test profile and features"
         );
     }

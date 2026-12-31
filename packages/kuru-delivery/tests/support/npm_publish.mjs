@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -96,6 +96,8 @@ test("publication verifies all six candidate archives before use", async t => {
   await assert.rejects(packages(directory, "1.10.1", digest), /Missing/);
   writeFileSync(files[3].path, "changed");
   await assert.rejects(packages(directory, version, digest), /Changed npm archive/);
+  truncateSync(files[3].path, 160 * 1024 * 1024 + 1);
+  await assert.rejects(packages(directory, version, digest), /Invalid npm archive/);
   writeFileSync(join(directory, "extra"), "");
   await assert.rejects(packages(directory, version, digest), /archive count/);
 });

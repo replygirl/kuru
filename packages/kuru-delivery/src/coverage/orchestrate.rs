@@ -669,9 +669,7 @@ fn neutral_pool(pattern: &str) -> String {
 }
 
 /// Inventory and execution must compile the same test artifacts.
-fn test_args(os: &str, mode: Mode, packages: &[String], runner: Option<&str>) -> Vec<String> {
-    // Keep both --config options after the subcommand. Splitting them
-    // across `test` loses the runner and runs every test in every partition.
+fn test_args(mode: Mode, packages: &[String], runner: Option<&str>) -> Vec<String> {
     let mut args = vec!["test".to_owned()];
     if let Some(config) = runner {
         args.extend(["--config".to_owned(), config.to_owned()]);
@@ -683,14 +681,6 @@ fn test_args(os: &str, mode: Mode, packages: &[String], runner: Option<&str>) ->
                 args.extend(["-p".to_owned(), package.clone()]);
             }
         }
-    }
-    // Only Linux needs the smaller runtime for its instrumented CLI.
-    // The hosted native builds can use the runtime package's fast test setting.
-    if matches!(os, "windows-latest" | "windows-11-arm" | "macos-latest") {
-        args.extend([
-            "--config".to_owned(),
-            "profile.test.package.kuru-runtime.opt-level=0".to_owned(),
-        ]);
     }
     args
 }
@@ -857,7 +847,7 @@ async fn prepare<H: Host>(
 
     let started = unix_now()?;
     let messages = state.join("full-messages.json");
-    let mut args = test_args(&common.os, inputs.mode, &inputs.packages, None);
+    let mut args = test_args(inputs.mode, &inputs.packages, None);
     args.extend(
         [
             "--all-targets",
@@ -1033,7 +1023,7 @@ async fn run_shard<H: Host>(
         .to_str()
         .context("Cargo runner configuration path is not UTF-8")?;
     let started = unix_now()?;
-    let mut args = test_args(&common.os, inputs.mode, &inputs.packages, Some(config));
+    let mut args = test_args(inputs.mode, &inputs.packages, Some(config));
     args.extend(
         [
             "--all-targets",
@@ -3290,12 +3280,7 @@ mod tests {
 runner = ["/bin/sh", "-c", 'exec "$0" --exact kept']
 "#,
         )?;
-        let args = test_args(
-            "macos-latest",
-            Mode::Instrumented,
-            &[],
-            Some("./runner.toml"),
-        );
+        let args = test_args(Mode::Instrumented, &[], Some("./runner.toml"));
         let mut args: Vec<_> = args.iter().map(String::as_str).collect();
         args.push("--all-targets");
         let cargo = Invocation::new("cargo", &args, root).with_env(&[
@@ -3311,41 +3296,24 @@ runner = ["/bin/sh", "-c", 'exec "$0" --exact kept']
     }
 
     #[test]
-    fn native_partition_builds_keep_the_linux_size_setting_and_skip_it_elsewhere() {
+    fn inventory_and_execution_select_the_same_packages() {
         let packages = ["kuru-memory".to_owned(), "kuru-runtime".to_owned()];
-        let fast = "profile.test.package.kuru-runtime.opt-level=0";
-        assert_eq!(
-            test_args("ubuntu-latest", Mode::Instrumented, &packages, None),
-            ["test", "--workspace"]
-        );
-        for os in ["macos-latest", "windows-latest"] {
+        for (mode, selected) in [
+            (Mode::Instrumented, &["--workspace"][..]),
+            (
+                Mode::Uninstrumented,
+                &["-p", "kuru-memory", "-p", "kuru-runtime"][..],
+            ),
+        ] {
             assert_eq!(
-                test_args(os, Mode::Instrumented, &packages, None),
-                ["test", "--workspace", "--config", fast],
-                "{os}"
+                test_args(mode, &packages, None),
+                [&["test"][..], selected].concat()
+            );
+            assert_eq!(
+                test_args(mode, &packages, Some("runner.toml")),
+                [&["test", "--config", "runner.toml"][..], selected].concat()
             );
         }
-        assert_eq!(
-            test_args("windows-11-arm", Mode::Uninstrumented, &packages, None),
-            [
-                "test",
-                "-p",
-                "kuru-memory",
-                "-p",
-                "kuru-runtime",
-                "--config",
-                fast
-            ]
-        );
-        assert_eq!(
-            test_args(
-                "ubuntu-24.04-arm",
-                Mode::Uninstrumented,
-                &packages[..1],
-                None
-            ),
-            ["test", "-p", "kuru-memory"]
-        );
     }
 
     /// The named variables with `RUST_TEST_THREADS=2` and one optional
