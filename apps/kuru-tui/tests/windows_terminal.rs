@@ -690,14 +690,17 @@ async fn native_conpty_chat_selectors_resize_focus_and_persistent_choices() -> R
     terminal.send(&[127; 12])?;
     terminal.text(&["What shall we explore"], READY)?;
     terminal.command("hello from native Windows")?;
-    terminal.text(&["demo"], READY)?;
+    // The offline banner and persistent-demo already contain "demo".
+    // The picker is available only after the reply and return to idle.
+    terminal.frame_text(&["[demo]", "What shall we explore", "↵ send"], READY)?;
     // Start from different persisted values, then select through real picker
     // keys. Demo offers one model and its default effort; no catalog is faked.
     terminal.send(b"\x1bOQ")?;
     terminal.text(&["Models", "demo", "Esc back"], READY)?;
     terminal.send(b"\r")?;
-    terminal.text(&["Model: demo", "saved for this project", "↵ send"], READY)?;
+    terminal.frame_text(&["Model: demo", "saved for this project", "↵ send"], READY)?;
     terminal.command("/effort high")?;
+    terminal.frame_text(&["Effort: high", "saved for this project", "↵ send"], READY)?;
     for (keys, label, selection, receipt) in [
         (
             b"\x1bOR".as_slice(),
