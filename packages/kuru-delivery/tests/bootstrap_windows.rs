@@ -827,15 +827,28 @@ async fn stock_ps51_enforces_archive_and_decoded_output_limits_before_publicatio
     let control = fixture.root.path().join("bounded valid control");
     // Exercise the actual bit reader above 2^31 bits without allocating a
     // giant archive. Only the first byte of the declared stream is read.
-    let mut check = fixture.script(&format!(
+    let mut check = fixture.script(&stock_powershell::with_module_prelude(&format!(
         r#"
 $ErrorActionPreference = 'Stop'
+if ($env:KURU_OLD_BOOTSTRAP) {{
+    & $env:KURU_OLD_BOOTSTRAP -Version '{VERSION}' -InstallDir $env:KURU_TEST_DESTINATION
+    if ([Kuru.Bootstrap.Native]::Limit -ne 128MB) {{ throw 'Expected the legacy installer.' }}
+}}
 & $env:KURU_BOOTSTRAP_SCRIPT -Version '{VERSION}' -InstallDir $env:KURU_TEST_DESTINATION
-$type = [Kuru.Bootstrap.Native].GetNestedType('Bits', [Reflection.BindingFlags]::NonPublic)
+if ([Kuru.Bootstrap.NativeV2]::Limit -ne 512MB) {{ throw 'Stale installer limit.' }}
+$type = [Kuru.Bootstrap.NativeV2].GetNestedType('Bits', [Reflection.BindingFlags]::NonPublic)
 $reader = [Activator]::CreateInstance($type, [object[]]@([byte[]]@(85), 0, 268435457))
 if ($reader.Read(8) -ne 85) {{ throw 'Invalid bit offset in large DEFLATE stream.' }}
 "#
-    ));
+    )));
+    // The historical bootstrap runs only on x64. Retry in the same process
+    // so the old Add-Type definition remains loaded for the current script.
+    if *TARGET == "x86_64-pc-windows-msvc" {
+        check.env(
+            "KURU_OLD_BOOTSTRAP",
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/install-v0.4.2.ps1"),
+        );
+    }
     check.env("KURU_TEST_DESTINATION", &control);
     success(&fixture.run(&mut check).await);
     fixture.installed(&control);
@@ -996,19 +1009,19 @@ async fn actual_post_move_fault_retains_stage_and_reports_new_namespace_without_
     let result = fixture.run(&mut fixture.script(r#"
 $ErrorActionPreference = 'Stop'
 . $env:KURU_BOOTSTRAP_SCRIPT -Recover
-$fixtureParent = [Kuru.Bootstrap.Native+DirectoryLease]::new($env:KURU_INSTALL_DIR, $false, $false)
-$fixtureStage = [Kuru.Bootstrap.Native+DirectoryLease]::new($fixtureParent.Child('.kuru-install-fault'), $true, $true)
+$fixtureParent = [Kuru.Bootstrap.NativeV2+DirectoryLease]::new($env:KURU_INSTALL_DIR, $false, $false)
+$fixtureStage = [Kuru.Bootstrap.NativeV2+DirectoryLease]::new($fixtureParent.Child('.kuru-install-fault'), $true, $true)
 try {
     $payload = [IO.File]::ReadAllBytes($env:KURU_TEST_CANDIDATE)
     $failed = $false
-    try { [Kuru.Bootstrap.Native]::Publish($fixtureStage, $fixtureParent, $payload, [Action]{ throw 'fixture failure after actual write-through move' }) }
+    try { [Kuru.Bootstrap.NativeV2]::Publish($fixtureStage, $fixtureParent, $payload, [Action]{ throw 'fixture failure after actual write-through move' }) }
     catch { $failed = $true }
     if (-not $failed -or -not $fixtureStage.PublicationUncertain) { throw 'Native post-move fault did not retain uncertainty.' }
     $preserved = $false
-    try { [Kuru.Bootstrap.Native]::RemoveStage($fixtureStage) }
+    try { [Kuru.Bootstrap.NativeV2]::RemoveStage($fixtureStage) }
     catch { $preserved = $true }
     if (-not $preserved -or -not [IO.Directory]::Exists($fixtureStage.Path)) { throw 'Uncertain stage was removed.' }
-    if ([Kuru.Bootstrap.Native]::Hash([IO.File]::ReadAllBytes($fixtureParent.Child('kuru.exe'))) -cne [Kuru.Bootstrap.Native]::Hash($payload)) { throw 'Post-move namespace lost installed bytes.' }
+    if ([Kuru.Bootstrap.NativeV2]::Hash([IO.File]::ReadAllBytes($fixtureParent.Child('kuru.exe'))) -cne [Kuru.Bootstrap.NativeV2]::Hash($payload)) { throw 'Post-move namespace lost installed bytes.' }
 } finally { $fixtureStage.Dispose(); $fixtureParent.Dispose() }
 "#)).await;
     success(&result);
@@ -1413,7 +1426,7 @@ $wow64 = [Environment]::GetEnvironmentVariable('PROCESSOR_ARCHITEW6432', 'Proces
 Write-Output "observed=[$reported]"
 Write-Output "observed-wow64=[$wow64]"
 & $env:KURU_BOOTSTRAP_SCRIPT -Version '{VERSION}' -InstallDir $env:KURU_TEST_DESTINATION
-Write-Output "native=$([Kuru.Bootstrap.Native]::MachineTarget([Kuru.Bootstrap.Native]::NativeMachine()))"
+Write-Output "native=$([Kuru.Bootstrap.NativeV2]::MachineTarget([Kuru.Bootstrap.NativeV2]::NativeMachine()))"
 "#
         )));
         command
