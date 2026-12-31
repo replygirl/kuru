@@ -5,10 +5,8 @@ use super::*;
 
 const LICENSE: &[u8] = include_bytes!("../../../../LICENSE");
 const README: &[u8] = include_bytes!("../../../../README.md");
-// Same compiler snapshot allowance as embedded_runtime. Bound the entire
-// expanded inventory here and retain the ordinary compressed limit.
-const MAX_EXPANDED: usize = 2 * MAX_ARCHIVE_BYTES;
-const MAX_IMAGE: usize = MAX_EXPANDED - LICENSE.len() - README.len();
+// Keep the complete test-only ZIP within the compiler snapshot allowance.
+const MAX_IMAGE: usize = MAX_BUILD_BYTES - LICENSE.len() - README.len();
 
 pub fn package(
     cargo: &Path,
@@ -34,7 +32,7 @@ pub fn package(
     let bytes = fs::read(archive)?;
     let expected = digest(&bounded(
         File::open(binary)?,
-        MAX_ARCHIVE_BYTES,
+        MAX_RELEASE_BYTES,
         "release executable",
     )?);
     Ok((bytes, expected))
@@ -78,9 +76,8 @@ pub fn developer_zip(binary: &Path, target: &Target) -> Result<(Vec<u8>, String)
         bytes,
         executable,
     });
-    let limits = Limits {
-        max_expanded_bytes: MAX_EXPANDED as u64,
-        ..zip_limits(MAX_ARCHIVE_BYTES)
-    };
-    Ok((zip::write(&members, limits)?, digest(&bytes)))
+    Ok((
+        zip::write(&members, zip_limits(MAX_BUILD_BYTES))?,
+        digest(&bytes),
+    ))
 }

@@ -147,8 +147,9 @@ fn open(path: &Path, private: bool) -> Result<Directory> {
 
 // The running executable may be a local build with compiler metadata.
 // Verification streams that file and its exact helper and rollback copies.
-// Every incoming image still has to fit the original release ceiling.
-const LOCAL_IMAGE_LIMIT: u64 = 2 * crate::archive::MAX_ARCHIVE_BYTES as u64;
+const LOCAL_IMAGE_LIMIT: u64 = crate::archive::MAX_BUILD_BYTES as u64;
+// A downgrade can hand this record to an updater built before the transition.
+const LEGACY_HELPER_LIMIT: u64 = 128 * 1024 * 1024;
 
 fn check_replacement(bytes: u64) -> Result<()> {
     ensure!(
@@ -1114,9 +1115,7 @@ async fn run_helper_observed(
     // Older releases reopen the recorded helper even after cleanup. Only
     // retire our own completed record, under the installation lease. During
     // recovery the installer needs the record for its own verification.
-    if receipt.phase == Phase::Complete
-        && receipt.helper_image.bytes > crate::archive::MAX_ARCHIVE_BYTES as u64
-    {
+    if receipt.phase == Phase::Complete && receipt.helper_image.bytes > LEGACY_HELPER_LIMIT {
         directory.remove_file(OsStr::new(RECEIPT), record)?;
     }
     trace.at(if receipt.phase == Phase::CleanupPending {

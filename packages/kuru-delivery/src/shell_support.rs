@@ -5,7 +5,7 @@ use crate::{
     targets::{ArchiveFormat, Target},
 };
 use anyhow::{Context, Result, ensure};
-use flate2::{Compression, GzBuilder, read::GzDecoder};
+use flate2::{Compression, GzBuilder};
 use kuru_archive::zip::{self, Archive, Limits, MemberKind, MemberSpec, WriteMember};
 use kuru_platform::fs::{
     Directory, NameRetention, Privacy, Publication, PublicationPhase, regular_file_info,
@@ -221,14 +221,11 @@ pub fn decode(bytes: &[u8], target: &Target) -> Result<Files> {
             files[index] = Some(content);
         }
     } else {
-        let mut expanded = Vec::new();
-        Read::by_ref(&mut GzDecoder::new(bytes))
-            .take(MAX_ENVELOPE_BYTES as u64 + 1)
-            .read_to_end(&mut expanded)?;
-        ensure!(
-            expanded.len() <= MAX_ENVELOPE_BYTES,
-            "expanded shell support envelope exceeds size limit"
-        );
+        let expanded = crate::archive::expand_gzip(
+            bytes,
+            MAX_ENVELOPE_BYTES,
+            "expanded shell support envelope",
+        )?;
         let mut tar = tar::Archive::new(expanded.as_slice());
         let mut seen = HashSet::new();
         for entry in tar.entries()?.raw(true) {
@@ -494,6 +491,9 @@ mod tests {
             stream.into_inner().unwrap().finish().unwrap();
         }
         assert!(decode(&bytes, unix).is_err());
+
+        let encoded = encode(&input, unix).unwrap();
+        assert!(decode(&encoded.repeat(2), unix).is_err());
 
         let mut oversized = input;
         oversized.0[0] = vec![b'x'; MAX_FILE_BYTES + 1];

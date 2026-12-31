@@ -11,7 +11,8 @@ kuru_base=${KURU_RELEASE_BASE:-}
 kuru_directory=${KURU_INSTALL_DIR:-}
 kuru_stage=''
 kuru_producer=''
-kuru_archive_limit=$((128 * 1024 * 1024))
+# Independent receiver bound for the download and expanded core.
+kuru_archive_limit=$((512 * 1024 * 1024))
 kuru_manifest_limit=$((64 * 1024))
 kuru_support_limit=$((4 * 1024 * 1024))
 kuru_support_member_limit=$((512 * 1024))

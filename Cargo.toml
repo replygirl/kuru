@@ -171,6 +171,19 @@ opt-level = 3
 [profile.release.package.ratatui-widgets]
 opt-level = 3
 
+# Counting and fitting local history repeatedly tokenizes serialized requests.
+[profile.release.package.tiktoken-rs]
+opt-level = 3
+
+[profile.release.package.fancy-regex]
+opt-level = 3
+
+[profile.release.package.regex]
+opt-level = 3
+
+[profile.release.package.regex-automata]
+opt-level = 3
+
 # Keep verification, engine extraction and local dictation fast.
 [profile.release.package."sha2:0.11.0"]
 opt-level = 3
@@ -196,8 +209,7 @@ opt-level = 3
 [profile.dev.package.roest-whisper]
 opt-level = 3
 
-# Bound the instrumented application's compiler snapshot while retaining all
-# assertions and counters. Actual releases also have the older updater limit.
+# Keep the instrumented test suite responsive while retaining assertions and counters.
 # Optimize external dependencies for size once per toolchain and feature set.
 # Keep application and integration-test edits on the ordinary fast test path.
 [profile.test.package."*"]

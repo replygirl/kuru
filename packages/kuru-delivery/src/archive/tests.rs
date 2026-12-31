@@ -6,11 +6,11 @@ use files::symlink;
 
 #[test]
 fn inventory_includes_both_documents_headers_and_record_padding() {
-    let exact = MAX_ARCHIVE_BYTES as u64 - 1024 - 3 * 512 - 2 * 512;
+    let exact = MAX_RELEASE_BYTES as u64 - 1024 - 3 * 512 - 2 * 512;
     assert!(within_expanded_limit(exact, 1, 512));
     assert!(!within_expanded_limit(exact + 1, 1, 512));
     assert!(!within_expanded_limit(exact, 1, 513));
-    assert!(!fits_release_inventory(MAX_ARCHIVE_BYTES as u64));
+    assert!(!fits_release_inventory(MAX_RELEASE_BYTES as u64));
     assert!(!fits_release_inventory(u64::MAX));
     assert!(fits_release_inventory(98_505_728));
     assert!(!fits_release_inventory(156_759_512));
@@ -229,6 +229,13 @@ fn gzip_expansion_is_bounded_before_tar_headers_are_parsed() {
             .to_string()
             .contains("expanded release archive")
     );
+    fixture.unchanged();
+    // A second stream cannot hide extra expansion behind a valid inventory.
+    let mut concatenated = fixture.valid();
+    concatenated.extend_from_slice(&bytes);
+    let error =
+        install_archive(&concatenated, &fixture.destination, MAX_ARCHIVE_BYTES).unwrap_err();
+    assert!(error.to_string().contains("trailing data"), "{error}");
     fixture.unchanged();
     assert!(install_archive(b"not gzip", &fixture.destination, MAX_ARCHIVE_BYTES).is_err());
     fixture.unchanged();
@@ -622,7 +629,7 @@ fn packaging_failure_preserves_previous_artifacts_and_cleans_staging() {
         .write(true)
         .open(&binary)
         .unwrap()
-        .set_len(MAX_ARCHIVE_BYTES as u64 + 1)
+        .set_len(MAX_RELEASE_BYTES as u64 + 1)
         .unwrap();
     let error = package(&binary, TARGETS[0], "0.1.0", &fixture.releases).unwrap_err();
     assert!(error.to_string().contains("size limit"), "{error}");

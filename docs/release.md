@@ -534,6 +534,21 @@ public GitHub, as described there; the workflow step passes its read-only
 `GITHUB_TOKEN` for the release-listing requests only, so a shared runner's
 anonymous rate limit does not fail the check.
 
+## Update size transition
+
+Kuru through v0.13.1 accepts at most 128 MiB for both a core download and
+its expansion. The first release with the 512 MiB receiver must still fit
+that old limit on every target, including after signing. Its predecessor
+must install it through the normal acceptance checks. Keep the verified
+release, checksum manifest, cores and shell support available permanently.
+
+Only increase the publication budget after that release is public and the
+new updater has installed a larger candidate on the native targets. Record
+the exact transition version in both installation guides before shipping
+larger packages. Clients that skipped the transition can first update to
+that version or use a current bootstrap. A larger receiver allowance alone
+does not authorize larger packages.
+
 ## Previous-release update acceptance
 
 Updating Kuru must always be possible and must succeed; migrations exist so that

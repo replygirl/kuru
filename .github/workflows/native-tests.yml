@@ -77,10 +77,6 @@ jobs:
       KURU_COVERAGE_JOB_MINUTES: ${{ inputs.os == 'ubuntu-latest' && 55 || 70 }}
       # Must name this OS's mode in PARTITIONS; any other mode fails closed.
       KURU_NATIVE_MODE: ${{ inputs.os == 'windows-11-arm' && 'uninstrumented' || 'instrumented' }}
-      # Keep the instrumented CLI within the private copy limit on Ubuntu
-      # and macOS. LLVM maps and counters are independent of debug info.
-      # Use one profile for the dependency seed and every partition receipt.
-      CARGO_PROFILE_TEST_DEBUG: ${{ (inputs.os == 'ubuntu-latest' || inputs.os == 'macos-latest') && '0' || 'line-tables-only' }}
       # Import the run's verified bundle inputs; never download them here.
       KURU_DOLT_BUNDLE_OFFLINE: "true"
     strategy:

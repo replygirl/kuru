@@ -4,7 +4,7 @@
 use base64::Engine;
 use kuru_archive::zip::{self, Limits, MemberKind, WriteMember};
 use kuru_delivery::{
-    archive::{MAX_ARCHIVE_BYTES, archive_name, digest, host_target, package},
+    archive::{MAX_ARCHIVE_BYTES, MAX_BUILD_BYTES, archive_name, digest, host_target, package},
     command::{Command, output},
     shell_support,
 };
@@ -825,11 +825,19 @@ async fn stock_ps51_enforces_archive_and_decoded_output_limits_before_publicatio
         .unwrap()
         .identity;
     let control = fixture.root.path().join("bounded valid control");
-    success(
-        &fixture
-            .run(fixture.command().arg("-InstallDir").arg(&control))
-            .await,
-    );
+    // Exercise the actual bit reader above 2^31 bits without allocating a
+    // giant archive. Only the first byte of the declared stream is read.
+    let mut check = fixture.script(&format!(
+        r#"
+$ErrorActionPreference = 'Stop'
+& $env:KURU_BOOTSTRAP_SCRIPT -Version '{VERSION}' -InstallDir $env:KURU_TEST_DESTINATION
+$type = [Kuru.Bootstrap.Native].GetNestedType('Bits', [Reflection.BindingFlags]::NonPublic)
+$reader = [Activator]::CreateInstance($type, [object[]]@([byte[]]@(85), 0, 268435457))
+if ($reader.Read(8) -ne 85) {{ throw 'Invalid bit offset in large DEFLATE stream.' }}
+"#
+    ));
+    check.env("KURU_TEST_DESTINATION", &control);
+    success(&fixture.run(&mut check).await);
     fixture.installed(&control);
 
     let name = archive_name(VERSION, *TARGET).unwrap();
@@ -1568,7 +1576,8 @@ async fn recovery_keeps_distinct_release_and_local_receipt_limits() -> anyhow::R
 
     let fixture = Fixture::new();
     let installed = fixture.install.join("kuru.exe");
-    let local_size = MAX_ARCHIVE_BYTES as u64 + 1;
+    // A pre-transition updater would reject this size for a helper.
+    let local_size = 128 * 1024 * 1024_u64 + 1;
     fs::OpenOptions::new()
         .write(true)
         .open(&installed)?
@@ -1579,7 +1588,7 @@ async fn recovery_keeps_distinct_release_and_local_receipt_limits() -> anyhow::R
     let original = fs::read(&receipt_path)?;
     for (role, limit) in [
         ("replacement", MAX_ARCHIVE_BYTES),
-        ("rollback", 2 * MAX_ARCHIVE_BYTES),
+        ("rollback", MAX_BUILD_BYTES),
     ] {
         let mut receipt: serde_json::Value = serde_json::from_slice(&original)?;
         receipt[role]["bytes"] = (limit + 1).into();

@@ -21,7 +21,7 @@ use std::{
 
 const MAX_MANIFEST: u64 = 64 * 1024;
 const MAX_ARCHIVE: u64 = 64 * 1024 * 1024;
-const MAX_EXPANDED: u64 = 128 * 1024 * 1024;
+pub(crate) const MAX_EXPANDED: u64 = 128 * 1024 * 1024;
 const LOCK_NAME: &str = ".prepare.lock";
 const LOCK_TIMEOUT: Duration = Duration::from_secs(180);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);

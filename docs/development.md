@@ -122,11 +122,10 @@ reached an hour with eight terminal cases remaining. Windows PR batches
 containing the app tests allow up to 75 minutes. The other batches retain
 the 60-minute limit.
 
-After cache lookup the Ubuntu app worker uses the Linux coverage test
-debug setting. Otherwise line tables can push the unstripped executable
-above the 256 MiB limit for making a private fixture copy. When the Cargo
-change affects the whole workspace, that worker runs its existing
-selection once with the pinned LLVM instrumentation. This exercises size and child profile checks on
+PR app tests and native coverage jobs keep source line tables. When a Cargo
+change affects the whole workspace, the Ubuntu app worker runs its existing
+selection once with the pinned LLVM instrumentation. This exercises size
+and child profile checks on
 the instrumented CLI after changes to the root profiles, shared dependencies
 or toolchain. A narrow dependency change keeps the ordinary job. Only the
 full coverage partitions produce evidence for the 95% workspace gate.
@@ -575,13 +574,10 @@ and installation job import the source-built engine from the
 `dolt-windows-arm64` job before building (see
 [source-built engine inputs](#source-built-engine-inputs)).
 
-Ubuntu and macOS coverage partitions disable Rust test-profile debug
-information to keep the instrumented executable within the
-[private copy limit](#change-checks). Each OS's partitions must agree on
-the test profile and artifact inventory. The full test graph, LLVM coverage
-maps and counters, and merged line threshold stay enabled. Panic messages
-remain available, but backtraces on these jobs may omit file names and
-line numbers. Use a focused local run for those details.
+Each OS's coverage partitions share the test profile and artifact inventory.
+Test binaries retain line tables for source locations in backtraces.
+The [private compiler snapshot](#release-size) allows for the additional
+metadata and LLVM instrumentation.
 
 CI installs only each job's tools before task activation, disables automatic
 installation of unrelated root tools, and uses `MISE_NO_HOOKS=1` because validation jobs do not create Git
@@ -2171,7 +2167,7 @@ acceptance use this path.
 With no explicit binary, `mise run //apps/kuru-tui:test:embedded-runtime` uses
 Cargo's own `kuru` (`CARGO_BIN_EXE_kuru`). Coverage runs the instrumented
 test-profile build. The fixture makes a private snapshot for an instrumented
-or oversized binary, allowing up to 256 MiB including compiler metadata.
+or oversized binary, allowing up to 1 GiB including compiler metadata.
 Hashing and copying check the selected file's original length. On macOS the
 debug CLI exports only its entry point to keep private Rust names out of the
 dynamic export table. The coverage report uses the original binary and its
@@ -2190,9 +2186,10 @@ checks, including both conversations and the updater itself. It never executes
 the test payload. A packaging failure cannot select this path.
 
 On Windows, the already running program can be a local developer build.
-Its image, its trusted helper and rollback copies have a 256 MiB streaming
-verification limit. Every replacement, including a local source build, must
-still fit 128 MiB. The same release limits apply on every platform.
+Its image, its trusted helper and rollback copies have a 1 GiB streaming
+verification limit. Incoming replacements, including local source builds,
+must fit the separate 512 MiB client bound. The same publication budget
+applies on every platform.
 
 The ordinary Cargo fixture in GitHub Actions also requires a working native
 credential store. It enrolls a fresh key in the test-only
@@ -2388,12 +2385,21 @@ tests.
 
 ### Release size
 
-Older updaters accept at most 128 MiB of expanded archive contents, including
-the executable, documentation and tar padding. A smaller download alone cannot
-solve an expanded size failure. The Cargo release profile optimizes for size
-and keeps speed optimizations for SHA-256, DEFLATE, Whisper and Ratatui's
-cell and widget rendering. When changing these dependencies, check the package
-overrides against `Cargo.lock`.
+The delivery package keeps three independent limits in `src/archive.rs`.
+
+| What is checked | Limit | Where it applies |
+| --- | ---: | --- |
+| `MAX_BUILD_BYTES` | 1 GiB | Private compiler snapshots, test-only mise ZIPs and Windows recovery copies |
+| `MAX_ARCHIVE_BYTES` | 512 MiB | Client downloads, expanded inventories and incoming replacements |
+| `MAX_RELEASE_BYTES` | 128 MiB | Signing inputs, new and retained packages and release verification |
+
+Clients through v0.13.1 check both the download and the expanded inventory,
+including documentation and tar padding. Keep the first release carrying the
+larger client bound within their existing budget. See the
+[update transition](release.md#update-size-transition) before increasing it.
+The Cargo release profile optimizes for size with speed overrides for
+tokenization and regex matching, SHA-256, DEFLATE, Whisper and Ratatui.
+Check the overrides against `Cargo.lock` when changing these dependencies.
 
 Use `mise run build:release` and select the resulting executable by absolute
 path with `KURU_EMBEDDED_TEST_BINARY` for

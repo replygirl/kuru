@@ -282,6 +282,11 @@ kuru update --version VERSION --release-base https://github.com/replygirl/kuru/r
 
 Replace `VERSION` in both places with the desired version. This command also works in PowerShell; a local release directory also works. The updater validates the archive in Rust and replaces the running executable. It keeps the running executable's target, so an x64 `kuru.exe` running under emulation on Windows on Arm keeps updating to x64 builds. No compiler or interpreter is required. Updates are explicit; Kuru does not install background updates.
 
+Kuru v0.13.1 and earlier can reject a release larger than 128 MiB when
+expanded, even if the download is smaller. If an update reports a size
+limit, rerun the current installer for your platform with the same install
+directory. The failed size check leaves the existing executable in place.
+
 On macOS and Linux, the native updater records checked replacement evidence
 beside the installation before preparing either image. An ordinary later Kuru
 invocation automatically reconciles a pending update before loading configuration

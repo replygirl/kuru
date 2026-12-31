@@ -22,10 +22,10 @@ fn absolute(path: &Path) -> Result<PathBuf> {
 fn bounded(input: &mut File) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     input
-        .take(crate::archive::MAX_ARCHIVE_BYTES as u64 + 1)
+        .take(crate::archive::MAX_RELEASE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
     ensure!(
-        !bytes.is_empty() && bytes.len() <= crate::archive::MAX_ARCHIVE_BYTES,
+        !bytes.is_empty() && bytes.len() <= crate::archive::MAX_RELEASE_BYTES,
         "signing executable must be nonempty and within the release size limit"
     );
     Ok(bytes)
@@ -46,7 +46,7 @@ pub fn prepare(binary: &Path, target: &str, output: &Path) -> Result<PathBuf> {
     let mut input = crate::archive::open_build_input(&parent, name)?;
     let before = regular_file_info(&input)?;
     ensure!(
-        before.len > 0 && before.len <= crate::archive::MAX_ARCHIVE_BYTES as u64,
+        before.len > 0 && before.len <= crate::archive::MAX_RELEASE_BYTES as u64,
         "signing executable must be nonempty and within the release size limit"
     );
     let bytes = bounded(&mut input)?;

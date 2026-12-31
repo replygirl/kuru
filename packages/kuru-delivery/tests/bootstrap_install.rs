@@ -24,7 +24,7 @@ mod bootstrap_process;
 #[path = "support/launch_budget.rs"]
 mod launch_budget;
 
-const LIMIT: u64 = 128 * 1024 * 1024;
+const LIMIT: u64 = kuru_delivery::archive::MAX_ARCHIVE_BYTES as u64;
 const PREVIOUS: &[u8] = b"previous executable";
 const CANDIDATE: &[u8] = b"#!/bin/sh\nprintf executed > \"$KURU_EXECUTION_MARKER\"\n";
 
@@ -1366,7 +1366,7 @@ async fn expansion_limit_includes_non_binary_data_and_sparse_logical_output() {
     }
     archive.into_inner().unwrap().finish().unwrap();
     fixture.checksums();
-    assert!(fs::metadata(fixture.archive()).unwrap().len() < 1024 * 1024);
+    assert!(fs::metadata(fixture.archive()).unwrap().len() < LIMIT / 100);
     failure(
         &fixture.run(fixture.explicit()).await,
         "expanded release archive exceeds size limit",
