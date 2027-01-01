@@ -77,17 +77,23 @@ impl LocalReviewer {
         let expires = model.expires;
         *slot = Some(model);
         drop(slot);
+        self.schedule_expiry(expires);
+        Ok(result)
+    }
+
+    fn schedule_expiry(&self, expires: Instant) {
         let weak = Arc::downgrade(&self.slot);
         tokio::spawn(async move {
             tokio::time::sleep_until(expires).await;
-            if let Some(slot) = weak.upgrade() {
-                let mut cached = slot.lock().await;
-                if cached.as_ref().is_some_and(|m| m.expires <= Instant::now()) {
-                    cached.take();
-                }
+            // A queued timer would reserve the slot ahead of the next review.
+            // Its current owner either empties it or schedules a fresh expiry.
+            if let Some(slot) = weak.upgrade()
+                && let Ok(mut cached) = slot.try_lock()
+                && cached.as_ref().is_some_and(|m| m.expires <= Instant::now())
+            {
+                cached.take();
             }
         });
-        Ok(result)
     }
 }
 

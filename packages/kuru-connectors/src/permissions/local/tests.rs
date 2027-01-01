@@ -133,6 +133,19 @@ fn only_the_exact_high_probability_prefix_can_allow() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn stale_expiry_cannot_reserve_the_next_review_slot() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = Directory::ensure_private(&temp.path().join("model"))?;
+    let reviewer = LocalReviewer::new(ModelFiles::open(&root)?);
+    reviewer.schedule_expiry(Instant::now() + IDLE);
+    let active = reviewer.slot.lock().await;
+    tokio::time::sleep(IDLE + Duration::from_secs(1)).await;
+    drop(active);
+    assert!(reviewer.slot.try_lock().is_ok());
+    Ok(())
+}
+
 #[tokio::test]
 async fn unavailable_or_busy_models_do_not_queue_or_fetch() -> Result<()> {
     let temp = tempfile::tempdir()?;
