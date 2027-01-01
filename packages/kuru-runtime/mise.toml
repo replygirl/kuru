@@ -37,6 +37,15 @@ run = "cargo test -p kuru-runtime --all-targets --all-features --locked --no-fai
 depends = ["//packages/kuru-memory:bundle:prepare"]
 run = "cargo check -p kuru-runtime --all-targets --all-features --locked"
 
+[tasks."eval:permissions"]
+depends = ["//packages/kuru-memory:bundle:prepare"]
+run = "cargo test -p kuru-runtime --lib --all-features --locked evals::permissions:: -- --nocapture --test-threads=1"
+
+[tasks."eval:harness"]
+env.KURU_TEST_SUPERVISOR_PREPARED = "1"
+depends = ["//packages/kuru-memory:prefetch"]
+run = "cargo test -p kuru-runtime --lib --all-features --locked evals::harness:: -- --nocapture --test-threads=1"
+
 [tasks."lint"]
 depends = ["//packages/kuru-memory:bundle:prepare"]
 run = "cargo clippy -p kuru-runtime --all-targets --all-features --locked -- -D warnings"

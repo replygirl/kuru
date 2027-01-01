@@ -141,7 +141,7 @@ async fn explicit_contributions_keep_the_sender_and_never_share_private_history(
     .await
 }
 
-pub(super) fn writing_host(
+pub(crate) fn writing_host(
     project: &std::path::Path,
     private: &std::path::Path,
     settings: &Config,

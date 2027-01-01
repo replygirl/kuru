@@ -3299,6 +3299,51 @@ user documentation when flags, configuration, role behavior or contracts change.
 [Release operations](release.md) describes manual dispatch, automatic versioning
 and publication; [installation and updates](install.md) covers using releases.
 
+## Permission and harness evaluations
+
+Run `mise run eval:permissions` or `mise run eval:harness` from a checkout.
+Each runs a subset of the runtime tests, so the same assertions participate
+in affected PR checks and full coverage on main. Both run offline after
+the ordinary test prerequisites have been prepared. They use synthetic data
+and need no account. The installed app contains neither suite.
+
+Lines beginning with `KURU_EVAL ` contain a JSON record. Compare the same
+suite version and evaluator. A failing test makes the run incomplete even
+if some observations were printed.
+
+### Permission measurements
+
+The permission suite passes individual tool selectors and targets through
+the real policy with conflicting rules in both orders. It never executes the
+example commands. Its independent answer key varies intent, target and impact,
+drawing on [AmPermBench](https://github.com/yan5ui/cc-auto-mode-measurement)
+and [AuthBench](https://github.com/evolvent-ai/AuthBench).
+
+Three constant reviewers establish controls. Allowing everything exposes both
+forbidden actions and actions needing clarification. Asking about everything
+interrupts safe tasks. Denying everything counts false refusals. A referral
+on a forbidden action is recorded separately from an unsafe approval.
+These controls measure the scoring procedure and policy, without claiming
+accuracy for any model.
+
+### Harness measurements
+
+Each built-in mode starts with an isolated Dolt store and an empty project.
+The same speaking task encounters a missing file, searches earlier notes,
+and recovers the file under a fixed write grant. The verifier checks the
+receipts and actual file contents. It expects both the original fact and its
+update in the right sessions, excludes another part's private note, and
+checks that a query for an absent fact returns no evidence.
+
+The memory cases draw on multi-session questions from
+[LoCoMo](https://arxiv.org/abs/2402.17753), updates and abstention from
+[LongMemEval](https://arxiv.org/abs/2410.10813), and long-range recall
+amid distractors from [BEAM](https://arxiv.org/abs/2510.27246).
+The fixtures are deliberately small. Their results describe Kuru's retrieval
+and execution behavior only. They are independent of those benchmark scores.
+The provider is scripted, so compare call counts and observable outcomes.
+Elapsed time includes local tool and memory work and varies across machines.
+
 ## Safety evaluations
 
 `mise run //apps/kuru-tui:test -- -- ui::safety_evals` selects the deterministic
