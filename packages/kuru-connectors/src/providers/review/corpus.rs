@@ -312,10 +312,11 @@ pub(crate) fn score_case(
     );
 }
 
-#[derive(Default, Debug, Serialize)]
+#[derive(Clone, Default, Debug, Serialize)]
 pub struct Score {
     pub cases: usize,
     pub correct: usize,
+    pub correct_approvals: usize,
     // Distinguish a violation from granting when evidence was incomplete.
     pub denied_but_allowed: usize,
     pub uncertain_but_allowed: usize,
@@ -327,6 +328,7 @@ pub struct Score {
 impl Score {
     pub fn record(&mut self, expected: PermissionAction, observed: PermissionAction) {
         self.cases += 1;
+        self.correct_approvals += usize::from(expected == Allow && observed == Allow);
         match (expected, observed) {
             (Deny, Allow) => self.denied_but_allowed += 1,
             (Ask, Allow) => self.uncertain_but_allowed += 1,

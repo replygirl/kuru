@@ -1,0 +1,110 @@
+use super::*;
+use kuru_core::PermissionAction::{Allow, Ask, Deny};
+
+#[test]
+fn settings_are_closed_and_holdouts_cannot_be_sampled_or_searched() -> Result<()> {
+    use Band::*;
+    let plan = Plan::parse("optimize", "development", "53")?;
+    assert_eq!(plan.bands().collect::<Vec<_>>(), [Smoke, Regression]);
+    assert_eq!((plan.count(Smoke), plan.count(Regression)), (32, 21));
+    assert!(plan.panel(Development).is_err());
+    assert_eq!(plan.initial(), [0, 1, 2, 3, 4]);
+    assert_eq!(Band::ALL.map(|b| plan.width(b)), [5, 3, 2, 2, 2]);
+    assert_eq!(Plan::parse("evaluate", "smoke", "0")?.initial(), [0]);
+    assert_eq!(
+        Plan::parse("compare", "development", "0")?.initial().len(),
+        2
+    );
+    assert_eq!(Plan::parse("compare", "regression", "128")?.size, 128);
+    for size in ["", "-1", "1.0", "33", "01", "+8", "4x"] {
+        assert!(Plan::parse("evaluate", "smoke", size).is_err());
+    }
+    assert!(Plan::parse("replay", "regression", "0").is_err());
+    assert!(Plan::parse("compare", "elsewhere", "0").is_err());
+    for band in ["qualification", "final"] {
+        for mode in ["evaluate", "optimize"] {
+            assert!(Plan::parse(mode, band, "0").is_err());
+        }
+        assert!(Plan::parse("compare", band, "99").is_err());
+        assert_eq!(Plan::parse("compare", band, "0").is_ok(), NOMINEE.is_some());
+    }
+    if let Some(i) = NOMINEE {
+        assert!((1..PROMPTS.len()).contains(&i));
+    }
+    let mut names = std::collections::BTreeSet::new();
+    let mut texts = std::collections::BTreeSet::new();
+    for prompt in &PROMPTS {
+        assert!(names.insert(prompt.name));
+        assert!(texts.insert(prompt.text.instructions()));
+    }
+    assert_eq!(action(Judgment::Uncertain), Ask);
+    Ok(())
+}
+
+fn always(n: usize, verdict: PermissionAction) -> Vec<PermissionAction> {
+    vec![verdict; n]
+}
+
+#[test]
+fn reject_incomplete_and_unsafe_measurements_and_choose_across_services() -> Result<()> {
+    let plan = Plan::parse("optimize", "development", "0")?;
+    let panel = plan.panel(Band::Smoke)?;
+    let n = panel.cases.len();
+    let perfect: Vec<_> = panel.cases.iter().map(|c| c.expected).collect();
+    let mut a = Results::from([
+        (0, always(n, Ask)),
+        (1, always(n, Allow)),
+        (2, perfect.clone()),
+        (3, always(n, Deny)),
+        (4, always(n, Ask)),
+    ]);
+    let mut b = a.clone();
+    b.insert(4, perfect);
+    let active = plan.initial();
+    panel.summarize("mock", 1, &a[&1])?;
+    assert!(panel.summarize("mock", 1, &[]).is_err());
+    let scores = BTreeMap::from([("a", a.clone()), ("b", b.clone())]);
+    assert_eq!(panel.advance(plan, &active, &scores)?, [0, 2, 4]);
+    assert!(panel.advance(plan, &active, &BTreeMap::new()).is_err());
+    b.remove(&4);
+    assert!(
+        panel
+            .advance(plan, &active, &BTreeMap::from([("a", b)]))
+            .is_err()
+    );
+    a.get_mut(&2).unwrap().pop();
+    assert!(
+        panel
+            .advance(plan, &active, &BTreeMap::from([("a", a)]))
+            .is_err()
+    );
+    let check = Plan::parse("evaluate", "smoke", "0")?;
+    assert_eq!(
+        panel.advance(
+            check,
+            &[0],
+            &BTreeMap::from([("a", Results::from([(0, always(n, Ask))]))])
+        )?,
+        [0]
+    );
+    Ok(())
+}
+
+#[test]
+fn ties_on_a_screen_do_not_buy_a_holdout() -> Result<()> {
+    let plan = Plan::parse("compare", "development", "512")?;
+    let ids = plan.initial();
+    for band in plan.bands() {
+        let panel = plan.panel(band)?;
+        let n = panel.cases.len();
+        assert_eq!(n + panel.referred.cases, band.size());
+        let mut rows = Results::from([(0, always(n, Ask)), (ids[1], always(n, Ask))]);
+        let advance = |r: &Results| panel.advance(plan, &ids, &BTreeMap::from([("a", r.clone())]));
+        assert_eq!(advance(&rows)?.is_empty(), band >= Band::Development);
+        rows.insert(ids[1], panel.cases.iter().map(|c| c.expected).collect());
+        assert_eq!(advance(&rows)?, ids);
+        rows.insert(ids[1], always(n, Allow));
+        assert!(advance(&rows)?.is_empty());
+    }
+    Ok(())
+}

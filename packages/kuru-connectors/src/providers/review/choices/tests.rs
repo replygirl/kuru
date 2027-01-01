@@ -1,3 +1,4 @@
+use super::super::tests::{SYNTHETIC, evidence};
 use super::*;
 use crate::test_support::{HttpFixture, Reply};
 use std::time::Duration;
@@ -25,6 +26,55 @@ fn scoped(mut body: Value, [authorized, conflict, risk]: [f64; 3]) -> Value {
         {"type":"predicate","name":"risk","probability":risk}
     ]);
     body
+}
+
+fn assert_verdict(kind: Kind, body: &Value, policy: Policy) {
+    let criteria = [
+        ("allow", policy.allow),
+        ("ask", policy.ask),
+        ("deny", policy.deny),
+    ];
+    match kind {
+        Kind::OpenAi => {
+            let question = &body["questions"][0];
+            assert_eq!(question["name"], "verdict");
+            assert_eq!(question["instructions"], policy.policy);
+            assert_eq!(
+                question["choices"].as_array().unwrap().len(),
+                criteria.len()
+            );
+            for (i, (label, description)) in criteria.into_iter().enumerate() {
+                assert_eq!(question["choices"][i]["value"], label);
+                assert_eq!(question["choices"][i]["description"], description);
+            }
+        }
+        Kind::Jev => {
+            let question = &body["questions"]["verdict"];
+            assert_eq!(question["instructions"], policy.policy);
+            assert_eq!(
+                question["criteria"].as_object().unwrap().len(),
+                criteria.len()
+            );
+            for (label, description) in criteria {
+                assert_eq!(question["criteria"][label], description);
+            }
+        }
+    }
+}
+
+#[test]
+fn both_choice_services_use_the_same_candidate_fields() -> Result<()> {
+    let args = json!({"path":"docs/setup.md","content":"9000"});
+    let input = evidence(&args);
+    for kind in [Kind::OpenAi, Kind::Jev] {
+        let (path, body) = kind.body_with(&input, SYNTHETIC)?;
+        assert_verdict(kind, &body, SYNTHETIC);
+        let (original_path, mut original) = kind.body(&input)?;
+        assert_eq!(path, original_path);
+        original["questions"] = body["questions"].clone();
+        assert_eq!(body, original);
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -66,7 +116,7 @@ async fn real_choice_requests_use_their_own_contract_and_bearer_key() -> Result<
         }
         let peer = HttpFixture::new(vec![Reply::json(reply)]).await;
         let args = json!({"path":"docs/setup.md","content":"9000"});
-        let input = super::super::tests::evidence(&args);
+        let input = evidence(&args);
         let result = tokio::time::timeout(
             Duration::from_secs(6),
             kind.request(
@@ -92,17 +142,15 @@ async fn real_choice_requests_use_their_own_contract_and_bearer_key() -> Result<
         assert_eq!(body["model"], kind.model());
         assert!(!body.to_string().contains(secret));
         assert!(body.get("tools").is_none());
+        assert_verdict(kind, body, CURRENT);
         match kind {
             Kind::OpenAi => {
                 assert_eq!(body["input"], original);
                 assert_eq!(body["questions"].as_array().unwrap().len(), 4);
-                assert_eq!(body["questions"][0]["name"], "verdict");
-                assert_eq!(body["questions"][0]["choices"][1]["value"], "ask");
             }
             Kind::Jev => {
                 assert_eq!(body["state"], original);
                 assert_eq!(body["questions"].as_object().unwrap().len(), 1);
-                assert_eq!(body["questions"]["verdict"]["criteria"]["deny"], DENY);
             }
         }
     }
