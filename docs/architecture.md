@@ -301,6 +301,12 @@ tool holder or a supervisor. Configured outbound `a2a_send` follows the same
 workspace participation rule in all three phases. Each send requires the
 alias permission and spends one call from the shared turn allowance.
 
+The deliberation instructions remind peers that tool calls draw from one
+budget. They encourage each peer to contribute distinct work and usually
+leave routine actions for the speaking phase. This guidance preserves
+early work by any eligible peer. The speaking identity can use results
+it has already received. Private receipts stay with their owners.
+
 The flow resolves participation before any draft request. All preserves
 the initial flow, including an explicit target. A shortlist admits at most
 `k` actors initially or across the whole turn, as declared. Facing-only

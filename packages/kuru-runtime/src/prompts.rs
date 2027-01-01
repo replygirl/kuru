@@ -8,9 +8,9 @@ use std::sync::LazyLock;
 
 use crate::context_compaction::COMPACTION_INSTRUCTION;
 
-pub(crate) const DELIBERATE: &str = "deliberate: form a concise useful contribution. Use permitted tools and send explicit peer messages as needed.";
-pub(crate) const SHARE: &str = "deliberate: contribute a concise response to share with the speaker. Use permitted tools as needed.";
-pub(crate) const SPEAK: &str = "speak and act: you are the identity the user is talking to";
+pub(crate) const DELIBERATE: &str = "deliberate: make a concise, distinct contribution. Peers have a shared tool budget. Usually leave routine actions for the speaking phase. Use permitted tools and send explicit peer messages as needed for your own work.";
+pub(crate) const SHARE: &str = "deliberate: offer the speaker a concise, distinct contribution. Peers have a shared tool budget. Usually leave routine actions for the speaking phase. Use permitted tools as needed for your own work.";
+pub(crate) const SPEAK: &str = "speak and act: you are the identity the user is talking to. Use the results you already have. Address the cause of a failed call before retrying. Answer once the work is complete.";
 pub(crate) const CONSULT: &str = "peer consultation: answer the sender briefly";
 pub(crate) const PEER_WORK: &str = "peer work: address this peer's explicit task. Use permitted tools as needed. Share only the result in your final reply.";
 pub(crate) const CONSENT: &str =
