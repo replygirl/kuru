@@ -155,10 +155,11 @@ is shared only by methods with explicit receivers, the selector follows
 callers of all of them.
 
 When a shared name stops that trace, a nonempty package filter can still
-pick up unit tests in the edited file's directory. The selector looks for
-direct calls like `store.snapshot()` and calls through a method in the
-edited file that uses `self.snapshot()`. If a helper in an edited source
-file reads a changed type or constant and shares its name with another
+pick up unit tests in the edited file's directory and in its immediate
+module directory. For an edit in `store.rs` this includes `store/tests.rs`.
+The selector looks for direct calls like `store.snapshot()` and calls through
+a method in the edited file that uses `self.snapshot()`. If a helper in an
+edited source file reads a changed type or constant and shares its name with another
 helper, the selector follows bare calls and method calls within that
 file. It cannot infer the type of `store`, so it may include a nearby
 test of another type or miss a caller further away. An empty selection
@@ -222,6 +223,11 @@ For a literal match result such as `=> "busy"` or an inline choice like
 also recognizes whole status fields of four or more bytes. A test can
 expect `"busy · project"` or `"12 items"`. Punctuation surrounded by spaces
 separates fields. Inline alternatives only match after a decimal count.
+If an unchanged library root declares a private module with `#[cfg(test)]`,
+single-word match results from private free functions in that module only
+select readers in its subtree. This keeps common labels such as `"peer"` in
+test reports from triggering unrelated product tests. Shared functions and
+product code keep the package-wide search.
 The same matches apply when a test calls a helper in its source file.
 For example, editing a menu entry can select a test that sends that
 command through a helper. Helpers in other files with the same name do
