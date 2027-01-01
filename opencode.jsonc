@@ -1,0 +1,15 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    {
+      "action": "shell",
+      "resource": "gh --repo github.com/replygirl/kuru workflow run --ref main -- harness-evaluations.yml",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "gh --repo github.com/replygirl/kuru workflow run --ref main --raw-field service=all -- permission-evaluations.yml",
+      "effect": "allow"
+    }
+  ]
+}

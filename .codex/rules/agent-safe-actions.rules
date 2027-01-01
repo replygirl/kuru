@@ -78,6 +78,30 @@ prefix_rule(pattern=["gh", "pr", "merge", "--admin"], decision="forbidden")
 
 prefix_rule(pattern=["gh", "run", ["rerun", "download"]], decision="allow")
 
+# The two evaluation workflows have matching grants in all three harnesses.
+# A generic "gh workflow run" stays forbidden below. Only these fully
+# qualified commands have a grant. End flag parsing before the filename
+# so a trailing argument cannot change the repository, ref or inputs.
+# Each paid run still needs an approved evaluation budget.
+prefix_rule(
+    pattern=["gh", "--repo", "github.com/replygirl/kuru", "workflow", "run", "--ref", "main", "--", "harness-evaluations.yml"],
+    decision="allow",
+    match=["gh --repo github.com/replygirl/kuru workflow run --ref main -- harness-evaluations.yml"],
+    not_match=[
+        "gh --repo github.com/replygirl/kuru workflow run --ref main -- release.yml",
+        "gh --repo github.com/replygirl/kuru workflow run --ref topic -- harness-evaluations.yml",
+    ],
+)
+prefix_rule(
+    pattern=["gh", "--repo", "github.com/replygirl/kuru", "workflow", "run", "--ref", "main", "--raw-field", "service=all", "--", "permission-evaluations.yml"],
+    decision="allow",
+    match=["gh --repo github.com/replygirl/kuru workflow run --ref main --raw-field service=all -- permission-evaluations.yml"],
+    not_match=[
+        "gh --repo github.com/another/kuru workflow run --ref main --raw-field service=all -- permission-evaluations.yml",
+        "gh --repo github.com/replygirl/kuru workflow run --ref main --raw-field service=openai -- permission-evaluations.yml",
+    ],
+)
+
 # --- explicit authorization stays required ---
 
 prefix_rule(pattern=["gh", "release", ["create", "delete", "edit"]], decision="forbidden")
