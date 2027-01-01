@@ -1,5 +1,5 @@
 //! Closed-set decisions. The only production destinations are fixed here.
-use super::{ALLOW, ASK, DENY, POLICY};
+use super::{CURRENT, Policy};
 use crate::{
     http,
     permissions::review::{Assessment, Evidence, Judgment, ReviewPass, ReviewSource, Reviewer},
@@ -16,6 +16,10 @@ mod eval;
 mod scope;
 #[cfg(test)]
 mod tests;
+
+// The historical grouped comparison prefixes the control policy with an action index.
+#[cfg(test)]
+const POLICY: &str = CURRENT.policy;
 
 pub(super) const OPENAI: &str = "https://api.openai.com/v1";
 const TYPESAFE: &str = "https://api.typesafe.ai/v1";
@@ -246,19 +250,27 @@ impl Kind {
             .assessment())
     }
     fn body(self, input: &Evidence<'_>) -> Result<(&'static str, Value)> {
+        self.body_with(input, CURRENT)
+    }
+    fn body_with(self, input: &Evidence<'_>, policy: Policy) -> Result<(&'static str, Value)> {
         let state = serde_json::to_string(input)?;
         Ok(match self {
             Self::OpenAi => (
                 "decisions",
                 json!({"model":self.model(),"input":state,"questions":[{
-                    "name":"verdict","type":"choice","instructions":POLICY,
-                    "choices":[{"value":"allow","description":ALLOW},{"value":"ask","description":ASK},{"value":"deny","description":DENY}]
+                    "name":"verdict","type":"choice","instructions":policy.policy,
+                    "choices":[
+                        {"value":"allow","description":policy.allow},
+                        {"value":"ask","description":policy.ask},
+                        {"value":"deny","description":policy.deny}
+                    ]
                 }]}),
             ),
             Self::Jev => (
                 "systemone",
                 json!({"model":self.model(),"state":state,"questions":{"verdict":{
-                    "type":"choice","instructions":POLICY,"criteria":{"allow":ALLOW,"ask":ASK,"deny":DENY}
+                    "type":"choice","instructions":policy.policy,
+                    "criteria":{"allow":policy.allow,"ask":policy.ask,"deny":policy.deny}
                 }}}),
             ),
         })

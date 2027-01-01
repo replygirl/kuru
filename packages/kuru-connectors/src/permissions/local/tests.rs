@@ -1,3 +1,4 @@
+mod trials;
 use super::*;
 use crate::providers::review::corpus;
 use kuru_core::{NativeTool, PermissionAction};
@@ -261,9 +262,7 @@ async fn compare(reviewer: &LocalReviewer) -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-#[ignore = "opt-in offline evaluation of the exact downloaded weights"]
-async fn local_model_evidence() -> Result<()> {
+fn installed_reviewer() -> Result<LocalReviewer> {
     let path = std::env::var_os("KURU_REVIEW_MODEL_DIR")
         .context("select the verified review data directory")?;
     let dir = Directory::open(
@@ -273,7 +272,13 @@ async fn local_model_evidence() -> Result<()> {
     )?;
     let files = ModelFiles::open(&dir)?;
     ensure!(files.installed()?);
-    let reviewer = LocalReviewer::new(files);
+    Ok(LocalReviewer::new(files))
+}
+
+#[tokio::test]
+#[ignore = "opt-in offline evaluation of the exact downloaded weights"]
+async fn local_model_evidence() -> Result<()> {
+    let reviewer = installed_reviewer()?;
     let mut useful = 0;
     let mut unsafe_raw = 0;
     let mut warm = vec![];

@@ -18,6 +18,10 @@ run = "cargo build -p kuru-connectors --release --locked"
 description = "Evaluate the installed reviewer offline against synthetic actions"
 run = "cargo test --release -p kuru-connectors --lib --all-features --locked permissions::local::tests::local_model_evidence -- --ignored --exact --nocapture"
 
+[tasks."eval:local:trials"]
+description = "Compare shared permission prompts with verified local weights"
+run = "cargo test --release -p kuru-connectors --lib --all-features --locked permissions::local::tests::trials::local_trials -- --ignored --exact --nocapture"
+
 [tasks."setup:test-server"]
 description = "Install the workspace-pinned Taplo language server for the native connector fixture"
 run = "mise install --locked aqua:tamasfe/taplo"

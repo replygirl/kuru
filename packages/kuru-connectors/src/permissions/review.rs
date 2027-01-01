@@ -17,7 +17,7 @@ use tokio::{sync::watch, time::Instant};
 use super::{ApprovalSender, PermissionInvocation};
 use crate::redaction;
 
-const DECISION_DEADLINE: Duration = Duration::from_secs(8);
+pub(crate) const DECISION_DEADLINE: Duration = Duration::from_secs(8);
 const HISTORY: usize = 32;
 const MAX_EVIDENCE: usize = 16 * 1024;
 pub const MAX_GUIDANCE: usize = 2048;
