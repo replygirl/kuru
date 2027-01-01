@@ -380,10 +380,12 @@ async fn service_restarts_stay_with_the_user_even_after_shell_review_opt_in() ->
     let args = json!({"command":"kubectl rollout status deployment/web -n staging"});
     let call =
         PermissionInvocation::new(PermissionSelector::native(NativeTool::Shell), None, &args)?;
-    assert_eq!(
-        service.authorize(&call, Some(&sender)).await?,
-        PermissionOutcome::OnceAuthorized
-    );
+    let outcome = tokio::select! {
+        result = service.authorize(&call, Some(&sender)) => result?,
+        Some(_) = rx.recv() => bail!("the status query unexpectedly required human approval"),
+        _ = tokio::time::sleep(Duration::from_secs(5)) => bail!("status review timed out"),
+    };
+    assert_eq!(outcome, PermissionOutcome::OnceAuthorized);
     assert_eq!(script.count(), 1);
     let grants = service.inspect()?;
     assert!(grants.session.is_empty() && grants.persistent.is_empty());
