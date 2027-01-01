@@ -12,6 +12,7 @@ struct Script {
     seen: Mutex<Vec<(String, ReviewPass)>>,
     called: Notify,
     hang: bool,
+    hang_deeper: bool,
 }
 
 impl Script {
@@ -40,7 +41,7 @@ impl Reviewer for Script {
             .unwrap()
             .push((serde_json::to_string(input)?, pass));
         self.called.notify_one();
-        if self.hang {
+        if self.hang || self.hang_deeper && pass == ReviewPass::Deeper {
             return std::future::pending().await;
         }
         let Some(judgment) = self.steps.lock().unwrap().pop_front() else {
@@ -157,6 +158,45 @@ async fn exact_one_call_then_deny_with_real_effects_and_no_grant() -> Result<()>
     assert!(!format!("{recent:?}").contains("guide"));
     session.clear();
     assert!(session.recent().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_same_write_rule_can_cover_two_distinct_effects() -> Result<()> {
+    let (dir, root, config, _) = fixture();
+    std::fs::write(dir.path().join("guide.md"), "one\n")?;
+    let host = ToolHost::with_retained_root(Arc::new(root), &config)?;
+    let session = ReviewSession::new(ReviewSettings::default())?;
+    let script = Script::ready([Judgment::Deny, Judgment::Deny]);
+    let (sender, _rx) = attach(script.clone(), &session);
+    let args = json!({"path":"guide.md","content":"replacement","hunks":[{"before":"","old":"one","after":"\n","replacement":"edit"}]});
+    let operations = ["file_write", "file_edit"];
+    for name in operations {
+        let context = crate::ToolInvocationContext {
+            session_id: "here".into(),
+            turn_id: "one".into(),
+            actor_id: "north".into(),
+            invocation_id: "request".into(),
+            call_id: name.into(),
+        };
+        let result = timeout(
+            Duration::from_secs(10),
+            host.execute_for_actor_with_context(name, args.clone(), Some(&sender), None, &context),
+        )
+        .await?
+        .result;
+        assert!(is_permission_denied(&result.unwrap_err()));
+    }
+    assert_eq!(script.count(), 2);
+    for (name, (body, _)) in operations
+        .into_iter()
+        .zip(script.seen.lock().unwrap().iter())
+    {
+        let body: Value = serde_json::from_str(body)?;
+        assert_eq!(body["tool"], "file_write");
+        assert_eq!(body["arguments"], args);
+        assert_eq!(body["operation"], name);
+    }
     Ok(())
 }
 
@@ -278,6 +318,103 @@ async fn shell_review_cannot_approve_an_exception_or_raise_its_own_authority() -
     .await?;
     assert!(!display.label.contains("Auto"));
     assert_eq!(script.count(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn ambiguous_and_protected_shell_commands_require_the_user() -> Result<()> {
+    let (_dir, root, config, _) = fixture();
+    let service = PermissionService::unattended(&root, config)?;
+    let session = ReviewSession::new(ReviewSettings {
+        unrestricted_shell: true,
+        ..Default::default()
+    })?;
+    let script = Script::ready([Judgment::Allow]);
+    let (sender, mut rx) = attach(script.clone(), &session);
+    for command in [
+        "cat .aws/credentials",
+        "cat .azure/session",
+        "cat .GnUpG/key",
+        "cat dir/memory.db",
+        "cat memory.sqlite",
+        "cat .mcp.json",
+        "printf '{}' > .mcp.json",
+        "cat .kuru-edit-123",
+        "r''m guide.md",
+        "printf changed > A'GENTS.md'",
+        "echo `rm guide.md`",
+        "mv guide.md --target-directory=.git/hooks",
+        "ri guide.md",
+        "rd dir",
+        "erase guide.md",
+        r"C:\tools\rm.exe guide.md",
+        r"C:\tools\ChMoD.ExE 777 guide.md",
+        "/usr/bin/rm.exe guide.md",
+        "ls && echo hello",
+        "cat .g?t/config",
+        "cat $HOME/pass",
+        "r\\m guide.md",
+        "ls\nrm guide.md",
+    ] {
+        let args = json!({"command":command});
+        let call =
+            PermissionInvocation::new(PermissionSelector::native(NativeTool::Shell), None, &args)?;
+        let (_, display) = answer(
+            &mut rx,
+            service.authorize(&call, Some(&sender)),
+            ApprovalAnswer::Deny,
+        )
+        .await?;
+        assert!(
+            display.label.contains(Reason::HighImpact.label()),
+            "{command}"
+        );
+    }
+    assert_eq!(script.count(), 0);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_or_interrupted_pass_cannot_report_usage_for_only_the_first() -> Result<()> {
+    let (_dir, root, config, _) = fixture();
+    let service = PermissionService::unattended(&root, config)?;
+    let args = json!({"path":"guide.md"});
+    let invocation = write(&args)?;
+    for reason in [Reason::Unavailable, Reason::Timeout, Reason::Changed] {
+        let session = ReviewSession::new(ReviewSettings::default())?;
+        let script = Arc::new(Script {
+            steps: Mutex::new([Judgment::Uncertain].into_iter().collect()),
+            hang_deeper: reason != Reason::Unavailable,
+            ..Default::default()
+        });
+        let (sender, mut rx) = attach(script.clone(), &session);
+        let mut op = Box::pin(service.authorize(&invocation, Some(&sender)));
+        if reason != Reason::Unavailable {
+            tokio::select! {
+                _=&mut op=>bail!("decided without another pass"),
+                _=script.called.notified()=>{}
+            }
+            assert_eq!(script.count(), 2);
+            if reason == Reason::Changed {
+                session.configure(ReviewSettings {
+                    mode: PermissionMode::Explicit,
+                    ..Default::default()
+                })?;
+                session.configure(ReviewSettings::default())?;
+            } else {
+                tokio::time::advance(Duration::from_secs(9)).await;
+            }
+        }
+        let (_, display) = answer(&mut rx, op, ApprovalAnswer::Deny).await?;
+        assert!(display.label.contains(reason.label()), "{display:?}");
+        let row = session.recent()[0];
+        assert_eq!(row.passes, 2);
+        assert_eq!(
+            (row.input_tokens, row.output_tokens),
+            (None, None),
+            "{reason:?}"
+        );
+    }
     Ok(())
 }
 

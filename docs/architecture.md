@@ -927,12 +927,17 @@ An originating terminal can attach a reviewer to one foreground actor turn.
 Only a default prompt for an eligible native action reaches the reviewer.
 Configured asks, guest limits, trust choices, questions and unrestricted
 retries retain their human approval paths. The evidence includes the original
-request, user guidance, checked tool arguments, target and shell description.
+request, user guidance, dispatched operation, permission family, checked tool
+arguments, target and shell description. An edit and a replacement share a
+permission family but have different effects. Shell review accepts only simple
+literal words. Protected paths, high-impact commands, quoting, substitutions,
+redirection and command chains require a human when no existing rule applies.
 Sensitive, incomplete or oversized evidence returns to the prompt. A fast
 classification and at most one supported deeper pass share an eight-second
 deadline. Changing review settings invalidates an in-flight decision.
 Automatic approval covers only the held call, with no saved grant. The last
 32 observations contain typed outcomes, timing and usage without request text.
+Token totals stay unknown if a pass failed or was interrupted.
 
 Provider review uses the active recipient. The official OpenAI API key
 route uses [Decisions](https://developers.openai.com/api/docs/guides/decisions).

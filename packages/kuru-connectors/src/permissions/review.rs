@@ -83,6 +83,8 @@ pub struct Evidence<'a> {
     pub intent: &'a str,
     pub guidance: &'a str,
     pub tool: NativeTool,
+    /// Actual dispatched operation, including file_edit under FileWrite.
+    pub operation: &'a str,
     pub target: Option<&'a str>,
     pub arguments: &'a Value,
     pub shell: Option<&'a str>,
@@ -212,6 +214,12 @@ impl ReviewSession {
 
     pub fn configure(&self, settings: ReviewSettings) -> Result<()> {
         settings.validate()?;
+        // Publish a settings generation and commit a verdict in the same
+        // order. A cancelled generation cannot authorize, even after ABA.
+        let _guard = self
+            .recent
+            .lock()
+            .map_err(|_| anyhow::anyhow!("permission review state unavailable"))?;
         self.settings.send_replace(settings);
         Ok(())
     }
@@ -259,49 +267,49 @@ impl ApprovalSender {
 // model. This filter is deliberately conservative and is not a shell sandbox.
 fn protected_target(path: &str) -> bool {
     path.split(['/', '\\']).any(|component| {
-        let value = component.trim_end_matches([' ', '.']).to_ascii_lowercase();
-        matches!(
-            value.as_str(),
-            ".git"
-                | ".github"
-                | ".agents"
-                | ".claude"
-                | ".codex"
-                | ".kuru"
-                | ".ssh"
-                | ".env"
-                | "agents.md"
-                | "claude.md"
-                | "mise.toml"
-                | "hk.pkl"
-                | "credentials.json"
-                | "auth.json"
-        ) || value.starts_with(".env.")
+        let value = component.trim_end_matches([' ', '.']);
+        crate::tools::protected_component(value, true) || value.eq_ignore_ascii_case(".github")
     })
 }
 
 fn high_impact(command: &str) -> bool {
-    let command = command.to_ascii_lowercase();
+    // Only simple literal words are eligible. Quotes, escapes, assignments,
+    // expansion, redirection, chaining and interpreter syntax need a person.
+    if command.trim().is_empty()
+        || !command
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b" ./_-".contains(&c))
+    {
+        return true;
+    }
     command
-        .split(|c: char| c.is_whitespace() || ";|&()<>\"'".contains(c))
+        .to_ascii_lowercase()
+        .split_ascii_whitespace()
         .any(|word| {
-            let exe = word.rsplit(['/', '\\']).next().unwrap_or_default();
+            let file = word
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .trim_end_matches('.');
+            let exe = file.strip_suffix(".exe").unwrap_or(file);
             matches!(
                 exe,
                 "sudo"
                     | "su"
                     | "doas"
                     | "runas"
-                    | "runas.exe"
                     | "publish"
                     | "deploy"
                     | "push"
-                    | "push.exe"
                     | "shred"
+                    | "unlink"
                     | "rm"
                     | "rmdir"
                     | "del"
                     | "remove-item"
+                    | "ri"
+                    | "rd"
+                    | "erase"
                     | "reset"
                     | "clean"
                     | "rebase"
@@ -312,6 +320,7 @@ fn high_impact(command: &str) -> bool {
                     | "chown"
                     | "set-acl"
             ) || protected_target(word)
+                || word.split('/').any(|p| p == "..")
         })
 }
 
@@ -349,7 +358,7 @@ impl Evidence<'_> {
 }
 
 impl Observation {
-    fn usage(&mut self, result: Assessment) {
+    fn usage(&mut self, previous: (Option<u64>, Option<u64>), result: Assessment) {
         let add = |acc: Option<u64>, next: Option<u64>| {
             if self.passes == 1 {
                 next
@@ -357,17 +366,19 @@ impl Observation {
                 acc?.checked_add(next?)
             }
         };
-        self.input_tokens = add(self.input_tokens, result.input_tokens);
-        self.output_tokens = add(self.output_tokens, result.output_tokens);
+        self.input_tokens = add(previous.0, result.input_tokens);
+        self.output_tokens = add(previous.1, result.output_tokens);
     }
 
     async fn assess(&mut self, reviewer: &dyn Reviewer, evidence: &Evidence<'_>) -> Reason {
         for pass in [ReviewPass::Fast, ReviewPass::Deeper] {
             self.passes += 1;
+            // A dropped or failed pass leaves the complete usage unknown.
+            let previous = (self.input_tokens.take(), self.output_tokens.take());
             let Ok(result) = reviewer.assess(evidence, pass).await else {
                 return Reason::Unavailable;
             };
-            self.usage(result);
+            self.usage(previous, result);
             match result.judgment {
                 Judgment::Allow => return Reason::InScope,
                 Judgment::Deny => return Reason::OutsideScope,
@@ -387,18 +398,18 @@ impl Turn {
         call: &PermissionInvocation<'_>,
         shell: Option<(ShellProfile, String)>,
     ) -> Option<Reason> {
-        let PermissionSelector::Native {
-            name:
-                tool @ (NativeTool::FileWrite
-                | NativeTool::FileDelete
-                | NativeTool::Shell
-                | NativeTool::ShellStart
-                | NativeTool::WebFetch
-                | NativeTool::WebSearch
-                | NativeTool::Delegate),
-        } = call.selector()
-        else {
+        let PermissionSelector::Native { name: tool } = call.selector() else {
             return None;
+        };
+        let operation = match tool {
+            NativeTool::FileWrite => "file_write",
+            NativeTool::FileDelete => "file_delete",
+            NativeTool::Shell => "shell",
+            NativeTool::ShellStart => "shell_start",
+            NativeTool::WebFetch => "web_fetch",
+            NativeTool::WebSearch => "web_search",
+            NativeTool::Delegate => "delegate",
+            _ => return None,
         };
         let mut settings = self.session.settings.subscribe();
         let selected = settings.borrow_and_update().clone();
@@ -419,6 +430,7 @@ impl Turn {
             intent: self.intent.as_deref().unwrap_or_default(),
             guidance: &selected.guidance,
             tool: *tool,
+            operation: call.operation.unwrap_or(operation),
             target: call.target().map(|p| p.as_str()),
             arguments: call.arguments,
             shell: shell.as_ref().map(|(_, description)| description.as_str()),
@@ -442,16 +454,17 @@ impl Turn {
                 result = record.assess(self.reviewer.as_ref(), &evidence) => result,
             }
         };
+        let Ok(mut history) = self.session.recent.lock() else {
+            return Some(Reason::Changed);
+        };
         record.elapsed = start.elapsed();
         if settings.has_changed().unwrap_or(true) {
             record.reason = Reason::Changed;
         }
-        if let Ok(mut history) = self.session.recent.lock() {
-            if history.len() == HISTORY {
-                history.pop_front();
-            }
-            history.push_back(record);
+        if history.len() == HISTORY {
+            history.pop_front();
         }
+        history.push_back(record);
         Some(record.reason)
     }
 }

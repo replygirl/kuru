@@ -1673,7 +1673,8 @@ impl ToolHost {
         let result: std::result::Result<ToolExecution, ToolFailure> = async {
             let (selector, target) = self.permission_facts(name, &args).await?;
             let invocation = PermissionInvocation::new(selector, target, &args)
-                .map_err(ToolFailure::built_in)?;
+                .map_err(ToolFailure::built_in)?
+                .with_operation(name);
             let (decision, shell) = self
                 .permissions
                 .authorize_dispatch(&invocation, approval)
@@ -3296,7 +3297,7 @@ const HIDDEN_NAMES: &[&str] = &[
 const HIDDEN_PREFIXES: &[&str] = &[".env.", ".kuru-edit-"];
 const PROTECTED_NAMES: &[&str] = &["agents.md", "claude.md", "mise.toml", "hk.pkl"];
 
-fn protected_component(value: &str, writing: bool) -> bool {
+pub(crate) fn protected_component(value: &str, writing: bool) -> bool {
     let name = value.to_ascii_lowercase();
     HIDDEN_NAMES.contains(&name.as_str())
         || HIDDEN_PREFIXES
