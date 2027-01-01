@@ -163,32 +163,91 @@ fn config(mode: Mode) -> Config {
     }
 }
 
+// Hold the owner outside the cancellable work. Startup and shutdown have
+// their own product bounds. Await each before releasing its directory.
+async fn stage<T>(
+    memory: MemoryStore,
+    deadline: tokio::time::Instant,
+    operation: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let result = tokio::time::timeout_at(deadline, operation).await;
+    memory.close().await?;
+    result.context("evaluation timed out")?
+}
+
+#[tokio::test]
+async fn failed_trials_close_the_store_before_the_next_open() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let project = tempfile::tempdir()?;
+        let data = test_support::tempdir()?;
+        let scope = crate::project_scope(project.path())?;
+        let options = test_support::warmed_open_options(data.path().to_owned(), scope).await?;
+        let mut failures = vec![];
+        for stalled in [false, true] {
+            let memory = MemoryStore::open(options.clone()).await?;
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(5);
+            let run: Result<()> = stage(memory.clone(), deadline, async {
+                if stalled {
+                    std::future::pending::<()>().await;
+                }
+                bail!("failed to seed")
+            })
+            .await;
+            let unawaited = test_support::unawaited_supervisors(&test_support::test_supervisors());
+            memory.close().await?;
+            assert_eq!(
+                run.unwrap_err().to_string(),
+                if stalled {
+                    "evaluation timed out"
+                } else {
+                    "failed to seed"
+                }
+            );
+            failures.extend(unawaited);
+        }
+        ensure!(
+            failures.is_empty(),
+            "stores still open after errors: {failures:?}"
+        );
+        Ok(())
+    })
+    .await
+}
+
 async fn trial(mode: Mode) -> Result<()> {
     let project = tempfile::tempdir()?;
     let scope = crate::project_scope(project.path())?;
     let data = test_support::tempdir()?;
     let options = test_support::warmed_open_options(data.path().to_owned(), scope.clone()).await?;
+    let deadline = tokio::time::Instant::now() + test_support::fixture_deadline(1, 2);
     let memory = MemoryStore::open(options.clone()).await?;
-    let owner = seed(&memory, &scope, mode).await?;
-    memory.close().await?;
+    let owner = stage(memory.clone(), deadline, seed(&memory, &scope, mode)).await?;
+    drop(memory);
     let memory = MemoryStore::open(options).await?;
+    stage(
+        memory.clone(),
+        deadline,
+        run(mode, &owner, project.path(), data.path(), memory),
+    )
+    .await
+}
+
+async fn run(
+    mode: Mode,
+    owner: &str,
+    project: &std::path::Path,
+    data: &std::path::Path,
+    memory: MemoryStore,
+) -> Result<()> {
     let provider = Arc::new(Script::default());
     let settings = config(mode);
-    let tools = crate::tests::writing_host(project.path(), data.path(), &settings)?;
-    let mut harness = Harness::with_tool_host(
-        settings,
-        project.path(),
-        memory.clone(),
-        provider.clone(),
-        None,
-        tools,
-    )
-    .await?;
+    let tools = crate::tests::writing_host(project, data, &settings)?;
+    let mut harness =
+        Harness::with_tool_host(settings, project, memory, provider.clone(), None, tools).await?;
     let start = Instant::now();
-    let result = harness.run_for(TASK, Some(&owner)).await;
+    let result = harness.run_for(TASK, Some(owner)).await;
     let elapsed = start.elapsed();
     harness.shutdown(false).await?;
-    memory.close().await?;
     let output = result?;
     ensure!(
         output.speaker == owner
@@ -197,7 +256,7 @@ async fn trial(mode: Mode) -> Result<()> {
         "turn did not settle: {output:?}"
     );
     ensure!(
-        tokio::fs::read_to_string(project.path().join("route.txt")).await?
+        tokio::fs::read_to_string(project.join("route.txt")).await?
             == format!("{FIRST}\n{UPDATED}"),
         "wrong file contents"
     );
@@ -231,12 +290,7 @@ async fn recover_and_recall() -> Result<()> {
     kuru_memory::test_support::closing(async {
         let mut failures = Vec::new();
         for mode in Mode::ALL {
-            if let Err(error) =
-                tokio::time::timeout(test_support::fixture_deadline(1, 2), Box::pin(trial(mode)))
-                    .await
-                    .context("evaluation timed out")
-                    .and_then(|run| run)
-            {
+            if let Err(error) = Box::pin(trial(mode)).await {
                 failures.push(format!("{mode}: {error:#}"));
             }
         }
