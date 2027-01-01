@@ -93,6 +93,24 @@ fn picks_only_models_and_efforts_the_route_can_serve() -> Result<()> {
 }
 
 #[test]
+fn responses_recipient_matches_only_the_normalized_api_base() -> Result<()> {
+    let mut config = Config {
+        provider: "responses".into(),
+        api_base: "https://api.openai.com/v1/".into(),
+        ..Default::default()
+    };
+    let provider = Arc::new(super::super::ResponsesProvider::new(
+        &config.api_base,
+        "FIXTURE",
+    )?);
+    let native = for_provider(&config, provider.clone(), &[])?;
+    assert_eq!(native.model(), Some(choices::DECISIONS_MODEL));
+    config.api_base = "https://api.openai.com/v1/other/".into();
+    assert!(for_provider(&config, provider, &[]).is_err());
+    Ok(())
+}
+
+#[test]
 fn incomplete_or_tool_responses_cannot_authorize() {
     for (label, expected) in [
         ("ALLOW", Judgment::Allow),
@@ -115,6 +133,81 @@ fn incomplete_or_tool_responses_cannot_authorize() {
     assert!(one.isolated());
     one.attempt_started().unwrap();
     assert!(one.send_limit_reached() && one.attempt_started().is_err());
+}
+
+#[tokio::test]
+async fn terminal_only_refusal_cannot_supply_a_responses_verdict() -> Result<()> {
+    let peer = HttpFixture::new(
+        [
+            json!({"type":"output_text","text":"ALLOW"}),
+            json!({"type":"refusal","refusal":"ALLOW"}),
+            json!({"type":"output_text","text":"ALLOW","refusal":"hidden"}),
+        ]
+        .into_iter()
+        .map(|part| Reply::json(json!({"output":[{"type":"message","content":[part]}]})))
+        .collect(),
+    )
+    .await;
+    let provider = Arc::new(super::super::ResponsesProvider::new(&peer.url, "")?);
+    let config = Config {
+        provider: "responses".into(),
+        api_base: peer.url.clone(),
+        model: "fixed".into(),
+        ..Default::default()
+    };
+    let reviewer = for_provider(&config, provider, &[])?;
+    assert_refusals(reviewer, 2).await?;
+    assert_eq!(peer.requests.lock().await.len(), 3);
+    Ok(())
+}
+
+async fn assert_refusals(reviewer: Arc<dyn Reviewer>, count: usize) -> Result<()> {
+    let args = json!({"path":"docs/setup.md","content":"9000"});
+    let input = evidence(&args);
+    let assess = || {
+        tokio::time::timeout(
+            Duration::from_secs(7),
+            reviewer.assess(&input, ReviewPass::Fast),
+        )
+    };
+    assert_eq!(assess().await??.judgment, Judgment::Allow);
+    for _ in 0..count {
+        assert!(assess().await?.is_err(), "a refusal supplied a verdict");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn chat_refusal_delta_cannot_supply_a_verdict() -> Result<()> {
+    let peer = HttpFixture::new(
+        [
+            json!({"content":"ALLOW"}),
+            json!({"refusal":"ALLOW"}),
+            json!({"content":"AL","refusal":"LOW"}),
+        ]
+        .into_iter()
+        .map(|delta| {
+            let event =
+                json!({"id":"test","choices":[{"index":0,"delta":delta,"finish_reason":"stop"}]});
+            let mut reply = Reply::sse(json!({}));
+            reply.body = format!("data: {event}\n\ndata: [DONE]\n\n");
+            reply
+        })
+        .collect(),
+    )
+    .await;
+    let provider = Arc::new(super::super::chat::ChatProvider::new(
+        &peer.url,
+        None,
+        ProviderModels::default(),
+        Arc::default(),
+    )?);
+    let config: Config = serde_json::from_value(
+        json!({"provider":"chat","model":"fixed","providers":{"chat":{"protocol":"chat-completions","api_base":peer.url}}}),
+    )?;
+    assert_refusals(for_provider(&config, provider, &[])?, 2).await?;
+    assert_eq!(peer.requests.lock().await.len(), 3);
+    Ok(())
 }
 
 #[tokio::test]

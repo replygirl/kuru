@@ -26,7 +26,9 @@ impl ContextDestination {
         let expected = match route {
             ProviderRoute::Codex => return matches!(self.0, Route::ChatGpt { .. }),
             ProviderRoute::Demo => return self.is_local(),
-            ProviderRoute::Responses { api_base, .. } => Self::responses(api_base),
+            ProviderRoute::Responses { api_base, .. } => {
+                Self::responses(api_base.trim_end_matches('/'))
+            }
             ProviderRoute::ChatCompletions { api_base, .. } => {
                 Self::api(ProviderProtocol::ChatCompletions, api_base)
             }

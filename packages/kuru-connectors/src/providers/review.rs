@@ -230,8 +230,19 @@ impl ProviderSink for SingleAttempt {
     }
     fn emit<'a>(
         &'a mut self,
-        _: ProviderEvent,
+        event: ProviderEvent,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
-        Box::pin(async { Ok(()) })
+        Box::pin(async move {
+            if matches!(
+                event,
+                ProviderEvent::TextDelta {
+                    source: super::TextDeltaSource::Refusal,
+                    ..
+                }
+            ) {
+                bail!("provider refused permission review");
+            }
+            Ok(())
+        })
     }
 }
