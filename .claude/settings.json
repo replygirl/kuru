@@ -51,6 +51,9 @@
       "Bash(gh run download:*)",
       "Bash(gh --repo github.com/replygirl/kuru workflow run --ref main -- harness-evaluations.yml)",
       "Bash(gh --repo github.com/replygirl/kuru workflow run --ref main --raw-field service=all -- permission-evaluations.yml)",
+      "Bash(gh --repo github.com/replygirl/kuru workflow run --ref main --raw-field service=all --raw-field mode=optimize --raw-field depth=smoke -- permission-evaluations.yml)",
+      "Bash(gh --repo github.com/replygirl/kuru workflow run --ref main --raw-field service=all --raw-field mode=optimize --raw-field depth=development -- permission-evaluations.yml)",
+      "Bash(gh --repo github.com/replygirl/kuru workflow run --ref main --raw-field service=all --raw-field mode=compare --raw-field depth=final -- permission-evaluations.yml)",
 
       "Bash(mise run:*)",
       "Bash(mise install:*)",

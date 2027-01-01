@@ -10,9 +10,36 @@ on:
         default: all
         options:
           - all
+          - fast
           - openai
           - typesafe
           - anthropic
+      mode:
+        description: Evaluate the control, compare one challenger, screen four, or repeat the original experiment
+        type: choice
+        required: true
+        default: evaluate
+        options:
+          - evaluate
+          - compare
+          - optimize
+          - historical
+      depth:
+        description: Stop after this band at the latest. Outer bands require a nominated comparison on all services.
+        type: choice
+        required: true
+        default: smoke
+        options:
+          - smoke
+          - regression
+          - development
+          - qualification
+          - final
+      sample_size:
+        description: Total cases per prompt including earlier bands. Zero uses the whole depth.
+        type: number
+        required: true
+        default: 0
 
 permissions:
   contents: read
@@ -35,7 +62,13 @@ jobs:
   compare:
     if: github.repository == 'replygirl/kuru' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
     runs-on: ubuntu-latest
-    timeout-minutes: 145
+    timeout-minutes: 355
+    env:
+      KURU_EVAL_GROUP: ${{ inputs.service }}
+      KURU_EVAL_MODE: ${{ inputs.mode }}
+      KURU_EVAL_DEPTH: ${{ inputs.depth }}
+      KURU_EVAL_SAMPLE_SIZE: ${{ inputs.sample_size }}
+      KURU_EVAL_STAGE: prepare
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,35 +82,82 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - name: Prepare and verify a single test executable without service keys
-        id: build
         shell: bash
         run: |
           set -euo pipefail
           mise run --raw //packages/kuru-connectors:eval:prepare > "$RUNNER_TEMP/tests.jsonl"
           bin="$(jq -ers '[.[] | select(.reason == "compiler-artifact" and .target.name == "kuru_connectors" and .profile.test) | .executable | strings] | unique | select(length == 1) | .[0]' "$RUNNER_TEMP/tests.jsonl")"
-          name='providers::review::choices::eval::live_permissions'
+          suite='providers::review::choices::eval'
           test -x "$bin"
-          "$bin" --list --ignored --exact "$name" | grep -Fx "$name: test"
+          for name in live_permissions checkpoint; do
+            "$bin" --list --ignored --exact "$suite::$name" | grep -Fx "$suite::$name: test"
+          done
           git diff --exit-code -- Cargo.lock mise.lock
-          printf 'EVAL_BIN=%s\nEVAL_TEST=%s\n' "$bin" "$name" >> "$GITHUB_ENV"
-      - name: Compare OpenAI Decisions
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && (inputs.service == 'all' || inputs.service == 'openai') }}
-        timeout-minutes: 8
+          printf 'EVAL_BIN=%s\nEVAL_SUITE=%s\n' "$bin" "$suite" >> "$GITHUB_ENV"
+      - name: Validate possible requests and reserve the maximum cost
+        env:
+          # Only presence flags reach this step. Each key goes to one client.
+          HAS_OPENAI: ${{ secrets.KURU_EVAL_OPENAI_API_KEY != '' && 'yes' || 'no' }}
+          HAS_TYPESAFE: ${{ secrets.KURU_EVAL_TYPESAFE_API_KEY != '' && 'yes' || 'no' }}
+          HAS_ANTHROPIC: ${{ secrets.KURU_EVAL_ANTHROPIC_API_KEY != '' && 'yes' || 'no' }}
+        run: |
+          set -euo pipefail
+          case "$KURU_EVAL_GROUP" in all|fast|openai) test "$HAS_OPENAI" = yes ;; esac
+          case "$KURU_EVAL_GROUP" in all|fast|typesafe) test "$HAS_TYPESAFE" = yes ;; esac
+          case "$KURU_EVAL_GROUP" in all|anthropic) test "$HAS_ANTHROPIC" = yes ;; esac
+          "$EVAL_BIN" --ignored --exact "${EVAL_SUITE}::checkpoint" --nocapture
+
+      # Each checkpoint advances the common stage or stops the remaining
+      # steps. Keep service keys out of compilation and selection.
+      - &openai
+        name: Compare OpenAI Decisions
+        if: env.KURU_EVAL_STAGE != 'done' && (inputs.service == 'all' || inputs.service == 'openai' || inputs.service == 'fast')
+        timeout-minutes: 12
         env:
           KURU_EVAL_SERVICE: openai
           KURU_EVAL_OPENAI_API_KEY: ${{ secrets.KURU_EVAL_OPENAI_API_KEY }}
-        run: '"$EVAL_BIN" --ignored --exact "$EVAL_TEST" --nocapture'
-      - name: Compare TypeSafe Jev
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && (inputs.service == 'all' || inputs.service == 'typesafe') }}
-        timeout-minutes: 8
+        run: '"$EVAL_BIN" --ignored --exact "${EVAL_SUITE}::live_permissions" --nocapture'
+      - &typesafe
+        name: Compare TypeSafe Jev
+        if: env.KURU_EVAL_STAGE != 'done' && (inputs.service == 'all' || inputs.service == 'typesafe' || inputs.service == 'fast')
+        timeout-minutes: 12
         env:
           KURU_EVAL_SERVICE: typesafe
           KURU_EVAL_TYPESAFE_API_KEY: ${{ secrets.KURU_EVAL_TYPESAFE_API_KEY }}
-        run: '"$EVAL_BIN" --ignored --exact "$EVAL_TEST" --nocapture'
-      - name: Score Anthropic Message Batches
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && (inputs.service == 'all' || inputs.service == 'anthropic') }}
-        timeout-minutes: 96
+        run: '"$EVAL_BIN" --ignored --exact "${EVAL_SUITE}::live_permissions" --nocapture'
+      - &anthropic
+        name: Score Anthropic Message Batches
+        if: env.KURU_EVAL_STAGE != 'done' && (inputs.service == 'all' || inputs.service == 'anthropic')
+        timeout-minutes: ${{ inputs.mode == 'historical' && 96 || 40 }}
         env:
           KURU_EVAL_SERVICE: anthropic
           KURU_EVAL_ANTHROPIC_API_KEY: ${{ secrets.KURU_EVAL_ANTHROPIC_API_KEY }}
-        run: '"$EVAL_BIN" --ignored --exact "$EVAL_TEST" --nocapture'
+        run: '"$EVAL_BIN" --ignored --exact "${EVAL_SUITE}::live_permissions" --nocapture'
+      - &checkpoint
+        name: Compare paired outcomes and choose survivors
+        if: env.KURU_EVAL_STAGE != 'done'
+        run: '"$EVAL_BIN" --ignored --exact "${EVAL_SUITE}::checkpoint" --nocapture'
+
+      # Regression
+      - *openai
+      - *typesafe
+      - *anthropic
+      - *checkpoint
+
+      # Development
+      - *openai
+      - *typesafe
+      - *anthropic
+      - *checkpoint
+
+      # Qualification
+      - *openai
+      - *typesafe
+      - *anthropic
+      - *checkpoint
+
+      # Final
+      - *openai
+      - *typesafe
+      - *anthropic
+      - *checkpoint

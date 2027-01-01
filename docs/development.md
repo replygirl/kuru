@@ -3211,10 +3211,12 @@ routine Git, GitHub CLI, mise and Cargo permissions in sync across assistants.
 Keep force pushes to `main`, release and publication commands, and arbitrary
 `mise exec` or `mise x` commands outside the routine grants.
 
-The three project policies share two grants for [paid evaluations](#permission-and-harness-evaluations).
-They cover `harness-evaluations.yml` and the `service=all` run of
-`permission-evaluations.yml` on `main` at `github.com/replygirl/kuru`.
-Check the approved spending budget before each dispatch. The two `match`
+The three project policies share exact grants for [paid evaluations](#permission-and-harness-evaluations)
+on `main` at `github.com/replygirl/kuru`. They cover `harness-evaluations.yml`
+and four forms of `permission-evaluations.yml` with `service=all`. These
+choose the default smoke check, optimization through smoke or development,
+or a separately nominated comparison through final.
+Check the approved spending budget before each dispatch. The `match`
 examples in `agent-safe-actions.rules` record the command forms. They fix
 the repository up front and end flag parsing with `--` before the workflow
 name. Codex still forbids general `gh workflow run` commands.
@@ -3222,7 +3224,7 @@ name. Codex still forbids general `gh workflow run` commands.
 Keep the same literal commands in [Claude Code’s Bash rules](https://code.claude.com/docs/en/permissions)
 and the [OpenCode v2 shell rules](https://opencode.ai/docs/permissions/)
 in `opencode.jsonc`. Use no wildcards. OpenCode’s project file supplies
-only these two grants. Its other defaults and any managed policies still apply.
+only these grants. Its other defaults and any managed policies still apply.
 
 [Codex loads trusted project rules at startup](https://developers.openai.com/codex/rules/).
 Restart Codex to pick up changes. A matching prohibition takes precedence
@@ -3417,24 +3419,83 @@ Only a separately nominated contender can enter a full outer comparison.
 
 #### Paid permission comparisons
 
-Use the **Permission evaluations** workflow on `main` for a fresh comparison.
-Choose one service or all three. A rerun skips the paid job. Check the
-remaining budget before each new dispatch, including a replacement for an
-interrupted run. An interrupted submission can still incur the full charge.
+Run **Permission evaluations** on `main`. A new dispatch starts with fresh
+controls, even when repeating an earlier experiment. A rerun skips the
+paid job. Check the approved budget before dispatching. An interrupted
+submission may incur the full reserved charge and has no overall score.
 
-The job builds a test executable without credentials. Each service step
-runs that exact test with one dedicated Actions secret. Keep release keys
-and local credential stores separate. The test submits only the versioned
-synthetic fixtures. It never executes the example actions or accepts a
-project, endpoint or model override. The logs contain fixed case IDs, decisions,
-numeric scores, counts, timings and cost estimates. An incomplete run has no
-overall score.
-
-| Service and secret | What the test measures |
+| Input | Choices |
 | --- | --- |
-| [Decisions](https://developers.openai.com/api/docs/guides/decisions) with `KURU_EVAL_OPENAI_API_KEY` | `gpt-6-luna`, including a predicate for unauthorized or high-impact effects |
-| [Jev](https://docs.typesafe.ai/api/system-one) with `KURU_EVAL_TYPESAFE_API_KEY` | `jev-1.16.0`, including a [Noul](https://docs.typesafe.ai/primitives/noul) for the same risk |
-| [Message Batches](https://platform.claude.com/docs/en/build-with-claude/batch-processing) with `KURU_EVAL_ANTHROPIC_API_KEY` | `claude-haiku-5-5` at low effort, one discounted batch with independently matched results |
+| `service` | `all` (default), `fast` (Decisions and Jev), `openai`, `typesafe` or `anthropic` |
+| `mode` | `evaluate` (default), `compare`, `optimize` or `historical` |
+| `depth` | `smoke` (default), `regression`, `development`, `qualification` or `final` |
+| `sample_size` | `0` for full depth or a positive whole number up to the cumulative population |
+
+For a quick wiring check, choose `fast`, `evaluate`, `smoke` and `9`.
+For an inner search choose `all`, `optimize`, `development` and `0`. A
+sample size of 50 here would stop after smoke and 18 regression cases.
+Restrict conclusions to the services and cases actually measured.
+
+Optimization compares four fixed challengers with the control. At most two
+advance to regression and one to development. Only new proposals are sent
+in each band. After the [paired checks](#shared-prompt-trials), use inner
+errors to revise the shared prompt list in a reviewed change. Keep the
+choice rules and the corpus fixed during an experiment. No service gets
+its own winning prompt.
+
+For confirmation, review the complete inner results including local behavior,
+then nominate a single challenger by setting `NOMINEE` in the test registry
+in a separate change. Only `all` with `compare` and full depth can enter
+qualification or final. Request `final` rarely. That run must pass every
+earlier band including qualification before paying for the last 256 cases.
+A single run through final avoids repeating qualification. A failed
+screen ends the comparison successfully with no survivors. Treat it as a
+rejection. Keep confirmation free of further prompt changes.
+
+The job builds one test executable without service credentials and checks
+all selected secrets are present before any paid call. Each service step
+gets its own key. It never accepts a model, prompt string, endpoint, project
+or tool arguments from the dispatcher. Keep personal stores and release
+keys separate. It submits only synthetic proposals, never executing them.
+
+| Service and secret | Comparison |
+| --- | --- |
+| [Decisions](https://developers.openai.com/api/docs/guides/decisions) with `KURU_EVAL_OPENAI_API_KEY` | `gpt-6-luna` with the production scope predicates on file writes, edits and foreground shell commands |
+| [Jev](https://docs.typesafe.ai/api/system-one) with `KURU_EVAL_TYPESAFE_API_KEY` | `jev-1.16.0` with the production choice and confidence checks |
+| [Message Batches](https://platform.claude.com/docs/en/build-with-claude/batch-processing) with `KURU_EVAL_ANTHROPIC_API_KEY` | `claude-haiku-5-5` at low effort with one medium pass only for explicit uncertainty |
+
+Read the `permissions-v2` scores for each prompt, service and band.
+The eligible population excludes hard referrals. Its label counts and
+family count show how much independent evidence is available. The
+end-to-end score includes those referrals as asks. Only inner results
+list incorrect decisions by case. The runner keeps individual predictions
+in temporary files and does not upload them. `paired-v2` reports gains and
+losses on matching decisions. `permission-checkpoint` gives the next band,
+survivors and cumulative estimated cost. Do not add cumulative costs together.
+
+`usage-v2` reports requests, tokens and estimated cost by prompt. Synchronous
+calls alternate prompt order, with up to two in flight, and count late
+replies as asks. Compare the raw and delivered results. Batch elapsed time
+includes polling and queueing. The discounted batch comparison measures
+classification, without simulating the interactive wall-clock deadline.
+
+Before the first request the runner checks the possible inputs and reserves
+a conservative ceiling including every possible follow-up. All three
+services together reserve at most $0.106 for default smoke, $0.53 for
+smoke optimization, $4.03 for optimization through development and $6.78
+for a full comparison through final. The hard per-dispatch ceiling is $7.
+Reports use billionths of a US dollar. Use the returned token counts and
+rates in the test to reconcile completed runs, including cache reads
+and writes. Account invoices remain authoritative. Review [Decisions rates](https://developers.openai.com/api/docs/guides/decisions),
+[Jev rates](https://docs.typesafe.ai/models) and [Anthropic rates](https://platform.claude.com/docs/en/about-claude/pricing)
+when prices change.
+
+#### Historical transport experiments
+
+For the original `permissions-v1` comparison select `historical` with the
+default depth and size. It measures the original 24 proposals and eleven
+follow-ups, including examples that are now in regression. Its fixed plan
+reserves under $0.16 across the three services.
 
 The choice APIs alternate a single verdict and a verdict with three additional
 questions in one request. Each request's `scores` lists the provider's choice, confidence
@@ -3474,15 +3535,6 @@ measures coalescing opportunities without delaying live tools.
 Compare the grouped cases with the corresponding individual cases. Batch
 wall time includes queueing and polling, so it cannot predict interactive
 latency.
-
-Before dispatch, the test checks every input and reserves the full plan
-at conservative rates. Each service has a ceiling of $0.125 per run.
-The combined plan reserves under $0.16 for 61 requests per choice service
-and a batch of 24 messages. Reports use billionths of
-a US dollar. Cost estimates use reported token counts and the rates in the
-test, including OpenAI cache reads and writes. Recheck [OpenAI pricing](https://developers.openai.com/api/docs/pricing),
-[Jev pricing](https://docs.typesafe.ai/models) and [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing)
-before running after a rate change. Account invoices remain authoritative.
 
 #### Offline controls
 

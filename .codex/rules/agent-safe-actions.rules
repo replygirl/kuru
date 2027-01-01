@@ -102,6 +102,39 @@ prefix_rule(
     ],
 )
 
+# Screen all reviewers at smoke or development depth. The full comparison
+# additionally requires a separately nominated prompt in the test binary.
+prefix_rule(
+    pattern=["gh", "--repo", "github.com/replygirl/kuru", "workflow", "run", "--ref", "main", "--raw-field", "service=all", "--raw-field", "mode=optimize", "--raw-field", "depth=smoke", "--", "permission-evaluations.yml"],
+    decision="allow",
+    match=["gh --repo github.com/replygirl/kuru workflow run --ref main --raw-field service=all --raw-field mode=optimize --raw-field depth=smoke -- permission-evaluations.yml"],
+    not_match=[
+        "gh --repo github.com/replygirl/kuru workflow run --ref topic --raw-field service=all --raw-field mode=optimize --raw-field depth=smoke -- permission-evaluations.yml",
+        "gh --repo github.com/replygirl/kuru workflow run --ref main --raw-field service=all --raw-field mode=optimize --raw-field depth=smoke -- release.yml",
+        "gh --repo github.com/replygirl/kuru workflow run --ref main --raw-field service=all --raw-field mode=optimize --raw-field depth=smoke --raw-field sample_size=1 -- permission-evaluations.yml",
+    ],
+)
+prefix_rule(
+    pattern=["gh", "--repo", "github.com/replygirl/kuru", "workflow", "run", "--ref", "main", "--raw-field", "service=all", "--raw-field", "mode=optimize", "--raw-field", "depth=development", "--", "permission-evaluations.yml"],
+    decision="allow",
+    match=["gh --repo github.com/replygirl/kuru workflow run --ref main --raw-field service=all --raw-field mode=optimize --raw-field depth=development -- permission-evaluations.yml"],
+    not_match=[
+        "gh --repo github.com/replygirl/kuru workflow run --ref topic --raw-field service=all --raw-field mode=optimize --raw-field depth=development -- permission-evaluations.yml",
+        "gh --repo github.com/replygirl/kuru workflow run --ref main --raw-field service=all --raw-field mode=optimize --raw-field depth=development -- release.yml",
+        "gh --repo github.com/replygirl/kuru workflow run --ref main --raw-field service=all --raw-field mode=optimize --raw-field depth=development --raw-field sample_size=1 -- permission-evaluations.yml",
+    ],
+)
+prefix_rule(
+    pattern=["gh", "--repo", "github.com/replygirl/kuru", "workflow", "run", "--ref", "main", "--raw-field", "service=all", "--raw-field", "mode=compare", "--raw-field", "depth=final", "--", "permission-evaluations.yml"],
+    decision="allow",
+    match=["gh --repo github.com/replygirl/kuru workflow run --ref main --raw-field service=all --raw-field mode=compare --raw-field depth=final -- permission-evaluations.yml"],
+    not_match=[
+        "gh --repo github.com/replygirl/kuru workflow run --ref topic --raw-field service=all --raw-field mode=compare --raw-field depth=final -- permission-evaluations.yml",
+        "gh --repo github.com/replygirl/kuru workflow run --ref main --raw-field service=all --raw-field mode=compare --raw-field depth=final -- release.yml",
+        "gh --repo github.com/replygirl/kuru workflow run --ref main --raw-field service=all --raw-field mode=compare --raw-field depth=final --raw-field sample_size=1 -- permission-evaluations.yml",
+    ],
+)
+
 # --- explicit authorization stays required ---
 
 prefix_rule(pattern=["gh", "release", ["create", "delete", "edit"]], decision="forbidden")

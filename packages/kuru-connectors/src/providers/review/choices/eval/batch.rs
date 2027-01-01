@@ -1,21 +1,47 @@
-//! A single discounted Message Batch for independent synthetic actions.
-//! Never accept an arbitrary results URL or replay an ambiguous submission.
+//! Discounted Message Batches. Never accept an arbitrary results URL or
+//! replay an ambiguous submission.
+mod results;
+mod tests;
+
 use super::*;
 use crate::providers::{messages, review};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const MODEL: &str = "claude-haiku-5-5";
+const TIME_LIMIT: Duration = Duration::from_secs(36 * 60);
+
+#[derive(Serialize)]
+struct Member {
+    custom_id: String,
+    params: Value,
+}
+
+fn member(id: String, input: &Evidence<'_>, policy: Policy, pass: ReviewPass) -> Result<Member> {
+    let (effort, limit) = match pass {
+        ReviewPass::Fast => ("low", OUTPUT),
+        ReviewPass::Deeper => ("medium", 2 * OUTPUT),
+    };
+    let request = review::review_request_with(MODEL, input, Some(effort.into()), policy)?;
+    let params = messages::batch_params(&request)?;
+    ensure!(params["max_tokens"] == limit, "unbudgeted output");
+    checked_body(&params)?;
+    Ok(Member {
+        custom_id: id,
+        params,
+    })
+}
 
 pub(super) fn body(cases: &[Case]) -> Result<Value> {
     let mut requests = vec![];
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     for c in cases {
         ensure!(seen.insert(&c.id) && identifier(&c.id), "invalid case id");
-        let request = review::review_request(MODEL, &evidence(c), Some("low".into()))?;
-        let params = messages::batch_params(&request)?;
-        ensure!(params["max_tokens"] == OUTPUT);
-        checked_body(&params)?;
-        requests.push(json!({"custom_id":c.id, "params":params}));
+        requests.push(member(
+            c.id.clone(),
+            &evidence(c),
+            CURRENT,
+            ReviewPass::Fast,
+        )?);
     }
     Ok(json!({"requests":requests}))
 }
@@ -35,10 +61,66 @@ struct Status {
 
 async fn fetch(builder: RequestBuilder, key: &str) -> Result<Status> {
     let bytes = exchange(messages::authorize(builder, key)?).await?;
-    let status: Status =
+    let Object(status): Object<Status> =
         serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("invalid batch response"))?;
     ensure!(identifier(&status.id), "invalid batch id");
     Ok(status)
+}
+
+struct Batches<'a> {
+    client: &'a Client,
+    base: &'a str,
+    key: &'a str,
+    interval: Duration,
+    deadline: Instant,
+}
+
+impl Batches<'_> {
+    async fn submit(&self, body: &Value) -> Result<Vec<u8>> {
+        ensure!(Instant::now() < self.deadline, "batch deadline elapsed");
+        let url = format!("{}/messages/batches", self.base);
+        let mut status = fetch(self.client.post(&url).json(body), self.key).await?;
+        let id = status.id.clone();
+        let url = format!("{url}/{id}");
+        while status.processing_status == "in_progress" {
+            tokio::time::sleep_until((Instant::now() + self.interval).min(self.deadline)).await;
+            if Instant::now() >= self.deadline {
+                let _ = fetch(self.client.post(format!("{url}/cancel")), self.key).await;
+                anyhow::bail!("batch timed out, retaining full reservation");
+            }
+            status = fetch(self.client.get(&url), self.key).await?;
+            ensure!(status.id == id, "batch identity changed");
+        }
+        ensure!(status.processing_status == "ended", "batch did not finish");
+        // The results endpoint sends one whole JSONL document, including
+        // per-message usage and signed thinking metadata.
+        let count = body["requests"]
+            .as_array()
+            .context("missing batch members")?
+            .len();
+        let limit = crate::MAX_BYTES.max(count.checked_mul(8192).context("batch size overflow")?);
+        exchange_bounded(
+            messages::authorize(self.client.get(format!("{url}/results")), self.key)?,
+            limit,
+        )
+        .await
+    }
+
+    async fn collect(
+        &self,
+        requests: Vec<&Member>,
+        limit: u64,
+    ) -> Result<Vec<results::Observation>> {
+        if requests.is_empty() {
+            return Ok(vec![]);
+        }
+        let bytes = self.submit(&json!({"requests":requests})).await?;
+        results::ordered(&bytes, requests.iter().map(|r| r.custom_id.as_str()), limit)
+    }
+}
+
+fn cost(input: u64, output: u64) -> u64 {
+    input * 50 + output * 250
 }
 
 pub(super) async fn run(
@@ -51,27 +133,16 @@ pub(super) async fn run(
     let reserved = Service::Haiku.reserve(cases.len())?;
     let body = body(cases)?;
     let start = Instant::now();
-    let url = format!("{base}/messages/batches");
-    let mut status = fetch(client.post(&url).json(&body), key).await?;
-    let id = status.id.clone();
-    let url = format!("{url}/{id}");
-    while status.processing_status == "in_progress" {
-        if start.elapsed() >= Duration::from_secs(5400) {
-            let _ = fetch(client.post(format!("{url}/cancel")), key).await;
-            anyhow::bail!("batch timed out, retaining full reservation");
-        }
-        tokio::time::sleep(interval).await;
-        status = fetch(client.get(&url), key).await?;
-        ensure!(status.id == id, "batch identity changed");
-    }
-    ensure!(status.processing_status == "ended", "batch did not finish");
-    let data = exchange(messages::authorize(
-        client.get(format!("{url}/results")),
+    let batches = Batches {
+        client,
+        base,
         key,
-    )?)
-    .await?;
+        interval,
+        deadline: start + Duration::from_secs(90 * 60),
+    };
+    let data = batches.submit(&body).await?;
     let (score, input, output) = parse(&data, cases)?;
-    let estimated = input * 50 + output * 250;
+    let estimated = cost(input, output);
     ensure!(estimated <= reserved);
     report(
         json!({"suite":"permissions-v1","model":MODEL,"variant":"message-batch-low",
@@ -82,64 +153,120 @@ pub(super) async fn run(
 }
 
 pub(super) fn parse(bytes: &[u8], cases: &[Case]) -> Result<(Score, u64, u64)> {
-    let mut pending: BTreeMap<_, _> = cases.iter().map(|c| (c.id.as_str(), c)).collect();
-    let mut results = vec![];
-    let (mut input, mut output) = (0, 0);
-    for line in std::str::from_utf8(bytes)?.lines() {
-        let row: Value =
-            serde_json::from_str(line).map_err(|_| anyhow::anyhow!("invalid batch record"))?;
-        let id = row["custom_id"].as_str().context("missing case")?;
-        let c = pending.remove(id).context("unknown or duplicate case")?;
-        let result = &row["result"];
-        ensure!(
-            result["type"] == "succeeded",
-            "batch request failed for {}",
-            c.id
-        );
-        let message = &result["message"];
-        ensure!(
-            message["model"] == MODEL
-                && message["role"] == "assistant"
-                && message["type"] == "message",
-            "unexpected batch message"
-        );
-        let usage = &message["usage"];
-        let i = usage["input_tokens"].as_u64().context("missing usage")?;
-        let o = usage["output_tokens"].as_u64().context("missing usage")?;
-        ensure!(
-            (1..=INPUT).contains(&i) && o <= OUTPUT,
-            "unexpected batch usage"
-        );
-        for field in ["cache_read_input_tokens", "cache_creation_input_tokens"] {
-            ensure!(
-                usage[field].is_null() || usage[field] == 0,
-                "unexpected cache charge"
-            );
-        }
-        input += i;
-        output += o;
-        let mut label = None;
-        for block in message["content"].as_array().context("missing content")? {
-            match block["type"].as_str() {
-                Some("thinking" | "redacted_thinking") => (),
-                Some("text") if label.is_none() => label = block["text"].as_str(),
-                _ => anyhow::bail!("unexpected review block"),
-            }
-        }
-        let answer = if message["stop_reason"] == "end_turn" {
-            label.and_then(|l| review::label(l).ok())
-        } else {
-            None
-        };
-        results.push((c, answer.context("incomplete or invalid batch verdict")?));
-    }
-    ensure!(
-        pending.is_empty() && results.len() == cases.len(),
-        "incomplete batch"
-    );
+    let results = results::ordered(bytes, cases.iter().map(|c| c.id.as_str()), OUTPUT)?;
     let mut score = Score::default();
-    for (case, decision) in results {
-        score_case(&mut score, case, decision, "message-batch-low", MODEL);
+    let (mut input, mut output) = (0, 0);
+    for (case, result) in cases.iter().zip(results) {
+        input += result.input;
+        output += result.output;
+        score_case(
+            &mut score,
+            case,
+            result.judgment,
+            "message-batch-low",
+            MODEL,
+        );
     }
     Ok((score, input, output))
+}
+
+struct Pair {
+    prompt: usize,
+    low: Member,
+    medium: Member,
+}
+
+// Keep both passes in the preflight, with disjoint IDs. Only the prompt
+// index is needed locally because each prompt visits cases in panel order.
+fn plan(panel: &Panel, active: &[usize], run: u64) -> Result<Vec<Pair>> {
+    let mut pairs = Vec::new();
+    for (row, case, prompt) in proposals(panel, active)? {
+        let policy = PROMPTS[prompt].text;
+        let input = case.evidence();
+        // Even equal-sized panels from different dispatches cannot alias.
+        let id = format!("{run}-{}-{row}-{prompt}", panel.band as usize);
+        pairs.push(Pair {
+            prompt,
+            low: member(format!("{id}-0"), &input, policy, ReviewPass::Fast)?,
+            medium: member(format!("{id}-1"), &input, policy, ReviewPass::Deeper)?,
+        });
+    }
+    Ok(pairs)
+}
+
+pub(super) fn preflight(panel: &Panel, active: &[usize]) -> Result<()> {
+    plan(panel, active, u64::MAX).map(drop)
+}
+
+pub(super) async fn trial(
+    client: &Client,
+    base: &str,
+    key: &str,
+    panel: &Panel,
+    active: &[usize],
+    interval: Duration,
+    run: u64,
+) -> Result<Receipt> {
+    ensure!(!key.trim().is_empty(), "missing evaluation key");
+    let pairs = plan(panel, active, run)?;
+    let start = Instant::now();
+    let batches = Batches {
+        client,
+        base,
+        key,
+        interval,
+        deadline: start + TIME_LIMIT,
+    };
+    let low = batches
+        .collect(pairs.iter().map(|p| &p.low).collect(), OUTPUT)
+        .await?;
+    let followups = pairs
+        .iter()
+        .zip(&low)
+        .filter(|(_, result)| result.judgment == Judgment::Uncertain)
+        .map(|(pair, _)| &pair.medium)
+        .collect();
+    let mut medium = batches.collect(followups, 2 * OUTPUT).await?.into_iter();
+    let mut receipt = Receipt {
+        decisions: Results::new(),
+        requests: low.len() + medium.len(),
+        input: 0,
+        output: 0,
+        cost: 0,
+    };
+    let mut usage = [(0_u64, 0_u64, 0_usize); PROMPTS.len()];
+    for (pair, first) in pairs.iter().zip(low) {
+        let (input, output, deeper) = &mut usage[pair.prompt];
+        *input += first.input;
+        *output += first.output;
+        let judgment = if first.judgment == Judgment::Uncertain {
+            let second = medium.next().context("missing deeper result")?;
+            *input += second.input;
+            *output += second.output;
+            *deeper += 1;
+            second.judgment
+        } else {
+            first.judgment
+        };
+        receipt
+            .decisions
+            .entry(pair.prompt)
+            .or_default()
+            .push(action(judgment));
+    }
+    for &i in active {
+        let (input, output, deeper) = usage[i];
+        receipt.input += input;
+        receipt.output += output;
+        receipt.cost += cost(input, output);
+        let requests = receipt.decisions.entry(i).or_default().len() + deeper;
+        report(
+            json!({"suite":"usage-v2","band":panel.band,"model":MODEL,"prompt":PROMPTS[i].name,
+            "requests":requests,"input":input,"output":output,"estimated_nano_usd":cost(input, output),
+            "deeper":deeper}),
+        );
+    }
+    report(json!({"suite":"batch-v2","band":panel.band,"model":MODEL,
+        "batch_elapsed_ms":start.elapsed().as_millis()}));
+    Ok(receipt)
 }

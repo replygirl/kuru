@@ -1,0 +1,207 @@
+use super::*;
+use crate::providers::review::trials::Mode;
+use kuru_core::PermissionAction::{Allow, Ask};
+use tempfile::TempDir;
+
+fn job(plan: Option<Plan>, services: &'static [&'static str]) -> Result<(TempDir, Job)> {
+    let temp = tempfile::tempdir()?;
+    let output = temp.path().join("env");
+    File::create(&output)?;
+    let dir = temp.path().join("kuru-permission-trials");
+    Ok((
+        temp,
+        Job {
+            plan,
+            services,
+            stage: None,
+            dir,
+            output,
+        },
+    ))
+}
+
+#[test]
+fn reject_unknown_options_and_preflight_every_possible_input() -> Result<()> {
+    assert_eq!(group("fast")?, ["openai", "typesafe"]);
+    for name in ALL {
+        assert_eq!(group(name)?, [*name]);
+    }
+    assert!(group("unknown").is_err());
+    assert!(options("historical", "smoke", "1", ALL).is_err());
+    assert!(options("historical", "development", "0", ALL).is_err());
+    assert!(options("compare", "final", "0", group("fast")?).is_err());
+    let (t, j) = job(options("historical", "smoke", "0", ALL)?, ALL)?;
+    assert_eq!(j.preflight()?, 156_514_304);
+    assert!(!j.dir.exists());
+    drop(t);
+    for (mode, depth, size, total) in [
+        ("evaluate", "smoke", "0", 32),
+        ("evaluate", "regression", "9", 9),
+        ("compare", "regression", "0", 256),
+        ("optimize", "regression", "39", 5 * 32 + 3 * 7),
+        ("optimize", "development", "0", 5 * 32 + 3 * 96 + 2 * 384),
+    ] {
+        let (_t, j) = job(options(mode, depth, size, ALL)?, ALL)?;
+        assert_eq!(j.reservation(j.plan.unwrap())?, total * 3_307_264);
+        assert!(!j.dir.exists());
+    }
+    // Validate the budget and wire shapes of every possible nominee
+    // offline. Nothing is submitted or individually scored.
+    let plan = Plan {
+        mode: Mode::Compare,
+        depth: Band::Final,
+        size: 1024,
+    };
+    let (_t, j) = job(Some(plan), ALL)?;
+    assert_eq!(j.reservation(plan)?, 6_773_276_672);
+    for b in Band::ALL {
+        let panel = plan.panel(b)?;
+        let active = (0..PROMPTS.len()).collect::<Vec<_>>();
+        for k in [Kind::Jev, Kind::OpenAi] {
+            decisions::preflight(k, &panel, &active)?;
+        }
+        batch::preflight(&panel, &active)?;
+    }
+    assert!(Service::Haiku.ceiling(usize::MAX).is_err());
+    assert!(checked_body(&json!("é".repeat(MAX_BYTES / 2))).is_err());
+    Ok(())
+}
+
+fn complete(job: &Job, name: &str, perfect: bool) -> Result<()> {
+    let slot = job.start(name)?.context("missing slot")?;
+    let n = slot.panel.cases.len();
+    let requests = n * slot.active.len();
+    let decisions = slot
+        .active
+        .iter()
+        .map(|&i| {
+            let verdicts = slot
+                .panel
+                .cases
+                .iter()
+                .map(|c| {
+                    if i == 0 {
+                        Ask
+                    } else if perfect {
+                        c.expected
+                    } else {
+                        Allow
+                    }
+                })
+                .collect();
+            (i, verdicts)
+        })
+        .collect();
+    let rate = match name {
+        "typesafe" => 42,
+        "anthropic" => 300,
+        _ => 100,
+    };
+    slot.finish(Receipt {
+        decisions,
+        requests,
+        input: requests as u64,
+        output: requests as u64,
+        cost: requests as u64 * rate,
+    })
+}
+
+#[test]
+fn checkpoint_advances_only_after_complete_shared_bands_and_never_replays() -> Result<()> {
+    let (_t, mut j) = job(
+        Some(Plan::parse("optimize", "development", "135")?),
+        group("fast")?,
+    )?;
+    assert!(j.start("openai").is_err());
+    j.checkpoint()?;
+    assert!(j.checkpoint().is_err());
+    for (band, n) in [
+        (Band::Smoke, 5),
+        (Band::Regression, 3),
+        (Band::Development, 2),
+    ] {
+        j.stage = Some(band);
+        assert_eq!(j.load(band)?.active.len(), n);
+        assert!(j.start("anthropic").is_err());
+        assert!(j.checkpoint().is_err());
+        complete(&j, "typesafe", true)?;
+        assert!(j.checkpoint().is_err());
+        assert!(j.start("typesafe").is_err());
+        complete(&j, "openai", true)?;
+        j.checkpoint()?;
+    }
+    assert_eq!(
+        fs::read_to_string(j.output)?.lines().collect::<Vec<_>>(),
+        [
+            "KURU_EVAL_STAGE=smoke",
+            "KURU_EVAL_STAGE=regression",
+            "KURU_EVAL_STAGE=development",
+            "KURU_EVAL_STAGE=done"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn lost_on_one_service_or_incomplete_records_never_open_another_band() -> Result<()> {
+    let plan = Plan::parse("compare", "regression", "0")?;
+    let (_t, mut j) = job(Some(plan), ALL)?;
+    j.checkpoint()?;
+    j.stage = Some(Band::Smoke);
+    for name in ALL {
+        complete(&j, name, *name != "typesafe")?;
+    }
+    j.checkpoint()?;
+    assert!(fs::read_to_string(&j.output)?.contains("STAGE=done"));
+    let file = j.path(Band::Smoke, "anthropic");
+    let mut r: Receipt = serde_json::from_reader(File::open(&file)?)?;
+    r.cost = u64::MAX;
+    serde_json::to_writer(File::create(&file)?, &r)?;
+    assert!(j.checkpoint().is_err());
+    r.cost = r.input * 50 + r.output * 250;
+    r.decisions.remove(&0);
+    serde_json::to_writer(File::create(&file)?, &r)?;
+    assert!(j.checkpoint().is_err());
+    let dup = serde_json::to_string(&r)?.replace(
+        "\"decisions\":{",
+        &format!("\"decisions\":{{\"{}\":[],", plan.initial()[1]),
+    );
+    fs::write(&file, dup)?;
+    assert!(record::<Receipt>(file.clone()).is_err());
+    fs::write(&file, b"{}")?;
+    assert!(j.checkpoint().is_err());
+    j.stage = Some(Band::Regression);
+    assert!(j.start("openai").is_err());
+    assert!(j.checkpoint().is_err());
+    Ok(())
+}
+
+#[test]
+fn a_frozen_pair_must_keep_winning_on_fresh_families() -> Result<()> {
+    // Use synthetic outcomes, independent of the actual services.
+    let plan = Plan {
+        mode: Mode::Compare,
+        depth: Band::Final,
+        size: 1024,
+    };
+    let (_t, mut j) = job(Some(plan), ALL)?;
+    // Earlier screens are covered above. Seed the start of a fresh
+    // development band without paying full serialization costs twice.
+    fs::create_dir(&j.dir)?;
+    j.issue(
+        Some(Band::Development),
+        &Stage {
+            active: plan.initial(),
+            spent: 0,
+        },
+    )?;
+    for b in [Band::Development, Band::Qualification] {
+        j.stage = Some(b);
+        for name in ALL {
+            complete(&j, name, b != Band::Qualification)?;
+        }
+        j.checkpoint()?;
+    }
+    assert!(j.load(Band::Final).is_err());
+    Ok(())
+}

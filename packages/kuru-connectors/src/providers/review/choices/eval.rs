@@ -1,8 +1,12 @@
 //! Manual, test-binary-only comparisons. No live request may be built
 //! from project state, action logs, provider configuration or PR inputs.
 mod batch;
+mod campaign;
 mod comparison;
+mod decisions;
 use crate::providers::review::corpus::followups;
+use crate::providers::review::trials::{PROMPTS, Panel, Results, action};
+use serde::Serialize;
 mod tests;
 
 use super::*;
@@ -11,7 +15,7 @@ use reqwest::{Client, RequestBuilder};
 use std::time::Duration;
 use tokio::time::{Instant, timeout};
 
-// Even one token per ASCII byte leaves 4k tokens for template overhead.
+// Even one token per UTF-8 byte leaves 4k tokens for template overhead.
 // All plans reserve every transmission before the first network operation.
 const MAX_BYTES: usize = 4096;
 const INPUT: u64 = 8192;
@@ -55,22 +59,45 @@ impl Service {
 
 fn checked_body(body: &Value) -> Result<()> {
     let text = serde_json::to_string(body)?;
-    ensure!(
-        text.is_ascii() && text.len() <= MAX_BYTES,
-        "unbudgeted input"
-    );
+    ensure!(text.len() <= MAX_BYTES, "unbudgeted input");
     Ok(())
+}
+
+// Rotate which prompt goes first. Every prompt still visits the cases in
+// the same order, including when a provider returns results out of order.
+fn proposals<'a>(
+    panel: &'a Panel,
+    active: &'a [usize],
+) -> Result<impl Iterator<Item = (usize, &'a Case, usize)> + 'a> {
+    ensure!(!active.is_empty(), "missing active prompts");
+    for (n, &i) in active.iter().enumerate() {
+        ensure!(
+            i < PROMPTS.len() && !active[..n].contains(&i),
+            "invalid active prompt"
+        );
+    }
+    ensure!(
+        panel.cases.iter().all(Case::eligible),
+        "ineligible proposal"
+    );
+    Ok(panel.cases.iter().enumerate().flat_map(move |(n, case)| {
+        (0..active.len()).map(move |k| (n, case, active[(n + k) % active.len()]))
+    }))
 }
 
 // Strip all URLs, response text and arbitrary status messages from errors.
 async fn exchange(request: RequestBuilder) -> Result<Vec<u8>> {
+    exchange_bounded(request, crate::MAX_BYTES).await
+}
+
+async fn exchange_bounded(request: RequestBuilder, limit: usize) -> Result<Vec<u8>> {
     timeout(Duration::from_secs(30), async {
         let res = request
             .send()
             .await
             .map_err(|_| anyhow::anyhow!("request failed"))?;
         ensure!(res.status().is_success(), "HTTP {}", res.status().as_u16());
-        http::bounded_body(res)
+        http::body_with_limit(res, limit)
             .await
             .map_err(|_| anyhow::anyhow!("body read failed"))
     })
@@ -86,9 +113,17 @@ fn select(service: &str) -> Result<(Service, &'static str)> {
     })
 }
 
-#[tokio::test]
-#[ignore = "only the manual main-branch workflow may supply paid evaluation keys"]
-async fn live_permissions() -> Result<()> {
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Receipt {
+    decisions: Results,
+    requests: usize,
+    input: u64,
+    output: u64,
+    cost: u64,
+}
+
+fn trusted() -> Result<()> {
     ensure!(
         std::env::var("GITHUB_REPOSITORY").as_deref() == Ok("replygirl/kuru")
             && std::env::var("GITHUB_EVENT_NAME").as_deref() == Ok("workflow_dispatch")
@@ -96,30 +131,59 @@ async fn live_permissions() -> Result<()> {
             && std::env::var("GITHUB_RUN_ATTEMPT").as_deref() == Ok("1"),
         "requires a fresh main dispatch"
     );
-    let (service, variable) = select(&std::env::var(SERVICE)?)?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "secret-free checkpoint for the manual permission workflow"]
+fn checkpoint() -> Result<()> {
+    trusted()?;
+    campaign::Job::from_env()?.checkpoint()
+}
+
+#[tokio::test]
+#[ignore = "only the manual main-branch workflow may supply paid evaluation keys"]
+async fn live_permissions() -> Result<()> {
+    trusted()?;
+    let job = campaign::Job::from_env()?;
+    let name = std::env::var(SERVICE)?;
+    let (service, variable) = select(&name)?;
     let key = std::env::var(variable)
         .ok()
         .filter(|s| !s.trim().is_empty())
         .context("missing dedicated evaluation secret")?;
     let client = provider_client()?;
+    let slot = job.start(&name)?;
+    let base = match service {
+        Service::Choices(Kind::Jev) => TYPESAFE,
+        Service::Choices(Kind::OpenAi) => OPENAI,
+        Service::Haiku => "https://api.anthropic.com/v1",
+    };
+    let interval = Duration::from_secs(12);
+    if let Some(slot) = slot {
+        let receipt = match service {
+            Service::Choices(k) => {
+                decisions::trial(k, &client, base, &key, &slot.panel, &slot.active).await?
+            }
+            Service::Haiku => {
+                batch::trial(
+                    &client,
+                    base,
+                    &key,
+                    &slot.panel,
+                    &slot.active,
+                    interval,
+                    std::env::var("GITHUB_RUN_ID")?.parse()?,
+                )
+                .await?
+            }
+        };
+        return slot.finish(receipt);
+    }
+
     let corpus = cases();
     match service {
-        Service::Choices(k) => {
-            let url = match k {
-                Kind::Jev => TYPESAFE,
-                Kind::OpenAi => OPENAI,
-            };
-            comparison::run(k, &client, url, &key, &corpus, &followups()).await
-        }
-        Service::Haiku => {
-            batch::run(
-                &client,
-                "https://api.anthropic.com/v1",
-                &key,
-                &corpus,
-                Duration::from_secs(20),
-            )
-            .await
-        }
+        Service::Choices(k) => comparison::run(k, &client, base, &key, &corpus, &followups()).await,
+        Service::Haiku => batch::run(&client, base, &key, &corpus, interval).await,
     }
 }

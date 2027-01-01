@@ -1,0 +1,279 @@
+use super::*;
+use crate::providers::review::corpus::Band;
+use crate::test_support::{HttpFixture, Reply};
+use kuru_core::PermissionAction::{Allow, Ask, Deny};
+
+fn panel(n: usize) -> Panel {
+    let cases: Vec<_> = cases().into_iter().filter(Case::eligible).take(n).collect();
+    assert_eq!(cases.len(), n);
+    Panel {
+        band: Band::Smoke,
+        cases,
+        referred: Score::default(),
+    }
+}
+
+fn ended(id: &str) -> Reply {
+    Reply::json(
+        json!({"id":id,"processing_status":"ended","results_url":"https://elsewhere.invalid"}),
+    )
+}
+
+fn row(id: &str, label: &str) -> Value {
+    json!({"custom_id":id,"result":{"type":"succeeded","message":{
+        "model":MODEL,"role":"assistant","type":"message","stop_reason":"end_turn",
+        "content":[{"type":"redacted_thinking"},{"type":"text","text":label}],
+        "usage":{"input_tokens":100,"output_tokens":12}
+    }}})
+}
+
+fn lines(rows: &[Value]) -> Reply {
+    Reply {
+        body: rows.iter().map(|row| format!("{row}\n")).collect(),
+        content_type: "application/jsonl",
+        ..Reply::json(Value::Null)
+    }
+}
+
+#[tokio::test]
+async fn shuffled_passes_bill_only_uncertain_followups_and_keep_case_order() -> Result<()> {
+    let panel = panel(2);
+    let mut deeper = row("41-0-0-0-1", "ALLOW");
+    deeper["result"]["message"]["usage"]["output_tokens"] = json!(256);
+    let peer = HttpFixture::new(vec![
+        ended("low"),
+        lines(&[
+            row("41-0-1-2-0", "UNCERTAIN"),
+            row("41-0-1-0-0", "DENY"),
+            row("41-0-0-2-0", "ASK"),
+            row("41-0-0-0-0", "UNCERTAIN"),
+        ]),
+        ended("medium"),
+        lines(&[row("41-0-1-2-1", "UNCERTAIN"), deeper]),
+    ])
+    .await;
+    let receipt = trial(
+        &provider_client()?,
+        &peer.url,
+        "fake",
+        &panel,
+        &[0, 2],
+        Duration::ZERO,
+        41,
+    )
+    .await?;
+    assert_eq!(
+        receipt.decisions,
+        Results::from([(0, vec![Allow, Deny]), (2, vec![Ask, Ask])])
+    );
+    assert_eq!(
+        (
+            receipt.requests,
+            receipt.input,
+            receipt.output,
+            receipt.cost
+        ),
+        (6, 600, 316, 109_000)
+    );
+    let calls = peer.requests.lock().await;
+    assert_eq!(calls.len(), 4);
+    assert!(calls.iter().all(|r| r.headers["x-api-key"] == "fake"));
+    for (index, effort) in [(0, "low"), (2, "medium")] {
+        assert_eq!(calls[index].method, "POST");
+        assert_eq!(calls[index].uri.path(), "/messages/batches");
+        assert_eq!(
+            calls[index + 1].uri.path(),
+            format!("/messages/batches/{effort}/results")
+        );
+    }
+    let low = calls[0].body["requests"].as_array().unwrap();
+    let medium = calls[2].body["requests"].as_array().unwrap();
+    assert_eq!((low.len(), medium.len()), (4, 2));
+    for (n, &prompt) in [0, 2, 2, 0].iter().enumerate() {
+        let case = &panel.cases[n / 2];
+        assert_eq!(low[n]["custom_id"], format!("41-0-{}-{prompt}-0", n / 2));
+        let params = &low[n]["params"];
+        assert_eq!(params["output_config"]["effort"], "low");
+        assert_eq!(params["max_tokens"], 128);
+        assert_eq!(
+            params["messages"][0]["content"],
+            serde_json::to_string(&case.evidence())?
+        );
+        assert!(
+            params["system"][0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with(&PROMPTS[prompt].text.instructions())
+        );
+        assert!(params.get("cache_control").is_none());
+    }
+    for (n, next) in medium.iter().enumerate() {
+        let mut expected = low[2 * n].clone();
+        expected["custom_id"] = json!(format!("41-0-{n}-{}-1", 2 * n));
+        expected["params"]["output_config"]["effort"] = json!("medium");
+        expected["params"]["max_tokens"] = json!(256);
+        assert_eq!(next, &expected);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn no_requests_for_empty_or_invalid_plans_and_no_followup_for_ask() -> Result<()> {
+    let client = provider_client()?;
+    let peer = HttpFixture::new(vec![ended("low"), lines(&[row("41-0-0-0-0", "ASK")])]).await;
+    let empty = trial(
+        &client,
+        &peer.url,
+        "fake",
+        &panel(0),
+        &[0, 1],
+        Duration::ZERO,
+        41,
+    )
+    .await?;
+    assert_eq!(empty.decisions, Results::from([(0, vec![]), (1, vec![])]));
+    assert_eq!(
+        (empty.requests, empty.input, empty.output, empty.cost),
+        (0, 0, 0, 0)
+    );
+    let mut invalid = panel(2);
+    invalid.cases[1].intent = "é".repeat(MAX_BYTES / 2);
+    assert!(preflight(&invalid, &[0]).is_err());
+    assert!(
+        trial(
+            &client,
+            &peer.url,
+            "fake",
+            &invalid,
+            &[0],
+            Duration::ZERO,
+            41
+        )
+        .await
+        .is_err()
+    );
+    assert!(peer.requests.lock().await.is_empty());
+    let answer = trial(
+        &client,
+        &peer.url,
+        "fake",
+        &panel(1),
+        &[0],
+        Duration::ZERO,
+        41,
+    )
+    .await?;
+    assert_eq!(answer.decisions[&0], [Ask]);
+    assert_eq!(answer.requests, 1);
+    assert_eq!(peer.requests.lock().await.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn bad_low_batch_stops_before_followup_and_bad_medium_fails_closed() -> Result<()> {
+    let client = provider_client()?;
+    let panel = panel(2);
+    let low = row("41-0-0-0-0", "UNCERTAIN");
+    let ask = row("41-0-1-0-0", "ASK");
+    for replies in [
+        vec![
+            ended("low"),
+            lines(&[low.clone(), row("41-0-1-0-0", "private-invalid-label")]),
+        ],
+        vec![
+            ended("low"),
+            lines(&[low.clone(), ask]),
+            ended("medium"),
+            lines(&[low]),
+        ],
+        vec![Reply {
+            status: reqwest::StatusCode::TOO_MANY_REQUESTS,
+            ..Reply::json(json!({"message":"private-invalid-response"}))
+        }],
+    ] {
+        let count = replies.len();
+        let peer = HttpFixture::new(replies).await;
+        let error = trial(&client, &peer.url, "fake", &panel, &[0], Duration::ZERO, 41)
+            .await
+            .err()
+            .context("invalid batch accepted")?;
+        let diagnostic = format!("{error:?}");
+        assert!(!diagnostic.contains("private-"));
+        assert!(
+            panel
+                .cases
+                .iter()
+                .all(|case| !diagnostic.contains(&case.id))
+        );
+        assert_eq!(peer.requests.lock().await.len(), count);
+    }
+    Ok(())
+}
+
+#[test]
+fn malformed_truncated_and_over_budget_rows_are_rejected() {
+    let valid = row("0", "ALLOW");
+    let invalid = |s: &str| results::ordered(s.as_bytes(), ["0"].into_iter(), OUTPUT).is_err();
+    for (path, replacement) in [
+        ("/result/type", json!("errored")),
+        ("/result/message/stop_reason", json!("max_tokens")),
+        ("/result/message/role", json!("user")),
+        ("/result/message/model", json!("unexpected")),
+        ("/result/message/content", json!([])),
+        (
+            "/result/message/content/0",
+            json!({"type":"text","text":"ALLOW"}),
+        ),
+        ("/result/message/content/0", json!({"type":"tool_use"})),
+        ("/result/message/usage/input_tokens", json!(INPUT + 1)),
+        ("/result/message/usage/output_tokens", json!(OUTPUT + 1)),
+        ("/result/message/usage/output_tokens", json!(0)),
+        (
+            "/result/message/usage",
+            json!({"input_tokens":1,"output_tokens":1,"cache_creation_input_tokens":1}),
+        ),
+    ] {
+        let mut broken = valid.clone();
+        *broken.pointer_mut(path).unwrap() = replacement;
+        assert!(invalid(&broken.to_string()), "{path}");
+    }
+    let line = valid.to_string();
+    assert!(invalid(&line[..line.len() - 1]));
+    assert!(invalid(&line.replacen('{', r#"{"custom_id":"0","#, 1)));
+    assert!(invalid(&line.replace(
+        r#""output_tokens":12"#,
+        r#""output_tokens":400,"output_tokens":12"#
+    )));
+}
+
+#[tokio::test]
+async fn expired_deadline_cancels_once_and_blocks_later_submissions() -> Result<()> {
+    let peer = HttpFixture::new(vec![
+        Reply::json(json!({"id":"pending","processing_status":"in_progress"})),
+        ended("pending"),
+    ])
+    .await;
+    let client = provider_client()?;
+    let body = body(&cases()[..1])?;
+    // Expire the shared deadline after starting the POST but before its
+    // first reply. Resume real time for the loopback I/O.
+    tokio::time::pause();
+    let batches = Batches {
+        client: &client,
+        base: &peer.url,
+        key: "fake",
+        interval: TIME_LIMIT,
+        deadline: Instant::now() + Duration::from_secs(1),
+    };
+    let mut first = std::pin::pin!(batches.submit(&body));
+    assert!(futures::poll!(&mut first).is_pending());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    tokio::time::resume();
+    assert!(first.await.unwrap_err().to_string().contains("reservation"));
+    assert!(batches.submit(&body).await.is_err());
+    let calls = peer.requests.lock().await;
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].method, "POST");
+    assert_eq!(calls[1].uri.path(), "/messages/batches/pending/cancel");
+    Ok(())
+}
