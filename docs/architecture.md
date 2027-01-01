@@ -923,6 +923,17 @@ channel returns a typed refusal. The app owns private persistent grant files;
 session grants live only in the running session, and once decisions remain
 bound to one invocation. No approval channel is inherited by background work.
 
+An originating terminal can attach a reviewer to one foreground actor turn.
+Only a default prompt for an eligible native action reaches the reviewer.
+Configured asks, guest limits, trust choices, questions and unrestricted
+retries retain their human approval paths. The evidence includes the original
+request, user guidance, checked tool arguments, target and shell description.
+Sensitive, incomplete or oversized evidence returns to the prompt. A fast
+classification and at most one supported deeper pass share an eight-second
+deadline. Changing review settings invalidates an in-flight decision.
+Automatic approval covers only the held call, with no saved grant. The last
+32 observations contain typed outcomes, timing and usage without request text.
+
 File tools retain root containment and protected-path checks regardless of
 grants. The [shell profile](configuration.md#shell-profiles) defaults to
 ordinary process authority. Changing the working directory offers no

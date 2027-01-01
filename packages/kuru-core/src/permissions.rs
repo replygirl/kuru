@@ -27,6 +27,23 @@ impl PermissionAction {
     }
 }
 
+/// Only a default question can be offered to an automatic reviewer. Keep
+/// explicit questions distinct even when an inherited rule has equal priority.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PermissionDecision {
+    Resolved(PermissionAction),
+    DefaultAsk,
+}
+
+impl PermissionDecision {
+    pub const fn action(self) -> PermissionAction {
+        match self {
+            Self::Resolved(action) => action,
+            Self::DefaultAsk => PermissionAction::Ask,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NativeTool {
@@ -374,12 +391,13 @@ pub fn decide(
     target: Option<&ProjectRelativeTarget>,
     allow_write: bool,
     allow_shell: bool,
-) -> PermissionAction {
+) -> PermissionDecision {
+    use PermissionDecision::{DefaultAsk, Resolved};
     if validate_rules(rules).is_err()
         || selector.validate().is_err()
         || selector.is_file() != target.is_some()
     {
-        return PermissionAction::Deny;
+        return Resolved(PermissionAction::Deny);
     }
     // A specialized reader cannot turn a file_read denial or ask into
     // access by obtaining a more permissive tool-specific rule.
@@ -411,17 +429,20 @@ pub fn decide(
             allow_write,
             allow_shell,
         );
-        if shell == PermissionAction::Deny {
+        if shell.action() == PermissionAction::Deny {
             return shell;
         }
         let own = matched.unwrap_or(PermissionAction::Allow);
-        return if *job == NativeTool::ShellStart && shell.priority() > own.priority() {
+        return if *job == NativeTool::ShellStart && shell.action().priority() > own.priority() {
             shell
         } else {
-            own
+            Resolved(own)
         };
     }
-    matched.unwrap_or(match selector {
+    if let Some(action) = matched {
+        return Resolved(action);
+    }
+    let fallback = match selector {
         PermissionSelector::Native {
             name: NativeTool::FileWrite | NativeTool::FileDelete,
         } => {
@@ -461,5 +482,49 @@ pub fn decide(
         | PermissionSelector::McpResource { .. }
         | PermissionSelector::McpPrompt { .. }
         | PermissionSelector::A2a { .. } => PermissionAction::Allow,
-    })
+    };
+    match fallback {
+        PermissionAction::Ask => DefaultAsk,
+        action => Resolved(action),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use PermissionAction::{Allow, Ask, Deny};
+    use PermissionDecision::{DefaultAsk, Resolved};
+
+    #[test]
+    fn explicit_question_including_inherited_shell_is_never_a_default() -> Result<()> {
+        let start = PermissionSelector::native(NativeTool::ShellStart);
+        let shell = PermissionSelector::native(NativeTool::Shell);
+        let rule = |selector, action| PermissionRule {
+            selector,
+            action,
+            path: None,
+        };
+        let check = |rules: &[PermissionRule]| decide(rules, &start, None, false, false);
+        assert_eq!(check(&[]), DefaultAsk);
+        assert_eq!(check(&[rule(start.clone(), Allow)]), DefaultAsk);
+        assert_eq!(check(&[rule(start.clone(), Ask)]), Resolved(Ask));
+        assert_eq!(check(&[rule(shell.clone(), Ask)]), Resolved(Ask));
+        assert_eq!(check(&[rule(shell.clone(), Allow)]), Resolved(Allow));
+        assert_eq!(
+            check(&[rule(shell, Deny), rule(start.clone(), Allow)]),
+            Resolved(Deny)
+        );
+        let file = PermissionSelector::native(NativeTool::FileWrite);
+        let rules = [PermissionRule {
+            action: Ask,
+            selector: file.clone(),
+            path: Some("src/**".into()),
+        }];
+        for (path, expected) in [("src/main.rs", Resolved(Ask)), ("src2/main.rs", DefaultAsk)] {
+            let target = ProjectRelativeTarget::parse(path)?;
+            assert_eq!(decide(&rules, &file, Some(&target), false, false), expected);
+        }
+        assert_eq!(decide(&rules, &file, None, true, true), Resolved(Deny));
+        Ok(())
+    }
 }
