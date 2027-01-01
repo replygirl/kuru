@@ -857,6 +857,8 @@ The official OpenAI API-key route uses Decisions. ChatGPT subscription access st
 
 **What still needs you.** Existing rules and applicable grants take priority in both modes. A matching `deny` blocks, an `allow` permits and an explicit `ask` without a grant goes to you. Only a default request for approval can go to Auto. Workspace trust, exceptions to a restricted shell profile, protected targets and recognized high-impact commands stay human decisions. The default unrestricted shell also asks unless you separately opt in for this session. A shell command runs with the selected profile's full privileges.
 
+For example, after you opt in to shell review, Auto can consider `kubectl rollout status`. If a command such as `kubectl rollout restart` or `Restart-Service` still needs approval, Kuru asks you directly, including for a background launch. This check recognizes literal command words. It cannot identify every operation hidden behind a script or alias.
+
 Automatic review only accompanies eligible foreground turns you submit locally. Guests, unattended work, direct tool commands, retries, images and expanded prompts have no automatic reviewer. Switching to Explicit leaves existing grants in place. Open the **Grants** tab to inspect or revoke them.
 
 #### Optional local reviewer
