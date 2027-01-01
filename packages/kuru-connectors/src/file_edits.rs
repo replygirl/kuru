@@ -1320,6 +1320,11 @@ pub(crate) fn apply_hunks(source: &[u8], hunks: &[EditHunk]) -> Result<Vec<u8>> 
         "file_edit output exceeds 2 MiB limit"
     );
     output.extend_from_slice(&source.as_bytes()[copied_through..]);
+    // Adjacent hunks can cancel out, even if each replacement differs.
+    ensure!(
+        output != source.as_bytes(),
+        "file_edit would leave the file unchanged. Check the current contents and supply only the changes still needed."
+    );
     Ok(output)
 }
 

@@ -1158,8 +1158,10 @@ an `error` of `permission_required` for an unresolved ask or
 
 Native `file_write`, `file_edit`, and `file_delete` keep private, project-bound
 before/after checkpoints in the private data directory. `file_edit` applies 1–64 ordered
-exact-context hunks to one UTF-8 source capture; stale, ambiguous, overlapping,
-or oversized edits change nothing. Each snapshot is capped at 2 MiB and the
+exact-context hunks to one UTF-8 source capture. Kuru rejects stale,
+ambiguous, overlapping or oversized edits. If the final bytes would be
+identical, Kuru reports the unchanged file without replacing it or creating
+a checkpoint. Each snapshot is capped at 2 MiB and the
 project checkpoint inventory at 128 MiB (including conservative retained-stage
 reservations) and 10,000 private inventory entries. A full inventory refuses another file
 mutation before touching its target; checkpoints do not expire automatically.
