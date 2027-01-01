@@ -30,6 +30,25 @@ mod tests;
 const VERSION: &str = "2026-10-21";
 const MAX_PAGES: usize = 32;
 
+#[cfg(test)]
+pub(super) fn batch_params(request: &kuru_core::CompletionRequest) -> Result<Value> {
+    let prepared = request::prepare(
+        request,
+        None,
+        catalog::Features {
+            adaptive: true,
+            ..Default::default()
+        },
+    )?;
+    let mut params: Value = serde_json::from_slice(&prepared.payload)?;
+    let map = params
+        .as_object_mut()
+        .context("missing Messages parameters")?;
+    map.remove("stream");
+    map.remove("cache_control");
+    Ok(params)
+}
+
 pub(super) fn authorize(builder: RequestBuilder, key: &str) -> Result<RequestBuilder> {
     let mut value = header::HeaderValue::from_str(key)
         .map_err(|_| anyhow::anyhow!("configured Messages key is invalid"))?;

@@ -2,6 +2,6 @@
 mod harness;
 mod permissions;
 
-fn report(value: serde_json::Value) {
+pub(crate) fn report(value: serde_json::Value) {
     println!("\nKURU_EVAL {value}");
 }

@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 #[cfg(test)]
+mod eval;
+#[cfg(test)]
 mod tests;
 
 pub(super) const OPENAI: &str = "https://api.openai.com/v1";

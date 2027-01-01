@@ -30,6 +30,10 @@ run = "cargo test -p kuru-connectors --all-targets --all-features --locked --no-
 [tasks."typecheck"]
 run = "cargo check -p kuru-connectors --all-targets --all-features --locked"
 
+[tasks."eval:prepare"]
+description = "Build the manual permission comparison harness without service credentials"
+run = "cargo test -p kuru-connectors --profile dev --locked --lib --all-features --no-run --message-format=json"
+
 [tasks."lint"]
 run = "cargo clippy -p kuru-connectors --all-targets --all-features --locked -- -D warnings"
 

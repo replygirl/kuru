@@ -1210,16 +1210,31 @@ async fn authorized_native_reads_overlap_but_feed_results_back_in_provider_order
         let events = harness.subscribe();
         let mut watch = crate::progress_wait::TaskWatch::attach(&mut harness);
         let gap = crate::progress_wait::unhooked_gap_bound(&watch.hooks);
+        use kuru_connectors::{
+            ApprovalSender,
+            permissions::review::{ReviewSession, ReviewSource, Unavailable},
+        };
+        let reviewer = ReviewSession::new(Default::default()).unwrap();
+        let (sender, mut questions) = tokio::sync::mpsc::channel(1);
+        let intent = "Read both fixture files";
+        let approval = ApprovalSender::new(sender).with_review(
+            reviewer.clone(),
+            Arc::new(Unavailable(ReviewSource::Provider)),
+            intent,
+        );
+        let started = std::time::Instant::now();
         let mut task = tokio::spawn(async move {
             let mut harness = harness;
             let output = harness
-                .run_controlled(
-                    "Read both fixture files",
+                .run_local_controlled_with_approval(
+                    intent,
                     Some(&controlled_actor),
                     "parallel-read-turn",
                     &CancellationToken::new(),
+                    approval,
                 )
-                .await;
+                .await
+                .map(|turn| turn.output);
             (harness, output)
         });
         tokio::time::timeout(turn_admission_deadline(), gate.wait_until_entered())
@@ -1253,6 +1268,13 @@ async fn authorized_native_reads_overlap_but_feed_results_back_in_provider_order
         .await;
         let output = output.unwrap();
         assert_eq!(output.text, "Both checked reads completed");
+        assert!(questions.try_recv().is_err());
+        let reviews = reviewer.recent();
+        assert!(reviews.is_empty());
+        crate::evals::report(json!({
+            "suite":"parallel-reads-v1","simultaneous":contexts.len(),
+            "classifier_calls":reviews.len(),"controlled_turn_ms":started.elapsed().as_millis(),
+        }));
         let observations = output
             .events
             .iter()

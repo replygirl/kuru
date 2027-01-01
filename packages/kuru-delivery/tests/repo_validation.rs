@@ -485,6 +485,7 @@ const WORKFLOWS: &[&str] = &[
     "ci.yml",
     "harness-evaluations.yml",
     "native-tests.yml",
+    "permission-evaluations.yml",
     "pr-title.yml",
     "pull-request.yml",
     "quality.yml",

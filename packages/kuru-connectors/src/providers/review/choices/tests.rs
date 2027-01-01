@@ -2,7 +2,7 @@ use super::*;
 use crate::test_support::{HttpFixture, Reply};
 use std::time::Duration;
 
-fn answer(kind: Kind, answer: &str, probabilities: [f64; 3]) -> Value {
+pub(super) fn answer(kind: Kind, answer: &str, probabilities: [f64; 3]) -> Value {
     let [allow, ask, deny] = probabilities;
     let answers = match kind {
         Kind::OpenAi => {
