@@ -208,6 +208,9 @@ impl Provider for Pool {
     }
 
     async fn stream(&self, request: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()> {
+        if sink.isolated() {
+            return self.first.stream(request, sink).await;
+        }
         let actor = self.selection(&request.actor).await?;
         let mut selection = actor.lock().await;
         let scope = sink

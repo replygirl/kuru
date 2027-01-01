@@ -80,6 +80,19 @@ pub(super) async fn response(
             sink.emit(event).await?;
         }
         if let Some(value) = value {
+            // A terminal response can arrive without any deltas. Ordinary
+            // conversation projects a refusal to text, which must never
+            // supply a classification label on an isolated request.
+            if sink.isolated()
+                && value["output"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|item| item["content"].as_array().into_iter().flatten())
+                    .any(|part| part["type"] == "refusal" || !part["refusal"].is_null())
+            {
+                bail!("provider refused permission review");
+            }
             return Ok(SettledResponse {
                 reasoning_summaries: decoder.settled_reasoning_summaries(&value)?,
                 value,

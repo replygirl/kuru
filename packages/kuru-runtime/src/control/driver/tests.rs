@@ -1,6 +1,69 @@
 use super::*;
 
 #[tokio::test]
+async fn only_complete_local_submissions_can_answer_a_tool_review() -> Result<()> {
+    kuru_memory::test_support::closing(check_submission_intent()).await
+}
+
+async fn check_submission_intent() -> Result<()> {
+    use kuru_connectors::{
+        ApprovalSender, PermissionInvocation, PermissionOutcome, ToolHost,
+        permissions::review::{Assessment, Evidence, Judgment, ReviewPass, ReviewSource},
+    };
+    use kuru_core::{NativeTool, PermissionSelector, ProjectRelativeTarget};
+    struct Inspect;
+    #[async_trait::async_trait]
+    impl Reviewer for Inspect {
+        fn source(&self) -> ReviewSource {
+            ReviewSource::Provider
+        }
+        async fn assess(&self, evidence: &Evidence<'_>, _: ReviewPass) -> Result<Assessment> {
+            ensure!(evidence.intent == "Write guide.md." && evidence.target == Some("guide.md"));
+            Ok(Assessment::new(Judgment::Allow))
+        }
+    }
+    let project = tempfile::tempdir()?;
+    let policy = ToolHost::new(project.path(), &settings())?.permission_service();
+    let args = json!({"path":"guide.md","content":"hello"});
+    let invocation = PermissionInvocation::new(
+        PermissionSelector::native(NativeTool::FileWrite),
+        Some(ProjectRelativeTarget::parse("guide.md")?),
+        &args,
+    )?;
+    let review = ReviewSession::new(Default::default())?;
+    for (local, expanded, attach) in [
+        (false, false, true),
+        (true, true, true),
+        (true, false, false),
+        (true, false, true),
+    ] {
+        let (host, mut owner) = Host::start("test".into(), State::default())?;
+        let composer = owner.open_composer()?;
+        let remote = host.attach()?;
+        if local {
+            composer.queue("Write guide.md.".into(), None)?;
+        } else {
+            owner.set_drive(remote.id(), true)?;
+            remote.submit("Remote text.".into(), None)?;
+        }
+        let mut turn = composer.take_turn().unwrap();
+        if attach {
+            turn = turn.with_permission_review(review.clone(), Arc::new(Inspect));
+        }
+        let (tx, mut rx) = mpsc::channel(1);
+        let permission = turn.permission_channel(ApprovalSender::new(tx), expanded);
+        let automatic = local && !expanded && attach;
+        tokio::select! {
+            result=policy.authorize(&invocation,Some(&permission))=>ensure!(automatic && result?==PermissionOutcome::OnceAuthorized),
+            Some(_request)=rx.recv()=>ensure!(!automatic),
+            _=tokio::time::sleep(std::time::Duration::from_secs(5))=>anyhow::bail!("permission test stalled"),
+        }
+    }
+    ensure!(review.recent().len() == 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn terminal_drafts_and_wire_submissions_share_admission_without_sharing_authority()
 -> Result<()> {
     kuru_memory::test_support::closing(async{

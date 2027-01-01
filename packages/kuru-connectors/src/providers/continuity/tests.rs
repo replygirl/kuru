@@ -104,6 +104,7 @@ fn selected(
     let prepared = prepare_projected_request(
         provider.model_route(),
         provider.is_subscription(),
+        None,
         input,
         None,
         &mut projection,

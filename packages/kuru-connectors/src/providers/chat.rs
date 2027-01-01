@@ -134,7 +134,11 @@ impl Provider for ChatProvider {
     }
 
     async fn stream(&self, request: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()> {
-        let actor = self.actor(&request.actor).await?;
+        let actor = if sink.isolated() {
+            Arc::default()
+        } else {
+            self.actor(&request.actor).await?
+        };
         let mut slot = actor.lock().await;
         // Taking the exchange first also disposes of it on failed admission,
         // cancellation or an unconfirmed transport result.

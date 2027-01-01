@@ -85,6 +85,7 @@ pub use permissions::{
     PermissionBinding, PermissionDisplay, PermissionGrantStore, PermissionInvocation,
     PermissionOutcome, PermissionService, PersistentGrant,
 };
+pub use providers::review as review_transport;
 pub use providers::{
     COMPLETION_TIMEOUT, CanaryReport, CanaryStage, CanaryState, CatalogObservation,
     ContextDestination, ContextPrefixEstimate, Continuity, DemoProvider, MAX_ROUTE_SENDS, Provider,
