@@ -1,6 +1,7 @@
 //! The checked owner can execute one admitted turn at a time. The terminal
 //! receives its typed result while wire clients see the same public projection.
 use super::*;
+use kuru_connectors::permissions::review::{ReviewSession, Reviewer};
 
 #[cfg(test)]
 mod tests;
@@ -13,10 +14,37 @@ pub struct Admitted {
     pub(super) local: bool,
     /// A stored submission runs again under the identity it already has.
     pub(super) retry: Option<Submission>,
+    pub(super) review: Option<(Arc<ReviewSession>, Arc<dyn Reviewer>)>,
     pub(super) active: queue::Active,
 }
 
 impl Admitted {
+    /// This invitation belongs to a single human-authored local submission.
+    /// Replays, deliveries, expansions and omitted images cannot convey intent.
+    pub fn with_permission_review(
+        mut self,
+        session: Arc<ReviewSession>,
+        reviewer: Arc<dyn Reviewer>,
+    ) -> Self {
+        if self.local && self.retry.is_none() && self.work.delivery.is_none() {
+            self.review = Some((session, reviewer));
+        }
+        self
+    }
+
+    fn permission_channel(
+        &self,
+        sender: kuru_connectors::ApprovalSender,
+        has_extra_context: bool,
+    ) -> kuru_connectors::ApprovalSender {
+        match &self.review {
+            Some((session, reviewer)) if !has_extra_context => {
+                sender.with_review(session.clone(), reviewer.clone(), self.text())
+            }
+            _ => sender,
+        }
+    }
+
     pub fn id(&self) -> Uuid {
         self.work.turn
     }
@@ -129,7 +157,10 @@ impl Admitted {
         let mut progress = harness.subscribe_progress();
         let (approvals, mut tools) = mpsc::channel(1);
         let (manifests, mut instructions) = mpsc::channel(1);
-        let permission = kuru_connectors::ApprovalSender::new(approvals);
+        let permission = self.permission_channel(
+            kuru_connectors::ApprovalSender::new(approvals),
+            expanded.is_some() || images.is_some(),
+        );
         let manifests = kuru_connectors::InstructionReviewSender::new(manifests);
         let reviews = kuru_connectors::ToolReviews {
             permission: Some(&permission),

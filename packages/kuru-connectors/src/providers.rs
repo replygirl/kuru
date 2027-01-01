@@ -42,6 +42,7 @@ pub use destination::ContextDestination;
 mod diagnostics;
 pub(crate) use diagnostics::TransportKind;
 mod pool;
+pub mod review;
 pub use pool::{MAX_ROUTE_SENDS, ProviderRejection};
 mod search;
 pub use search::{WebSearch, WebSearchFailure};
@@ -442,6 +443,12 @@ pub enum ProviderRetryOutcome {
 /// Async, fallible callback for provider observations. Implementations must
 /// retain bounded state; an error stops the provider request.
 pub trait ProviderSink: Send {
+    /// A single request without any actor continuation or reserve credentials.
+    /// Use a temporary slot so cancellation cannot strand state in the provider.
+    fn isolated(&self) -> bool {
+        false
+    }
+
     /// Stable identity of the active session and operation. Used only to
     /// protect a live tool exchange across successive transport attempts.
     fn request_scope(&self) -> Option<(&str, &str)> {
@@ -544,6 +551,10 @@ struct CompletionCollector<'a> {
 }
 
 impl ProviderSink for CompletionCollector<'_> {
+    fn isolated(&self) -> bool {
+        self.observer.as_ref().is_some_and(|sink| sink.isolated())
+    }
+
     fn request_scope(&self) -> Option<(&str, &str)> {
         self.observer.as_ref()?.request_scope()
     }
@@ -2111,7 +2122,11 @@ impl ResponsesProvider {
         sink: &mut dyn ProviderSink,
     ) -> Result<SettledCompletion> {
         let budget = OperationBudget::new();
-        let actor = self.actor(&request.actor).await?;
+        let actor = if sink.isolated() {
+            Arc::default()
+        } else {
+            self.actor(&request.actor).await?
+        };
         let mut pending = actor.lock().await;
         let mut projection = self.project_images(&request, pending.as_ref(), false);
         let mut plain = prepare_projected_request(

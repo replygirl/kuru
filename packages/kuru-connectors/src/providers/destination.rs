@@ -21,6 +21,22 @@ enum Route {
 }
 
 impl ContextDestination {
+    pub(super) fn matches_route(&self, route: kuru_core::ProviderRoute<'_>) -> bool {
+        use kuru_core::ProviderRoute;
+        let expected = match route {
+            ProviderRoute::Codex => return matches!(self.0, Route::ChatGpt { .. }),
+            ProviderRoute::Demo => return self.is_local(),
+            ProviderRoute::Responses { api_base, .. } => Self::responses(api_base),
+            ProviderRoute::ChatCompletions { api_base, .. } => {
+                Self::api(ProviderProtocol::ChatCompletions, api_base)
+            }
+            ProviderRoute::Messages { api_base, .. } => {
+                Self::api(ProviderProtocol::Messages, api_base)
+            }
+        };
+        expected.as_ref() == Some(self)
+    }
+
     pub(super) fn local() -> Self {
         Self(Route::Local)
     }

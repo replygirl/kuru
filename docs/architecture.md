@@ -934,6 +934,24 @@ deadline. Changing review settings invalidates an in-flight decision.
 Automatic approval covers only the held call, with no saved grant. The last
 32 observations contain typed outcomes, timing and usage without request text.
 
+Provider review uses the active recipient. The official OpenAI API key
+route uses [Decisions](https://developers.openai.com/api/docs/guides/decisions).
+ChatGPT uses its existing subscription and a small listed model when
+available. The official Messages route prefers a listed Haiku. Compatible
+services keep the configured model. A completion review has an empty tool
+list, temporary continuation state, one send per pass and the lowest known
+supported effort. A second pass requires an explicit uncertainty response
+and a higher supported effort. A mixed-provider turn without one recipient
+returns to human approval.
+
+Selecting [Jev](https://docs.typesafe.ai/primitives/choice) explicitly sends
+the same evidence to TypeSafe using `TYPESAFE_API_KEY`. Both choice APIs
+require a complete, consistent distribution. Allow needs at least 0.98
+probability and 0.8 confidence. Deny needs 0.9 and 0.6 respectively. The
+numbers are screening thresholds, not guarantees of correctness. There is
+no fallback between accounts or services. A broadcast, retry, expanded
+command or image submission cannot supply automatic review intent.
+
 File tools retain root containment and protected-path checks regardless of
 grants. The [shell profile](configuration.md#shell-profiles) defaults to
 ordinary process authority. Changing the working directory offers no

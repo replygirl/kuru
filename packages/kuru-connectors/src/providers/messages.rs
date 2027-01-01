@@ -233,7 +233,11 @@ impl Provider for MessagesProvider {
 
     async fn stream(&self, request: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()> {
         let features = self.features.get(&request.model).await;
-        let actor = self.actor(&request.actor).await?;
+        let actor = if sink.isolated() {
+            Arc::default()
+        } else {
+            self.actor(&request.actor).await?
+        };
         let mut slot = actor.lock().await;
         let pending = slot.take();
         let key = self.key()?;

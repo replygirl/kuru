@@ -195,6 +195,18 @@ impl Harness {
         let _ = self.model_infos.set(models.to_vec());
     }
 
+    /// Use the admitted route and its cached catalog. Checking permissions
+    /// cannot cause an extra model listing or sign-in.
+    pub fn permission_reviewer(
+        &self,
+    ) -> Result<Arc<dyn kuru_connectors::permissions::review::Reviewer>> {
+        kuru_connectors::review_transport::for_provider(
+            &self.config,
+            self.provider.clone(),
+            self.model_infos.get().map_or(&[], Vec::as_slice),
+        )
+    }
+
     pub fn part_model(&self, identity: &str) -> Result<PartModel> {
         let id = target(&self.topology, &self.profile, identity)?;
         resolve(&self.config, &self.profile, &self.topology, &id)

@@ -118,10 +118,27 @@ impl Assessment {
 #[async_trait]
 pub trait Reviewer: Send + Sync {
     fn source(&self) -> ReviewSource;
+    fn model(&self) -> Option<&str> {
+        None
+    }
     fn supports_deeper(&self) -> bool {
         false
     }
     async fn assess(&self, input: &Evidence<'_>, pass: ReviewPass) -> Result<Assessment>;
+}
+
+/// An unavailable source keeps the normal human fallback without switching
+/// providers or incurring a transport attempt.
+pub struct Unavailable(pub ReviewSource);
+
+#[async_trait]
+impl Reviewer for Unavailable {
+    fn source(&self) -> ReviewSource {
+        self.0
+    }
+    async fn assess(&self, _: &Evidence<'_>, _: ReviewPass) -> Result<Assessment> {
+        anyhow::bail!("permission reviewer unavailable")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

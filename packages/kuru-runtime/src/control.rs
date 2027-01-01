@@ -319,6 +319,7 @@ impl Host {
             host: self.clone(),
             local: state.terminal == Some(work.client),
             retry: None,
+            review: None,
             work,
             active,
         })

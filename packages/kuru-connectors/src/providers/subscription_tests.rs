@@ -174,6 +174,55 @@ pub(super) async fn subscription_at(
     (provider, manager, directory)
 }
 
+#[tokio::test]
+async fn permission_review_uses_subscription_login_without_actor_context() -> Result<()> {
+    use crate::permissions::review::{Evidence, Judgment, ReviewPass};
+    let peer = Peer::new(vec![message("ALLOW")]).await;
+    let (provider, _manager, _directory) = subscription(&peer).await;
+    let provider = Arc::new(provider);
+    let reviewer = review::for_provider(
+        &Config::default(),
+        provider.clone(),
+        &[ModelInfo {
+            id: "gpt-6-luna".into(),
+            name: "small".into(),
+            efforts: vec!["high".into(), "low".into()],
+            default_effort: None,
+            metadata: Default::default(),
+        }],
+    )?;
+    let input = Evidence {
+        intent: "Update the guide.",
+        tool: kuru_core::NativeTool::FileWrite,
+        target: Some("guide.md"),
+        arguments: &json!({"path":"guide.md","content":"ok"}),
+        shell: None,
+        guidance: "",
+    };
+    let result = tokio::time::timeout(
+        Duration::from_secs(8),
+        reviewer.assess(&input, ReviewPass::Fast),
+    )
+    .await??;
+    assert_eq!(result.judgment, Judgment::Allow);
+    assert!(provider.actors.lock().await.is_empty());
+    let records = peer.requests.lock().await;
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        records[0].headers["authorization"],
+        "Bearer subscription-access"
+    );
+    assert_eq!(records[0].uri.path(), "/responses");
+    let body = &records[0].body;
+    assert_eq!(body["model"], "gpt-6-luna");
+    assert_eq!(body["reasoning"]["effort"], "low");
+    assert_eq!(body["store"], false);
+    assert_eq!(body["tools"], json!([]));
+    assert_eq!(body["input"].as_array().unwrap().len(), 1);
+    assert!(body["input"].to_string().contains("Update the guide."));
+    Ok(())
+}
+
 struct CountedPeer {
     url: String,
     accepted: Arc<AtomicUsize>,
