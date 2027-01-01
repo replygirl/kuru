@@ -983,8 +983,9 @@ commands can qualify. A reviewer verdict alone cannot widen that list.
 For example, asking how to write a file does not authorize a write.
 The local path declines input over 768 tokens and accepts only an exact
 verdict prefix with at least 0.9 probability per token. It clears attention
-state after each decision, uses at most four inference threads and releases
-idle weights after two minutes. A busy reviewer returns to the prompt
+state after each decision and uses at most four inference threads. After two
+idle minutes, Kuru unloads the weights from RAM. The verified files stay on
+disk for the next review. A busy reviewer returns to the prompt
 without queuing a second action. Budget more RAM than the download size.
 On an Apple silicon test host the isolated evaluation peaked at about
 1.6 GB including tokenizer, quantized CPU weights and working buffers.

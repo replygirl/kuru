@@ -836,7 +836,7 @@ On first use, Kuru offers a local reviewer without interrupting chat. You can ig
 
 Select **Review → Reviewer → Local** and confirm with **F2**, or use the numbered confirmation in plain mode. Kuru downloads about 435 MiB from Hugging Face, including [HuKoTuH’s 0.6B reviewer](https://huggingface.co/HuKoTuH/auto-mode-reviewer-0.6b) and the [Qwen3 tokenizer](https://huggingface.co/Qwen/Qwen3-0.6B). Kuru checks both files before installing them together. No separate model server or key is needed. Installation is shared within your private Kuru data directory. The reviewer choice applies to this checkout.
 
-Local works with any chat provider. Permission review runs on your CPU. Your conversation still goes to the chat provider. Allow about 1.6 GB of working memory for the reviewer based on an Apple silicon measurement. Kuru loads the model on demand and releases it after two idle minutes.
+Local works with any chat provider. Permission review runs on your CPU. Your conversation still goes to the chat provider. Allow about 1.6 GB of working memory for the reviewer based on an Apple silicon measurement. After two minutes without a local review, Kuru unloads the model from RAM. The files stay on disk, so the next review loads them without another download.
 
 The small model handles a narrow set of direct English requests, such as “Write Ready in CHANGELOG.md.” It can review simple documentation writes and a few inspection commands. Shell permissions still apply. Other requests go to you. If the download is canceled or the model is missing, busy, uncertain or damaged, Kuru asks you instead of sending the review to another service.
 
