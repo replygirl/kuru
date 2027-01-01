@@ -935,6 +935,10 @@ redirection and command chains require a human when no existing rule applies.
 Sensitive, incomplete or oversized evidence returns to the prompt. A fast
 classification and at most one supported deeper pass share an eight-second
 deadline. Changing review settings invalidates an in-flight decision.
+A ticket to join the running turn or a response to a public question
+invalidates the original review intent for that turn and its workers. The
+classifier receives no follow-up text. Separate queued turns retain their
+own review eligibility.
 Automatic approval covers only the held call, with no saved grant. The last
 32 observations contain typed outcomes, timing and usage without request text.
 Token totals stay unknown if a pass failed or was interrupted.

@@ -820,6 +820,8 @@ Use **F5** and **Tab** to reach **Review**, or type `/permissions review`. Selec
 
 Kuru saves mode, reviewer and guidance privately on this machine for this checkout. When you change reviewers, Kuru uses the new reviewer for requests you submit afterward. If a queued request was submitted under a different reviewer, Kuru asks you about unresolved actions. Switching conversations clears the review history and resets host shell review to **Ask me**, even in the same terminal.
 
+**Changing a request mid-turn.** Adding a message to the running turn cancels any automatic review in progress. So does answering or dismissing a part’s question. Kuru keeps the new text out of that turn’s permission review and asks you about unresolved actions for the rest of that turn, even if you withdraw the message. Use **F9** to queue a separate turn without interrupting the current review. Your next turn uses your saved settings.
+
 Guidance such as “Ask me before editing generated files” helps the reviewer interpret the request. Use a permission rule for a requirement that must hold even if the reviewer makes a mistake.
 
 **What the reviewer sees.** A review can send your current request, guidance, exact operation, target, arguments (including proposed file contents) and applicable shell privileges to the selected service. Keep secrets out of guidance. Kuru checks for sensitive data, rejects oversized inputs and leaves conversation history, private part memories and tool results out of the review prompt. The reviewer has no tools. Provider usage or charges may apply. The history shows review usage separately from the conversation estimate.

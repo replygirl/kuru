@@ -158,6 +158,7 @@ pub enum Reason {
     Unavailable,
     Timeout,
     Changed,
+    InputChanged,
 }
 
 impl Reason {
@@ -181,6 +182,7 @@ impl Reason {
             Self::Unavailable => "reviewer unavailable",
             Self::Timeout => "review timed out",
             Self::Changed => "review settings changed",
+            Self::InputChanged => "turn input changed",
         }
     }
 }
@@ -249,6 +251,7 @@ pub(super) struct Turn {
     session: Arc<ReviewSession>,
     reviewer: Arc<dyn Reviewer>,
     intent: Option<String>,
+    input_changed: crate::ParallelReadCancellation,
 }
 
 impl ApprovalSender {
@@ -263,10 +266,17 @@ impl ApprovalSender {
         self.review = Some(Arc::new(Turn {
             session,
             reviewer,
+            input_changed: Default::default(),
             intent: (intent.len() <= MAX_EVIDENCE && !intent.trim().is_empty())
                 .then(|| intent.to_owned()),
         }));
         self
+    }
+
+    /// The inbox can retire the original request for this turn and all its
+    /// workers without retaining the prompt or the approval channel.
+    pub fn review_cancellation(&self) -> Option<crate::ParallelReadCancellation> {
+        self.review.as_ref().map(|turn| turn.input_changed.clone())
     }
 }
 
@@ -443,7 +453,9 @@ impl Turn {
             arguments: call.arguments,
             shell: shell.as_ref().map(|(_, description)| description.as_str()),
         };
-        record.reason = if self.intent.is_none() {
+        record.reason = if self.input_changed.is_cancelled() {
+            Reason::InputChanged
+        } else if self.intent.is_none() {
             Reason::Sensitive
         } else if matches!(shell, Some((ShellProfile::Unrestricted, _)))
             && !selected.unrestricted_shell
@@ -465,6 +477,7 @@ impl Turn {
                 let reason = tokio::select! {
                     biased;
                     _ = approval.sender.closed() => return None,
+                    () = self.input_changed.cancelled() => break Reason::InputChanged,
                     _ = settings.changed() => break Reason::Changed,
                     _ = tokio::time::sleep_until(deadline) => break Reason::Timeout,
                     result = record.assess(self.reviewer.as_ref(), &evidence, pass) => result,
@@ -482,7 +495,9 @@ impl Turn {
             return Some(Reason::Changed);
         };
         record.elapsed = start.elapsed();
-        if settings.has_changed().unwrap_or(true) {
+        if self.input_changed.is_cancelled() {
+            record.reason = Reason::InputChanged;
+        } else if settings.has_changed().unwrap_or(true) {
             record.reason = Reason::Changed;
         } else if record.passes > 0 && record.elapsed >= DECISION_DEADLINE {
             // The last poll or a wait for the history lock can cross the limit.

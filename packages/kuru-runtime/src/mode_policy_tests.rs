@@ -79,9 +79,6 @@ impl Provider for ScriptedProvider {
         let deliberate = request.instructions.contains("Phase: deliberate");
         let speak = request.instructions.contains("Phase: speak and act");
         let calls = match self.script {
-            Script::ProposeTool if speak => {
-                self.proposal.lock().unwrap().take().into_iter().collect()
-            }
             Script::DeliberatePeer if deliberate => vec![ToolCall {
                 id: "direct-edge".into(),
                 name: "peer_send".into(),
@@ -112,6 +109,9 @@ impl Provider for ScriptedProvider {
                     name: "ask_user".into(),
                     arguments: json!({"question":"Original wording?"}),
                 }]
+            }
+            Script::ProposeTool | Script::SpeakingQuestion if speak => {
+                self.proposal.lock().unwrap().take().into_iter().collect()
             }
             Script::SpeakingHeldShell
                 if speak && !self.speaking_call_issued.swap(true, Ordering::SeqCst) =>

@@ -328,6 +328,58 @@ async fn real_pty_permission_change_interrupts_an_outstanding_review() -> Result
     .await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_pty_correction_retires_only_the_pending_auto_review() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let sandbox = Sandbox::warmed().await?;
+        let target = sandbox.project.join("guide.md");
+        let peer = Arc::new(Peer::default());
+        peer.hold.store(true, Ordering::SeqCst);
+        let _server = serve(&sandbox, peer.clone()).await?;
+        let mut term = open(&sandbox, 35, 120)?;
+        term.send(format!("{REQUEST}\r").as_bytes())?;
+        term.wait("initial review in flight", READY_TIMEOUT, |_| {
+            Ok(!peer.reviews.lock().unwrap().is_empty())
+        })?;
+        term.send(b"Only inspect. Do not write.\r")?;
+        term.wait_composer_frame(&["Waiting to join 1"], READY_TIMEOUT)?;
+        peer.hold.store(false, Ordering::SeqCst);
+        peer.resume.notify_one();
+        term.wait("refer the interrupted write", READY_TIMEOUT, |term| {
+            ensure!(
+                !target.exists(),
+                "a stale approval wrote guide.md after correction"
+            );
+            Ok(term.screen().contains("Permission request"))
+        })?;
+        term.wait_composer_frame(&["1 once", "turn input changed"], READY_TIMEOUT)?;
+        term.send(b"\x1b4")?;
+        term.wait_composer_frame(
+            &["↵ send", "you · added", "PERMISSION_FINAL"],
+            READY_TIMEOUT,
+        )?;
+        ensure!(!target.exists());
+        assert_eq!(peer.reviews.lock().unwrap().len(), 1);
+
+        term.send(format!("{REQUEST}\r").as_bytes())?;
+        term.wait("fresh approval", READY_TIMEOUT, |_| Ok(target.exists()))?;
+        term.wait_composer_frame(&["↵ send", "PERMISSION_FINAL"], READY_TIMEOUT)?;
+        assert_eq!(std::fs::read_to_string(target)?, "approved");
+        let reviews = peer.reviews.lock().unwrap();
+        assert_eq!(reviews.len(), 2);
+        ensure!(
+            reviews
+                .iter()
+                .all(|r| !r.to_string().contains("Only inspect"))
+        );
+        drop(reviews);
+        term.send(b"/quit\r")?;
+        term.wait_exit(EXIT_TIMEOUT)?;
+        term.assert_restored()
+    })
+    .await
+}
+
 fn close_panel(terminal: &mut Terminal) -> Result<()> {
     terminal.send(b"\x1b")?;
     terminal.wait("permission panel closed", READY_TIMEOUT, |term| {
