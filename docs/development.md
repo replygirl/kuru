@@ -3190,26 +3190,30 @@ Restart Claude Code, start a new Codex session, or reload the OpenCode project
 after adding workflows. Codex uses `$cospec-<skill>`; Claude Code uses
 `/cospec:<command>` and OpenCode uses `/cospec-<command>`.
 
-Repository permission/approval rules for these assistants are separate from
-the generated workflow files above and are authored directly, not by cospec:
-`.claude/settings.json` (project permission `allow`/`deny` rules; not listed
-in `openspec/.cospec-manifest.json`, so `mise run cospec:managed:check` never
-touches it) and `.codex/rules/agent-safe-actions.rules` (a hand-authored
-sibling of the cospec-managed `.codex/rules/cospec.rules`; Codex is expected
-to load every `*.rules` file it finds under `.codex/rules/`, per the CLI's
-own `ignore-rules`/"loaded rules from" behavior — confirm in a live Codex
-session, e.g. the "loaded N .rules files in ..." startup log line, since
-this was verified with `codex execpolicy check --rules ...` against
-explicit file paths rather than through Codex's own project-rules
-discovery). Both scope the same safe, routine git/gh/mise/cargo actions and
-explicitly exclude force pushes to `main`, release/publish automation,
-`mise exec`/`mise x` (an arbitrary-command escape hatch that would bypass
-every other deny rule), and other actions that still require an explicit
-one-time approval. Update both together when the routine command surface
-changes, and re-verify deny/forbidden coverage with `codex execpolicy check`
-before relying on a new rule — Codex's rule matcher compares whole argv
-tokens, not substrings, so a rule scoped to one task name does not cover a
-differently-named sibling task.
+Maintain `.claude/settings.json` and `.codex/rules/agent-safe-actions.rules`
+directly. Cospec owns the neighboring `.codex/rules/cospec.rules`. Keep the
+routine Git, GitHub CLI, mise and Cargo permissions in sync across assistants.
+Keep force pushes to `main`, release and publication commands, and arbitrary
+`mise exec` or `mise x` commands outside the routine grants.
+
+The three project policies share two grants for [paid evaluations](#permission-and-harness-evaluations).
+They cover `harness-evaluations.yml` and the `service=all` run of
+`permission-evaluations.yml` on `main` at `github.com/replygirl/kuru`.
+Check the approved spending budget before each dispatch. The two `match`
+examples in `agent-safe-actions.rules` record the command forms. They fix
+the repository up front and end flag parsing with `--` before the workflow
+name. Codex still forbids general `gh workflow run` commands.
+
+Keep the same literal commands in [Claude Code’s Bash rules](https://code.claude.com/docs/en/permissions)
+and the [OpenCode v2 shell rules](https://opencode.ai/docs/permissions/)
+in `opencode.jsonc`. Use no wildcards. OpenCode’s project file supplies
+only these two grants. Its other defaults and any managed policies still apply.
+
+[Codex loads trusted project rules at startup](https://developers.openai.com/codex/rules/).
+Restart Codex to pick up changes. A matching prohibition takes precedence
+over a grant, even a longer one. Check both rule files together with
+`codex execpolicy check --rules .codex/rules/cospec.rules --rules .codex/rules/agent-safe-actions.rules -- <command>`.
+This tests the command without executing it.
 
 ## Dependency and release updates
 

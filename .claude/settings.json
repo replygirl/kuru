@@ -49,6 +49,8 @@
 
       "Bash(gh run rerun:*)",
       "Bash(gh run download:*)",
+      "Bash(gh --repo github.com/replygirl/kuru workflow run --ref main -- harness-evaluations.yml)",
+      "Bash(gh --repo github.com/replygirl/kuru workflow run --ref main --raw-field service=all -- permission-evaluations.yml)",
 
       "Bash(mise run:*)",
       "Bash(mise install:*)",
