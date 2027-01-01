@@ -87,15 +87,19 @@ pub(crate) async fn body(response: Response) -> Result<Vec<u8>> {
     bounded_body(response).await
 }
 
-pub(crate) async fn bounded_body(mut response: Response) -> Result<Vec<u8>> {
+pub(crate) async fn bounded_body(response: Response) -> Result<Vec<u8>> {
+    body_with_limit(response, MAX_BYTES).await
+}
+
+pub(crate) async fn body_with_limit(mut response: Response, limit: usize) -> Result<Vec<u8>> {
     ensure!(
-        response.content_length().unwrap_or(0) <= MAX_BYTES as u64,
+        response.content_length().unwrap_or(0) <= limit as u64,
         "HTTP response exceeds size limit"
     );
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         ensure!(
-            bytes.len() + chunk.len() <= MAX_BYTES,
+            bytes.len() + chunk.len() <= limit,
             "HTTP response exceeds size limit"
         );
         bytes.extend_from_slice(&chunk);

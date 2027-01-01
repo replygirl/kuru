@@ -188,10 +188,94 @@ impl Measured {
     }
 }
 
+// Read the billing fields from the wire so duplicate cache counts cannot
+// collapse into a single value before validation.
+pub(super) fn charge(kind: Kind, bytes: &[u8], input: u64, output: u64) -> Result<u64> {
+    ensure!(
+        input > 0 && input <= INPUT && output <= INPUT,
+        "unexpected decision usage"
+    );
+    if matches!(kind, Kind::Jev) {
+        return Ok(input * 42);
+    }
+    #[derive(Deserialize)]
+    struct Billing {
+        usage: Object<Usage>,
+    }
+    #[derive(Deserialize)]
+    struct Usage {
+        input_tokens_details: Object<Cache>,
+    }
+    #[derive(Deserialize)]
+    struct Cache {
+        cached_tokens: u64,
+        cache_write_tokens: u64,
+    }
+    let Object(billing) = serde_json::from_slice::<Object<Billing>>(bytes)?;
+    let Object(cache) = billing.usage.0.input_tokens_details;
+    let standard = input
+        .checked_sub(cache.cached_tokens)
+        .and_then(|n| n.checked_sub(cache.cache_write_tokens))
+        .context("inconsistent cache counts")?;
+    Ok(standard * 100 + cache.cached_tokens * 10 + cache.cache_write_tokens * 125)
+}
+
+// Historical requests need to rename grouped answers before the shipping
+// decoder can read them. Reject repeated keys at every depth before that
+// projection, including escaped spellings of an earlier key.
+struct Unique(Value);
+
+impl<'de> Deserialize<'de> for Unique {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        struct Read;
+        impl<'de> de::Visitor<'de> for Read {
+            type Value = Unique;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON with unique field names")
+            }
+            fn visit_map<M: de::MapAccess<'de>>(self, mut map: M) -> Result<Unique, M::Error> {
+                let mut fields = serde_json::Map::new();
+                while let Some((name, Unique(value))) = map.next_entry::<String, Unique>()? {
+                    if fields.insert(name, value).is_some() {
+                        return Err(de::Error::custom("duplicate decision field"));
+                    }
+                }
+                Ok(Unique(Value::Object(fields)))
+            }
+            fn visit_seq<S: de::SeqAccess<'de>>(self, mut seq: S) -> Result<Unique, S::Error> {
+                let mut items = Vec::new();
+                while let Some(Unique(value)) = seq.next_element()? {
+                    items.push(value);
+                }
+                Ok(Unique(Value::Array(items)))
+            }
+            fn visit_unit<E>(self) -> Result<Unique, E> {
+                Ok(Unique(Value::Null))
+            }
+            fn visit_bool<E>(self, value: bool) -> Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+            fn visit_str<E>(self, value: &str) -> Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+            fn visit_i64<E>(self, value: i64) -> Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+            fn visit_u64<E>(self, value: u64) -> Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+            fn visit_f64<E>(self, value: f64) -> Result<Unique, E> {
+                Ok(Unique(value.into()))
+            }
+        }
+        input.deserialize_any(Read)
+    }
+}
+
 // Bind answers by name even when the wire order is reversed. Pass each
 // choice through the shipping parser, while charging the envelope only once.
 pub(super) fn parse(kind: Kind, variant: Variant, bytes: &[u8]) -> Result<Measured> {
-    let mut body: Value = serde_json::from_slice(bytes)?;
+    let Object(Unique(mut body)) = serde_json::from_slice(bytes)?;
     let usage = &body["usage"];
     let input = usage["input_tokens"]
         .as_u64()
@@ -199,26 +283,11 @@ pub(super) fn parse(kind: Kind, variant: Variant, bytes: &[u8]) -> Result<Measur
     let output = usage["output_tokens"]
         .as_u64()
         .context("missing output count")?;
-    ensure!(
-        input > 0 && input <= INPUT && output <= INPUT,
-        "unexpected decision usage"
-    );
+    let cost = charge(kind, bytes, input, output)?;
     let mut answers = BTreeMap::new();
     let companion = matches!(variant, Variant::Companion | Variant::Holdout);
-    let cost = match kind {
+    match kind {
         Kind::OpenAi => {
-            let details = &usage["input_tokens_details"];
-            let reads = details["cached_tokens"]
-                .as_u64()
-                .context("missing cached count")?;
-            let writes = details["cache_write_tokens"]
-                .as_u64()
-                .context("missing write count")?;
-            let standard = input
-                .checked_sub(reads)
-                .and_then(|n| n.checked_sub(writes))
-                .context("inconsistent cache counts")?;
-            let cost = standard * 100 + reads * 10 + writes * 125;
             if companion {
                 let decision = kind.decode(bytes, true)?;
                 return Ok(Measured {
@@ -237,7 +306,6 @@ pub(super) fn parse(kind: Kind, variant: Variant, bytes: &[u8]) -> Result<Measur
                 let name = a["name"].as_str().context("unnamed answer")?.to_string();
                 ensure!(answers.insert(name, a.take()).is_none(), "duplicate answer");
             }
-            cost
         }
         Kind::Jev => {
             answers.extend(std::mem::take(
@@ -245,9 +313,8 @@ pub(super) fn parse(kind: Kind, variant: Variant, bytes: &[u8]) -> Result<Measur
                     .as_object_mut()
                     .context("expected answer map")?,
             ));
-            input * 42
         }
-    };
+    }
     let checks = if companion {
         let mut probability = |name: &str| -> Result<f64> {
             let a = answers.remove(name).context("missing companion")?;

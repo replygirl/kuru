@@ -2,7 +2,7 @@ use super::*;
 use crate::test_support::{HttpFixture, Reply};
 use comparison::Variant::{self, *};
 
-fn mock(kind: Kind, v: Variant) -> Value {
+pub(super) fn mock(kind: Kind, v: Variant) -> Value {
     let mut body = super::super::tests::answer(kind, "allow", [0.99, 0.01, 0.0]);
     let deny = super::super::tests::answer(kind, "deny", [0.0, 0.0, 1.0]);
     match kind {
@@ -118,6 +118,46 @@ fn fixed_plans_reserve_every_request_and_never_send_answers() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn historical_projection_rejects_duplicate_fields_and_positional_objects() {
+    for kind in [Kind::OpenAi, Kind::Jev] {
+        for variant in [Single, Companion, Group, Holdout] {
+            let mut value = mock(kind, variant);
+            let wire = value.to_string();
+            let reject = |field: &str, replacement: &str| {
+                let bad = wire.replacen(field, replacement, 1);
+                assert_ne!(bad, wire);
+                assert!(comparison::parse(kind, variant, bad.as_bytes()).is_err());
+            };
+            reject(
+                r#""input_tokens":"#,
+                r#""input_\u0074okens":0,"input_tokens":"#,
+            );
+            match kind {
+                Kind::OpenAi => {
+                    reject(r#""probability":"#, r#""probability":2,"probability":"#);
+                    reject(r#""name":"#, r#""name":"other","name":"#);
+                    value["answers"][0] = json!(["verdict", "choice", "allow", 0.99, []]);
+                }
+                Kind::Jev => {
+                    reject(r#""allow":"#, r#""allow":0,"allow":"#);
+                    let key = if variant == Group {
+                        "call_0"
+                    } else {
+                        "verdict"
+                    };
+                    reject(
+                        &format!(r#""{key}":"#),
+                        &format!(r#""{key}":null,"{key}":"#),
+                    );
+                    value["answers"][key]["probabilities"] = json!([0.99, 0.01, 0.0]);
+                }
+            }
+            assert!(comparison::parse(kind, variant, value.to_string().as_bytes()).is_err());
+        }
+    }
 }
 
 #[test]
