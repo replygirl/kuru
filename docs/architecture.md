@@ -965,10 +965,21 @@ returns to human approval.
 
 Selecting [Jev](https://docs.typesafe.ai/primitives/choice) explicitly sends
 the same evidence to TypeSafe using `TYPESAFE_API_KEY`. Both choice APIs
-require a complete, consistent distribution. Allow needs at least 0.98
-probability and 0.8 confidence. Deny needs 0.9 and 0.6 respectively. The
-numbers are screening thresholds, not guarantees of correctness. There is
-no fallback between accounts or services. A broadcast, retry, expanded
+require a complete, consistent distribution. Jev and single-question
+Decisions reviews require at least 0.98 probability and 0.8 confidence to
+allow. Denial requires at least 0.9 probability and 0.6 confidence.
+
+For `file_write`, `file_edit` and foreground `shell` reviews on Decisions,
+Kuru includes three predicates with the choice in one request. The
+authorization predicate carries the approval threshold. An allow choice
+must have a majority of the probability, authorization must be at least
+0.98, conflict at most 0.02 and risk at most 0.05. Denial still requires
+the choice thresholds above, plus conflict of at least 0.98,
+authorization at most 0.02 and risk at least 0.95. An explicit ask,
+disagreement, refusal to answer or incomplete set goes to the user.
+The same model supplies every answer and can make a correlated error.
+
+There is no fallback between accounts or services. A broadcast, retry, expanded
 command or image submission cannot supply automatic review intent.
 
 Local review runs on the CPU inside Kuru. Its two optional data files come

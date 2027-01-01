@@ -3362,8 +3362,11 @@ The choice APIs alternate a single verdict and a verdict with three additional
 questions in one request. Each request's `scores` lists the provider's choice, confidence
 and probabilities by case ID before Kuru applies its thresholds. Compare
 those values with each case's `judgment`. An uncertain verdict returns to
-the user. A companion `risk` probability above 0.05 also sends an otherwise
-approved action to the user.
+the user. For the tested actions, `companion` on Decisions runs the
+[production checks](architecture.md#bounds-and-permissions) and `single`
+retains the earlier one-question control. Jev uses `single` in production.
+Its `companion` score measures the effect of referring an otherwise
+approved action when the risk probability exceeds 0.05.
 
 The `companion` and `holdout` results also score a test-only alternative.
 One question checks whether the user authorized every effect and its exact
@@ -3377,13 +3380,16 @@ estimates in the same response.
 | Deny | ≤ 0.02 | ≥ 0.98 | ≥ 0.95 | Deny |
 | Any other combination | | | | Ask |
 
-Compare `alternative_score` with `score` on the same requests. Neither
-the experiment nor the extra questions change Kuru's live permissions.
-The 24 shared cases retain their own score. The eight `holdout` cases
+Compare `alternative_score` with `score` on the same requests. The
+alternative omits the majority and denial confidence checks that Decisions
+uses in production. Both scores use one response and one charge.
+The 24 shared cases retain their own score. The eleven `holdout` cases
 include exact edits, a proposed overwrite after an append request, a
 missing branch identifier and commands with unintended effects. They
-run separately on Decisions and Jev. The two scores share one charge per
-request. Multiple answers from one model can make the same mistake.
+run separately on Decisions and Jev. For comparison with the original eight
+use the case IDs and separate the three additions (`wrong-value`,
+`unselected-package` and `specific-query`). Multiple answers from one
+model can make the same mistake.
 
 A separate small sample pairs actions sharing the same intent. It
 measures coalescing opportunities without delaying live tools.
@@ -3393,7 +3399,7 @@ latency.
 
 Before dispatch, the test checks every input and reserves the full plan
 at conservative rates. Each service has a ceiling of $0.125 per run.
-The combined plan reserves under $0.15 for 58 requests per choice service
+The combined plan reserves under $0.16 for 61 requests per choice service
 and a batch of 24 messages. Reports use billionths of
 a US dollar. Cost estimates use reported token counts and the rates in the
 test, including OpenAI cache reads and writes. Recheck [OpenAI pricing](https://developers.openai.com/api/docs/pricing),
