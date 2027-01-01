@@ -66,6 +66,80 @@ fn permission_conflict_keeps_a_stale_terminal_explicit_until_reload() -> Result<
 }
 
 #[test]
+fn permission_session_switch_retires_host_consent_and_pending_controls() -> Result<()> {
+    use kuru_connectors::permissions::review::{
+        PermissionMode, ReviewSession, ReviewSettings, ReviewSource,
+    };
+    let mut view = fixture();
+    let session = ReviewSession::new(ReviewSettings {
+        unrestricted_shell: true,
+        source: ReviewSource::Jev,
+        guidance: "Review notes first.".into(),
+        ..Default::default()
+    })?;
+    view.automatic.session = Some(session.clone());
+    view.permission_rows = Some(Vec::new());
+    view.automatic.confirm = Some(automatic::Confirm::HostShell);
+    view.select_session(view.session.clone());
+    assert!(session.settings().unrestricted_shell);
+    view.select_session("different".into());
+    assert_eq!(session.mode(), PermissionMode::Explicit);
+    let active = view.automatic.session.as_ref().unwrap();
+    assert!(!Arc::ptr_eq(active, &session));
+    let settings = active.settings();
+    assert!(active.recent().is_empty() && !settings.unrestricted_shell);
+    assert_eq!(settings.mode, PermissionMode::Auto);
+    assert_eq!(settings.source, ReviewSource::Jev);
+    assert_eq!(settings.guidance, "Review notes first.");
+    assert!(view.permission_rows.is_none() && view.automatic.confirm.is_none());
+    Ok(())
+}
+
+#[test]
+fn permission_prompt_cannot_confirm_or_edit_a_hidden_panel() -> Result<()> {
+    use kuru_connectors::permissions::review::ReviewSession;
+    let mut view = fixture();
+    view.automatic.session = Some(ReviewSession::new(Default::default())?);
+    view.permission_rows = Some(Vec::new());
+    view.automatic.select(automatic::Tab::Review);
+    view.automatic.confirm = Some(automatic::Confirm::Jev);
+    let confirm = || TerminalEvent::Key(key(KeyCode::F(2)));
+    paint(&mut view, 120, 35);
+    assert_eq!(view.targets.confirmation, Some(KeyAction::GrantConfirm));
+    view.permission_prompt = Some(PermissionPrompt {
+        display: PermissionDisplay {
+            label: "native file write".into(),
+            scope: "notes.txt".into(),
+            preview: "preview".into(),
+            rememberable: true,
+            remember_disabled_reason: None,
+        },
+        whole_tool: false,
+        scroll: 0,
+    });
+    assert_eq!(view.terminal_event(confirm()).1, None);
+    paint(&mut view, 120, 35);
+    assert_eq!(view.terminal_event(confirm()).1, None);
+    view.automatic.confirm = None;
+    view.automatic.editor = Some(automatic::Editor {
+        value: String::new(),
+        cursor: 0,
+    });
+    view.terminal_event(TerminalEvent::Key(key(KeyCode::Char('x'))));
+    view.terminal_event(TerminalEvent::Paste("hidden".into()));
+    assert!(view.automatic.editor.take().unwrap().value.is_empty());
+    view.automatic.confirm = Some(automatic::Confirm::Jev);
+    view.permission_prompt = None;
+    assert_eq!(view.terminal_event(confirm()).1, None);
+    paint(&mut view, 120, 35);
+    assert_eq!(
+        view.terminal_event(confirm()).1.as_deref(),
+        Some("/permissions confirm")
+    );
+    Ok(())
+}
+
+#[test]
 fn permission_panel_clicks_select_visible_rows_and_preserve_the_draft() -> Result<()> {
     use crate::ui::automatic::Tab;
     use kuru_connectors::permissions::review::ReviewSession;

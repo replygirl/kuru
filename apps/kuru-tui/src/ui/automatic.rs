@@ -78,10 +78,14 @@ pub(super) struct Editor {
     pub(super) cursor: usize,
 }
 
-pub(super) fn attach(turn: Admitted, harness: &Harness, session: Arc<ReviewSession>) -> Admitted {
+pub(super) fn attach(
+    turn: Admitted,
+    harness: &Harness,
+    session: Arc<ReviewSession>,
+    source: ReviewSource,
+) -> Admitted {
     // A recipient change revokes pending review. Only the next local user
     // submission can give the new recipient access to that submission.
-    let source = session.settings().source;
     let reviewer = match source {
         ReviewSource::Provider => harness.permission_reviewer(),
         ReviewSource::Jev => kuru_connectors::review_transport::jev(),
@@ -151,6 +155,30 @@ fn history_row(row: &Observation) -> String {
 }
 
 impl Panel {
+    pub(super) fn submission_source(&self) -> Option<ReviewSource> {
+        let settings = self.session.as_ref()?.settings();
+        (settings.mode == PermissionMode::Auto).then_some(settings.source)
+    }
+
+    pub(super) fn switch_session(&mut self) {
+        self.select(Tab::Grants);
+        let Some(previous) = self.session.take() else {
+            return;
+        };
+        let mut settings = previous.settings();
+        settings.unrestricted_shell = false;
+        // Retire outstanding handles before exposing a fresh, empty history.
+        // A failed handoff leaves this terminal on ordinary human prompts.
+        self.session = previous
+            .configure(ReviewSettings {
+                mode: PermissionMode::Explicit,
+                ..Default::default()
+            })
+            .and_then(|()| ReviewSession::new(settings))
+            .ok();
+        self.unavailable = self.session.is_none();
+    }
+
     pub(super) fn mode(&self) -> Option<&'static str> {
         self.session
             .as_ref()

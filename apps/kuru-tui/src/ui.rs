@@ -507,6 +507,10 @@ impl View {
     fn select_session(&mut self, session: String) {
         if self.session != session {
             self.cancel_recall();
+            self.automatic.switch_session();
+            self.permission_rows = None;
+            self.permission_selected = 0;
+            self.permission_detail_scroll = 0;
             self.edits = edit::Edits::default();
             self.images = Default::default();
             self.review = None;
@@ -1706,6 +1710,9 @@ impl View {
                     prompt.scroll = prompt.scroll.saturating_add(1);
                     return None;
                 }
+                // The tool decision covers the inspector. Never pass a
+                // confirmation or editor keystroke to the hidden panel.
+                KeyAction::Unbound if self.permission_rows.is_some() => return None,
                 KeyAction::Unbound => {}
                 _ if key.kind != KeyEventKind::Press => return None,
                 action => return self.decision_answer(action),
@@ -4318,7 +4325,14 @@ where
                 let local=own && !retry;
                 let prepared=if local { view.queue.take_prepared(turn.id(), &view.session, turn.text()) } else {Ok(None)};
                 let mut visible=turn.text().to_owned();
+                let mut session=None;
                 let (expanded,images)=match prepared {
+                    Ok(Some(queue::Prepared::Review(source)))=>{
+                        if turn.channel_input().is_none() && view.automatic.submission_source()==Some(source) {
+                            session=view.automatic.session.clone().map(|s|(s,source));
+                        }
+                        (None,None)
+                    }
                     Ok(Some(queue::Prepared::Expanded(text)))=>{
                         visible.clone_from(&text);
                         (Some(text),None)
@@ -4369,11 +4383,10 @@ where
                 let tx=tx.clone();
                 let respondent=own.then(||questions.start(None));
                 let review=(local && routed).then(||reviews.start());
-                let session = view.automatic.session.clone().filter(|_|local && expanded.is_none() && images.is_none() && turn.channel_input().is_none());
                 job=Some(tokio::spawn(crate::authentication::routes::scoped(review, async move {
                     let mut harness=harness.lock().await;
                     let turn = match session {
-                        Some(session)=>automatic::attach(turn,&harness,session),
+                        Some((session,source))=>automatic::attach(turn,&harness,session,source),
                         None=>turn,
                     };
                     let id=turn.id().to_string();

@@ -8,6 +8,7 @@ struct Peer {
     reviews: Mutex<Vec<Value>>,
     disclosed: AtomicBool,
     hold: AtomicBool,
+    pause_speaker: AtomicBool,
     resume: tokio::sync::Notify,
 }
 
@@ -30,7 +31,11 @@ async fn complete(State(peer): State<Arc<Peer>>, Json(request): Json<Value>) -> 
     if request.to_string().contains(GUIDE) {
         peer.disclosed.store(true, Ordering::SeqCst);
     }
-    let acts = system.contains("Phase: speak and act");
+    let mut acts = system.contains("Phase: speak and act");
+    if acts && peer.pause_speaker.swap(false, Ordering::SeqCst) {
+        let _ = tokio::time::timeout(READY_TIMEOUT, peer.resume.notified()).await;
+        acts = false;
+    }
     permission_response(
         PermissionProvider {
             tool: "file_write".into(),
@@ -71,10 +76,50 @@ fn open(sandbox: &Sandbox, rows: u16, cols: u16) -> Result<Terminal> {
         .args(["--model", "fixture", "--mode", "freudian", "--config"])
         .arg(sandbox.root.path().join("auto.toml"))
         .env("KURU_FIXTURE_KEY", "fixture")
+        .env_remove("TYPESAFE_API_KEY")
         .env("KURU_REDUCED_MOTION", "1");
     let mut term = Terminal::spawn(command, rows, cols)?;
     term.wait_text_with_timeout(&["↵ send"], &[], sandbox.startup_timeout)?;
     Ok(term)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_pty_queued_action_cannot_follow_a_later_reviewer_change() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let sandbox = Sandbox::warmed().await?;
+        let peer = Arc::new(Peer::default());
+        let _server = serve(&sandbox, peer.clone()).await?;
+        let mut term = open(&sandbox, 35, 120)?;
+        term.send(b"/permissions reviewer jev\r")?;
+        term.wait_composer_frame(&["Use Jev", "F2 confirm", "file contents"], READY_TIMEOUT)?;
+        term.send(b"\x1bOQ")?;
+        term.wait_text(&["Jev selected"], &["F2 confirm"])?;
+        close_panel(&mut term)?;
+        peer.pause_speaker.store(true, Ordering::SeqCst);
+        term.send(b"Explain the project.\r")?;
+        term.wait("first speaker waiting", READY_TIMEOUT, |_| {
+            Ok(!peer.pause_speaker.load(Ordering::SeqCst))
+        })?;
+        term.send(format!("{REQUEST}\x1b[20~").as_bytes())?;
+        term.wait_text(&["Queued 1"], &[])?;
+        term.send(b"/permissions reviewer provider\r")?;
+        term.wait_text(&["Current provider", "applies to your next request"], &[])?;
+        peer.resume.notify_one();
+        term.wait("manual review of queued action", READY_TIMEOUT, |term| {
+            ensure!(
+                peer.reviews.lock().unwrap().is_empty(),
+                "queued review changed recipient"
+            );
+            Ok(term.screen().contains("Permission request") && term.screen().contains("1 once"))
+        })?;
+        term.send(b"\x1b4")?;
+        term.wait_composer_frame(&["↵ send", "PERMISSION_FINAL"], READY_TIMEOUT)?;
+        ensure!(!sandbox.project.join("guide.md").exists());
+        term.send(b"/quit\r")?;
+        term.wait_exit(EXIT_TIMEOUT)?;
+        term.assert_restored()
+    })
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -168,6 +213,20 @@ async fn real_pty_auto_review_writes_once_and_explicit_persists_across_reopen() 
         )?;
         first.send(b"\x1bOQ")?;
         first.wait_text(&["Host shell review on for this session"], &[])?;
+        close_panel(&mut first)?;
+        first.send(b"/new\r")?;
+        first.wait_composer_frame(&["Created session", "↵ send"], READY_TIMEOUT)?;
+        first.send(b"/permissions review\r")?;
+        first.wait_text(
+            &[
+                "Mode · Auto",
+                "Host shell · Ask me",
+                "Guidance · Set privately",
+            ],
+            &[GUIDE],
+        )?;
+        first.send(b"\t")?;
+        first.wait_text(&["No automatic reviews"], &["Allowed ·", GUIDE])?;
         close_panel(&mut first)?;
         first.send(b"/permissions explicit\r")?;
         first.wait_text(&["Explicit permissions"], &[])?;

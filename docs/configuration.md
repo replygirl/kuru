@@ -843,7 +843,9 @@ Use **F5** and **Tab** to reach **Review**, or type `/permissions review`. Selec
 | `/permissions shell ask` | Stop automatic review of unrestricted commands. |
 | `/permissions history` | Inspect up to 32 recent outcomes, reasons, elapsed times and reported token counts. Delete clears this in-memory list. |
 
-Kuru saves mode, reviewer and guidance privately on this machine for this checkout. A changed reviewer takes effect with your next request. Guidance such as “Ask me before editing generated files” helps the reviewer interpret the request. Use a permission rule for a requirement that must hold even if the reviewer makes a mistake.
+Kuru saves mode, reviewer and guidance privately on this machine for this checkout. When you change reviewers, Kuru uses the new reviewer for requests you submit afterward. If a queued request was submitted under a different reviewer, Kuru asks you about unresolved actions. Switching conversations clears the review history and resets host shell review to **Ask me**, even in the same terminal.
+
+Guidance such as “Ask me before editing generated files” helps the reviewer interpret the request. Use a permission rule for a requirement that must hold even if the reviewer makes a mistake.
 
 **What the reviewer sees.** A review can send your current request, guidance, exact operation, target, arguments (including proposed file contents) and applicable shell privileges to the selected service. Keep secrets out of guidance. Kuru checks for sensitive data, rejects oversized inputs and leaves conversation history, private part memories and tool results out of the review prompt. The reviewer has no tools. Provider usage or charges may apply. The history shows review usage separately from the conversation estimate.
 

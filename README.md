@@ -154,8 +154,10 @@ kuru --provider responses --model MODEL_ID
 ```
 
 Use `kuru --help` for current CLI flags and commands. Configuration can live at
-user, ancestor project-directory, and explicit local scope. Writes and shell
-execution require approval by default. Approved commands use the
+user, ancestor project-directory, and explicit local scope. In interactive chat,
+[Auto](docs/configuration.md#automatic-review) can approve a requested
+write once. Use `/permissions explicit` to handle unresolved actions yourself.
+Unrestricted shell commands ask you by default. Approved commands use the
 [unrestricted shell profile](docs/configuration.md#shell-profiles) unless
 you select another. [Configuration](docs/configuration.md)
 describes permissions, budgets, models, MCP servers and external agents.
