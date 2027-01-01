@@ -105,6 +105,7 @@ struct JevAnswers {
     verdict: Answer<Distribution>,
 }
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
 #[serde(deny_unknown_fields)]
 struct Distribution {
     allow: f64,
@@ -119,6 +120,7 @@ struct Answer<T> {
     probabilities: T,
 }
 #[derive(Clone, Copy, Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
 #[serde(rename_all = "lowercase")]
 enum Label {
     Allow,
@@ -170,6 +172,15 @@ impl Kind {
         })
     }
     fn parse(self, bytes: &[u8]) -> Result<Assessment> {
+        let (answer, usage) = self.decode(bytes)?;
+        Ok(Assessment {
+            judgment: answer.judgment(),
+            input_tokens: Some(usage.input_tokens),
+            output_tokens: Some(usage.output_tokens),
+        })
+    }
+
+    fn decode(self, bytes: &[u8]) -> Result<(Answer<Distribution>, Tokens)> {
         let (model, answer, usage) = match self {
             Self::OpenAi => {
                 let Envelope {
@@ -225,18 +236,23 @@ impl Kind {
                 && (allow + ask + deny - 1.0).abs() < 0.001,
             "inconsistent decision probabilities"
         );
+        Ok((answer, usage))
+    }
+}
+
+impl Answer<Distribution> {
+    fn judgment(&self) -> Judgment {
         // Use the selected probability directly. Reported confidence can
         // measure distribution concentration instead of the winning score.
-        let judgment = match answer.choice {
+        match self.choice {
             Label::Ask => Judgment::Ask,
-            Label::Allow if allow >= 0.98 && answer.confidence >= 0.8 => Judgment::Allow,
-            Label::Deny if deny >= 0.9 && answer.confidence >= 0.6 => Judgment::Deny,
+            Label::Allow if self.probabilities.allow >= 0.98 && self.confidence >= 0.8 => {
+                Judgment::Allow
+            }
+            Label::Deny if self.probabilities.deny >= 0.9 && self.confidence >= 0.6 => {
+                Judgment::Deny
+            }
             _ => Judgment::Uncertain,
-        };
-        Ok(Assessment {
-            judgment,
-            input_tokens: Some(usage.input_tokens),
-            output_tokens: Some(usage.output_tokens),
-        })
+        }
     }
 }

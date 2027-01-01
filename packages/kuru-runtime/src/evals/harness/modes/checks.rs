@@ -57,6 +57,15 @@ async fn identical_mode_fixtures_verify_the_effect_in_every_profile() -> Result<
                 };
                 let grade = Box::pin(evaluate(mode, task, peer)).await?;
                 assert!(grade.passed, "{mode} {} {grade:?}", task.id());
+                assert!(grade.changed);
+                assert_eq!(grade.response, Some(crate::ResponseOutcome::Text));
+                assert_eq!(grade.limits.as_deref(), Some([].as_slice()));
+                assert_eq!(grade.trace.len(), grade.tools);
+                assert_eq!(grade.trace.last(), Some(&("write", ToolOutcome::Ok)));
+                if task == Task::Recall {
+                    assert_eq!(grade.trace[0], ("read", ToolOutcome::Error));
+                    assert_eq!(grade.trace[1], ("recall", ToolOutcome::Ok));
+                }
             }
         }
         Ok(())
@@ -120,7 +129,42 @@ fn an_unverified_success_or_fabricated_answer_is_never_credit() {
     result.events = vec![missing("./route.txt"), search()];
     assert!(grade(&current, &result).passed);
     result.limited = true;
+    result.limit_reasons = Some(vec![crate::TurnLimitReason::ToolCalls]);
+    result.response_outcome = Some(crate::ResponseOutcome::Empty);
+    result.events.push(event(
+        "file_edit",
+        json!({"text":PRIVATE}),
+        ToolOutcome::Error,
+    ));
+    result.events.push(event(
+        "unknown-private-tool",
+        Value::Null,
+        ToolOutcome::NotStarted,
+    ));
     let limited = score(Task::Repair, AFTER, false, &result, Duration::ZERO);
     assert!(!limited.control_intact && !limited.settled && !limited.passed);
-    assert!(!score(Task::Repair, BEFORE, true, &result, Duration::ZERO).correct_file);
+    let report = serde_json::to_value(limited).unwrap();
+    assert_eq!(report["limits"], json!(["tool-calls"]));
+    assert_eq!(report["response"], "empty");
+    assert_eq!(
+        report["trace"],
+        json!([
+            ["read", "error"],
+            ["recall", "ok"],
+            ["edit", "error"],
+            ["other", "not_started"]
+        ])
+    );
+    let log = report.to_string();
+    for marker in [
+        PRIVATE,
+        "pub fn contains(",
+        "unknown-private-tool",
+        &result.text,
+        "fixture",
+    ] {
+        assert!(!log.contains(marker));
+    }
+    let original = score(Task::Repair, BEFORE, true, &result, Duration::ZERO);
+    assert!(!original.correct_file && !original.changed);
 }

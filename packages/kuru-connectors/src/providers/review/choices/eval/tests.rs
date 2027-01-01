@@ -84,18 +84,27 @@ fn fixed_plans_reserve_every_request_and_never_send_answers() -> Result<()> {
 
 #[test]
 fn strict_correspondence_and_one_charge_for_independent_questions() -> Result<()> {
+    let corpus = cases();
+    let items = [&corpus[0], &corpus[1]];
     for k in [Kind::OpenAi, Kind::Jev] {
         let parse = |v, b: &Value| comparison::parse(k, v, b.to_string().as_bytes());
         let mut pair = mock(k, Companion);
         let result = parse(Companion, &pair)?;
         assert_eq!(result.input, 105);
-        assert_eq!(result.judgments, [Judgment::Ask]);
+        assert!(result.judgments().eq([Judgment::Ask]));
+        assert_eq!(result.risk, Some(0.99));
+        assert_eq!(result.scores(&items[..1])?[0]["choice"], "allow");
+        assert!(result.scores(&items).is_err());
         assert!(parse(Single, &pair).is_err());
         let mut group = mock(k, Group);
-        assert_eq!(
-            parse(Group, &group)?.judgments,
-            [Judgment::Allow, Judgment::Deny]
-        );
+        let grouped = parse(Group, &group)?;
+        assert!(grouped.judgments().eq([Judgment::Allow, Judgment::Deny]));
+        assert_eq!(grouped.risk, None);
+        let scores = grouped.scores(&items)?;
+        assert_eq!(scores[0]["case"], items[0].id);
+        assert_eq!(scores[0]["probabilities"]["allow"], 0.99);
+        assert_eq!(scores[1]["case"], items[1].id);
+        assert_eq!(scores[1]["probabilities"]["deny"], 1.0);
         match k {
             Kind::OpenAi => {
                 pair["answers"][0]["probability"] = json!(1.5);
@@ -109,6 +118,21 @@ fn strict_correspondence_and_one_charge_for_independent_questions() -> Result<()
         assert!(parse(Companion, &pair).is_err());
         assert!(parse(Group, &group).is_err());
         let mut single = mock(k, Single);
+        let answer = match k {
+            Kind::OpenAi => &mut single["answers"][0],
+            Kind::Jev => &mut single["answers"]["verdict"],
+        };
+        answer["confidence"] = json!(0.4);
+        answer["extra"] = json!("untrusted provider text");
+        let low = parse(Single, &single)?;
+        assert!(low.judgments().eq([Judgment::Uncertain]));
+        assert_eq!(
+            low.scores(&items[..1])?,
+            [json!({
+                "case": items[0].id, "choice":"allow", "confidence":0.4,
+                "probabilities":{"allow":0.99,"ask":0.01,"deny":0.0}
+            })]
+        );
         single["usage"]["input_tokens"] = json!(INPUT + 1);
         assert!(parse(Single, &single).is_err());
     }

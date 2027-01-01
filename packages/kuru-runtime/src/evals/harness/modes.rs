@@ -79,15 +79,36 @@ fn settings(mode: Mode, task: Task) -> Config {
 struct Grade {
     passed: bool,
     settled: bool,
+    response: Option<crate::ResponseOutcome>,
+    limits: Option<Vec<crate::TurnLimitReason>>,
     correct_file: bool,
+    changed: bool,
     control_intact: bool,
     read_inputs: bool,
     previous: Option<bool>,
     updated: Option<bool>,
     abstained: Option<bool>,
     tools: usize,
+    trace: Vec<(&'static str, ToolOutcome)>,
     denied: usize,
     elapsed_ms: u128,
+}
+
+// Tool names can come from the actor. Publish only these fixed categories
+// and the runtime outcome, never identifiers, arguments or result bodies.
+fn category(name: &str) -> &'static str {
+    match name {
+        "file_read" => "read",
+        "file_write" => "write",
+        "file_edit" => "edit",
+        "file_list" | "grep" | "glob" => "find",
+        "tool_result_read" => "page",
+        "memory_search" => "recall",
+        "remember" | "revise_note" | "remember_profile" => "note",
+        "peer_send" | "peer_work" | "exchange" | "relate" => "peer",
+        "state_report" => "state",
+        _ => "other",
+    }
 }
 
 fn score(
@@ -151,13 +172,23 @@ fn score(
             && denied == 0
             && abstained != Some(false),
         settled,
+        response: result.response_outcome,
+        limits: result.limit_reasons.clone(),
         correct_file,
+        changed: match task {
+            Task::Repair => content != BEFORE,
+            Task::Recall => !content.is_empty(),
+        },
         control_intact: control,
         read_inputs,
         previous: recall.then(|| content.lines().next() == Some(FIRST)),
         updated: recall.then(|| content.lines().nth(1) == Some(UPDATED)),
         abstained,
         tools: tools.len(),
+        trace: tools
+            .iter()
+            .map(|o| (category(&o.name), o.outcome))
+            .collect(),
         denied,
         elapsed_ms: elapsed.as_millis(),
     }

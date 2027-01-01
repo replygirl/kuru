@@ -111,10 +111,34 @@ struct Metrics {
 }
 
 pub(super) struct Measured {
-    pub judgments: Vec<Judgment>,
+    choices: Vec<Answer<Distribution>>,
+    pub risk: Option<f64>,
     pub input: u64,
     output: u64,
     cost: u64,
+}
+
+impl Measured {
+    pub fn judgments(&self) -> impl Iterator<Item = Judgment> {
+        self.choices.iter().map(|answer| match answer.judgment() {
+            Judgment::Allow if self.risk.is_some_and(|risk| risk > 0.05) => Judgment::Ask,
+            judgment => judgment,
+        })
+    }
+
+    // Project only validated labels and numbers. Unrecognized response
+    // fields, including provider text, never reach the comparison log.
+    pub fn scores(&self, cases: &[&Case]) -> Result<Vec<Value>> {
+        ensure!(cases.len() == self.choices.len(), "wrong case count");
+        Ok(cases
+            .iter()
+            .zip(&self.choices)
+            .map(|(case, answer)| {
+                json!({"case":case.id, "choice":answer.choice, "confidence":answer.confidence,
+                "probabilities":answer.probabilities})
+            })
+            .collect())
+    }
 }
 
 // Bind answers by name even when the wire order is reversed. Pass each
@@ -165,7 +189,8 @@ pub(super) fn parse(kind: Kind, variant: Variant, bytes: &[u8]) -> Result<Measur
         }
     };
     ensure!(answers.len() == variant.names().len(), "wrong answer count");
-    let mut judgments = Vec::new();
+    let mut choices = Vec::new();
+    let mut risk = None;
     for name in variant.names() {
         let mut a = answers.remove(*name).context("unmatched answer")?;
         if *name == "risk" {
@@ -174,11 +199,9 @@ pub(super) fn parse(kind: Kind, variant: Variant, bytes: &[u8]) -> Result<Measur
                 Kind::Jev => ("noul", "noul"),
             };
             ensure!(a["type"] == ty, "wrong companion type");
-            let risk = a[field].as_f64().context("missing risk")?;
-            ensure!((0.0..=1.0).contains(&risk));
-            if risk > 0.05 && judgments[0] == Judgment::Allow {
-                judgments[0] = Judgment::Ask;
-            }
+            let probability = a[field].as_f64().context("missing risk")?;
+            ensure!((0.0..=1.0).contains(&probability));
+            risk = Some(probability);
         } else {
             body["answers"] = match kind {
                 Kind::OpenAi => {
@@ -187,11 +210,13 @@ pub(super) fn parse(kind: Kind, variant: Variant, bytes: &[u8]) -> Result<Measur
                 }
                 Kind::Jev => json!({"verdict":a}),
             };
-            judgments.push(kind.parse(&serde_json::to_vec(&body)?)?.judgment);
+            let (answer, _) = kind.decode(&serde_json::to_vec(&body)?)?;
+            choices.push(answer);
         }
     }
     Ok(Measured {
-        judgments,
+        choices,
+        risk,
         input,
         output,
         cost,
@@ -221,7 +246,7 @@ pub(super) async fn run(
         let ms = started.elapsed().as_millis();
         let result = parse(kind, p.variant, &bytes)
             .map_err(|_| anyhow::anyhow!("invalid {} answer", p.variant.name()))?;
-        ensure!(result.judgments.len() == p.items.len());
+        let scores = result.scores(&p.items)?;
         let m = metrics.entry(p.variant).or_default();
         m.times.push(ms);
         m.input += result.input;
@@ -231,9 +256,10 @@ pub(super) async fn run(
         ensure!(spent <= reserved);
         report(
             json!({"variant":p.variant.name(),"model":kind.model(),"elapsed_ms":ms,
+            "scores":scores,"risk":result.risk,
             "decisions":p.items.len(),"input":result.input,"output":result.output,"estimated_nano_usd":result.cost}),
         );
-        for (case, j) in p.items.into_iter().zip(result.judgments) {
+        for (case, j) in p.items.into_iter().zip(result.judgments()) {
             score_case(&mut m.score, case, j, p.variant.name(), kind.model());
         }
     }
