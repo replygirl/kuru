@@ -64,6 +64,50 @@ impl Choices {
             m.review(panel);
             targets.confirmation = view.confirmation();
         } else if let Some(grants) = &view.permission_rows {
+            let control = &view.automatic;
+            if !control.message.is_empty() {
+                m.tell("Permissions", &control.message);
+            }
+            if let Some(confirm) = control.confirm {
+                m.tell(confirm.title(), confirm.description());
+                m.key("Confirm this change", GrantConfirm);
+                m.close("Cancel", GrantClose);
+                targets.confirmation = view.confirmation();
+                return Some(m);
+            }
+            if let Some(edit) = &control.editor {
+                m.tell("Private guidance", &control.detail());
+                if !edit.value.is_empty() {
+                    m.tell("Draft", &edit.value);
+                }
+                m.add("Edit guidance", Step::Edit(Field::Guidance));
+                m.key("Clear draft", GrantClear);
+                m.key("Save guidance", GrantApply);
+                m.close("Cancel", GrantClose);
+                return Some(m);
+            }
+            if control.session.is_some() {
+                m.tell("Permissions", control.mode().unwrap_or_default());
+                m.key("Next tab · Grants, Review, History", GrantTab);
+                m.key("Previous tab", GrantBack);
+                if control.tab != crate::ui::automatic::Tab::Grants {
+                    let rows = control.rows();
+                    if let Some(row) = rows.get(control.index) {
+                        m.tell(control.tab.name(), row);
+                    }
+                    m.tell("Details", &control.detail());
+                    if !rows.is_empty() {
+                        m.arrows(control.index, rows.len(), GrantPrevious, GrantNext);
+                    }
+                    if control.tab == crate::ui::automatic::Tab::Review {
+                        m.key("Change selected setting", GrantApply);
+                    } else if !rows.is_empty() {
+                        m.key("Clear review history", Revoke);
+                    }
+                    m.close("Close", GrantClose);
+                    return Some(m);
+                }
+            }
             m.tell("Permission grants", &format!("{} entries", grants.len()));
             if let Some(row) = grants.get(view.permission_selected) {
                 m.tell(

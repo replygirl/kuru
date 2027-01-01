@@ -206,7 +206,7 @@ use its summary. Tool results stay out of the public transcript.
 
 ## Built-in tools
 
-A [`[[permissions]]` rule](./configuration#tool-permissions) can `allow`, `ask`, or `deny` any of these by exact name, and can additionally pattern-match file mutations — `file_write`, `file_edit` (sharing `file_write`'s selector), and `file_delete` — by anchored, project-relative path. Absent a matching rule, reads and listing stay allowed; `file_write`/`file_edit`/`file_delete` fall back to `allow_write`, while `shell` and `web_fetch` ask for approval. Add an explicit `deny` rule to refuse a tool outright.
+A [`[[permissions]]` rule](./configuration#tool-permissions) can `allow`, `ask`, or `deny` any of these by exact name, and can additionally pattern-match file mutations — `file_write`, `file_edit` (sharing `file_write`'s selector), and `file_delete` — by anchored, project-relative path. Absent a matching rule, reads and listing stay allowed; `file_write`/`file_edit`/`file_delete` fall back to `allow_write`, while `shell` falls back to `allow_shell` and `web_fetch` requests approval. In the terminal, [automatic review](./configuration#automatic-review) can handle a default approval request for an eligible action. An explicit `ask` rule keeps the decision with you unless you've already granted access. Add an explicit `deny` rule to refuse a tool outright.
 
 | Tool          | Arguments                                                       | Permission fallback                            |
 | ------------- | --------------------------------------------------------------- | ---------------------------------------------- |
@@ -325,10 +325,7 @@ The built-in file tools enforce containment through capability-relative filesyst
 
 **Shell commands are unrestricted by default.** An approved command can
 read Kuru's private state, change files outside the project and use the
-network. An explicit `deny` rule always blocks the call. An `allow` rule or
-`--allow-shell` clears the permission check. Without a matching rule,
-`allow_shell = false` (the default) asks for approval. A headless call with
-no answer receives a structured refusal.
+network. An explicit `deny` rule always blocks the call. Without a matching rule, `--allow-shell` permits commands under the selected profile. The unset or false default requests approval. Auto needs your separate consent to review ordinary unrestricted commands for a session. It cannot grant an exception to a restricted shell profile. A headless call with no permission receives a structured refusal.
 
 ### Shell profiles
 

@@ -92,8 +92,18 @@ grant with **Up** or **Down**, scroll its scope with **PgUp** or **PgDn**,
 and press **Delete** to revoke that grant. Pending replies belong to the
 foreground operation. Kuru discards them on cancellation, completion or shutdown.
 
-File writes and shell commands require approval by default.
-Approved shell commands run [unrestricted by default](configuration.md#shell-profiles).
+The [automatic reviewer](configuration.md#automatic-review) can approve or
+deny eligible default requests once. Type `/permissions explicit` to handle
+unresolved actions yourself, or `/permissions auto` to switch back. You can
+switch during a turn. A change cancels a pending review.
+
+In **F5**, use **Tab** and **Shift+Tab** or click **Grants**, **Review** or
+**History**. On **Review**, select a row and press **Enter**. Guidance has
+a private editor. **Ctrl+U** clears the draft, **Enter** saves it and **Esc**
+discards changes. Confirm switching to Jev or opting into host shell review
+with **F2** after reading the warning. Approved shell commands run
+[unrestricted by default](configuration.md#shell-profiles). History keeps
+recent decisions for this session. Press **Delete** there to clear them.
 
 Type `/help keys` for your shortcuts or see [terminal controls](usage.md#terminal-controls).
 

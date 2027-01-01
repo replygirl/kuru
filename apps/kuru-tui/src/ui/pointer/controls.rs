@@ -9,6 +9,8 @@ use uuid::Uuid;
 
 #[derive(Clone, Debug)]
 pub(in crate::ui) enum Control {
+    PermissionTab(crate::ui::automatic::Tab),
+    PermissionRow(crate::ui::automatic::Tab, usize),
     Press(KeyAction),
     Tool(KeyAction, Option<String>),
     Command(&'static str),
@@ -78,7 +80,7 @@ impl Targets {
 impl View {
     fn control_at(&self, column: u16, row: u16) -> Option<&Control> {
         let point = Position::new(column, row);
-        if self.mouse_released || self.linear || self.dialog_open() {
+        if self.mouse_released || self.linear {
             return None;
         }
         let (_, action) = self
@@ -87,6 +89,25 @@ impl View {
             .iter()
             .rev()
             .find(|(rect, _)| rect.contains(point))?;
+        if self.dialog_open() {
+            if self.permission_rows.is_none()
+                || self.decision_context().is_some()
+                || self.automatic.confirm.is_some()
+                || self.automatic.editor.is_some()
+                || self.question.is_some()
+                || self.account.reviewing
+                || self.images.panel.is_some()
+            {
+                return None;
+            }
+            return matches!(
+                action,
+                Control::PermissionTab(_)
+                    | Control::PermissionRow(..)
+                    | Control::Press(KeyAction::GrantClose | KeyAction::GrantApply)
+            )
+            .then_some(action);
+        }
         match action {
             Control::Pick(picker, ..) => (self.picker == Some(*picker)).then_some(action),
             Control::Press(
@@ -165,6 +186,23 @@ impl View {
             self.targets.controls.clear();
         }
         let action = match control {
+            Control::PermissionTab(tab) => {
+                if self.permission_rows.is_some() {
+                    self.automatic.select(tab);
+                }
+                return None;
+            }
+            Control::PermissionRow(tab, index) => {
+                if self.permission_rows.is_some() && self.automatic.tab == tab {
+                    if tab == crate::ui::automatic::Tab::Grants {
+                        self.permission_selected = index;
+                        self.permission_detail_scroll = 0;
+                    } else {
+                        self.automatic.index = index;
+                    }
+                }
+                return None;
+            }
             Control::Command(_) => return Some(event),
             Control::Press(action) => action,
             Control::Tool(action, id) => {

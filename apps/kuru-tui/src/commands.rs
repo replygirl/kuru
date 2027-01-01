@@ -347,8 +347,8 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::Permissions,
         name: "/permissions",
-        usage: "/permissions",
-        summary: "Inspect and revoke tool grants",
+        usage: "/permissions [auto|explicit|review|history|guidance|reviewer provider|reviewer jev|shell review|shell ask]",
+        summary: "Manage automatic review and tool grants",
     },
     CommandSpec {
         id: CommandId::Personal,
@@ -511,7 +511,7 @@ impl CommandRequest<'_> {
     pub(crate) fn while_busy(self) -> BusyAction {
         use CommandId::*;
         match self.id {
-            Theme | Checkins | Clients | Jobs | Voice => BusyAction::Now,
+            Theme | Checkins | Clients | Jobs | Voice | Permissions => BusyAction::Now,
             Metrics if matches!(self.args, "" | "json") => BusyAction::Now,
             Metrics => BusyAction::Refuse("Usage: /metrics [json]"),
             Exercise if self.args == "exit" => BusyAction::Now,
@@ -563,7 +563,7 @@ impl CommandRequest<'_> {
             MemoryHistory if self.args.is_empty() => {
                 BusyAction::Refuse("Wait for this operation to finish before browsing revisions")
             }
-            Dreams | Permissions | Relationships | Sessions | SessionBoundaries | UndoDream => {
+            Dreams | Relationships | Sessions | SessionBoundaries | UndoDream => {
                 BusyAction::Refuse("Wait for this operation to finish before opening a picker")
             }
             Model | Effort | Mode if self.args.is_empty() => BusyAction::Refuse(

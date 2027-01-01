@@ -44,6 +44,8 @@ use tokio::sync::watch;
 #[cfg(feature = "test-support")]
 #[path = "support/accounts.rs"]
 mod accounts;
+#[path = "support/automatic_permissions.rs"]
+mod automatic_permissions;
 #[path = "support/batch_wave.rs"]
 mod batch_wave;
 #[path = "support/checkin_fixture.rs"]

@@ -54,7 +54,7 @@ session in the sessions list. Ctrl+C always cancels active work or quits.
 | <kbd>F7</kbd>                                                            | Expand or collapse the selected tool card                                       |
 | <kbd>Shift</kbd>+<kbd>F7</kbd>                                           | Reveal retained output or read the next checked diff page                       |
 | <kbd>F1</kbd>                                                            | Preview themes, including while work continues                                  |
-| <kbd>F5</kbd>                                                            | Inspect grants (`/permissions`)                                                 |
+| <kbd>F5</kbd>                                                            | Review permissions and grants (`/permissions`)                                  |
 | <kbd>1</kbd> or <kbd>Alt</kbd>+<kbd>1</kbd> during approval              | Allow once after reviewing the request                                          |
 | <kbd>2</kbd> or <kbd>Alt</kbd>+<kbd>2</kbd> during approval              | Allow this scope for the session when available                                 |
 | <kbd>3</kbd> or <kbd>Alt</kbd>+<kbd>3</kbd> during approval              | Remember this grant across sessions when available                              |
@@ -462,7 +462,7 @@ the session and select the saved text.
 | `/retry`                                     | Safely retry the last durably retained local submission                                                             |
 | `/search [FILTERS] TEXT`                     | [Search project memory](../concepts/memory#search-retained-words) while idle and open a source                      |
 | `/cost`                                      | Show session and part usage, price estimates and provider time                                                      |
-| `/permissions`                               | Inspect session and saved tool grants                                                                               |
+| `/permissions`                               | Inspect grants and [manage Auto, Explicit, reviewer, guidance and history](./configuration#automatic-review)        |
 | `/shell-profile [PROFILE]`                   | Inspect or change the [shell profile](./tools#shell-profiles) for new commands in this session                      |
 | `/mcp prompt ALIAS NAME [JSON]`              | [Start a turn with a listed MCP prompt](./mcp#bring-server-text-into-a-conversation)                                |
 | `/tools`                                     | Inspect built-in and effective MCP tool aliases and their current status                                            |

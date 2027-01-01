@@ -246,6 +246,11 @@ bindings! {
         TrustDown down [plain(Down)],
     }
     Grants grants {
+        GrantTab tab [plain(Tab), plain(Right)],
+        GrantBack back [shift(plain(Tab)), plain(Left)],
+        GrantApply apply [plain(Enter)],
+        GrantConfirm confirm [plain(F(2))],
+        GrantClear clear [ctrl(Char('u'))],
         GrantPrevious previous [plain(Up)],
         GrantNext next [plain(Down)],
         GrantPageUp page_up [plain(PageUp)],

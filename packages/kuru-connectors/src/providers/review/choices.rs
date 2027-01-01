@@ -19,10 +19,16 @@ const TYPESAFE: &str = "https://api.typesafe.ai/v1";
 pub const JEV_MODEL: &str = "jev-1.16.0";
 pub const DECISIONS_MODEL: &str = "gpt-6-luna";
 
+const JEV_KEY: &str = "TYPESAFE_API_KEY";
+
+pub fn jev_configured() -> bool {
+    std::env::var_os(JEV_KEY).is_some_and(|v| !v.is_empty())
+}
+
 pub fn jev() -> Result<Arc<dyn Reviewer>> {
     Ok(Arc::new(Choice {
         kind: Kind::Jev,
-        variable: "TYPESAFE_API_KEY".into(),
+        variable: JEV_KEY.into(),
         client: provider_client()?,
     }))
 }

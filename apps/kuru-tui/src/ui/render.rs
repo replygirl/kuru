@@ -28,6 +28,7 @@ mod dock;
 use dock::{draw_footer, window_provenance};
 mod chrome;
 mod inspection;
+mod permissions;
 mod picker;
 use picker::draw_picker;
 mod thread;
@@ -472,7 +473,7 @@ pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mu
         )
         .then_some(KeyContext::Approval);
     } else if view.permission_rows.is_some() {
-        draw_permission_inspector(frame, view, overlay);
+        draw_permission_inspector(frame, view, overlay, targets);
     }
 }
 
@@ -1253,7 +1254,12 @@ fn draw_instruction_prompt(
     true
 }
 
-fn draw_permission_inspector(frame: &mut Frame<'_>, view: &View, area: Rect) {
+fn draw_permission_inspector(
+    frame: &mut Frame<'_>,
+    view: &View,
+    area: Rect,
+    targets: &mut Targets,
+) {
     let theme = &view.theme;
     let Some(rows) = &view.permission_rows else {
         return;
@@ -1261,8 +1267,9 @@ fn draw_permission_inspector(frame: &mut Frame<'_>, view: &View, area: Rect) {
     if area.width < 8 || area.height < 5 {
         return;
     }
-    let title = legend!(view.keys, "Permissions · ", GrantPrevious/GrantNext => "↑↓", " select · ", GrantPageUp/GrantPageDown => "PgUp/PgDn", " detail · ", Revoke => "Delete", " revoke · ", GrantClose => "Esc", " close");
-    let inner = sheet(frame, theme, area, title, MINT);
+    let Some(inner) = permissions::draw(frame, view, area, targets) else {
+        return;
+    };
     if inner.height == 0 {
         return;
     }
@@ -1293,6 +1300,15 @@ fn draw_permission_inspector(frame: &mut Frame<'_>, view: &View, area: Rect) {
         list_area,
         &mut state,
     );
+    for (y, index) in (state.offset()..rows.len())
+        .take(usize::from(list_area.height))
+        .enumerate()
+    {
+        targets.button(
+            Rect::new(list_area.x, list_area.y + y as u16, list_area.width, 1),
+            Control::PermissionRow(super::automatic::Tab::Grants, index),
+        );
+    }
     if let Some(row) = rows.get(view.permission_selected) {
         let detail = format!(
             "Selected exact scope · {} to inspect all:\n{}",
