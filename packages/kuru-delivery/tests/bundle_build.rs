@@ -374,8 +374,17 @@ const WORKSPACE_COMPRESSION: &[(&str, bool, &[&str])] = &[
 /// can enable its features. A lockfile-only bump that adds one must be reviewed.
 // The PNG and TIFF readers both use the default flate2 backend. PNG's
 // separate miniz_oxide release and fdeflate do not change the archive writer.
-const COMPRESSION_DEPENDENTS: &[&str] =
-    &["fdeflate", "flate2", "miniz_oxide", "png", "tiff", "zip"];
+// Candle reads ZIP with default features disabled. It adds no compression
+// features and is absent from the bundle helper's dependency graph.
+const COMPRESSION_DEPENDENTS: &[&str] = &[
+    "candle-core",
+    "fdeflate",
+    "flate2",
+    "miniz_oxide",
+    "png",
+    "tiff",
+    "zip",
+];
 
 /// Keys of `table` outside `allowed`.
 fn extra_keys(table: Option<&toml::Table>, allowed: &[&str]) -> Vec<String> {

@@ -62,6 +62,10 @@ run = "mise run //apps/kuru-tui:build:release"
 [tasks.run]
 run = "mise run //apps/kuru-tui:run"
 
+[tasks."eval:local"]
+description = "Measure the installed permission model offline"
+run = "mise run //packages/kuru-connectors:eval:local"
+
 [tasks.test]
 depends = ["//apps/kuru-tui:test", "//packages/*:test"]
 

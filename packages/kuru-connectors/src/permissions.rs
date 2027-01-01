@@ -5,6 +5,7 @@
 //! receive a typed `PermissionRequired` outcome instead of waiting for a
 //! process-wide prompt handler.
 
+pub mod local;
 pub mod review;
 
 use std::{
