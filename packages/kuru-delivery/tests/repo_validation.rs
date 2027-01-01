@@ -480,9 +480,10 @@ fn per_platform_tool_options_require_their_complete_lock_entry() {
     );
 }
 
-const WORKFLOWS: [&str; 7] = [
+const WORKFLOWS: &[&str] = &[
     "bundle-build.yml",
     "ci.yml",
+    "harness-evaluations.yml",
     "native-tests.yml",
     "pr-title.yml",
     "pull-request.yml",
@@ -559,7 +560,7 @@ impl Repository {
     fn with_workflows() -> Self {
         let repo = Self::new();
         let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
-        for name in WORKFLOWS {
+        for &name in WORKFLOWS {
             let text = fs::read_to_string(source.join(name)).unwrap();
             repo.write(&format!(".github/workflows/{name}"), &text);
         }
