@@ -1089,7 +1089,7 @@ impl ToolHost {
             specs.push(spec("file_write", "Create or replace a project file. Parent directories must exist. Instruction/config/memory paths are protected.", &["path", "content"], &["path", "content"]));
             let mut edit = spec(
                 "file_edit",
-                "Replace old with replacement in a UTF-8 project file. Each before + old + after must match exactly once in the original. Use empty strings for before and after if old is unique. Order hunks by source without overlapping context. Combine nearby changes into one hunk. An invalid hunk changes nothing.",
+                "Replace old with replacement in a UTF-8 project file. Each before + old + after must match exactly once in the original. Use empty strings for before and after if old is unique. Order hunks by source without overlapping context. Combine nearby changes into one hunk. The result must differ from the original. An invalid hunk changes nothing.",
                 &["path", "hunks"],
                 &["path", "hunks"],
             );
@@ -4075,7 +4075,8 @@ mod tests {
             call_id: "call-1".into(),
         };
         let arguments = json!({"path":"note.txt","hunks":[
-            {"before":"alpha\n","old":"one","after":"\n","replacement":"un"},
+            {"before":"","old":"alpha","after":"","replacement":"alpha"},
+            {"before":"\n","old":"one","after":"\n","replacement":"un"},
             {"before":"beta\n","old":"two","after":"\n","replacement":"deux"}
         ]});
         let first = host
@@ -4120,6 +4121,22 @@ mod tests {
             !effect.load(Ordering::Acquire),
             "a rejected edit dispatched no effect"
         );
+        // A fresh edit with identical output must leave this receipt's
+        // post-edit identity intact so the original change can be undone.
+        for hunks in [
+            json!([{"before":"","old":"alpha","after":"","replacement":"alpha"}]),
+            json!([
+                {"before":"","old":"al","after":"","replacement":"alp"},
+                {"before":"","old":"pha","after":"","replacement":"ha"}
+            ]),
+        ] {
+            let error = host
+                .execute("file_edit", json!({"path":"note.txt","hunks":hunks}))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("unchanged"), "{error}");
+        }
+        assert_eq!(host.list_file_checkpoints(10).await.unwrap().len(), 1);
         let undone = host.undo_file_checkpoint(id, None).await.unwrap();
         assert_eq!(undone.effect, FileEffect::Undo);
         assert_eq!(

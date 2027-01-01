@@ -570,7 +570,9 @@ to the empty string to select the last two characters. Only `old` is
 replaced. Both context strings can be empty when `old` alone is unique.
 Submit hunks in source order without overlapping their context. Combine
 nearby changes in one replacement if needed. If any match fails, no hunk
-is applied.
+is applied. The combined result must differ from the source. If the hunks
+cancel each other out, Kuru reports that the file would be unchanged and
+preserves the previous checkpoint for undo.
 
 Paths are relative to the opened project capability. Absolute paths, parent
 traversal and symlinks are rejected; capability-relative filesystem operations
