@@ -113,12 +113,12 @@ another runtime and app build that took
 and [166 seconds on Windows](https://github.com/replygirl/kuru/actions/runs/52122602789/job/161171891251).
 
 A [macOS installation job](https://github.com/replygirl/kuru/actions/runs/53078600159/job/164363311870)
-took 56 minutes, including seven minutes of workspace lint. The remaining
-49 minutes would exceed the old 45-minute release timeout. A
+took 56 minutes, including seven minutes of workspace lint. A
 [Windows installation job](https://github.com/replygirl/kuru/actions/runs/53067845397/job/164328833634)
 took 41 minutes. To allow for cold builds and runner variation, macOS and
 Windows installations have 60 minutes. macOS CI keeps 15 additional minutes
-for workspace lint and cleanup. Linux keeps its 45-minute limit.
+for workspace lint and cleanup. Linux keeps its 45-minute limit. These
+limits apply to main CI. Release candidate acceptance runs separately.
 
 A [complete Windows app run](https://github.com/replygirl/kuru/actions/runs/52038706446/job/160903813849)
 reached an hour with eight terminal cases remaining. Windows PR batches
