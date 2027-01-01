@@ -40,6 +40,7 @@ struct InboxState {
     bytes: usize,
     effective_bytes: usize,
     started: bool,
+    review: Option<kuru_connectors::ParallelReadCancellation>,
 }
 
 impl TurnInbox {
@@ -85,7 +86,12 @@ impl TurnInbox {
         }
     }
 
-    pub(super) fn start(&self, session: &str, turn: &str) -> Result<()> {
+    pub(super) fn start(
+        &self,
+        session: &str,
+        turn: &str,
+        permission: Option<&ApprovalSender>,
+    ) -> Result<()> {
         ensure!(
             self.session == session,
             "running input belongs to another session"
@@ -94,6 +100,12 @@ impl TurnInbox {
         let mut state = self.checked()?;
         ensure!(!state.started, "input inbox already used");
         state.started = true;
+        state.review = permission.and_then(ApprovalSender::review_cancellation);
+        // A ticket can arrive while the driver is saving the original
+        // prompt. Even withdrawing it cannot revive stale authority.
+        if state.sequence != 0 {
+            state.retire_review();
+        }
         Ok(())
     }
 
@@ -108,6 +120,9 @@ impl TurnInbox {
             return None;
         }
         state.sequence = state.sequence.checked_add(1)?;
+        // Stop pending review now. The next inference boundary may be
+        // waiting for the very operation the user just corrected.
+        state.retire_review();
         let id = InputTicket(state.sequence);
         state.count += 1;
         state.bytes += text.len();
@@ -211,6 +226,12 @@ impl Drop for QuestionSlot<'_> {
 }
 
 impl InboxState {
+    fn retire_review(&mut self) {
+        if let Some(review) = self.review.take() {
+            review.cancel();
+        }
+    }
+
     fn remove(&mut self, id: InputTicket) -> bool {
         let Some(text) = self.waiting.remove(&id) else {
             return false;
@@ -266,7 +287,7 @@ impl Harness {
         cancellation: &CancellationToken,
         tools: kuru_connectors::ToolReviews<'_>,
     ) -> Result<ControlledTurnOutput> {
-        inbox.start(&self.session.id, &inbox.turn)?;
+        inbox.start(&self.session.id, &inbox.turn, tools.permission)?;
         self.run_controlled_inner(
             prompt,
             None,
@@ -505,6 +526,7 @@ impl Harness {
         actor: &str,
         exchange: kuru_connectors::questions::Exchange,
     ) -> Result<()> {
+        slot.inbox.checked()?.retire_review();
         let name = self.question_author(actor);
         let question = Box::new(PublicQuestion {
             actor: actor.to_owned(),

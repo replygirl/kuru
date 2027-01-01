@@ -424,6 +424,38 @@ async fn switching_to_explicit_at_the_fast_reply_prevents_a_second_request() -> 
 }
 
 #[tokio::test(start_paused = true)]
+async fn changed_input_supersedes_a_ready_worker_answer_and_stops_retries() -> Result<()> {
+    let (_dir, root, config, _) = fixture();
+    let service = PermissionService::unattended(&root, config)?;
+    let args = json!({"path":"guide.md"});
+    let invocation = write(&args)?;
+    for judgment in [Judgment::Allow, Judgment::Deny, Judgment::Uncertain] {
+        let session = ReviewSession::new(ReviewSettings::default())?;
+        let signal = Arc::new(std::sync::OnceLock::<crate::ParallelReadCancellation>::new());
+        let retire = signal.clone();
+        let script = Script::interrupted(judgment, move || retire.get().unwrap().cancel());
+        let (sender, mut rx) = attach(script.clone(), &session);
+        signal.get_or_init(|| sender.review_cancellation().unwrap());
+        let worker = sender.for_worker("helper", 1);
+
+        for caller in [&worker, &sender] {
+            let (out, display) = answer(
+                &mut rx,
+                service.authorize(&invocation, Some(caller)),
+                ApprovalAnswer::Deny,
+            )
+            .await?;
+            assert_eq!(out, PermissionOutcome::Denied);
+            assert!(display.label.contains(Reason::InputChanged.label()));
+        }
+        assert_eq!(script.count(), 1);
+        let history = session.recent();
+        assert_eq!((history[0].passes, history[1].passes), (1, 0));
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
 async fn disconnecting_at_the_fast_reply_prevents_a_second_request() -> Result<()> {
     let (_dir, root, config, _) = fixture();
     let service = PermissionService::unattended(&root, config)?;

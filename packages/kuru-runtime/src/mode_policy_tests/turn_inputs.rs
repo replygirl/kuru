@@ -93,6 +93,96 @@ pub(super) fn held_tool() -> ToolCall {
 }
 
 #[tokio::test]
+async fn an_early_correction_or_an_answer_retires_the_original_permission_intent() -> Result<()> {
+    use kuru_connectors::{
+        ApprovalAnswer, ToolReviews,
+        permissions::review::{Reason, ReviewSession, ReviewSource, Unavailable},
+        questions::Answer,
+    };
+
+    kuru_memory::test_support::closing(async {
+        for ask in [false, true] {
+            let project = tempfile::tempdir()?;
+            let memory = MemoryStore::temporary().await?;
+            let script = if ask {
+                Script::SpeakingQuestion
+            } else {
+                Script::ProposeTool
+            };
+            let provider = Arc::new(ScriptedProvider::new(script, String::new()));
+            *provider.proposal.lock().unwrap() = Some(ToolCall {
+                id: "stale".into(),
+                name: "file_write".into(),
+                arguments: json!({"path":"guide.md","content":"approved"}),
+            });
+            let mut harness =
+                Harness::new(config(), project.path(), memory.clone(), provider, None).await?;
+            let inbox = TurnInbox::new(&harness.session.id, "corrected");
+            let correction = "Only inspect. Do not write.";
+            if !ask {
+                inbox.offer(correction).expect("early input");
+            }
+
+            let intent = "Write approved to guide.md.";
+            let review = ReviewSession::new(Default::default())?;
+            let (sender, mut requests) = mpsc::channel(1);
+            let approval = ApprovalSender::new(sender).with_review(
+                review.clone(),
+                Arc::new(Unavailable(ReviewSource::Provider)),
+                intent,
+            );
+            let (questions, mut replies) = mpsc::channel(1);
+            let stop = CancellationToken::new();
+            let turn = harness.run_interactive_with_reviews(
+                intent,
+                None,
+                &inbox,
+                &stop,
+                ToolReviews {
+                    permission: Some(&approval),
+                    questions: Some(&questions),
+                    ..Default::default()
+                },
+            );
+            let respond = async {
+                if ask {
+                    let question = replies.recv().await.expect("request for public input");
+                    assert!(
+                        question
+                            .reply
+                            .send(Answer::Accept(vec![correction.into()]))
+                            .is_ok()
+                    );
+                }
+                let request = requests.recv().await.expect("manual write decision");
+                assert!(request.display.label.contains(Reason::InputChanged.label()));
+                request.reply.send(ApprovalAnswer::Deny).unwrap();
+            };
+            tokio::time::timeout(crate::tests::TURN_BUDGET, async {
+                tokio::pin!(turn);
+                tokio::select! {
+                    result = &mut turn => {
+                        result?;
+                        anyhow::bail!("turn finished without asking about the corrected write")
+                    }
+                    () = respond => turn.await,
+                }
+            })
+            .await
+            .expect("corrected turn did not settle")?;
+            assert!(!project.path().join("guide.md").exists());
+            let observations = review.recent();
+            assert_eq!(observations.len(), 1);
+            assert_eq!(observations[0].passes, 0);
+            harness.shutdown(false).await?;
+            memory.close().await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn public_question_and_waiting_draft_keep_separate_origins_on_retry_and_fork() {
     kuru_memory::test_support::closing(async {
         use kuru_connectors::{ToolReviews, questions::{Answer, Input}};

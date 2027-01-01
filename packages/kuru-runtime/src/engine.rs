@@ -6645,7 +6645,7 @@ impl Harness {
         inbox: Option<&TurnInbox>,
     ) -> Result<ControlledTurnOutput> {
         if let Some(inbox) = inbox {
-            inbox.start(&self.session.id, &submission.id)?;
+            inbox.start(&self.session.id, &submission.id, tools.permission)?;
         }
         self.run_controlled_inner(
             &submission.prompt,
