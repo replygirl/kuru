@@ -1089,10 +1089,18 @@ async fn large_local_helper_cannot_block_the_installed_releases_next_update() ->
                 let pending = read_receipt(&fixture)?;
                 ensure!(pending["phase"] == "cleanup_pending");
                 ensure!(pending["operation"] == published["operation"]);
-                ensure!(file_identity(&old)? == receipt_image(&published, "original")?);
+                let original = receipt_image(&published, "original")?;
+                ensure!(file_identity(&old)? == original);
                 ensure!(file_identity(&backup)? == receipt_image(&published, "rollback")?);
                 drop(blocker);
-                recover(&fixture)?;
+                recover(&fixture).with_context(|| {
+                    format!(
+                        "after releasing the blocker: original still present={:?}, backup present={:?}, phase={:?}",
+                        file_identity(&old).map(|id| id == original),
+                        backup.try_exists(),
+                        read_receipt(&fixture).map(|receipt| receipt["phase"].clone())
+                    )
+                })?;
             }
             if state.join("receipt.json").try_exists()? {
                 let retained = read_receipt(&fixture)?;
