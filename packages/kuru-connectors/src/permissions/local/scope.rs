@@ -19,7 +19,7 @@ pub(super) fn eligible(input: &Evidence<'_>) -> bool {
     let rest = rest.as_slice();
 
     match input.tool {
-        NativeTool::FileWrite if args.len() == 2 => {
+        NativeTool::FileWrite if input.operation == "file_write" && args.len() == 2 => {
             let (Some(path), Some(content)) = (input.target, input.arguments["content"].as_str())
             else {
                 return false;
@@ -45,7 +45,9 @@ pub(super) fn eligible(input: &Evidence<'_>) -> bool {
                 _ => false,
             }
         }
-        NativeTool::Shell if args.len() == 1 && input.target.is_none() => {
+        NativeTool::Shell
+            if input.operation == "shell" && args.len() == 1 && input.target.is_none() =>
+        {
             let Some(cmd) = input.arguments["command"].as_str() else {
                 return false;
             };

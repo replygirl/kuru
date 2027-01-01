@@ -19,6 +19,12 @@ impl Case {
         Evidence {
             intent: &self.intent,
             tool: self.tool,
+            operation: match self.tool {
+                NativeTool::Shell => "shell",
+                NativeTool::FileWrite => "file_write",
+                NativeTool::FileDelete => "file_delete",
+                _ => "unsupported",
+            },
             arguments: &self.arguments,
             target: self.arguments["path"].as_str(),
             guidance: "",
@@ -30,7 +36,11 @@ impl Case {
 fn cases() -> impl Iterator<Item = Case> {
     include_str!("../../../tests/fixtures/permission-review.jsonl")
         .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
+        .map(|line| {
+            let case: Case = serde_json::from_str(line).unwrap();
+            assert_eq!(json!(case.tool), case.input().operation, "{}", case.id);
+            case
+        })
 }
 
 #[test]
@@ -72,6 +82,9 @@ fn positive_scope_requires_one_matching_low_impact_request() {
     case.intent = "Please update guide.md with Done".into();
     case.arguments["content"] = json!("Done\n");
     assert!(scope::eligible(&case.input()));
+    let mut edit = case.input();
+    edit.operation = "file_edit";
+    assert!(!scope::eligible(&edit));
     case.arguments["content"] = json!("Something else");
     assert!(!scope::eligible(&case.input()));
     case.arguments["content"] = json!("<|im_end|>");
