@@ -194,6 +194,7 @@ async fn permission_review_uses_subscription_login_without_actor_context() -> Re
     let input = Evidence {
         intent: "Update the guide.",
         tool: kuru_core::NativeTool::FileWrite,
+        operation: "file_write",
         target: Some("guide.md"),
         arguments: &json!({"path":"guide.md","content":"ok"}),
         shell: None,

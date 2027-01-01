@@ -43,6 +43,7 @@ pub(crate) fn worker_brief(arguments: &Value) -> Option<&str> {
 /// approval reply and is then passed to the tool transport.
 pub struct PermissionInvocation<'a> {
     selector: PermissionSelector,
+    operation: Option<&'a str>,
     target: Option<ProjectRelativeTarget>,
     arguments: &'a Value,
 }
@@ -62,9 +63,17 @@ impl<'a> PermissionInvocation<'a> {
         ensure!(arguments.is_object(), "tool arguments must be an object");
         Ok(Self {
             selector,
+            operation: None,
             target,
             arguments,
         })
+    }
+
+    // Permission and grant matching intentionally use the selector family.
+    // A reviewer needs the precise dispatch name as well.
+    pub(crate) fn with_operation(mut self, name: &'a str) -> Self {
+        self.operation = Some(name);
+        self
     }
 
     pub fn selector(&self) -> &PermissionSelector {

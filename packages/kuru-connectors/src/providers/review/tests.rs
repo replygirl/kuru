@@ -9,6 +9,7 @@ pub(super) fn evidence(args: &Value) -> Evidence<'_> {
         intent: "Change docs/setup.md to port 9000.",
         guidance: "Only modify docs.",
         tool: NativeTool::FileWrite,
+        operation: "file_write",
         target: Some("docs/setup.md"),
         arguments: args,
         shell: None,
