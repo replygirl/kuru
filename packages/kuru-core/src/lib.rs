@@ -54,8 +54,8 @@ pub use model_catalog::{
     tokenizer_for_model,
 };
 pub use permissions::{
-    NativeTool, PermissionAction, PermissionRule, PermissionSelector, ProjectRelativeTarget,
-    ServedTool,
+    NativeTool, PermissionAction, PermissionDecision, PermissionRule, PermissionSelector,
+    ProjectRelativeTarget, ServedTool,
 };
 pub use policy::facing::{
     Designation, FacingDynamic, FallbackCause, SelectionEvidence, SpeakerEligibility, Voice,

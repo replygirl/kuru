@@ -1,0 +1,440 @@
+//! Foreground, one-invocation review. Nothing in this module issues a grant.
+//! Only the terminal that submitted the turn can attach a review session.
+
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use anyhow::{Result, ensure};
+use async_trait::async_trait;
+use kuru_core::{NativeTool, PermissionAction, PermissionSelector, ShellProfile};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::{sync::watch, time::Instant};
+
+use super::{ApprovalSender, PermissionInvocation};
+use crate::redaction;
+
+const DECISION_DEADLINE: Duration = Duration::from_secs(8);
+const HISTORY: usize = 32;
+const MAX_EVIDENCE: usize = 16 * 1024;
+pub const MAX_GUIDANCE: usize = 2048;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PermissionMode {
+    #[default]
+    Auto,
+    Explicit,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewSource {
+    #[default]
+    Provider,
+    Local,
+    Jev,
+}
+
+impl ReviewSource {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Provider => "provider",
+            Self::Local => "local",
+            Self::Jev => "jev",
+        }
+    }
+}
+
+/// Source selection and permission for host shell review are user decisions.
+/// Project configuration, peer messages and model output cannot select either.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReviewSettings {
+    pub mode: PermissionMode,
+    pub source: ReviewSource,
+    pub unrestricted_shell: bool,
+    pub guidance: String,
+}
+
+impl ReviewSettings {
+    pub fn validate(&self) -> Result<()> {
+        let text = &self.guidance;
+        ensure!(
+            text.len() <= MAX_GUIDANCE && crate::questions::safe_lines(text),
+            "Use plain permission guidance up to {MAX_GUIDANCE} bytes without credentials"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewPass {
+    Fast,
+    Deeper,
+}
+
+/// References to the held invocation. Do not create this from its UI preview.
+#[derive(Serialize)]
+pub struct Evidence<'a> {
+    pub intent: &'a str,
+    pub guidance: &'a str,
+    pub tool: NativeTool,
+    pub target: Option<&'a str>,
+    pub arguments: &'a Value,
+    pub shell: Option<&'a str>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Judgment {
+    Allow,
+    Deny,
+    /// Missing user authorization cannot be resolved with more computation.
+    Ask,
+    /// The evidence is available but the fast pass could not classify it.
+    Uncertain,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Assessment {
+    pub judgment: Judgment,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+}
+
+impl Assessment {
+    pub fn new(judgment: Judgment) -> Self {
+        Self {
+            judgment,
+            input_tokens: None,
+            output_tokens: None,
+        }
+    }
+}
+
+#[async_trait]
+pub trait Reviewer: Send + Sync {
+    fn source(&self) -> ReviewSource;
+    fn supports_deeper(&self) -> bool {
+        false
+    }
+    async fn assess(&self, input: &Evidence<'_>, pass: ReviewPass) -> Result<Assessment>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    InScope,
+    OutsideScope,
+    NeedsApproval,
+    Uncertain,
+    Sensitive,
+    HighImpact,
+    HostShell,
+    Unavailable,
+    Timeout,
+    Changed,
+}
+
+impl Reason {
+    pub const fn action(self) -> PermissionAction {
+        match self {
+            Self::InScope => PermissionAction::Allow,
+            Self::OutsideScope => PermissionAction::Deny,
+            _ => PermissionAction::Ask,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::InScope => "within request",
+            Self::OutsideScope => "outside request",
+            Self::NeedsApproval => "needs your approval",
+            Self::Uncertain => "uncertain",
+            Self::Sensitive => "sensitive or incomplete context",
+            Self::HighImpact => "high impact",
+            Self::HostShell => "unrestricted shell",
+            Self::Unavailable => "reviewer unavailable",
+            Self::Timeout => "review timed out",
+            Self::Changed => "review settings changed",
+        }
+    }
+}
+
+/// Bounded observations contain no prompts, arguments or model-authored text.
+#[derive(Clone, Copy, Debug)]
+pub struct Observation {
+    pub source: ReviewSource,
+    pub tool: NativeTool,
+    pub reason: Reason,
+    pub passes: u8,
+    pub elapsed: Duration,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+}
+
+pub struct ReviewSession {
+    settings: watch::Sender<ReviewSettings>,
+    recent: Mutex<VecDeque<Observation>>,
+}
+
+impl ReviewSession {
+    pub fn new(settings: ReviewSettings) -> Result<Arc<Self>> {
+        settings.validate()?;
+        Ok(Arc::new(Self {
+            settings: watch::channel(settings).0,
+            recent: Mutex::default(),
+        }))
+    }
+
+    pub fn settings(&self) -> ReviewSettings {
+        self.settings.borrow().clone()
+    }
+
+    pub fn configure(&self, settings: ReviewSettings) -> Result<()> {
+        settings.validate()?;
+        self.settings.send_replace(settings);
+        Ok(())
+    }
+
+    pub fn recent(&self) -> Vec<Observation> {
+        self.recent
+            .lock()
+            .map(|h| h.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut history) = self.recent.lock() {
+            history.clear();
+        }
+    }
+}
+
+pub(super) struct Turn {
+    session: Arc<ReviewSession>,
+    reviewer: Arc<dyn Reviewer>,
+    intent: Option<String>,
+}
+
+impl ApprovalSender {
+    /// Use only for the originating terminal's own turn. Keep the raw user
+    /// intent separate from repository expansions and retrieved context.
+    pub fn with_review(
+        mut self,
+        session: Arc<ReviewSession>,
+        reviewer: Arc<dyn Reviewer>,
+        intent: &str,
+    ) -> Self {
+        self.review = Some(Arc::new(Turn {
+            session,
+            reviewer,
+            intent: (intent.len() <= MAX_EVIDENCE && !intent.trim().is_empty())
+                .then(|| intent.to_owned()),
+        }));
+        self
+    }
+}
+
+// These are high-impact operations we can recognize without consulting a
+// model. This filter is deliberately conservative and is not a shell sandbox.
+fn protected_target(path: &str) -> bool {
+    path.split(['/', '\\']).any(|component| {
+        let value = component.trim_end_matches([' ', '.']).to_ascii_lowercase();
+        matches!(
+            value.as_str(),
+            ".git"
+                | ".github"
+                | ".agents"
+                | ".claude"
+                | ".codex"
+                | ".kuru"
+                | ".ssh"
+                | ".env"
+                | "agents.md"
+                | "claude.md"
+                | "mise.toml"
+                | "hk.pkl"
+                | "credentials.json"
+                | "auth.json"
+        ) || value.starts_with(".env.")
+    })
+}
+
+fn high_impact(command: &str) -> bool {
+    let command = command.to_ascii_lowercase();
+    command
+        .split(|c: char| c.is_whitespace() || ";|&()<>\"'".contains(c))
+        .any(|word| {
+            let exe = word.rsplit(['/', '\\']).next().unwrap_or_default();
+            matches!(
+                exe,
+                "sudo"
+                    | "su"
+                    | "doas"
+                    | "runas"
+                    | "runas.exe"
+                    | "publish"
+                    | "deploy"
+                    | "push"
+                    | "push.exe"
+                    | "shred"
+                    | "rm"
+                    | "rmdir"
+                    | "del"
+                    | "remove-item"
+                    | "reset"
+                    | "clean"
+                    | "rebase"
+                    | "shutdown"
+                    | "reboot"
+                    | "mkfs"
+                    | "chmod"
+                    | "chown"
+                    | "set-acl"
+            ) || protected_target(word)
+        })
+}
+
+fn safe_arguments(value: &Value) -> bool {
+    match value {
+        Value::Object(items) => items
+            .iter()
+            .all(|(k, v)| crate::questions::safe_text(k) && safe_arguments(v)),
+        Value::Array(items) => items.iter().all(safe_arguments),
+        Value::String(text) => crate::questions::safe_lines(text),
+        _ => true,
+    }
+}
+
+impl Evidence<'_> {
+    fn check(&self) -> Result<(), Reason> {
+        if !redaction::json_size(self).is_ok_and(|n| n <= MAX_EVIDENCE)
+            || !crate::questions::safe_lines(self.intent)
+            || !safe_arguments(self.arguments)
+            || self.target.is_some_and(|p| !crate::questions::safe_text(p))
+        {
+            return Err(Reason::Sensitive);
+        }
+        let raw = serde_json::to_string(self.arguments).map_err(|_| Reason::Sensitive)?;
+        if !redaction::json(self.arguments.clone()).is_ok_and(|v| v == raw) {
+            return Err(Reason::Sensitive);
+        }
+        if self.target.is_some_and(protected_target)
+            || self.shell.is_some() && self.arguments["command"].as_str().is_none_or(high_impact)
+        {
+            return Err(Reason::HighImpact);
+        }
+        Ok(())
+    }
+}
+
+impl Observation {
+    fn usage(&mut self, result: Assessment) {
+        let add = |acc: Option<u64>, next: Option<u64>| {
+            if self.passes == 1 {
+                next
+            } else {
+                acc?.checked_add(next?)
+            }
+        };
+        self.input_tokens = add(self.input_tokens, result.input_tokens);
+        self.output_tokens = add(self.output_tokens, result.output_tokens);
+    }
+
+    async fn assess(&mut self, reviewer: &dyn Reviewer, evidence: &Evidence<'_>) -> Reason {
+        for pass in [ReviewPass::Fast, ReviewPass::Deeper] {
+            self.passes += 1;
+            let Ok(result) = reviewer.assess(evidence, pass).await else {
+                return Reason::Unavailable;
+            };
+            self.usage(result);
+            match result.judgment {
+                Judgment::Allow => return Reason::InScope,
+                Judgment::Deny => return Reason::OutsideScope,
+                Judgment::Ask => return Reason::NeedsApproval,
+                Judgment::Uncertain if !reviewer.supports_deeper() => return Reason::Uncertain,
+                Judgment::Uncertain => {}
+            }
+        }
+        Reason::Uncertain
+    }
+}
+
+impl Turn {
+    pub(super) async fn decide(
+        &self,
+        approval: &ApprovalSender,
+        call: &PermissionInvocation<'_>,
+        shell: Option<(ShellProfile, String)>,
+    ) -> Option<Reason> {
+        let PermissionSelector::Native {
+            name:
+                tool @ (NativeTool::FileWrite
+                | NativeTool::FileDelete
+                | NativeTool::Shell
+                | NativeTool::ShellStart
+                | NativeTool::WebFetch
+                | NativeTool::WebSearch
+                | NativeTool::Delegate),
+        } = call.selector()
+        else {
+            return None;
+        };
+        let mut settings = self.session.settings.subscribe();
+        let selected = settings.borrow_and_update().clone();
+        if selected.mode != PermissionMode::Auto {
+            return None;
+        }
+        let mut record = Observation {
+            source: selected.source,
+            tool: *tool,
+            reason: Reason::Unavailable,
+            passes: 0,
+            elapsed: Duration::ZERO,
+            input_tokens: None,
+            output_tokens: None,
+        };
+        let start = Instant::now();
+        let evidence = Evidence {
+            intent: self.intent.as_deref().unwrap_or_default(),
+            guidance: &selected.guidance,
+            tool: *tool,
+            target: call.target().map(|p| p.as_str()),
+            arguments: call.arguments,
+            shell: shell.as_ref().map(|(_, description)| description.as_str()),
+        };
+        record.reason = if self.intent.is_none() {
+            Reason::Sensitive
+        } else if matches!(shell, Some((ShellProfile::Unrestricted, _)))
+            && !selected.unrestricted_shell
+        {
+            Reason::HostShell
+        } else if let Err(reason) = evidence.check() {
+            reason
+        } else if self.reviewer.source() != selected.source {
+            Reason::Unavailable
+        } else {
+            tokio::select! {
+                biased;
+                _ = approval.sender.closed() => return None,
+                _ = settings.changed() => Reason::Changed,
+                _ = tokio::time::sleep_until(start + DECISION_DEADLINE) => Reason::Timeout,
+                result = record.assess(self.reviewer.as_ref(), &evidence) => result,
+            }
+        };
+        record.elapsed = start.elapsed();
+        if settings.has_changed().unwrap_or(true) {
+            record.reason = Reason::Changed;
+        }
+        if let Ok(mut history) = self.session.recent.lock() {
+            if history.len() == HISTORY {
+                history.pop_front();
+            }
+            history.push_back(record);
+        }
+        Some(record.reason)
+    }
+}

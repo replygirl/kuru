@@ -2606,16 +2606,24 @@ impl Config {
         selector: &PermissionSelector,
         target: Option<&ProjectRelativeTarget>,
     ) -> PermissionAction {
+        self.permission_policy(selector, target).action()
+    }
+
+    pub fn permission_policy(
+        &self,
+        selector: &PermissionSelector,
+        target: Option<&ProjectRelativeTarget>,
+    ) -> crate::PermissionDecision {
         match selector {
             PermissionSelector::Mcp { alias, .. }
             | PermissionSelector::McpResource { alias, .. }
             | PermissionSelector::McpPrompt { alias, .. }
                 if !self.mcp.get(alias).is_some_and(|server| server.enabled) =>
             {
-                return PermissionAction::Deny;
+                return crate::PermissionDecision::Resolved(PermissionAction::Deny);
             }
             PermissionSelector::A2a { alias } if !self.external_agents.contains_key(alias) => {
-                return PermissionAction::Deny;
+                return crate::PermissionDecision::Resolved(PermissionAction::Deny);
             }
             _ => {}
         }

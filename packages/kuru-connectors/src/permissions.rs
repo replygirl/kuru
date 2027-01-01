@@ -5,6 +5,8 @@
 //! receive a typed `PermissionRequired` outcome instead of waiting for a
 //! process-wide prompt handler.
 
+pub mod review;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
@@ -351,6 +353,7 @@ pub trait PermissionGrantStore: Send + Sync {
 pub struct ApprovalSender {
     sender: mpsc::Sender<ApprovalRequest>,
     worker: Option<Arc<str>>,
+    review: Option<Arc<review::Turn>>,
 }
 
 impl ApprovalSender {
@@ -358,6 +361,7 @@ impl ApprovalSender {
         Self {
             sender,
             worker: None,
+            review: None,
         }
     }
 
@@ -367,6 +371,7 @@ impl ApprovalSender {
         Self {
             sender: self.sender.clone(),
             worker: Some(format!("worker {ordinal} for {}", bounded_redacted(part)).into()),
+            review: self.review.clone(),
         }
     }
 
@@ -765,10 +770,10 @@ impl PermissionService {
         shell: Option<ShellSelection>,
     ) -> Result<PermissionOutcome> {
         let scope = GrantScope::for_invocation(invocation)?;
-        match self
+        let policy = self
             .config
-            .permission_decision(invocation.selector(), invocation.target())
-        {
+            .permission_policy(invocation.selector(), invocation.target());
+        match policy.action() {
             PermissionAction::Deny => return Ok(PermissionOutcome::Denied),
             PermissionAction::Allow => return Ok(PermissionOutcome::Authorized),
             // The actual question is the prompt. Never mint a grant for it,
@@ -792,6 +797,32 @@ impl PermissionService {
             return Ok(PermissionOutcome::PermissionRequired);
         };
         let mut display = invocation.display();
+        if !self.guest
+            && policy == kuru_core::PermissionDecision::DefaultAsk
+            && let Some(turn) = &approval.review
+            && let Some(reason) = turn
+                .decide(
+                    approval,
+                    invocation,
+                    shell.map(|s| (s.profile, self.describe(s, false))),
+                )
+                .await
+        {
+            if let Some(selected) = shell {
+                self.check_shell(selected)?;
+            }
+            if approval.sender.is_closed() {
+                return Ok(PermissionOutcome::PermissionRequired);
+            }
+            match reason.action() {
+                PermissionAction::Allow => return Ok(PermissionOutcome::OnceAuthorized),
+                PermissionAction::Deny => return Ok(PermissionOutcome::Denied),
+                PermissionAction::Ask => {
+                    display.label.push_str(" · Auto · ");
+                    display.label.push_str(reason.label());
+                }
+            }
+        }
         if let Some(selection) = shell {
             display.label.push_str(" · ");
             display.label.push_str(&self.describe(selection, false));
@@ -1049,6 +1080,7 @@ mod tests {
     use kuru_platform::fs::{NameRetention, Privacy};
     use tempfile::TempDir;
 
+    mod automatic;
     mod guest;
 
     #[derive(Default)]
