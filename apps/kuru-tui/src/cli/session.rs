@@ -308,6 +308,13 @@ impl Ready {
 pub(crate) type ChoicePins = std::collections::BTreeMap<&'static str, String>;
 
 impl Launcher {
+    pub(crate) fn permission_preferences(
+        &self,
+        root: Arc<Directory>,
+    ) -> Result<crate::permission_store::review::Preferences> {
+        crate::permission_store::review::Preferences::open(&self.data, root, &self.exclusion)
+    }
+
     pub(crate) fn local_user(&self) -> &str {
         self.cli.local_user()
     }

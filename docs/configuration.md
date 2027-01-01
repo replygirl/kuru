@@ -694,8 +694,8 @@ and decision shapes.
 
 Tools use `allow`, `ask` or `deny` decisions after workspace trust and the
 existing file-root checks. The legacy `allow_write` and `allow_shell` booleans
-are fallback rules: `true` allows, while `false` asks in an attached interactive
-session. A direct CLI command or unattended operation that needs approval
+are fallback rules. A true value allows the call. A false or unset value
+requests approval, which [Auto](#automatic-review) can handle for eligible calls. A direct CLI command or unattended operation that needs approval
 returns a permission-required refusal without executing or waiting for input.
 Use an explicit `deny` rule when an operation must never be approved.
 
@@ -825,6 +825,35 @@ reopen Kuru from the intended directory to establish its current workspace conte
 If an exact scope cannot be displayed without shortening or redaction, only
 once and deny are available; Kuru will not remember a scope the prompt did not
 fully show.
+
+### Automatic review
+
+In an interactive session **Auto** is the default for your own text requests. For example, ask Kuru to fix a typo in `docs/setup.md`. If the proposed edit matches your request, Auto can approve that edit once. It gives the part no standing access to the file. A clear conflict can be denied. When the reviewer is uncertain, unavailable or takes over eight seconds, Kuru asks you.
+
+Use **F5** and **Tab** to reach **Review**, or type `/permissions review`. Select a row with the arrows and press **Enter** to change it. Plain mode offers the same choices by number.
+
+| Command | Effect |
+| --- | --- |
+| `/permissions explicit` | Ask me about each unresolved action. Cancel an in-progress automatic review. |
+| `/permissions auto` | Review eligible actions automatically. |
+| `/permissions guidance` | Edit one line of private instructions, up to 2,048 bytes. Save a blank line to clear it. |
+| `/permissions reviewer provider` | Use the current provider, the default. |
+| `/permissions reviewer jev` | Review the data sharing notice and confirm to use TypeSafe's Jev with `TYPESAFE_API_KEY`. |
+| `/permissions shell review` | Review the risk and confirm automatic review of ordinary unrestricted commands until this session ends. |
+| `/permissions shell ask` | Stop automatic review of unrestricted commands. |
+| `/permissions history` | Inspect up to 32 recent outcomes, reasons, elapsed times and reported token counts. Delete clears this in-memory list. |
+
+Kuru saves mode, reviewer and guidance privately on this machine for this checkout. When you change reviewers, Kuru uses the new reviewer for requests you submit afterward. If a queued request was submitted under a different reviewer, Kuru asks you about unresolved actions. Switching conversations clears the review history and resets host shell review to **Ask me**, even in the same terminal.
+
+Guidance such as “Ask me before editing generated files” helps the reviewer interpret the request. Use a permission rule for a requirement that must hold even if the reviewer makes a mistake.
+
+**What the reviewer sees.** A review can send your current request, guidance, exact operation, target, arguments (including proposed file contents) and applicable shell privileges to the selected service. Keep secrets out of guidance. Kuru checks for sensitive data, rejects oversized inputs and leaves conversation history, private part memories and tool results out of the review prompt. The reviewer has no tools. Provider usage or charges may apply. The history shows review usage separately from the conversation estimate.
+
+The official OpenAI API-key route uses Decisions. ChatGPT subscription access stays on the subscription. Other completion routes use an isolated request, preferring a listed small model on supported official routes and using the configured model on compatible endpoints. Where supported, a low-effort review can get one more pass for an ambiguous result. Kuru never switches to another service to recover a failed review.
+
+**What still needs you.** Existing rules and applicable grants take priority in both modes. A matching `deny` blocks, an `allow` permits and an explicit `ask` without a grant goes to you. Only a default request for approval can go to Auto. Workspace trust, exceptions to a restricted shell profile, protected targets and recognized high-impact commands stay human decisions. The default unrestricted shell also asks unless you separately opt in for this session. A shell command runs with the selected profile's full privileges.
+
+Automatic review only accompanies eligible foreground turns you submit locally. Guests, unattended work, direct tool commands, retries, images and expanded prompts have no automatic reviewer. Switching to Explicit leaves existing grants in place. Open the **Grants** tab to inspect or revoke them.
 
 ### Worker handoffs
 

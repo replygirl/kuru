@@ -493,6 +493,21 @@ fn controls(view: &View, width: u16, vertical: bool) -> Toolbar {
     } else if !vertical && n < 86 && view.request_context.is_none() && (session, always) == (0, 0) {
         grants = format!("{permissions} Grants 0");
     }
+    let mut separate_mode = None;
+    if let Some(mode) = view.automatic.mode() {
+        let tight = vertical && grants.width() + theme_key.width() + mode.len() + 4 > n;
+        if (tight || (!vertical && n < 86))
+            && (session, always) == (0, 0)
+            && view.request_context.is_none()
+        {
+            grants = format!("{permissions} {mode}");
+        } else if tight {
+            separate_mode = Some(mode);
+        } else {
+            grants.push_str(" · ");
+            grants.push_str(mode);
+        }
+    }
     let grant_style = if (session, always) == (0, 0) {
         muted
     } else {
@@ -557,11 +572,26 @@ fn controls(view: &View, width: u16, vertical: bool) -> Toolbar {
             );
         } else if cost.width() + action.width() < n {
             toolbar.rows.push(Line::styled(context, muted));
-            toolbar.pair(
-                width,
-                (&cost, muted, None),
-                (&action, action_style, Some(end)),
-            );
+            // Keep both grant counts even when the sidebar has no room
+            // beside them. A mode label must never displace a price.
+            if let Some(mode) =
+                separate_mode.filter(|m| cost.width() + m.width() + action.width() + 4 <= n)
+            {
+                let mut row = Line::from(Span::styled(cost, muted));
+                row.push_span("  ");
+                toolbar.button(row.width(), mode, KeyAction::Permissions);
+                row.push_span(Span::styled(mode, grant_style));
+                if push_right(&mut row, width, &action, action_style) {
+                    toolbar.button(n - action.width(), &action, end);
+                }
+                toolbar.rows.push(row);
+            } else {
+                toolbar.pair(
+                    width,
+                    (&cost, muted, None),
+                    (&action, action_style, Some(end)),
+                );
+            }
         } else {
             // Never truncate a price into a different amount. A very narrow
             // window keeps the interruption key and complete price first.

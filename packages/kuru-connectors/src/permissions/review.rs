@@ -61,10 +61,13 @@ pub struct ReviewSettings {
 }
 
 impl ReviewSettings {
+    pub fn valid_guidance(text: &str) -> bool {
+        text.len() <= MAX_GUIDANCE && crate::questions::safe_text(text)
+    }
+
     pub fn validate(&self) -> Result<()> {
-        let text = &self.guidance;
         ensure!(
-            text.len() <= MAX_GUIDANCE && crate::questions::safe_lines(text),
+            Self::valid_guidance(&self.guidance),
             "Use plain permission guidance up to {MAX_GUIDANCE} bytes without credentials"
         );
         Ok(())
@@ -210,6 +213,10 @@ impl ReviewSession {
 
     pub fn settings(&self) -> ReviewSettings {
         self.settings.borrow().clone()
+    }
+
+    pub fn mode(&self) -> PermissionMode {
+        self.settings.borrow().mode
     }
 
     pub fn configure(&self, settings: ReviewSettings) -> Result<()> {

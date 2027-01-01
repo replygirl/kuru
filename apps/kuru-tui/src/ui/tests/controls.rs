@@ -27,6 +27,164 @@ fn click(view: &mut View, frame: &[String], text: &str) -> Option<String> {
 }
 
 #[test]
+fn permission_conflict_keeps_a_stale_terminal_explicit_until_reload() -> Result<()> {
+    use crate::permission_store::review::Preferences;
+    use kuru_connectors::permissions::review::{PermissionMode, ReviewSession, ReviewSource};
+    use kuru_platform::fs::{Directory, DirectoryExclusion, NameRetention, Privacy};
+
+    let temp = tempfile::tempdir()?;
+    let data = Directory::ensure_private(&temp.path().join("app"))?;
+    let exclusion = DirectoryExclusion::new(data.path())?;
+    let project = temp.path().join("project");
+    std::fs::create_dir(&project)?;
+    let root = Arc::new(Directory::open(
+        &project,
+        Privacy::Inherited,
+        NameRetention::Pinned,
+    )?);
+    let service = PermissionService::unattended(&root, kuru_core::Config::default())?;
+    let open = || Preferences::open(&data, root.clone(), &exclusion);
+    let mut stale = open()?;
+    let mut current = open()?;
+    let mut first = fixture();
+    let pending = ReviewSession::new(stale.settings())?;
+    first.automatic.session = Some(pending.clone());
+    let mut second = fixture();
+    second.automatic.session = Some(ReviewSession::new(current.settings())?);
+    second.permission_command("reviewer jev", &service, Some(&mut current))?;
+    assert_eq!(open()?.settings().source, ReviewSource::Provider);
+    second.permission_command("confirm", &service, Some(&mut current))?;
+    assert_eq!(open()?.settings().source, ReviewSource::Jev);
+    first.permission_command("explicit", &service, Some(&mut stale))?;
+    assert_eq!(pending.mode(), PermissionMode::Explicit);
+    assert!(first.automatic.unavailable);
+    first.permission_command("auto", &service, Some(&mut stale))?;
+    assert_eq!(first.automatic.mode(), Some("Explicit"));
+    assert!(first.automatic.session.is_none());
+    assert_eq!(open()?.settings().source, ReviewSource::Jev);
+    Ok(())
+}
+
+#[test]
+fn permission_session_switch_retires_host_consent_and_pending_controls() -> Result<()> {
+    use kuru_connectors::permissions::review::{
+        PermissionMode, ReviewSession, ReviewSettings, ReviewSource,
+    };
+    let mut view = fixture();
+    let session = ReviewSession::new(ReviewSettings {
+        unrestricted_shell: true,
+        source: ReviewSource::Jev,
+        guidance: "Review notes first.".into(),
+        ..Default::default()
+    })?;
+    view.automatic.session = Some(session.clone());
+    view.permission_rows = Some(Vec::new());
+    view.automatic.confirm = Some(automatic::Confirm::HostShell);
+    view.select_session(view.session.clone());
+    assert!(session.settings().unrestricted_shell);
+    view.select_session("different".into());
+    assert_eq!(session.mode(), PermissionMode::Explicit);
+    let active = view.automatic.session.as_ref().unwrap();
+    assert!(!Arc::ptr_eq(active, &session));
+    let settings = active.settings();
+    assert!(active.recent().is_empty() && !settings.unrestricted_shell);
+    assert_eq!(settings.mode, PermissionMode::Auto);
+    assert_eq!(settings.source, ReviewSource::Jev);
+    assert_eq!(settings.guidance, "Review notes first.");
+    assert!(view.permission_rows.is_none() && view.automatic.confirm.is_none());
+    Ok(())
+}
+
+#[test]
+fn permission_prompt_cannot_confirm_or_edit_a_hidden_panel() -> Result<()> {
+    use kuru_connectors::permissions::review::ReviewSession;
+    let mut view = fixture();
+    view.automatic.session = Some(ReviewSession::new(Default::default())?);
+    view.permission_rows = Some(Vec::new());
+    view.automatic.select(automatic::Tab::Review);
+    view.automatic.confirm = Some(automatic::Confirm::Jev);
+    let confirm = || TerminalEvent::Key(key(KeyCode::F(2)));
+    paint(&mut view, 120, 35);
+    assert_eq!(view.targets.confirmation, Some(KeyAction::GrantConfirm));
+    view.permission_prompt = Some(PermissionPrompt {
+        display: PermissionDisplay {
+            label: "native file write".into(),
+            scope: "notes.txt".into(),
+            preview: "preview".into(),
+            rememberable: true,
+            remember_disabled_reason: None,
+        },
+        whole_tool: false,
+        scroll: 0,
+    });
+    assert_eq!(view.terminal_event(confirm()).1, None);
+    paint(&mut view, 120, 35);
+    assert_eq!(view.terminal_event(confirm()).1, None);
+    view.automatic.confirm = None;
+    view.automatic.editor = Some(automatic::Editor {
+        value: String::new(),
+        cursor: 0,
+    });
+    view.terminal_event(TerminalEvent::Key(key(KeyCode::Char('x'))));
+    view.terminal_event(TerminalEvent::Paste("hidden".into()));
+    assert!(view.automatic.editor.take().unwrap().value.is_empty());
+    view.automatic.confirm = Some(automatic::Confirm::Jev);
+    view.permission_prompt = None;
+    assert_eq!(view.terminal_event(confirm()).1, None);
+    paint(&mut view, 120, 35);
+    assert_eq!(
+        view.terminal_event(confirm()).1.as_deref(),
+        Some("/permissions confirm")
+    );
+    Ok(())
+}
+
+#[test]
+fn permission_panel_clicks_select_visible_rows_and_preserve_the_draft() -> Result<()> {
+    use crate::ui::automatic::Tab;
+    use kuru_connectors::permissions::review::ReviewSession;
+    for (w, h) in [(80, 24), (120, 35)] {
+        let mut view = fixture();
+        view.paste("still composing");
+        view.automatic.session = Some(ReviewSession::new(Default::default())?);
+        view.permission_rows = Some(vec![]);
+        let grants = paint(&mut view, w, h);
+        assert_eq!(click(&mut view, &grants, "Review"), None);
+        assert_eq!(view.automatic.tab, Tab::Review);
+        let review = paint(&mut view, w, h);
+        assert!(
+            review.iter().any(|line| line.contains("Mode · Auto")),
+            "{review:?}"
+        );
+        assert_eq!(
+            click(&mut view, &review, "↵ change").as_deref(),
+            Some("/permissions explicit")
+        );
+        // A second click in the previous frame cannot toggle the mode twice.
+        assert_eq!(click(&mut view, &review, "↵ change"), None);
+        let review = paint(&mut view, w, h);
+        assert_eq!(click(&mut view, &review, "Guidance ·"), None);
+        let guidance = paint(&mut view, w, h);
+        assert_eq!(click(&mut view, &guidance, "↵ change"), None);
+        assert!(view.automatic.editor.is_some());
+        for text in ["bad\u{202e}value", "bad\nvalue", "ok"] {
+            view.terminal_event(TerminalEvent::Paste(text.into()));
+        }
+        assert_eq!(view.automatic.editor.as_ref().unwrap().value, "ok");
+        view.key(key(KeyCode::Esc));
+        let review = paint(&mut view, w, h);
+        assert_eq!(click(&mut view, &review, "History"), None);
+        assert_eq!(view.automatic.tab, Tab::History);
+        let log = paint(&mut view, w, h);
+        assert!(log.iter().any(|s| s.contains("No automatic reviews")));
+        assert_eq!(click(&mut view, &log, "Grants"), None);
+        assert_eq!(view.automatic.tab, Tab::Grants);
+        assert_eq!(view.input, "still composing");
+    }
+    Ok(())
+}
+
+#[test]
 fn visible_controls_respect_context_and_keep_provider_text_in_its_own_label() {
     for width in [80, 120] {
         let mut view = fixture();

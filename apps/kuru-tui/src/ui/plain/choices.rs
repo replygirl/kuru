@@ -19,6 +19,7 @@ enum Step {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Field {
     Question(usize),
+    Guidance,
     Image,
     Note,
     Filter,
@@ -364,6 +365,14 @@ fn ordinary(key: KeyEvent) -> bool {
 impl Field {
     fn prompt(self, view: &View) -> Option<Prompt> {
         match self {
+            Self::Guidance => {
+                let edit = view.automatic.editor.as_ref()?;
+                Some(Prompt {
+                    label: "Guidance> ",
+                    value: edit.value.clone(),
+                    cursor: edit.cursor,
+                })
+            }
             Self::Question(index) => {
                 let prompt = view.question.as_ref()?;
                 let edit =
@@ -417,6 +426,20 @@ impl Field {
     fn permits(self, view: &View, key: KeyEvent) -> bool {
         let lookup = |context| view.keys.lookup(context, key);
         match self {
+            Self::Guidance => {
+                matches!(
+                    lookup(KeyContext::Edit),
+                    Erase
+                        | DeleteNext
+                        | MoveLeft
+                        | MoveRight
+                        | LineStart
+                        | LineEnd
+                        | Start
+                        | EndDraft
+                ) || lookup(KeyContext::Grants) == GrantClear
+                    || lookup(KeyContext::Grants) == Unbound && ordinary(key)
+            }
             Self::Question(_) => {
                 matches!(lookup(KeyContext::Question), QuestionErase | QuestionClear)
                     || lookup(KeyContext::Question) == Unbound && ordinary(key)

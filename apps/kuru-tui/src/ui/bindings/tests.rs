@@ -251,6 +251,48 @@ fn review_answers_require_an_exact_press_and_cancellation_never_grants() {
 const EXAMPLE: &str = include_str!("../../../../kuru-docs/public/keybindings.toml");
 
 #[test]
+fn permission_review_follows_custom_keys_and_requires_a_visible_warning() -> anyhow::Result<()> {
+    use crate::ui::automatic::Tab;
+    use kuru_connectors::permissions::review::ReviewSession;
+
+    let mut v = fixture();
+    v.permission_rows = Some(vec![]);
+    v.automatic.session = Some(ReviewSession::new(Default::default())?);
+    v.keys
+        .configure("grants.tab=['F6']\ngrants.apply=['F7']\ngrants.confirm=['F8']")?;
+    assert!(paint(&mut v, 80, 24).contains("F6 switch"));
+    v.key(press(plain(Tab)));
+    assert_eq!(v.automatic.tab, Tab::Grants);
+    v.key(press(plain(F(6))));
+    assert!(paint(&mut v, 80, 24).contains("F7 change"));
+    assert_eq!(v.key(press(plain(Enter))), None);
+    assert_eq!(
+        v.key(press(plain(F(7)))).as_deref(),
+        Some("/permissions explicit")
+    );
+    v.automatic.index = 3;
+    assert_eq!(v.key(press(plain(F(7)))), None);
+    let confirm = || TerminalEvent::Key(press(plain(F(8))));
+    assert_eq!(v.terminal_event(confirm()).1, None);
+    paint(&mut v, 30, 9);
+    assert_eq!(v.terminal_event(confirm()).1, None);
+    let screen = paint(&mut v, 80, 24);
+    assert!(
+        screen.contains("F8 confirm") && screen.contains("unrestricted"),
+        "{screen}"
+    );
+    assert_eq!(
+        v.terminal_event(TerminalEvent::Key(press(plain(F(2))))).1,
+        None
+    );
+    assert_eq!(
+        v.terminal_event(confirm()).1.as_deref(),
+        Some("/permissions confirm")
+    );
+    Ok(())
+}
+
+#[test]
 fn schema_example_and_written_defaults_match_the_action_inventory() -> anyhow::Result<()> {
     let schema: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../kuru-docs/public/keybindings.v1.schema.json"

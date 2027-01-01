@@ -1,5 +1,7 @@
 //! Private tool grants are operational authority, separate from trust and Dolt.
 
+pub(crate) mod review;
+
 use std::{
     ffi::OsStr,
     io::{ErrorKind, Read},

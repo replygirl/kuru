@@ -61,7 +61,7 @@ if you need access control. See [local user profiles](../apps/kuru-docs/concepts
 | Ctrl+R in the composer | Search this project's submitted prompts, including earlier runs |
 | F1 or `/theme [NAME]` | Preview themes or apply a named palette for this run |
 | F2 / F3 / F4 | Select model / effort / framework |
-| F5 or `/permissions` | Inspect session and saved tool grants; Delete revokes the selected scope |
+| F5 or `/permissions` | Inspect grants, change Auto or Explicit review, and check recent decisions |
 | 1 / 2 / 3 / 4 (or Alt+1–4) | Answer a tool prompt: once / session / always / deny |
 | Type / paste in a picker | Filter the available choices |
 | Escape | Close suggestions or a picker, then cancel active work |
@@ -747,15 +747,19 @@ once. Cancelling clears the preview; provisional text and visible summaries
 are not saved or replayed by resume or `/retry`. Scripted `kuru run` text and
 JSON output remain final-only.
 
-An asked tool pauses for an inline permission decision above the composer. The
+The terminal defaults to [Auto](configuration.md#automatic-review) for
+eligible requests. `/permissions explicit` switches to human prompts while
+keeping your grants and rules. Press F5 and Tab to select a reviewer, set
+guidance, or choose whether to review host shell commands automatically.
+When a tool needs your decision, it pauses above the composer. The
 prompt shows the tool, a redacted preview and the exact grant scope. Ordinary
 typing and paste continue to edit your draft; 1–4 or Alt+1–4 answer the
 prompt (plain digits work in terminals that swallow the Alt modifier).
 Escape or Ctrl+C cancels the active turn without granting the pending tool.
 Once covers this invocation; session and always cover the displayed exact file
 or whole-tool scope. If that scope cannot be shown completely without redaction,
-the prompt offers only once and deny. The permission chip shows remembered grant
-counts; F5 or `/permissions` opens their inspection and revocation view.
+the prompt offers only once and deny. The permission chip shows the mode
+and grant counts as space allows. F5 or `/permissions` opens the grants tab.
 Use Up/Down to select a grant, PgUp/PgDn to read a long scope, and Delete to
 revoke it. Up/Down scrolls long scopes in a pending permission prompt.
 

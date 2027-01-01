@@ -28,6 +28,44 @@ fn choose(plain: &mut Plain, view: &mut View, digit: char) -> Option<String> {
 }
 
 #[test]
+fn permission_review_uses_numbered_choices_and_a_private_field() -> Result<()> {
+    use kuru_connectors::permissions::review::ReviewSession;
+    let (mut v, mut p) = terminal();
+    v.paste("unsent draft");
+    v.permission_rows = Some(vec![]);
+    v.automatic.session = Some(ReviewSession::new(Default::default())?);
+    assert!(paint(&mut p, &mut v).contains("1. Next tab"));
+    choose(&mut p, &mut v, '1');
+    let menu = paint(&mut p, &mut v);
+    assert!(
+        menu.contains("Mode · Auto") && menu.contains("4. Change"),
+        "{menu}"
+    );
+    assert_eq!(
+        choose(&mut p, &mut v, '4').as_deref(),
+        Some("/permissions explicit")
+    );
+    paint(&mut p, &mut v);
+    choose(&mut p, &mut v, '3');
+    assert!(paint(&mut p, &mut v).contains("Reviewer · Current provider"));
+    choose(&mut p, &mut v, '4');
+    assert!(paint(&mut p, &mut v).contains("Guidance · None"));
+    choose(&mut p, &mut v, '5');
+    assert!(paint(&mut p, &mut v).contains("1. Edit guidance"));
+    choose(&mut p, &mut v, '1');
+    assert!(paint(&mut p, &mut v).contains("Guidance>"));
+    press(&mut p, &mut v, KeyCode::Char('X'));
+    assert_eq!(press(&mut p, &mut v, KeyCode::Enter), None);
+    assert!(paint(&mut p, &mut v).contains("Draft: X"));
+    assert_eq!(
+        choose(&mut p, &mut v, '3').as_deref(),
+        Some("/permissions save")
+    );
+    assert_eq!(v.input, "unsent draft");
+    Ok(())
+}
+
+#[test]
 fn plain_editor_handoff_remeasures_the_terminal() {
     let (_, mut state) = terminal();
     state.echo.columns = usize::MAX;

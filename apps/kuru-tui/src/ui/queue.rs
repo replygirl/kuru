@@ -17,6 +17,8 @@ pub(super) const EXPLICIT_SUBMIT: KeyCode = KeyCode::Enter;
 
 #[derive(Clone, Debug)]
 pub(super) enum Prepared {
+    /// The recipient is fixed at submission, before a ticket can wait.
+    Review(kuru_connectors::permissions::review::ReviewSource),
     Expanded(String),
     /// The pixels, and the source labels that a returned draft shows again.
     Images(kuru_connectors::images::Attachments, Vec<String>),
@@ -304,7 +306,18 @@ impl View {
             Uuid::new_v4()
         };
         let draft = self.take_draft();
+        self.bind_review(id, &draft.0);
         self.queue.push(draft, id, during.is_some());
+    }
+
+    fn bind_review(&mut self, id: Uuid, text: &str) {
+        if !text.starts_with('/')
+            && let Some(source) = self.automatic.submission_source()
+        {
+            self.queue
+                .prepared
+                .insert(id, (self.session.clone(), Prepared::Review(source)));
+        }
     }
 
     pub(super) fn return_draft(&mut self, command: String) {
@@ -331,6 +344,8 @@ impl View {
                     self.queue
                         .prepared
                         .insert(id, (self.session.clone(), Prepared::Images(images, labels)));
+                } else {
+                    self.bind_review(id, &command);
                 }
                 self.queue
                     .push((command, cursor, Default::default()), id, false);

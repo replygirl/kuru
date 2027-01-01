@@ -57,6 +57,7 @@ mod accounts;
 mod ansi16;
 mod arrangement;
 mod attachments;
+mod automatic;
 mod background;
 use bindings::Context as KeyContext;
 pub(crate) use bindings::{Action as KeyAction, Keys};
@@ -448,6 +449,7 @@ pub struct View {
     question: Option<Box<question::Prompt>>,
     pub instruction_prompt: Option<InstructionPrompt>,
     pub permission_rows: Option<Vec<PermissionRow>>,
+    automatic: automatic::Panel,
     pub permission_selected: usize,
     pub permission_detail_scroll: u16,
     pub permission_counts: (usize, usize),
@@ -505,6 +507,10 @@ impl View {
     fn select_session(&mut self, session: String) {
         if self.session != session {
             self.cancel_recall();
+            self.automatic.switch_session();
+            self.permission_rows = None;
+            self.permission_selected = 0;
+            self.permission_detail_scroll = 0;
             self.edits = edit::Edits::default();
             self.images = Default::default();
             self.review = None;
@@ -592,6 +598,7 @@ impl View {
             question: None,
             instruction_prompt: None,
             permission_rows: None,
+            automatic: automatic::Panel::default(),
             permission_selected: 0,
             permission_detail_scroll: 0,
             permission_counts: (0, 0),
@@ -1506,6 +1513,12 @@ impl View {
     }
 
     fn confirmation(&self) -> Option<KeyAction> {
+        if self.permission_rows.is_some()
+            && self.automatic.confirm.is_some()
+            && self.decision_context().is_none()
+        {
+            return Some(KeyAction::GrantConfirm);
+        }
         if let Some(panel) = &self.notes {
             return (!matches!(panel.action, notes::Action::Read))
                 .then_some(KeyAction::NoteConfirm);
@@ -1543,6 +1556,12 @@ impl View {
                     self.targets.confirmation = None;
                 }
                 command
+            }
+            TerminalEvent::Paste(text) if self.permission_rows.is_some() => {
+                if self.decision_context().is_none() {
+                    self.automatic.paste(&text);
+                }
+                None
             }
             TerminalEvent::Paste(_) if self.review.is_some() || self.account.reviewing => {
                 return (false, None);
@@ -1691,6 +1710,9 @@ impl View {
                     prompt.scroll = prompt.scroll.saturating_add(1);
                     return None;
                 }
+                // The tool decision covers the inspector. Never pass a
+                // confirmation or editor keystroke to the hidden panel.
+                KeyAction::Unbound if self.permission_rows.is_some() => return None,
                 KeyAction::Unbound => {}
                 _ if key.kind != KeyEventKind::Press => return None,
                 action => return self.decision_answer(action),
@@ -1709,30 +1731,8 @@ impl View {
                 return None;
             }
         }
-        if let Some(rows) = &self.permission_rows {
-            match self.keys.lookup(KeyContext::Grants, key) {
-                KeyAction::GrantClose => self.permission_rows = None,
-                KeyAction::GrantPrevious => {
-                    self.permission_selected = self.permission_selected.saturating_sub(1);
-                    self.permission_detail_scroll = 0;
-                }
-                KeyAction::GrantNext => {
-                    self.permission_selected =
-                        (self.permission_selected + 1).min(rows.len().saturating_sub(1));
-                    self.permission_detail_scroll = 0;
-                }
-                KeyAction::GrantPageUp => {
-                    self.permission_detail_scroll = self.permission_detail_scroll.saturating_sub(3)
-                }
-                KeyAction::GrantPageDown => {
-                    self.permission_detail_scroll = self.permission_detail_scroll.saturating_add(3)
-                }
-                KeyAction::Revoke if !rows.is_empty() => {
-                    return Some("/permissions-revoke".into());
-                }
-                _ => {}
-            }
-            return None;
+        if self.permission_rows.is_some() {
+            return self.permission_key(key);
         }
         if let Some(picker) = self.picker {
             let len = self.options().len();
@@ -2056,7 +2056,7 @@ impl View {
         let old_len = self.input.len();
         let queued = self.keys.lookup(KeyContext::Queued, key);
         match navigation {
-            KeyAction::Permissions if !self.busy => return Some("/permissions".into()),
+            KeyAction::Permissions => return Some("/permissions".into()),
             KeyAction::NextTool | KeyAction::PreviousTool
                 if self.permission_prompt.is_none() && self.recall.is_none() =>
             {
@@ -4145,6 +4145,8 @@ where
     view.hyperlinks = terminal_signals.hyperlinks;
     let permission_service = harness.permission_service();
     refresh_permission_state(&permission_service, &mut view)?;
+    let mut permission_preferences =
+        automatic::start(&mut view, terminal_signals.switches.as_deref(), &harness);
     // Only `/status` reads this; a failed status read must not stop the chat.
     view.memory_directory = memory_directory(harness.memory().status().await);
     view.memory_notice = notice.as_ref().map(MemoryNotice::indicator);
@@ -4323,7 +4325,14 @@ where
                 let local=own && !retry;
                 let prepared=if local { view.queue.take_prepared(turn.id(), &view.session, turn.text()) } else {Ok(None)};
                 let mut visible=turn.text().to_owned();
+                let mut session=None;
                 let (expanded,images)=match prepared {
+                    Ok(Some(queue::Prepared::Review(source)))=>{
+                        if turn.channel_input().is_none() && view.automatic.submission_source()==Some(source) {
+                            session=view.automatic.session.clone().map(|s|(s,source));
+                        }
+                        (None,None)
+                    }
                     Ok(Some(queue::Prepared::Expanded(text)))=>{
                         visible.clone_from(&text);
                         (Some(text),None)
@@ -4376,6 +4385,10 @@ where
                 let review=(local && routed).then(||reviews.start());
                 job=Some(tokio::spawn(crate::authentication::routes::scoped(review, async move {
                     let mut harness=harness.lock().await;
+                    let turn = match session {
+                        Some((session,source))=>automatic::attach(turn,&harness,session,source),
+                        None=>turn,
+                    };
                     let id=turn.id().to_string();
                     let result=turn.run_with_attachments(&mut harness,expanded.as_deref(),images.as_ref().map(|images|&images.group),respondent).await;
                     let result=attachments::outcome(&harness,&id,images,result).await;
@@ -4924,8 +4937,8 @@ where
                     view.show_scene=false;
                     view.scroll=0;
                     dirty=true;
-                } else if command_id == Some(CommandId::Permissions) && no_args && !view.busy {
-                    open_permission_inspector(&permission_service, &mut view)?;
+                } else if let Some(request) = registered.filter(|r|r.id==CommandId::Permissions) {
+                    view.permission_command(request.args,&permission_service,permission_preferences.as_mut())?;
                     dirty = true;
                 } else if command == "/permissions-revoke" && !view.busy {
                     revoke_selected_permission(&permission_service, &mut view)?;
@@ -5113,7 +5126,6 @@ where
                         Some(
                             CommandId::Clear
                                 | CommandId::Help
-                                | CommandId::Permissions
                                 | CommandId::Quit
                                 | CommandId::Status
                         )

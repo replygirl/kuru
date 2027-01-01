@@ -167,7 +167,19 @@
     "grants": {
       "type": "object",
       "propertyNames": {
-        "enum": ["previous", "next", "page_up", "page_down", "revoke", "close"]
+        "enum": [
+          "tab",
+          "back",
+          "apply",
+          "confirm",
+          "clear",
+          "previous",
+          "next",
+          "page_up",
+          "page_down",
+          "revoke",
+          "close"
+        ]
       },
       "additionalProperties": {
         "$ref": "#/$defs/shortcuts"

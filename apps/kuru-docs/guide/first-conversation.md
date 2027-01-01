@@ -163,7 +163,11 @@ Check the operation and its scope. With the default bindings, <kbd>Alt</kbd>+<kb
 
 ### Work with files
 
-File reading and listing are available inside the project. Writes and shell commands each need explicit permission:
+File reading and listing are available inside the project. You can approve changes without restarting Kuru. In **Auto**, the default, a reviewer can approve a clearly requested edit once. For example, try “Fix the typo on line 3 of README.md.” Kuru asks you if the review is inconclusive.
+
+Press <kbd>F5</kbd>, then <kbd>Tab</kbd> to open **Review**. Switch to **Explicit** to answer unresolved requests yourself, or type `/permissions explicit`. Return with `/permissions auto`. Your rules and saved grants still apply. The [reviewer](/reference/configuration#automatic-review) receives your request and the proposed action, which can include file contents. You can change the reviewer, add guidance or inspect recent decisions.
+
+Unrestricted shell commands ask you by default. You can opt into reviewing them automatically for this session from **Review → Host shell**. If you want to allow writes or shell commands up front, these broader launch options also work where no rule takes precedence.
 
 ```sh
 kuru --allow-write
