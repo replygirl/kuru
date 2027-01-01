@@ -100,8 +100,11 @@ switch during a turn. A change cancels a pending review.
 In **F5**, use **Tab** and **Shift+Tab** or click **Grants**, **Review** or
 **History**. On **Review**, select a row and press **Enter**. Guidance has
 a private editor. **Ctrl+U** clears the draft, **Enter** saves it and **Esc**
-discards changes. Confirm switching to Jev or opting into host shell review
-with **F2** after reading the warning. Approved shell commands run
+discards changes. **Reviewer** opens the list of services and
+[local model controls](configuration.md#optional-local-reviewer).
+Press **Esc** to return to Review. Use **F2** to confirm switching to Jev,
+downloading or removing a model, or opting into host shell review after
+reading the warning. Approved shell commands run
 [unrestricted by default](configuration.md#shell-profiles). History keeps
 recent decisions for this session. Press **Delete** there to clear them.
 

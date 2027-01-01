@@ -3477,6 +3477,20 @@ The last case repeats the first to detect leaked state. The check also
 verifies context limits and idle eviction. Ordinary CI exercises the scope
 and download logic with tiny fixtures and needs no reviewer data.
 
+For example, one Apple silicon run of the 38-case fixture with
+`review-d86741fd-aeb13307` took 1,174 ms for the cold case and 467 ms
+at the warm median (506 ms at p95). The model alone would have approved
+11 of 25 negative or ambiguous examples. With scope and time checks,
+none went through and nine of the 13 intended approvals passed. This
+small fixture cannot establish real-world safety.
+
+To exercise the entire terminal path on Unix, run
+`mise run //apps/kuru-tui:test -- -- --ignored --exact automatic_permissions::real_pty_install_review_and_remove_local_model`.
+This opt-in test starts a simulated actor on loopback, cancels a transfer,
+downloads about 435 MiB from Hugging Face into an isolated data directory,
+checks a local approval, removes the weights, and asserts that a restart
+asks the user without a remote review. It requires no service key.
+
 The connector test task and combined test partitions use
 `//packages/kuru-connectors:setup:test-server` to install the workspace's
 locked Taplo for real language server tests. The fixture uses an isolated

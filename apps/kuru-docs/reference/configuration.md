@@ -812,6 +812,8 @@ Use **F5** and **Tab** to reach **Review**, or type `/permissions review`. Selec
 | `/permissions guidance`          | Edit one line of private instructions, up to 2,048 bytes. Save a blank line to clear it.                               |
 | `/permissions reviewer provider` | Use the current provider, the default.                                                                                 |
 | `/permissions reviewer jev`      | Review the data sharing notice and confirm to use TypeSafe's Jev with `TYPESAFE_API_KEY`.                              |
+| `/permissions reviewer local`    | Use the local model, or review its download before switching.                                                          |
+| `/permissions local`             | Install or manage the shared model.                                                                                    |
 | `/permissions shell review`      | Review the risk and confirm automatic review of ordinary unrestricted commands until this session ends.                |
 | `/permissions shell ask`         | Stop automatic review of unrestricted commands.                                                                        |
 | `/permissions history`           | Inspect up to 32 recent outcomes, reasons, elapsed times and reported token counts. Delete clears this in-memory list. |
@@ -827,6 +829,21 @@ The official OpenAI API-key route uses Decisions. ChatGPT subscription access st
 **What still needs you.** Existing rules and applicable grants take priority in both modes. A matching `deny` blocks, an `allow` permits and an explicit `ask` without a grant goes to you. Only a default request for approval can go to Auto. Workspace trust, exceptions to a restricted shell profile, protected targets and recognized high-impact commands stay human decisions. The default unrestricted shell also asks unless you separately opt in for this session. A shell command runs with the selected profile's full privileges.
 
 Automatic review only accompanies eligible foreground turns you submit locally. Guests, unattended work, direct tool commands, retries, images and expanded prompts have no automatic reviewer. Switching to Explicit leaves existing grants in place. Open the **Grants** tab to inspect or revoke them.
+
+#### Optional local reviewer
+
+On first use, Kuru offers a local reviewer without interrupting chat. You can ignore the offer and come back to it with `/permissions local`. You’ll see a new offer if Kuru changes the available model or tokenizer. Opening the panel makes no download.
+
+Select **Review → Reviewer → Local** and confirm with **F2**, or use the numbered confirmation in plain mode. Kuru downloads about 435 MiB from Hugging Face, including [HuKoTuH’s 0.6B reviewer](https://huggingface.co/HuKoTuH/auto-mode-reviewer-0.6b) and the [Qwen3 tokenizer](https://huggingface.co/Qwen/Qwen3-0.6B). Kuru checks both files before installing them together. No separate model server or key is needed. Installation is shared within your private Kuru data directory. The reviewer choice applies to this checkout.
+
+Local works with any chat provider. Permission review runs on your CPU. Your conversation still goes to the chat provider. Allow about 1.6 GB of working memory for the reviewer based on an Apple silicon measurement. Kuru loads the model on demand and releases it after two idle minutes.
+
+The small model handles a narrow set of direct English requests, such as “Write Ready in CHANGELOG.md.” It can review simple documentation writes and a few inspection commands. Shell permissions still apply. Other requests go to you. If the download is canceled or the model is missing, busy, uncertain or damaged, Kuru asks you instead of sending the review to another service.
+
+- Use `/permissions local cancel` to stop an active download. You can keep chatting during installation.
+- Use `/permissions local reinstall` to confirm a fresh download and select Local here.
+- Use `/permissions local remove` to remove the shared model after confirmation. This leaves every checkout’s reviewer choice intact.
+- Use `/permissions reviewer provider` to switch this checkout back to the current provider.
 
 ### Shell settings
 

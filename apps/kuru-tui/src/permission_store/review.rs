@@ -2,7 +2,10 @@
 //! project rule must not silently switch an Explicit user back to Auto.
 use super::{Directory, DirectoryExclusion, check_state_directory, lock, private_child, publish};
 use anyhow::{Result, ensure};
-use kuru_connectors::permissions::review::{PermissionMode, ReviewSettings, ReviewSource};
+use kuru_connectors::permissions::{
+    local::{ModelFiles, REVISION},
+    review::{PermissionMode, ReviewSettings, ReviewSource},
+};
 use kuru_platform::fs::{regular_file_info, require_private};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -26,6 +29,7 @@ struct Record {
 
 pub(crate) struct Preferences {
     directory: Directory,
+    permissions: Directory,
     root: Arc<Directory>,
     key: String,
     saved: ReviewSettings,
@@ -48,6 +52,7 @@ impl Preferences {
         let key = digest.iter().map(|byte| format!("{byte:02x}")).collect();
         let mut store = Self {
             directory,
+            permissions,
             root,
             key,
             saved: ReviewSettings::default(),
@@ -58,6 +63,42 @@ impl Preferences {
 
     pub(crate) fn settings(&self) -> ReviewSettings {
         self.saved.clone()
+    }
+
+    pub(crate) fn models(&self) -> Result<ModelFiles> {
+        self.root.revalidate()?;
+        self.permissions.revalidate()?;
+        ModelFiles::open(&private_child(&self.permissions, OsStr::new("models"))?)
+    }
+
+    /// Hold a short claim until the first completed frame so two terminals
+    /// starting together don't both invite the user. Never mark a lost frame.
+    pub(crate) fn invitation(&self) -> Result<Option<Invitation>> {
+        self.invitation_for(REVISION)
+    }
+
+    fn invitation_for(&self, revision: &str) -> Result<Option<Invitation>> {
+        self.permissions.revalidate()?;
+        let name = format!("offered-{revision}");
+        let directory = &self.permissions;
+        match directory.read(OsStr::new(&name)) {
+            Ok(_) => return Ok(None),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        let lease = lock(directory, OsStr::new("offer.lock"))?;
+        match directory.read(OsStr::new(&name)) {
+            Ok(_) => Ok(None),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(Some(Invitation {
+                name,
+                _lease: lease,
+            })),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub(crate) fn record(&self, invitation: Invitation) -> Result<()> {
+        publish(&self.permissions, OsStr::new(&invitation.name), b"shown\n")
     }
 
     fn read(&self) -> Result<ReviewSettings> {
@@ -126,10 +167,45 @@ impl Preferences {
     }
 }
 
+pub(crate) struct Invitation {
+    name: String,
+    _lease: kuru_platform::fs::FileLock,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use kuru_platform::fs::{NameRetention, Privacy};
+
+    #[test]
+    fn invitations_follow_the_model_while_choices_follow_the_checkout() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let data = Directory::ensure_private(&temp.path().join("app"))?;
+        let exclusion = DirectoryExclusion::new(data.path())?;
+        let open = |name: &str| -> Result<_> {
+            let path = temp.path().join(name);
+            std::fs::create_dir_all(&path)?;
+            let root = Directory::open(&path, Privacy::Inherited, NameRetention::Pinned)?;
+            Preferences::open(&data, Arc::new(root), &exclusion)
+        };
+        let mut a = open("one")?;
+        let b = open("two")?;
+        assert!(!a.models()?.installed()?);
+        let failed_paint = a.invitation()?.unwrap();
+        assert!(b.invitation().is_err());
+        drop(failed_paint);
+        b.record(b.invitation()?.unwrap())?;
+        assert!(a.invitation()?.is_none());
+        a.record(a.invitation_for("new-revision")?.unwrap())?;
+        assert!(b.invitation_for("new-revision")?.is_none());
+        a.save(&ReviewSettings {
+            source: ReviewSource::Local,
+            ..a.settings()
+        })?;
+        assert_eq!(open("one")?.settings().source, ReviewSource::Local);
+        assert_eq!(open("two")?.settings().source, ReviewSource::Provider);
+        Ok(())
+    }
 
     #[test]
     fn saved_choices_are_private_bound_and_do_not_persist_host_authority() -> Result<()> {

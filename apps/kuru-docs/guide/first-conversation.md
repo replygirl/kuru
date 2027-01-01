@@ -167,6 +167,8 @@ File reading and listing are available inside the project. You can approve chang
 
 Press <kbd>F5</kbd>, then <kbd>Tab</kbd> to open **Review**. Switch to **Explicit** to answer unresolved requests yourself, or type `/permissions explicit`. Return with `/permissions auto`. Your rules and saved grants still apply. The [reviewer](/reference/configuration#automatic-review) receives your request and the proposed action, which can include file contents. You can change the reviewer, add guidance or inspect recent decisions.
 
+To keep permission checks on your computer, open `/permissions local`. The [optional local reviewer](/reference/configuration#optional-local-reviewer) takes about 435 MiB to download and handles simple documentation edits and checks. You can skip it and decide later. Your conversation still uses your chosen chat provider.
+
 Unrestricted shell commands ask you by default. You can opt into reviewing them automatically for this session from **Review → Host shell**. If you want to allow writes or shell commands up front, these broader launch options also work where no rule takes precedence.
 
 ```sh

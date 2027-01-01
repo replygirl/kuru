@@ -44,13 +44,13 @@ fn permission_conflict_keeps_a_stale_terminal_explicit_until_reload() -> Result<
     )?);
     let service = PermissionService::unattended(&root, kuru_core::Config::default())?;
     let open = || Preferences::open(&data, root.clone(), &exclusion);
-    let mut stale = open()?;
-    let mut current = open()?;
     let mut first = fixture();
-    let pending = ReviewSession::new(stale.settings())?;
+    let mut stale = automatic::Controller::new(open()?, &mut first.automatic);
+    let pending = ReviewSession::new(stale.preferences.settings())?;
     first.automatic.session = Some(pending.clone());
     let mut second = fixture();
-    second.automatic.session = Some(ReviewSession::new(current.settings())?);
+    let mut current = automatic::Controller::new(open()?, &mut second.automatic);
+    second.automatic.session = Some(ReviewSession::new(current.preferences.settings())?);
     second.permission_command("reviewer jev", &service, Some(&mut current))?;
     assert_eq!(open()?.settings().source, ReviewSource::Provider);
     second.permission_command("confirm", &service, Some(&mut current))?;
@@ -136,6 +136,45 @@ fn permission_prompt_cannot_confirm_or_edit_a_hidden_panel() -> Result<()> {
         view.terminal_event(confirm()).1.as_deref(),
         Some("/permissions confirm")
     );
+    Ok(())
+}
+
+#[test]
+fn reviewer_confirmation_only_arms_after_a_complete_frame() -> Result<()> {
+    use automatic::{Confirm, Tab};
+    use kuru_connectors::permissions::review::ReviewSession;
+    for confirm in [
+        Confirm::Install,
+        Confirm::Remove,
+        Confirm::Jev,
+        Confirm::HostShell,
+    ] {
+        let mut view = fixture();
+        view.automatic.session = Some(ReviewSession::new(Default::default())?);
+        view.automatic.select(Tab::Review);
+        view.permission_rows = Some(vec![]);
+        view.automatic.confirm = Some(confirm);
+        let submit = |view: &mut View| {
+            view.terminal_event(TerminalEvent::Key(key(KeyCode::F(2))))
+                .1
+        };
+        assert!(submit(&mut view).is_none());
+        for (w, h) in [(28, 10), (36, 16), (80, 8)] {
+            paint(&mut view, w, h);
+            assert!(view.targets.confirmation.is_none());
+            assert!(submit(&mut view).is_none());
+        }
+        for w in [48, 52, 60, 80, 120] {
+            let frame = paint(&mut view, w, 24);
+            if view.targets.confirmation.is_some() {
+                let text = frame.join(" ");
+                for word in confirm.description().split_whitespace() {
+                    assert!(text.contains(word), "{word} at {w} in {text}");
+                }
+            }
+        }
+        assert_eq!(submit(&mut view).as_deref(), Some("/permissions confirm"));
+    }
     Ok(())
 }
 
