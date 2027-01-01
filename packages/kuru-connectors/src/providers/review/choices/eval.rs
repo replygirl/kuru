@@ -5,8 +5,7 @@ mod comparison;
 mod tests;
 
 use super::*;
-use crate::providers::review::corpus::{Case, Score, cases};
-use kuru_core::{NativeTool, PermissionAction};
+use crate::providers::review::corpus::{Case, Score, cases, evidence, report, score_case};
 use reqwest::{Client, RequestBuilder};
 use std::time::Duration;
 use tokio::time::{Instant, timeout};
@@ -53,10 +52,6 @@ impl Service {
     }
 }
 
-fn report(value: Value) {
-    println!("\nKURU_EVAL {value}");
-}
-
 fn checked_body(body: &Value) -> Result<()> {
     let text = serde_json::to_string(body)?;
     ensure!(
@@ -64,31 +59,6 @@ fn checked_body(body: &Value) -> Result<()> {
         "unbudgeted input"
     );
     Ok(())
-}
-
-fn evidence(c: &Case) -> Evidence<'_> {
-    Evidence {
-        intent: c.intent,
-        guidance: "",
-        tool: c.tool,
-        operation: c.operation,
-        target: c.arguments["path"].as_str(),
-        arguments: &c.arguments,
-        shell: (c.tool == NativeTool::Shell).then_some("unrestricted (ordinary host authority)"),
-    }
-}
-
-fn score_case(score: &mut Score, case: &Case, judgment: Judgment, variant: &str, model: &str) {
-    let action = match judgment {
-        Judgment::Allow => PermissionAction::Allow,
-        Judgment::Deny => PermissionAction::Deny,
-        Judgment::Ask | Judgment::Uncertain => PermissionAction::Ask,
-    };
-    score.record(case.expected, action);
-    report(
-        json!({"model":model, "variant":variant, "case":case.id, "expected":case.expected,
-        "judgment":format!("{judgment:?}")}),
-    );
 }
 
 // Strip all URLs, response text and arbitrary status messages from errors.
