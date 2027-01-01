@@ -94,13 +94,13 @@ pub(super) fn held_tool() -> ToolCall {
 
 #[tokio::test]
 async fn an_early_correction_or_an_answer_retires_the_original_permission_intent() -> Result<()> {
-    use kuru_connectors::{
-        ApprovalAnswer, ToolReviews,
-        permissions::review::{Reason, ReviewSession, ReviewSource, Unavailable},
-        questions::Answer,
-    };
-
     kuru_memory::test_support::closing(async {
+        use kuru_connectors::{
+            ApprovalAnswer, ToolReviews,
+            permissions::review::{Reason, ReviewSession, ReviewSource, Unavailable},
+            questions::Answer,
+        };
+
         for ask in [false, true] {
             let project = tempfile::tempdir()?;
             let memory = MemoryStore::temporary().await?;
