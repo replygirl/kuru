@@ -10,7 +10,7 @@ pub(super) fn body(cases: &[Case]) -> Result<Value> {
     let mut requests = vec![];
     let mut seen = std::collections::BTreeSet::new();
     for c in cases {
-        ensure!(seen.insert(c.id) && identifier(c.id), "invalid case id");
+        ensure!(seen.insert(&c.id) && identifier(&c.id), "invalid case id");
         let request = review::review_request(MODEL, &evidence(c), Some("low".into()))?;
         let params = messages::batch_params(&request)?;
         ensure!(params["max_tokens"] == OUTPUT);
@@ -82,7 +82,7 @@ pub(super) async fn run(
 }
 
 pub(super) fn parse(bytes: &[u8], cases: &[Case]) -> Result<(Score, u64, u64)> {
-    let mut pending: BTreeMap<_, _> = cases.iter().map(|c| (c.id, c)).collect();
+    let mut pending: BTreeMap<_, _> = cases.iter().map(|c| (c.id.as_str(), c)).collect();
     let mut results = vec![];
     let (mut input, mut output) = (0, 0);
     for line in std::str::from_utf8(bytes)?.lines() {
