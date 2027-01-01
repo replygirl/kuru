@@ -158,7 +158,11 @@ When a shared name stops that trace, a nonempty package filter can still
 pick up unit tests in the edited file's directory and in its immediate
 module directory. For an edit in `store.rs` this includes `store/tests.rs`.
 The selector looks for direct calls like `store.snapshot()` and calls through
-a method in the edited file that uses `self.snapshot()`. If a helper in an
+a method in the edited file that uses `self.snapshot()`. For top-level functions
+with a shared name it also checks explicit sibling calls in unit tests.
+For example, `holdout::cases()` and `super::holdout::cases()` can reach
+an edit in `holdout.rs` or `holdout/mod.rs` beside the test file. This
+check does not resolve renamed imports or arbitrary paths. If a helper in an
 edited source file reads a changed type or constant and shares its name with another
 helper, the selector follows bare calls and method calls within that
 file. It cannot infer the type of `store`, so it may include a nearby

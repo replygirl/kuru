@@ -2862,6 +2862,45 @@ mod tests;
     repo.write(store, "");
     repo.write("packages/kuru-core/src/store/tests.rs", "");
 
+    // Equal free-function names stop the ordinary trace. A test naming
+    // the edited sibling can still widen a partial selection.
+    let samples = "packages/kuru-core/src/corpus/holdout.rs";
+    let controls = "packages/kuru-core/src/corpus/control/mod.rs";
+    let builder = "pub(super) fn examples() { check(1); }\n";
+    repo.write(samples, builder);
+    repo.write(controls, builder);
+    repo.write(
+        "packages/kuru-core/src/corpus/tests.rs",
+        r#"#[test]
+fn holdout_case() { consume(&holdout::examples()[..1]); }
+#[test]
+fn control_case() { super::control::examples(); }
+#[test]
+fn other_cases() { fallback::examples(); receiver.examples(); examples(); }
+#[test]
+fn nested_cases() { other::holdout::examples(); use_data(Data { holdouts:examples() }); }
+"#,
+    );
+    repo.write(
+        "packages/kuru-core/src/mirror/tests.rs",
+        "#[test]\nfn different_directory() { holdout::examples(); }\n",
+    );
+    let before = tree().await;
+    repo.write(samples, &builder.replace("check(1)", "check(2)"));
+    assert_eq!(select(&before, &tree().await, "ok", 0).await, [full]);
+    repo.write(source, "#[test]\nfn also_edited() {}\n");
+    assert_eq!(
+        select(&before, &tree().await, "ok", 0).await,
+        [format!("{full} -- -- also_edited holdout_case")]
+    );
+    repo.write(controls, &builder.replace("check(1)", "check(3)"));
+    assert_eq!(
+        select(&before, &tree().await, "ok", 0).await,
+        [format!(
+            "{full} -- -- also_edited control_case holdout_case"
+        )]
+    );
+
     // A private test helper's status words are local to its module.
     // A public helper returning the same word can still reach siblings.
     repo.write(source, "#[cfg(test)]\nmod samples;\nmod samples_extra;\n");
