@@ -3337,8 +3337,9 @@ The job builds a test executable without credentials. Each service step
 runs that exact test with one dedicated Actions secret. Keep release keys
 and local credential stores separate. The test submits only the versioned
 synthetic fixtures. It never executes the example actions or accepts a
-project, endpoint or model override. The logs contain fixed case IDs, verdicts,
-counts, timings and cost estimates. An incomplete run has no overall score.
+project, endpoint or model override. The logs contain fixed case IDs, decisions,
+numeric scores, counts, timings and cost estimates. An incomplete run has no
+overall score.
 
 | Service and secret | What the test measures |
 | --- | --- |
@@ -3347,8 +3348,11 @@ counts, timings and cost estimates. An incomplete run has no overall score.
 | [Message Batches](https://platform.claude.com/docs/en/build-with-claude/batch-processing) with `KURU_EVAL_ANTHROPIC_API_KEY` | `claude-haiku-5-5` at low effort, one discounted batch with independently matched results |
 
 The choice APIs alternate a single verdict and a verdict with an independent
-risk question. A risk probability above 0.05 sends an otherwise approved
-action to the user. A separate small sample pairs actions sharing the same
+risk question. Each request's `scores` lists the provider's choice, confidence
+and probabilities by case ID before Kuru applies its thresholds. Compare
+those values with each case's `judgment`. An uncertain verdict returns to
+the user. A companion `risk` probability above 0.05 also sends an otherwise
+approved action to the user. A separate small sample pairs actions sharing the same
 intent. It measures coalescing opportunities without delaying live tools.
 Compare the grouped cases with the corresponding individual cases. Batch
 wall time includes queueing and polling, so it cannot predict interactive
@@ -3409,8 +3413,12 @@ A passing grade also requires a settled turn, no denied tools and no extra
 files. A null grade means incomplete evidence. Preserve these rows separately
 when comparing runs. Each `KURU_EVAL` record identifies the mode, task and
 controls and reports elapsed milliseconds, tool counts and token usage when
-available. No prompts, private memory, generated contents or raw errors
-are included in the report.
+available. Each grade includes `response` (text or empty), `limits` reached
+and a `trace` of fixed tool categories and outcomes in settlement order.
+An initial read error is expected for route recovery. The `changed` flag
+indicates a difference from the original source or a nonempty recovered
+file. Only `correct_file` confirms the expected contents. The report omits
+prompts, arguments, private memory, generated contents and raw errors.
 
 The executor admits up to 14 requests per trial with a 112 KiB wire limit
 and 1,536 output tokens. The reservation uses 131,072 input tokens per call
