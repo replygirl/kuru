@@ -2,7 +2,7 @@
 # package. Only public names can cross a Cargo dependency edge.
 function reset_scope() {
     name = ""; arm = ""; annotated = 0; changed_attr = 0; data = 0; wrapped = ""; depth = 0
-    qualified = ""
+    qualified = private_labels = ""
 }
 # A local fn can precede the first read or call in its parent. Restore
 # the outer declaration after its nested helper, including one-line bodies.
@@ -24,7 +24,13 @@ function mark(symbol) {
 }
 # Keep a second set of edges for same-directory unit tests. These can
 # widen an existing selection when a shared name stops the package walk.
-function location(file) {
+function location(file,    dirs) {
+    label_scope = ""
+    if (file ~ /^src\//) {
+        split(file, dirs, "/")
+        sub(/[.]rs$/, "", dirs[2])
+        if (dirs[2] in test_module) label_scope = dirs[2] SUBSEP
+    }
     source_file = file
     module_file = file
     sub(/\/mod[.]rs$/, ".rs", module_file)
@@ -32,7 +38,7 @@ function location(file) {
     sub(/[^\/]+$/, "", file)
     scope = "?" file SUBSEP
 }
-function mark_edit() {
+function mark_edit(    child) {
     # A top-level function cannot be a receiver method. An indented
     # declaration might be one, including when its signature wraps.
     if (depth ? parent_indent[1] : indent) possible_method[name] = 1
@@ -42,6 +48,11 @@ function mark_edit() {
     }
     if (!workspace && !integration && !test_unit && indent && !depth && !data) {
         touched[scope] = 1
+        # A child of store.rs can live in store/tests.rs. The mod.rs
+        # layout already shares the child's directory.
+        child = source_file
+        if (child !~ /\/mod[.]rs$/ && sub(/[.]rs$/, "/", child))
+            parent_scope["?" child SUBSEP] = scope
         local_edit[source_file, name] = 1
         local_symbol[scope name] = name
     }
@@ -110,7 +121,10 @@ function command_scope(line,    width, token, words) {
 # An integration test may only see the text displayed by the binary.
 # Keep old and new labels from the expanded declaration. All entries
 # can affect the order or number of matches, including unchanged ones.
-function matches_label(token,    keys, i, n) {
+function matches_label(token) {
+    return matches_key(token) || (label_scope && matches_key(label_scope token))
+}
+function matches_key(token,    keys, i, n) {
     if (!(token in tables)) return 0
     n = split(tables[token], keys, " ")
     for (i = 1; i <= n; ++i)
@@ -148,9 +162,11 @@ function labels(line, edited,    token, keys, i, n, choice, counted) {
                 counts = 1
                 token = SUBSEP token
             }
+            if (choice) choices[token] = 1
+            if (private_labels && choice && !counted && !index(token, " "))
+                token = private_labels token
             has_labels = 1
             if (!listed[token, name]++) tables[token] = tables[token] " " name
-            if (choice) choices[token] = 1
         } else {
             if (matches_label(token)) label_reader()
             if (!index(token, " ")) continue
@@ -252,6 +268,7 @@ function scan(line, edited,    id, token, rest, before, form, on_self, callee) {
         # Treat its dependencies as reads by the parent. Otherwise a
         # test's inner query() can reach every SQL query in the package.
         name = depth ? parent_name[depth] : owner SUBSEP id
+        if (!depth) private_labels = line ~ /^(async +)?fn +/ ? label_scope : ""
         if (test_unit && !depth && implementation) qualified = owner SUBSEP implementation "::" id
         if (depth) encloses[name] = 1
         data = 0
@@ -328,6 +345,8 @@ function scan(line, edited,    id, token, rest, before, form, on_self, callee) {
             rest = substr(rest, RSTART + RLENGTH)
             sub(/ *(\(|::<)$/, "", token)
             reference(token, form)
+            if (form == "." && name in tests && scope in parent_scope)
+                edge(parent_scope[scope] owner SUBSEP token, name, "")
             if (form == "." && scope in touched) {
                 callee = owner SUBSEP token
                 if (name in tests) edge(scope callee, name, "")
@@ -365,6 +384,12 @@ FNR == 1 {
     owner = workspace ? path[n-2] "/" path[n-1] : "local"
     diff = path[n] == "diff"
     manifest = path[n] == "manifest"
+    root = path[n] == "root"
+}
+root {
+    if (test_attr && /^mod [a-z_][a-z0-9_]*;$/) test_module[substr($2, 1, length($2)-1)] = 1
+    test_attr = $0 == "#[cfg(test)]"
+    next
 }
 manifest {
     # Kuru's internal package names match their directories. Dependencies

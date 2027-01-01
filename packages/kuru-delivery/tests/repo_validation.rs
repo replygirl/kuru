@@ -2792,7 +2792,15 @@ fn free_record() { snapshot(); }
 fn edited() { check(4); }
 #[test]
 fn unrelated() { check(5); }
+#[cfg(test)]
+mod tests;
 "#;
+    let store = "packages/kuru-core/src/store.rs";
+    repo.write(source, "mod store;\n");
+    repo.write(
+        "packages/kuru-core/src/store/tests.rs",
+        "#[test]\nfn child_direct() { store.snapshot(); }\n#[test]\nfn child_forwarded() { store.inspect_record(); }\n",
+    );
     repo.write(
         "packages/kuru-core/src/records.rs",
         "#[test]\nfn live_record() { observer.snapshot(); }\n",
@@ -2801,17 +2809,75 @@ fn unrelated() { check(5); }
         "packages/kuru-core/src/other/tests.rs",
         "#[test]\nfn outside_record() { observer.snapshot(); }\n",
     );
-    repo.write(source, mixed);
+    repo.write(store, mixed);
     let before = tree().await;
     let changed = mixed.replace("check(2)", "check(6)");
-    repo.write(source, &changed);
+    repo.write(store, &changed);
     let ambiguous = tree().await;
     assert_eq!(select(&before, &ambiguous, "ok", 0).await, [full]);
-    repo.write(source, &changed.replace("check(4)", "check(7)"));
+    repo.write(store, &changed.replace("check(4)", "check(7)"));
     let both = tree().await;
     assert_eq!(
         select(&before, &both, "ok", 0).await,
-        [format!("{full} -- -- edited live_record via_store")]
+        [format!(
+            "{full} -- -- child_direct child_forwarded edited live_record via_store"
+        )]
+    );
+    repo.write(store, "");
+    repo.write("packages/kuru-core/src/store/tests.rs", "");
+
+    // A private test helper's status words are local to its module.
+    // A public helper returning the same word can still reach siblings.
+    repo.write(source, "#[cfg(test)]\nmod samples;\nmod samples_extra;\n");
+    repo.write(
+        "packages/kuru-core/src/samples.rs",
+        "mod report;\nmod tests;\n#[test]\nfn reads_old() { check(\"waiting\"); }\n",
+    );
+    repo.write(
+        "packages/kuru-core/src/samples/tests.rs",
+        "#[test]\nfn reads_new() { check(\"pending · task\"); }\n",
+    );
+    repo.write(
+        "packages/kuru-core/src/samples_extra.rs",
+        "#[test]\nfn other_module() { check(\"waiting\"); check(\"pending\"); }\n#[test]\nfn common_word() { check(\"shared\"); }\n",
+    );
+    let report = "packages/kuru-core/src/samples/report.rs";
+    let words = r#"fn phase(active: bool) {
+    match active {
+        true => "shared",
+        false => "waiting",
+    }
+}
+pub(crate) fn status(active: bool) {
+    match active {
+        true => "shared",
+        false => "paused",
+    }
+}
+#[test]
+fn edited_report() { check(1); }
+"#;
+    repo.write(report, words);
+    let before = tree().await;
+    let new_words = words
+        .replace("waiting", "pending")
+        .replace("paused", "paused_once");
+    repo.write(report, &new_words);
+    assert_eq!(select(&before, &tree().await, "ok", 0).await, [full]);
+    repo.write(report, &new_words.replace("check(1)", "check(2)"));
+    assert_eq!(
+        select(&before, &tree().await, "ok", 0).await,
+        [format!(
+            "{full} -- -- common_word edited_report reads_new reads_old"
+        )]
+    );
+    // A change to the module declaration keeps the wider search.
+    repo.write(source, "mod samples;\nmod samples_extra;\n");
+    assert_eq!(
+        select(&before, &tree().await, "ok", 0).await,
+        [format!(
+            "{full} -- -- common_word edited_report other_module reads_new reads_old"
+        )]
     );
 
     // A subprocess test drives a command by argv, without naming its

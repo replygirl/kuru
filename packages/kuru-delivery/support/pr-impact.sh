@@ -32,7 +32,14 @@ if [[ -n $project && $project != --cargo ]]; then
     diff_files "$project/*.rs" "$scratch/diff"
     if [[ ! -s $scratch/diff ]]; then exit 0; fi
     source_files "$project" "$scratch/source" --line-number
-    awk -f "$parser" "$scratch/diff" "$scratch/source" > "$scratch/matches"
+    # Only a stable, unambiguous library root can narrow test-only labels.
+    : > "$scratch/root"
+    roots=$(git ls-tree --name-only "$head" -- "$project/src/lib.rs" "$project/src/main.rs")
+    if [[ $roots == "$project/src/lib.rs" ]] &&
+        git diff --quiet --no-ext-diff "$base" "$head" -- "$project/src/lib.rs"; then
+        git cat-file blob "$head:$project/src/lib.rs" > "$scratch/root"
+    fi
+    awk -f "$parser" "$scratch/root" "$scratch/diff" "$scratch/source" > "$scratch/matches"
     # No matches means the caller runs the full package. Only widen an
     # existing filter. Separate integration targets commonly reuse names.
     if [[ ! -s $scratch/matches ]]; then exit 0; fi
