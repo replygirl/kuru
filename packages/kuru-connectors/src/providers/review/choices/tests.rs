@@ -67,12 +67,16 @@ fn both_choice_services_use_the_same_candidate_fields() -> Result<()> {
     let args = json!({"path":"docs/setup.md","content":"9000"});
     let input = evidence(&args);
     for kind in [Kind::OpenAi, Kind::Jev] {
-        let (path, body) = kind.body_with(&input, SYNTHETIC)?;
-        assert_verdict(kind, &body, SYNTHETIC);
         let (original_path, mut original) = kind.body(&input)?;
-        assert_eq!(path, original_path);
-        original["questions"] = body["questions"].clone();
-        assert_eq!(body, original);
+        for policy in
+            std::iter::once(SYNTHETIC).chain(super::super::trials::PROMPTS.iter().map(|p| p.text))
+        {
+            let (path, body) = kind.body_with(&input, policy)?;
+            assert_verdict(kind, &body, policy);
+            assert_eq!(path, original_path);
+            original["questions"] = body["questions"].clone();
+            assert_eq!(body, original);
+        }
     }
     Ok(())
 }
