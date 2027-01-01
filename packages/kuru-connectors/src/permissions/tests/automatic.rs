@@ -13,6 +13,7 @@ struct Script {
     called: Notify,
     hang: bool,
     hang_deeper: bool,
+    on_fast_reply: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl Script {
@@ -24,6 +25,14 @@ impl Script {
     }
     fn count(&self) -> usize {
         self.seen.lock().unwrap().len()
+    }
+
+    fn interrupted(first: Judgment, interrupt: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            steps: Mutex::new([first, Judgment::Allow].into_iter().collect()),
+            on_fast_reply: Some(Box::new(interrupt)),
+            ..Self::default()
+        })
     }
 }
 
@@ -47,6 +56,12 @@ impl Reviewer for Script {
         let Some(judgment) = self.steps.lock().unwrap().pop_front() else {
             bail!("private error body")
         };
+        if pass == ReviewPass::Fast
+            && let Some(interrupt) = &self.on_fast_reply
+        {
+            // No yield between cancellation and returning the answer.
+            interrupt();
+        }
         Ok(Assessment {
             judgment,
             input_tokens: Some(41),
@@ -371,6 +386,92 @@ async fn ambiguous_and_protected_shell_commands_require_the_user() -> Result<()>
         );
     }
     assert_eq!(script.count(), 0);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn switching_to_explicit_at_the_fast_reply_prevents_a_second_request() -> Result<()> {
+    let (_dir, root, config, _) = fixture();
+    let service = PermissionService::unattended(&root, config)?;
+    let session = ReviewSession::new(ReviewSettings::default())?;
+    let control = session.clone();
+    let script = Script::interrupted(Judgment::Uncertain, move || {
+        control
+            .configure(ReviewSettings {
+                mode: PermissionMode::Explicit,
+                ..Default::default()
+            })
+            .unwrap();
+    });
+    let (sender, mut rx) = attach(script.clone(), &session);
+    let args = json!({"path":"guide.md"});
+    let invocation = write(&args)?;
+    let (out, display) = answer(
+        &mut rx,
+        service.authorize(&invocation, Some(&sender)),
+        ApprovalAnswer::Deny,
+    )
+    .await?;
+    assert_eq!(out, PermissionOutcome::Denied);
+    assert!(display.label.contains(Reason::Changed.label()));
+    assert_eq!(script.count(), 1);
+    let row = session.recent()[0];
+    assert_eq!(
+        (row.passes, row.input_tokens, row.output_tokens),
+        (1, Some(41), Some(2))
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn disconnecting_at_the_fast_reply_prevents_a_second_request() -> Result<()> {
+    let (_dir, root, config, _) = fixture();
+    let service = PermissionService::unattended(&root, config)?;
+    let session = ReviewSession::new(ReviewSettings::default())?;
+    let (tx, rx) = mpsc::channel(1);
+    let receiver = Mutex::new(rx);
+    let script = Script::interrupted(Judgment::Uncertain, move || {
+        receiver.lock().unwrap().close()
+    });
+    let sender = ApprovalSender::new(tx).with_review(session, script.clone(), "Update the guide.");
+    let args = json!({"path":"guide.md"});
+    let invocation = write(&args)?;
+    assert_eq!(
+        service.authorize(&invocation, Some(&sender)).await?,
+        PermissionOutcome::PermissionRequired
+    );
+    assert_eq!(script.count(), 1);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fast_reply_crossing_the_deadline_cannot_authorize_or_retry() -> Result<()> {
+    use futures::FutureExt;
+    let (_dir, root, config, _) = fixture();
+    let service = PermissionService::unattended(&root, config)?;
+    let args = json!({"path":"guide.md"});
+    let invocation = write(&args)?;
+    for judgment in [Judgment::Allow, Judgment::Deny, Judgment::Uncertain] {
+        let session = ReviewSession::new(ReviewSettings::default())?;
+        let script = Script::interrupted(judgment, || {
+            // Advance the paused clock without yielding to the outer select.
+            let start = tokio::time::Instant::now();
+            let _ = tokio::time::advance(Duration::from_secs(8)).now_or_never();
+            assert_eq!(start.elapsed(), Duration::from_secs(8));
+        });
+        let (sender, mut rx) = attach(script.clone(), &session);
+        let mut op = Box::pin(service.authorize(&invocation, Some(&sender)));
+        // Start the prompt's own test timeout only after the fast pass.
+        tokio::select! {
+            _ = &mut op => bail!("late reply bypassed approval"),
+            _ = script.called.notified() => {}
+            _ = tokio::time::sleep(Duration::from_secs(15)) => bail!("missing review"),
+        }
+        let (out, display) = answer(&mut rx, op, ApprovalAnswer::Deny).await?;
+        assert_eq!(out, PermissionOutcome::Denied);
+        assert!(display.label.contains(Reason::Timeout.label()));
+        assert_eq!(script.count(), 1);
+    }
     Ok(())
 }
 
