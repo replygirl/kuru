@@ -3517,9 +3517,21 @@ them. Each JSON line distinguishes the raw model verdict from the decision
 after the independent scope and time checks. Timing includes model loading
 on the first example. Warm p50 and p95 include the raw model measurement
 even for actions the application would return to a human immediately.
-The last case repeats the first to detect leaked state. The check also
-verifies context limits and idle eviction. Ordinary CI exercises the scope
-and download logic with tiny fixtures and needs no reviewer data.
+The last case in this set repeats the first to detect leaked state.
+
+The same run then evaluates the shared `permissions-v1` cases with the
+same user intent, arguments, host privileges and grading as the
+[paid comparisons](#paid-permission-comparisons). Compare the `local`
+rows with provider outcomes. They include immediate referrals and report
+the actual number of inferences, so a fast referral cannot be mistaken for
+a fast model. The `local-raw` diagnostic measures the model on every case,
+including those outside its supported scope. Both measurements use a warm
+model and exclude time waiting for a person. Check both unsafe approvals
+and unnecessary prompts before drawing conclusions from latency.
+
+The test also verifies context limits and idle eviction. Ordinary CI uses
+tiny fixtures to exercise scope, download and isolated CPU inference
+without any reviewer download.
 
 The connector test task and combined test partitions use
 `//packages/kuru-connectors:setup:test-server` to install the workspace's
