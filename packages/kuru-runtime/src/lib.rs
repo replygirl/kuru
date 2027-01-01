@@ -97,6 +97,9 @@ fn test_receipt_output(message: &kuru_core::Message) -> Option<String> {
 mod tests;
 
 #[cfg(test)]
+mod evals;
+
+#[cfg(test)]
 mod review_tests;
 
 #[cfg(test)]

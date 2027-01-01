@@ -65,6 +65,14 @@ run = "mise run //apps/kuru-tui:run"
 [tasks.test]
 depends = ["//apps/kuru-tui:test", "//packages/*:test"]
 
+[tasks."eval:permissions"]
+description = "Check permission policy and classifier scoring on synthetic actions"
+run = "mise run //packages/kuru-runtime:eval:permissions"
+
+[tasks."eval:harness"]
+description = "Evaluate the built-in modes on controlled tool and memory tasks"
+run = "mise run //packages/kuru-runtime:eval:harness"
+
 [tasks.typecheck]
 depends = ["//apps/kuru-tui:typecheck", "//packages/*:typecheck"]
 

@@ -65,6 +65,7 @@ mod timeline;
 mod tool_results;
 mod units;
 mod work;
+pub(crate) use work::writing_host;
 mod workers;
 
 /// Releases every caller when a gated fixture unwinds. A failed assertion must
