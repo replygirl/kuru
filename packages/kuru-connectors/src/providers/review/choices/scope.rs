@@ -92,9 +92,9 @@ impl Predicate {
 
 // Exact cardinality plus one value per requested name also rejects
 // duplicates. Providers need not preserve the order of the answers.
-pub(super) fn collect(fields: [Field; 4]) -> Result<(Answer<[Object<Entry>; 3]>, Checks)> {
+pub(super) fn collect(fields: [Object<Field>; 4]) -> Result<(Answer<[Object<Entry>; 3]>, Checks)> {
     let (mut verdict, mut authorized, mut risk, mut conflict) = (None, None, None, None);
-    for item in fields {
+    for Object(item) in fields {
         match item {
             Field::Verdict(v) => verdict = Some(v),
             Field::Authorized(p) => authorized = Some(p.checked()?),

@@ -192,11 +192,26 @@ fn distribution(entries: [Object<Entry>; 3]) -> Result<Distribution> {
 
 #[derive(Clone, Copy, Deserialize)]
 #[cfg_attr(test, derive(serde::Serialize))]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "lowercase", try_from = "String")]
 enum Label {
     Allow,
     Ask,
     Deny,
+}
+
+// A derived unit enum also accepts {"allow":null}. Both services
+// require a string for the chosen label and each distribution entry.
+impl TryFrom<String> for Label {
+    type Error = &'static str;
+
+    fn try_from(label: String) -> Result<Self, Self::Error> {
+        match label.as_str() {
+            "allow" => Ok(Self::Allow),
+            "ask" => Ok(Self::Ask),
+            "deny" => Ok(Self::Deny),
+            _ => Err("invalid decision label"),
+        }
+    }
 }
 
 impl Kind {
@@ -251,7 +266,7 @@ impl Kind {
     fn decode(self, bytes: &[u8], scoped: bool) -> Result<Decision> {
         let (model, answer, checks, Object(usage)) = match self {
             Self::OpenAi if scoped => {
-                let env = Envelope::<[scope::Field; 4]>::read(bytes)?;
+                let env = Envelope::<[Object<scope::Field>; 4]>::read(bytes)?;
                 let (verdict, checks) = scope::collect(env.answers)?;
                 (
                     env.model,
@@ -261,8 +276,8 @@ impl Kind {
                 )
             }
             Self::OpenAi => {
-                let env = Envelope::<[scope::Field; 1]>::read(bytes)?;
-                let [scope::Field::Verdict(verdict)] = env.answers else {
+                let env = Envelope::<[Object<scope::Field>; 1]>::read(bytes)?;
+                let [Object(scope::Field::Verdict(verdict))] = env.answers else {
                     anyhow::bail!("expected a verdict")
                 };
                 (env.model, verdict.normalize(distribution)?, None, env.usage)

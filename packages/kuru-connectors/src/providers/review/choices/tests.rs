@@ -175,6 +175,44 @@ fn decisions_require_named_fields_even_when_the_tuple_values_are_valid() {
 }
 
 #[test]
+fn decision_tags_and_labels_require_the_named_wire_format() {
+    let base = answer(Kind::OpenAi, "allow", [1.0, 0.0, 0.0]);
+    let reply = scoped(base.clone(), [1.0, 0.0, 0.0]);
+    for (path, replacement) in [
+        ("/answers/2", json!(["authorized", "predicate", 1.0])),
+        ("/answers/1/choice", json!({"allow":null})),
+        ("/answers/1/choice", json!(0)),
+        ("/answers/1/probabilities/1/value", json!({"allow":null})),
+        ("/answers/1/name", json!(0)),
+    ] {
+        let mut bad = reply.clone();
+        *bad.pointer_mut(path).unwrap() = replacement;
+        assert!(
+            Kind::OpenAi
+                .decode(bad.to_string().as_bytes(), true)
+                .is_err(),
+            "{path}"
+        );
+    }
+    let mut tuple = base.clone();
+    tuple["answers"][0] = json!([
+        "verdict",
+        "choice",
+        "allow",
+        0.97,
+        base["answers"][0]["probabilities"]
+    ]);
+    assert!(
+        Kind::OpenAi
+            .decode(tuple.to_string().as_bytes(), false)
+            .is_err()
+    );
+    let mut jev = answer(Kind::Jev, "allow", [1.0, 0.0, 0.0]);
+    jev["answers"]["verdict"]["choice"] = json!({"allow":null});
+    assert!(Kind::Jev.decode(jev.to_string().as_bytes(), false).is_err());
+}
+
+#[test]
 fn a_scoped_reply_cannot_drop_substitute_or_repeat_a_question() {
     let kind = Kind::OpenAi;
     let base = answer(kind, "allow", [1.0, 0.0, 0.0]);
