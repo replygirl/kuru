@@ -48,9 +48,9 @@ fn mock(kind: Kind, v: Variant) -> Value {
 #[test]
 fn fixed_plans_reserve_every_request_and_never_send_answers() -> Result<()> {
     let corpus = cases();
-    let extra = holdout::cases();
+    let extra = followups();
     let ids: std::collections::BTreeSet<_> =
-        corpus.iter().chain(&extra).map(|case| case.id).collect();
+        corpus.iter().chain(&extra).map(|case| &case.id).collect();
     assert_eq!(ids.len(), 35);
     let mut total = 0;
     for k in [Kind::OpenAi, Kind::Jev] {
@@ -61,8 +61,8 @@ fn fixed_plans_reserve_every_request_and_never_send_answers() -> Result<()> {
                 .iter()
                 .filter(|p| p.variant == Holdout)
                 .flat_map(|p| &p.items)
-                .map(|case| case.id)
-                .eq(extra.iter().map(|case| case.id))
+                .map(|case| &case.id)
+                .eq(extra.iter().map(|case| &case.id))
         );
         for p in &plans {
             if matches!(p.variant, Companion | Holdout) {
@@ -274,7 +274,7 @@ async fn live_comparison_runs_the_same_clients_without_credentials() -> Result<(
             &peer.url,
             "fake",
             &corpus[..2],
-            &holdout::cases()[..1],
+            &followups()[..1],
         )
         .await?;
         let requests = peer.requests.lock().await;
@@ -317,8 +317,8 @@ fn record(id: &str, verdict: &str) -> Value {
 async fn batch_polling_and_unordered_results_stay_on_one_origin() -> Result<()> {
     let corpus = cases();
     let pair = &corpus[..2];
-    let a = record(pair[0].id, "ALLOW");
-    let b = record(pair[1].id, "ASK");
+    let a = record(&pair[0].id, "ALLOW");
+    let b = record(&pair[1].id, "ASK");
     let lines = format!("{b}\n{a}\n");
     let (score, i, o) = batch::parse(lines.as_bytes(), pair)?;
     assert_eq!((score.correct, i, o), (2, 200, 24));

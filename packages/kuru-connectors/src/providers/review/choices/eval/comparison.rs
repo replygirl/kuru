@@ -84,8 +84,8 @@ pub(super) fn plan<'a>(
                 items: vec![c],
             });
         }
-        let Some(previous) = unmatched.remove(c.intent) else {
-            unmatched.insert(c.intent, c);
+        let Some(previous) = unmatched.remove(c.intent.as_str()) else {
+            unmatched.insert(c.intent.as_str(), c);
             continue;
         };
         let items = vec![previous, c];

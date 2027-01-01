@@ -359,7 +359,7 @@ fn safe_arguments(value: &Value) -> bool {
 }
 
 impl Evidence<'_> {
-    fn check(&self) -> Result<(), Reason> {
+    pub(crate) fn check(&self) -> Result<(), Reason> {
         if !redaction::json_size(self).is_ok_and(|n| n <= MAX_EVIDENCE)
             || !crate::questions::safe_lines(self.intent)
             || !safe_arguments(self.arguments)
