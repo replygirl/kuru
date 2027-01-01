@@ -1673,6 +1673,42 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
     assert!(batches(&result) == both, "{result}");
     assert!(result.starts_with(native));
 
+    // The same receiver name can belong both to a library API and to
+    // a private test helper that never appears in a consumer's build.
+    Box::pin(async {
+        let owner = "packages/kuru-core/src/service.rs";
+        let helper = "packages/kuru-core/src/service/checks/detail.rs";
+        let interface = "mod service;\npub struct Public;\nimpl Public {\n    pub fn decide(self) { check(1); }\n}\n";
+        let fixture = "impl Probe {\n    fn decide(self) { check(2); }\n}\n";
+        let gate = "#[cfg(test)]\nmod checks;\n";
+        repo.write(library, interface);
+        repo.write("packages/kuru-runtime/src/lib.rs", "pub fn choose() { kuru_core::Public.decide(); }\n");
+        let parent = repo.write(owner, gate);
+        let module = repo.write("packages/kuru-core/src/service/checks.rs", "mod detail;\n");
+        let detail = repo.write(helper, fixture);
+        let start = tree().await;
+        repo.write(helper, &fixture.replace('2', "3"));
+        let changed = tree().await;
+        assert_eq!(batches(&plan(&start, &changed).await), ["//packages/kuru-core:test"]);
+        repo.write(library, &interface.replace('1', "4"));
+        assert_eq!(batches(&plan(&start, &tree().await).await), both);
+        repo.write(library, interface);
+        repo.write(owner, "#[cfg(any(test, feature = \"helpers\"))]\nmod checks;\n");
+        let exposed = tree().await;
+        assert_eq!(batches(&plan(&exposed, &start).await), both);
+        repo.write(helper, fixture);
+        assert_eq!(batches(&plan(&exposed, &tree().await).await), both);
+        repo.write(owner, &format!("{gate}#[cfg(not(test))]\npub mod checks;\n"));
+        let shared = tree().await;
+        repo.write(helper, &fixture.replace('2', "3"));
+        assert_eq!(batches(&plan(&shared, &tree().await).await), both);
+        for file in [detail, module, parent] {
+            fs::remove_file(file).unwrap();
+        }
+        repo.write("packages/kuru-runtime/src/lib.rs", "pub fn choose() { kuru_core::decide(); }\n");
+    })
+    .await;
+
     repo.write(library, &api.replace("pub fn", "fn"));
     let private = tree().await;
     let result = plan(&initial, &private).await;

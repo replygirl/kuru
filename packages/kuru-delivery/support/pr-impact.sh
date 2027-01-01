@@ -14,12 +14,8 @@ trap 'rm -rf -- "$scratch"' EXIT
 
 source_files() {
     local status=0
-    local options=(-h) paths=("$1/*.rs")
-    if [[ $3 == --line-number ]]; then
-        options=(--heading)
-        paths+=("$1/Cargo.toml")
-    fi
-    git grep "${options[@]}" "$3" --no-color --no-textconv -e '' "$head" -- "${paths[@]}" > "$2" || status=$?
+    git grep --heading --line-number --no-color --no-textconv -e '' "$head" -- \
+        "$1/*.rs" "$1/Cargo.toml" > "$2" || status=$?
     if ((status > 1)); then exit "$status"; fi
 }
 
@@ -31,7 +27,7 @@ diff_files() {
 if [[ -n $project && $project != --cargo ]]; then
     diff_files "$project/*.rs" "$scratch/diff"
     if [[ ! -s $scratch/diff ]]; then exit 0; fi
-    source_files "$project" "$scratch/source" --line-number
+    source_files "$project" "$scratch/source"
     # Only a stable, unambiguous library root can narrow test-only labels.
     : > "$scratch/root"
     roots=$(git ls-tree --name-only "$head" -- "$project/src/lib.rs" "$project/src/main.rs")
@@ -129,7 +125,7 @@ while IFS= read -r manifest; do
     mkdir -p "$dir"
     git show "$head:$manifest" > "$dir/manifest"
     if [[ $project == --cargo ]]; then inputs+=("$dir/manifest"); continue; fi
-    source_files "$owner" "$dir/source" --no-line-number
+    source_files "$owner" "$dir/source"
     inputs+=("$dir/manifest" "$dir/source")
     if [[ $owner == packages/* ]]; then
         diff_files "$owner/src/*.rs" "$dir/diff"
@@ -140,5 +136,5 @@ if [[ $project == --cargo ]]; then
     awk -f "$(dirname "$0")/pr-cargo.awk" "$scratch/diff" "$scratch/changed" \
         "${inputs[@]}" "$scratch/Cargo.toml" "$scratch/Cargo.lock"
 elif ((${#inputs[@]})); then
-    awk -v workspace=1 -f "$parser" "${inputs[@]}"
+    awk -v workspace=1 -f "$parser" "$scratch/edits" "${inputs[@]}"
 fi

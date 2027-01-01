@@ -385,13 +385,16 @@ FNR == 1 {
     diff = path[n] == "diff"
     manifest = path[n] == "manifest"
     root = path[n] == "root"
+    edits = path[n] == "edits"
 }
+edits { changed[$0] = 1; next }
 root {
     if (test_attr && /^mod [a-z_][a-z0-9_]*;$/) test_module[substr($2, 1, length($2)-1)] = 1
     test_attr = $0 == "#[cfg(test)]"
     next
 }
 manifest {
+    if (/^\[lib\]|^path *= *["\047]src\//) custom_root[owner] = 1
     # Kuru's internal package names match their directories. Dependencies
     # are inherited as name.workspace or name = { workspace = true, ... }.
     if ($0 ~ /^[a-z0-9-]+([.]workspace)? *=/) {
@@ -402,7 +405,7 @@ manifest {
     }
     next
 }
-# Only the local pass reads git grep --heading. The manifest precedes
+# In git grep --heading output the manifest precedes
 # tests/ in Git order. Join declared fixture sources to the exact Cargo
 # executable variable, without using file names as test filters.
 function binary(line,    fields) {
@@ -420,15 +423,50 @@ function binary(line,    fields) {
         binaries = 1
     }
 }
+# A private #[cfg(test)] child and its descendants are absent from a
+# consumer's build. Only trust unchanged declarations at conventional
+# library paths. The local walk still sees every edit.
+function module_parent(file) {
+    test_attr = 0
+    if (file == "src/lib.rs") library[owner] = 1
+    if (file == "src/main.rs" || file ~ /^src\/bin\//) custom_root[owner] = 1
+    if (file !~ /^src\// || (owner "/" file) in changed) return ""
+    if (file == "src/lib.rs") return "src/"
+    sub(/\/mod[.]rs$/, ".rs", file)
+    sub(/[.]rs$/, "/", file)
+    return file
+}
+function test_source(file) {
+    if (!library[owner] || custom_root[owner]) return 0
+    sub(/[.]rs$/, "", file)
+    while (index(file, "/")) {
+        if ((owner, file) in private_module) return 1
+        sub(/\/[^\/]*$/, "", file)
+    }
+    return 0
+}
+function declaration(line,    child) {
+    if (/(\[|, *)path *=|include! *\(/) custom_root[owner] = 1
+    # Separate cfg(test) and cfg(not(test)) declarations can name the
+    # same module. Only a single unambiguous declaration may narrow it.
+    if (module_base && match(line, /mod [a-z_][a-z0-9_]*;/)) {
+        child = module_base substr(line, RSTART + 4, RLENGTH - 5)
+        if (!declared[owner, child]++ && test_attr && RLENGTH == length(line))
+            private_module[owner, child] = 1
+        else delete private_module[owner, child]
+    }
+    test_attr = line == "#[cfg(test)]"
+}
 !diff {
-    if (!workspace && !integration) {
+    if (!integration) {
         if (!inventory && $0 !~ /^[0-9]+:/) {
             reset_scope()
             implementation = container = ""
-            ++unit
             sub(/^[^:]+:(apps|packages)\/[a-z0-9-]+\//, "")
             location($0)
             cargo = $0 == "Cargo.toml"
+            if (workspace) { module_base = module_parent($0); next }
+            ++unit
             test_unit = index($0, "tests/") == 1
             if (test_unit) module_count[module_file]++
             edited_source = !test_unit && ($0 in edited_file)
@@ -436,7 +474,11 @@ function binary(line,    fields) {
             next
         }
         sub(/^[0-9]+:/, "")
-        if (cargo) { binary($0); next }
+        if (cargo) {
+            if (!workspace) binary($0)
+            next
+        }
+        if (workspace && source_file ~ /^src\//) declaration($0)
         # A simple use path can identify a helper despite unrelated free
         # functions with the same name. Require a unique module below.
         if (test_unit && /^use (super|self|crate)::([A-Za-z_][A-Za-z0-9_]*::)+[a-z_][A-Za-z0-9_]*;$/) {
@@ -454,10 +496,15 @@ function binary(line,    fields) {
     test_unit = !workspace && $3 ~ /^a\/(apps|packages)\/[a-z0-9-]+\/tests\//
     sub(/^a\/(apps|packages)\/[a-z0-9-]+\//, "", $3)
     location($3)
+    test_only = workspace && test_source($3)
     edited_file[$3] = 1
 }
 /^(@@|diff --git)/ { reset_scope(); implementation = ""; next }
 /^(--- |[+][+][+] )/ { next }
+test_only {
+    if (/^[-+]/) wire_edit(substr($0, 2))
+    next
+}
 /^-/ {
     if (substr($0, 2) ~ /^ *#\[(tokio::)?test(\(|\])/) removed = 1
     if (removed && $0 ~ /^- *(async +)?fn +/) {
