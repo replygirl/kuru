@@ -1211,6 +1211,28 @@ async fn rejected_annotation_write_does_not_replay_or_relabel_a_settled_mutating
     .await
 }
 
+// These tests verify ordering and reconciliation. Parallel PowerShell
+// launches can consume the idle interval before either script runs. Keep
+// a finite process deadline inside the managed operation bound (35 s).
+fn annotation_fixture(mut hook: HookCommand) -> HookCommand {
+    if cfg!(windows) {
+        hook.timeout_ms = Some(30_000);
+    }
+    hook
+}
+
+fn post_tool_outcomes(events: &[crate::Event]) -> Vec<&crate::HookObservation> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            crate::Event::Hook { observation, .. } if observation.event == "post_tool" => {
+                Some(observation)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn lost_annotation_reply_reconciles_the_exact_session_without_replaying_effects() {
     kuru_memory::test_support::closing(async {
@@ -1236,10 +1258,10 @@ async fn lost_annotation_reply_reconciles_the_exact_session_without_replaying_ef
         let memory = open().await.unwrap();
         let sibling = open().await.unwrap();
         let provider = CapturingProvider::new(ReplyPlan::Remember);
-        let hook = output_hook(
+        let hook = annotation_fixture(output_hook(
             r#"{"decision":"annotate","annotation":"accepted note"}"#,
             Some(("post-hook-ran", "x")),
-        );
+        ));
         let hooks = LifecycleHooks {
             post_tool: vec![hook.clone()],
             ..LifecycleHooks::default()
@@ -1279,7 +1301,7 @@ async fn lost_annotation_reply_reconciles_the_exact_session_without_replaying_ef
             (harness, result)
         });
         // Admission, the actor's reads, the tool and its post-tool hook (under its
-        // 5 s timeout) run before the annotation write whose reply is paused; each
+        // command bound) run before the annotation write whose reply is paused. Each
         // memory step is a managed reply under `OPERATION_TIMEOUT`
         // (`open_managed_observed` above).
         tokio::time::timeout(
@@ -1335,7 +1357,12 @@ async fn lost_annotation_reply_reconciles_the_exact_session_without_replaying_ef
             .iter()
             .filter_map(hook_annotation)
             .collect::<Vec<_>>();
-        assert_eq!(annotations.len(), 2);
+        assert_eq!(
+            annotations.len(),
+            2,
+            "post-tool observations {:#?}",
+            post_tool_outcomes(&first.output.events)
+        );
         assert!(
             annotations
                 .iter()
@@ -1431,7 +1458,7 @@ if ($request.Contains('parallel-first')) {
         );
         let hooks = LifecycleHooks {
             max_invocations: 2,
-            post_tool: vec![matched(annotate, None, "file_r*")],
+            post_tool: vec![matched(annotation_fixture(annotate), None, "file_r*")],
             ..LifecycleHooks::default()
         };
         let mut config = config(hooks);
@@ -1483,7 +1510,12 @@ if ($request.Contains('parallel-first')) {
             })
             .collect::<Vec<_>>();
         assert_eq!(settled.len(), 3);
-        assert_eq!(settled.last(), Some(&"parallel-first"));
+        assert_eq!(
+            settled.last(),
+            Some(&"parallel-first"),
+            "post-tool observations {:#?}",
+            post_tool_outcomes(&output.events)
+        );
         assert!(
             !output
                 .events
