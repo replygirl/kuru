@@ -337,6 +337,62 @@ async fn shell_review_cannot_approve_an_exception_or_raise_its_own_authority() -
 }
 
 #[tokio::test]
+async fn service_restarts_stay_with_the_user_even_after_shell_review_opt_in() -> Result<()> {
+    let (_dir, root, config, _) = fixture();
+    let service = PermissionService::unattended(&root, config)?;
+    let session = ReviewSession::new(ReviewSettings {
+        unrestricted_shell: true,
+        ..Default::default()
+    })?;
+    let script = Script::ready([Judgment::Allow]);
+    let (tx, mut rx) = mpsc::channel(1);
+    let sender = ApprovalSender::new(tx).with_review(
+        session.clone(),
+        script.clone(),
+        "Restart the web deployment.",
+    );
+    for tool in [NativeTool::Shell, NativeTool::ShellStart] {
+        for command in [
+            "kubectl rollout restart deployment/web -n staging",
+            "systemctl restart web",
+            "systemctl try-restart web",
+            "systemctl reload-or-restart web",
+            "systemctl reload-or-try-restart web",
+            "Restart-Service web",
+            "Restart-Computer",
+        ] {
+            let args = json!({"command":command});
+            let call = PermissionInvocation::new(PermissionSelector::native(tool), None, &args)?;
+            let (out, display) = answer(
+                &mut rx,
+                service.authorize(&call, Some(&sender)),
+                ApprovalAnswer::Deny,
+            )
+            .await?;
+            assert_eq!(out, PermissionOutcome::Denied);
+            assert!(
+                display.label.contains(Reason::HighImpact.label()),
+                "{command}"
+            );
+        }
+    }
+    assert_eq!(script.count(), 0);
+    let args = json!({"command":"kubectl rollout status deployment/web -n staging"});
+    let call =
+        PermissionInvocation::new(PermissionSelector::native(NativeTool::Shell), None, &args)?;
+    let outcome = tokio::select! {
+        result = service.authorize(&call, Some(&sender)) => result?,
+        Some(_) = rx.recv() => bail!("the status query unexpectedly required human approval"),
+        _ = tokio::time::sleep(Duration::from_secs(5)) => bail!("status review timed out"),
+    };
+    assert_eq!(outcome, PermissionOutcome::OnceAuthorized);
+    assert_eq!(script.count(), 1);
+    let grants = service.inspect()?;
+    assert!(grants.session.is_empty() && grants.persistent.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn ambiguous_and_protected_shell_commands_require_the_user() -> Result<()> {
     let (_dir, root, config, _) = fixture();
     let service = PermissionService::unattended(&root, config)?;
