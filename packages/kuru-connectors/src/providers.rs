@@ -43,6 +43,8 @@ mod diagnostics;
 pub(crate) use diagnostics::TransportKind;
 mod pool;
 pub mod review;
+#[cfg(feature = "test-support")]
+pub mod trial;
 pub use pool::{MAX_ROUTE_SENDS, ProviderRejection};
 mod search;
 pub use search::{WebSearch, WebSearchFailure};
@@ -893,6 +895,8 @@ struct Pending {
 /// The current protocol handshake is transient and actor-specific. The
 /// runtime can separately provide eligible historical groups on dispatch.
 pub struct ResponsesProvider {
+    #[cfg(feature = "test-support")]
+    evaluation: Option<Arc<trial::Meter>>,
     base: String,
     alias: Option<String>,
     models: ProviderModels,
@@ -915,6 +919,8 @@ impl ResponsesProvider {
     pub fn new(base: &str, key_env: &str) -> Result<Self> {
         http::endpoint(base).map_err(|_| diagnostics::invalid_endpoint())?;
         Ok(Self {
+            #[cfg(feature = "test-support")]
+            evaluation: None,
             base: base.trim_end_matches('/').into(),
             alias: None,
             auth: Authentication::Environment(key_env.into()),
@@ -935,6 +941,8 @@ impl ResponsesProvider {
         #[cfg(any(test, feature = "test-support"))]
         let base = manager.test_subscription_base().unwrap_or(base);
         Ok(Self {
+            #[cfg(feature = "test-support")]
+            evaluation: None,
             base,
             alias: None,
             auth: Authentication::Subscription { manager, initial },
@@ -2100,6 +2108,10 @@ impl ResponsesProvider {
         sink: &mut dyn ProviderSink,
         environment: Option<&str>,
     ) -> Result<sse::SettledResponse> {
+        #[cfg(feature = "test-support")]
+        if let Some(meter) = &self.evaluation {
+            return meter.send(&self.client, payload, environment, sink).await;
+        }
         let mut builder = self
             .client
             .post(format!("{}/responses", self.base))

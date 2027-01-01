@@ -100,7 +100,7 @@ pub use providers::{
 #[cfg(feature = "test-support")]
 pub use providers::{
     estimate_subscription_fixture, subscription_canary_test_endpoint,
-    subscription_canary_with_auth_test_endpoint,
+    subscription_canary_with_auth_test_endpoint, trial,
 };
 pub use redaction::{
     MIN_EXCERPT_BYTES, ProjectionError, json as project_json, text as project_text,

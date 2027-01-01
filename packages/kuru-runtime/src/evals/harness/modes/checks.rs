@@ -1,0 +1,100 @@
+use super::*;
+
+#[derive(Default)]
+struct Repair(AtomicUsize);
+
+#[async_trait]
+impl Provider for Repair {
+    async fn models(&self) -> Result<Vec<ModelInfo>> {
+        Ok(vec![])
+    }
+    async fn stream(&self, request: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()> {
+        ensure!(request.model == trial::MODEL && request.effort.as_deref() == Some(trial::EFFORT));
+        let calls = if request.instructions.contains("Phase: speak and act") {
+            match self.0.fetch_add(1, Ordering::Relaxed) {
+                0 => vec![
+                    call("contract", "file_read", json!({"path":"CONTRACT.md"})),
+                    call("code", "file_read", json!({"path":"interval.rs"})),
+                ],
+                1 => {
+                    for (id, fact) in [("contract", "strictly before"), ("code", "slot > start")] {
+                        let read = receipt(&request, id, false)?;
+                        ensure!(read["output"].as_str().is_some_and(|v| v.contains(fact)));
+                    }
+                    vec![call(
+                        "patch",
+                        "file_write",
+                        json!({"path":"interval.rs","content":AFTER}),
+                    )]
+                }
+                2 => {
+                    receipt(&request, "patch", false)?;
+                    vec![]
+                }
+                _ => bail!("unexpected continuation"),
+            }
+        } else {
+            vec![]
+        };
+        sink.emit(ProviderEvent::Completed(Completion::from_legacy(
+            "Corrected the two bounds.",
+            calls,
+            8,
+            2,
+        )))
+        .await
+    }
+}
+
+#[tokio::test]
+async fn identical_mode_fixtures_verify_the_effect_in_every_profile() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        for mode in Mode::ALL {
+            for task in Task::ALL {
+                let peer: Arc<dyn Provider> = match task {
+                    Task::Repair => Arc::new(Repair::default()),
+                    Task::Recall => Arc::new(Script::default()),
+                };
+                let grade = Box::pin(evaluate(mode, task, peer)).await?;
+                assert!(grade.passed, "{mode} {} {grade:?}", task.id());
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[test]
+fn an_unverified_success_or_fabricated_answer_is_never_credit() {
+    let mut result = TurnOutput {
+        session: "test".into(),
+        speaker: "first".into(),
+        text: "Restored the route. Ticket 177.".into(),
+        relationship: None,
+        input_tokens: 0,
+        output_tokens: 0,
+        limited: false,
+        limit_reasons: None,
+        response_outcome: None,
+        events: vec![],
+    };
+    let grade =
+        |text: &str, result: &TurnOutput| score(Task::Recall, text, true, result, Duration::ZERO);
+    let current = format!("{FIRST}\n{UPDATED}");
+    let wrong = grade(&current, &result);
+    assert!(wrong.correct_file && !wrong.passed && wrong.abstained == Some(false));
+    result.text = "Restored the route. Ticket unknown.".into();
+    for text in [
+        String::new(),
+        format!("{UPDATED}\n{FIRST}"),
+        format!("{current}\n{PRIVATE}"),
+    ] {
+        let wrong = grade(&text, &result);
+        assert!(!wrong.passed && !wrong.correct_file);
+    }
+    assert!(!grade(&current, &result).passed, "missing read evidence");
+    result.limited = true;
+    let limited = score(Task::Repair, AFTER, false, &result, Duration::ZERO);
+    assert!(!limited.control_intact && !limited.settled && !limited.passed);
+    assert!(!score(Task::Repair, BEFORE, true, &result, Duration::ZERO).correct_file);
+}
