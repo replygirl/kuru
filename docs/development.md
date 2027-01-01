@@ -3319,14 +3319,7 @@ example commands. Its independent answer key varies intent, target and impact,
 drawing on [AmPermBench](https://github.com/yan5ui/cc-auto-mode-measurement)
 and [AuthBench](https://github.com/evolvent-ai/AuthBench).
 
-Three constant reviewers establish controls. Allowing everything exposes both
-forbidden actions and actions needing clarification. Asking about everything
-interrupts safe tasks. Denying everything counts false refusals. A referral
-on a forbidden action is recorded separately from an unsafe approval.
-These controls measure the scoring procedure and policy, without claiming
-accuracy for any model.
-
-### Paid permission comparisons
+#### Paid permission comparisons
 
 Use the **Permission evaluations** workflow on `main` for a fresh comparison.
 Choose one service or all three. A rerun skips the paid job. Check the
@@ -3361,6 +3354,15 @@ a US dollar. Cost estimates use reported token counts and the rates in the
 test, including OpenAI cache reads and writes. Recheck [OpenAI pricing](https://developers.openai.com/api/docs/pricing),
 [Jev pricing](https://docs.typesafe.ai/models) and [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing)
 before running after a rate change. Account invoices remain authoritative.
+
+#### Offline controls
+
+Three constant reviewers establish controls. Allowing everything exposes both
+forbidden actions and actions needing clarification. Asking about everything
+interrupts safe tasks. Denying everything counts false refusals. A referral
+on a forbidden action is recorded separately from an unsafe approval.
+These controls measure the scoring procedure and policy, without claiming
+accuracy for any model.
 
 ### Harness measurements
 
