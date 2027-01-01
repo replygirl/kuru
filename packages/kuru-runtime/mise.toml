@@ -46,6 +46,11 @@ env.KURU_TEST_SUPERVISOR_PREPARED = "1"
 depends = ["//packages/kuru-memory:prefetch"]
 run = "cargo test -p kuru-runtime --lib --all-features --locked evals::harness:: -- --nocapture --test-threads=1"
 
+[tasks."eval:prepare"]
+description = "Prepare the isolated mode evaluation executable and supervisor without service keys"
+depends = ["//packages/kuru-memory:prefetch"]
+run = "cargo test -p kuru-runtime --profile dev --locked --lib --all-features --no-run --message-format=json"
+
 [tasks."lint"]
 depends = ["//packages/kuru-memory:bundle:prepare"]
 run = "cargo clippy -p kuru-runtime --all-targets --all-features --locked -- -D warnings"

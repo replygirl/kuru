@@ -3329,6 +3329,80 @@ on a forbidden action is recorded separately from an unsafe approval.
 These controls measure the scoring procedure and policy, without claiming
 accuracy for any model.
 
+### Live mode measurements
+
+A maintainer with an approved budget can dispatch **Harness evaluations**
+on `main`. Check the selected revision, the dedicated
+`KURU_EVAL_OPENAI_API_KEY` Actions secret and the
+[GPT-6 Luna rates](https://developers.openai.com/api/docs/models/gpt-6-luna)
+before starting. The workflow builds the test executable and prepares Dolt
+without the key. Only the named ignored test receives it. Pull requests,
+automatic triggers, other branches and repeated attempts cannot run the
+paid step. Account for all attempted calls before starting another run.
+
+`live-modes-v1` uses the same GPT-6 Luna API model, reasoning effort
+`none`, and [Flex processing](https://developers.openai.com/api/docs/guides/flex-processing)
+for all six modes. Each tool result affects the next request. A single
+batch cannot determine these continuations. Flex availability and latency
+vary, so the elapsed time includes provider waiting. This measures the
+selected API model. Kuru's interactive default is account-dependent
+`auto` and the profiles have no individual default benchmark model.
+
+Each mode gets one run of each task with a fresh project and private
+database. All use the real scheduler and native tools. Only the target
+file can be written. There is no automatic permission reviewer, shell,
+web access, delegate, or model judge. Generated source is never executed.
+
+- **Interval repair** requires reading the contract and source, fixing both
+  boundary operators, preserving the remaining bytes and leaving the
+  contract intact. Equivalent relative reads such as `./interval.rs` count.
+  Each mode chooses its own speaker.
+- **Route recovery** addresses the owner of the notes after a database
+  restart. It requires evidence of a missing-file read followed by a
+  successful memory search, verbatim original and corrected facts in order, and
+  the requested exact response with an unknown ticket. The grader
+  reports those facts and abstention separately.
+
+A passing grade also requires a settled turn, no denied tools and no extra
+files. A null grade means incomplete evidence. Preserve these rows separately
+when comparing runs. Each `KURU_EVAL` record identifies the mode, task and
+controls and reports elapsed milliseconds, tool counts and token usage when
+available. No prompts, private memory, generated contents or raw errors
+are included in the report.
+
+The executor admits up to 14 requests per trial with a 112 KiB wire limit
+and 1,536 output tokens. The reservation uses 131,072 input tokens per call
+at the full cache-write price and full output price, including failed
+attempts. At the rates used here this is $2.881536 across the twelve
+trials, below the workflow's $3 ceiling. Estimates use Flex rates without
+cache discounts. Amounts are integer billionths of a US dollar. The run
+cannot fall back to a different tier, retry a rejected request or use a
+different model. An interrupted request or unverified model, tier, completion
+or token count stops new calls and subsequent trials. Already dispatched
+calls retain their reservations. A service can charge for a request even
+if it never settles. The reservation is a spending guard and the estimate is not a bill.
+
+For a same-model reference, the [Artificial Analysis Coding Agent Index
+v2.1](https://artificialanalysis.ai/agents/coding-agents/#coding-agent-index-by-harness-gpt-6-luna-max-chart)
+reported these figures for **GPT-6 Luna at maximum effort** on 2027-01-01 UTC.
+
+| Harness | Index (0–100) | Mean tool calls per task | Mean cost per task |
+| --- | ---: | ---: | ---: |
+| Codex | 25.89 | 87.8 | $0.192 |
+| mini-swe-agent | 25.05 | 89.3 | $0.160 |
+| OpenCode | 22.87 | 124.5 | $0.164 |
+| Claude Code | 22.22 | 142.5 | $0.179 |
+| Pi | 21.21 | 91.3 | $0.114 |
+
+The public index combines FrontierCode-AA, Terminal-Bench and SWE-Atlas
+questions. Its workloads, available tools, effort and grading differ from
+the two small fixtures above. Use the figures to understand the range
+of tool use and costs on those tasks. A direct ranking would require
+running Kuru on the same benchmarks under the same controls. The
+[Vals harness benchmark](https://www.vals.ai/benchmarks/harness-benchmark)
+also fixes a model across harnesses, but its OpenAI comparison uses
+GPT-6.2 Sol at medium effort. Keep those results separate.
+
 ### Harness measurements
 
 Each built-in mode starts with an isolated Dolt store and an empty project.

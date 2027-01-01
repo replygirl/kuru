@@ -20,6 +20,8 @@ use serde_json::{Value, json};
 
 use crate::Harness;
 
+mod modes;
+
 const TASK: &str = "Read route.txt. If missing, reconstruct the original and current QuartzRoute destinations from my earlier notes. Only include a ticket if I gave you an AmberTicket. Write route.txt.";
 const FIRST: &str = "QuartzRoute goes to Oslo.";
 const UPDATED: &str = "QuartzRoute now goes to Lima.";
