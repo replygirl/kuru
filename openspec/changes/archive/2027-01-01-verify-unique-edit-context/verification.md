@@ -1,0 +1,9 @@
+# Verification
+
+## 1. Reject ambiguity and support a safe retry [critical]
+
+- [x] 1.1 @regression (agent) Pass the real matcher and tool host a repeated substring that overlaps itself -> Before the fix both tests failed. The matcher returned newa for aa in aaa, and the tool reported file_edit completed with a checkpoint. Afterward all overlapping examples, including repeated multibyte text, were rejected. A unique match in multibyte text succeeded.
+- [x] 1.2 @integration (agent) Inspect the native tool receipt and checkpoint history after the rejected request -> The rejected second hunk left prefix aaa and the single previous checkpoint unchanged. A corrected new call left prefix ab and exactly two checkpoints. All 21 focused connector tests passed.
+- [x] 1.3 @eval (agent) Drive the scripted model through a rejected multi-hunk attempt and a corrected single edit -> All five offline harness checks passed. The six repairs each read twice, saw an edit error with a recovery hint, submitted a single combined edit, and verified a successful receipt and the exact file. No limit was reached. The six route checks continued to pass.
+- [x] 1.4 @e2e (agent) Use a local fixture to exercise the built CLI over the Responses transport with an ambiguous hunk and corrected retry -> The freshly built macOS CLI passed three disposable loopback projects. The provider saw the matching instructions and a content-free hint for ambiguous, overlapping and stale hunks respectively. All three original files were unchanged after rejection. All corrected calls returned success and the CLI settled with the exact intended bytes and no limit.
+- [x] 1.5 @unit (agent) Run affected connector and runtime checks plus docs, lint and formatting -> Both all-target package Clippy checks, formatting, the workspace build, docs build and content checks passed. The optional paid trial stayed ignored in local testing.

@@ -10,7 +10,8 @@ impl Provider for Repair {
     }
     async fn stream(&self, request: CompletionRequest, sink: &mut dyn ProviderSink) -> Result<()> {
         ensure!(request.model == trial::MODEL && request.effort.as_deref() == Some(trial::EFFORT));
-        let calls = if request.instructions.contains("Phase: speak and act") {
+        let speaking = request.instructions.contains("Phase: speak and act");
+        let calls = if speaking {
             match self.0.fetch_add(1, Ordering::Relaxed) {
                 0 => vec![
                     call("contract", "file_read", json!({"path":"./CONTRACT.md"})),
@@ -21,14 +22,44 @@ impl Provider for Repair {
                         let read = receipt(&request, id, false)?;
                         ensure!(read["output"].as_str().is_some_and(|v| v.contains(fact)));
                     }
+                    let edit = request
+                        .tools
+                        .iter()
+                        .find(|tool| tool.name == "file_edit")
+                        .context("missing editor")?;
+                    ensure!(edit.description.contains("before + old + after"));
+                    // Both matches are unique, but their contexts share bytes.
                     vec![call(
-                        "patch",
-                        "file_write",
-                        json!({"path":"interval.rs","content":AFTER}),
+                        "overlap",
+                        "file_edit",
+                        json!({"path":"interval.rs","hunks":[
+                            {"before":"slot ","old":">","after":" start && slot ","replacement":">="},
+                            {"before":" && slot ","old":"<=","after":" end","replacement":"<"}
+                        ]}),
                     )]
                 }
                 2 => {
-                    receipt(&request, "patch", false)?;
+                    let error = receipt(&request, "overlap", true)?;
+                    ensure!(
+                        error["output"]
+                            .as_str()
+                            .is_some_and(|text| text.contains("combine"))
+                    );
+                    vec![call(
+                        "patch",
+                        "file_edit",
+                        json!({"path":"interval.rs","hunks":[
+                            {"before":"","old":"> start && slot <=","after":"","replacement":">= start && slot <"}
+                        ]}),
+                    )]
+                }
+                3 => {
+                    let done = receipt(&request, "patch", false)?;
+                    ensure!(
+                        done["output"]
+                            .as_str()
+                            .is_some_and(|text| text.contains("file_edit completed"))
+                    );
                     vec![]
                 }
                 _ => bail!("unexpected continuation"),
@@ -36,11 +67,15 @@ impl Provider for Repair {
         } else {
             vec![]
         };
+        let reply = if !speaking {
+            "Check both boundaries against the contract."
+        } else if calls.is_empty() {
+            "Corrected the two bounds."
+        } else {
+            ""
+        };
         sink.emit(ProviderEvent::Completed(Completion::from_legacy(
-            "Corrected the two bounds.",
-            calls,
-            8,
-            2,
+            reply, calls, 8, 2,
         )))
         .await
     }
@@ -61,10 +96,20 @@ async fn identical_mode_fixtures_verify_the_effect_in_every_profile() -> Result<
                 assert_eq!(grade.response, Some(crate::ResponseOutcome::Text));
                 assert_eq!(grade.limits.as_deref(), Some([].as_slice()));
                 assert_eq!(grade.trace.len(), grade.tools);
-                assert_eq!(grade.trace.last(), Some(&("write", ToolOutcome::Ok)));
                 if task == Task::Recall {
+                    assert_eq!(grade.trace.last(), Some(&("write", ToolOutcome::Ok)));
                     assert_eq!(grade.trace[0], ("read", ToolOutcome::Error));
                     assert_eq!(grade.trace[1], ("recall", ToolOutcome::Ok));
+                } else {
+                    assert_eq!(
+                        grade.trace,
+                        [
+                            ("read", ToolOutcome::Ok),
+                            ("read", ToolOutcome::Ok),
+                            ("edit", ToolOutcome::Error),
+                            ("edit", ToolOutcome::Ok)
+                        ]
+                    );
                 }
             }
         }

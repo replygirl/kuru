@@ -1265,7 +1265,7 @@ pub(crate) fn apply_hunks(source: &[u8], hunks: &[EditHunk]) -> Result<Vec<u8>> 
     for (index, hunk) in hunks.iter().enumerate() {
         ensure!(
             !hunk.before.is_empty() || !hunk.old.is_empty() || !hunk.after.is_empty(),
-            "file_edit hunk {} has no source context",
+            "file_edit hunk {} has no source context. For an insertion include adjacent text in before or after.",
             index + 1
         );
         let pattern_len = hunk
@@ -1279,19 +1279,22 @@ pub(crate) fn apply_hunks(source: &[u8], hunks: &[EditHunk]) -> Result<Vec<u8>> 
             index + 1
         );
         let pattern = format!("{}{}{}", hunk.before, hunk.old, hunk.after);
-        let mut matches = source.match_indices(&pattern);
-        let Some((match_start, _)) = matches.next() else {
-            anyhow::bail!("file_edit hunk {} is stale", index + 1);
+        let Some(match_start) = source.find(&pattern) else {
+            anyhow::bail!(
+                "file_edit hunk {} is stale. Match before + old + after exactly, including whitespace, in the original file.",
+                index + 1
+            );
         };
+        // A forward iterator skips overlapping occurrences, such as aa in aaa.
         ensure!(
-            matches.next().is_none(),
-            "file_edit hunk {} is ambiguous",
+            source.rfind(&pattern) == Some(match_start),
+            "file_edit hunk {} is ambiguous. Extend before or after to identify exactly one occurrence.",
             index + 1
         );
         let match_end = match_start + pattern.len();
         ensure!(
             match_start >= previous_match_end,
-            "file_edit hunk {} overlaps or precedes another hunk",
+            "file_edit hunk {} overlaps or precedes another hunk. Order hunks by source, avoid shared context and combine nearby changes into one replacement.",
             index + 1
         );
         let old_start = match_start + hunk.before.len();
@@ -2139,6 +2142,25 @@ mod tests {
         let stale = [edits[0].clone(), hunk("beta\n", "three", "\n", "trois")];
         assert!(apply_hunks(source, &stale).is_err());
         assert_eq!(source, b"alpha\none\nbeta\ntwo\ngamma\n");
+    }
+
+    #[test]
+    fn a_hunk_must_have_one_start_including_overlapping_matches() {
+        for (source, before, old) in [
+            ("aaa", "", "aa"),
+            ("界界界", "界", "界"),
+            ("ababa", "a", "ba"),
+        ] {
+            let invalid = hunk(before, old, "", "new");
+            let error = apply_hunks(source.as_bytes(), &[invalid]).unwrap_err();
+            assert!(error.to_string().contains("ambiguous"));
+            assert!(!error.to_string().contains(source));
+        }
+        let valid = hunk("界", "界", "界", "new");
+        assert_eq!(
+            apply_hunks("界界界".as_bytes(), &[valid]).unwrap(),
+            "界new界".as_bytes()
+        );
     }
 
     #[test]
