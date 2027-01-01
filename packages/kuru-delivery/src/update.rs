@@ -391,7 +391,7 @@ fn cleanup(directory: &Directory, receipt: &mut Receipt) -> Result<()> {
     record_cleanup(directory, receipt, pending, &mut |_, _| Ok(())).map(drop)
 }
 
-async fn cleanup_after_exit(
+async fn cleanup_with_confirmation(
     directory: &Directory,
     receipt: &mut Receipt,
     observer: &mut Observer<'_>,
@@ -463,9 +463,27 @@ fn rolled_back(directory: &Directory, receipt: &mut Receipt) -> Result<()> {
     save(directory, receipt)
 }
 
-/// Reconcile the namespace, including a receipt that lagged a successful move.
-/// Unknown occupied names never grant rollback or deletion authority.
 fn recover(directory: &Directory, receipt: &mut Receipt) -> Result<()> {
+    reconcile(directory, receipt)?;
+    if receipt.phase == Phase::Published {
+        cleanup(directory, receipt)?;
+    }
+    Ok(())
+}
+
+async fn recover_for_installer(directory: &Directory, receipt: &mut Receipt) -> Result<()> {
+    reconcile(directory, receipt)?;
+    if receipt.phase == Phase::Published {
+        // PowerShell verifies the terminal receipt itself, even for a large helper.
+        cleanup_with_confirmation(directory, receipt, &mut |_, _| Ok(())).await?;
+    }
+    Ok(())
+}
+
+/// Reconcile the namespace, including a receipt that lagged a successful move.
+/// Only a verified replacement returns Published for the caller to clean up.
+/// Unknown occupied names never grant rollback or deletion authority.
+fn reconcile(directory: &Directory, receipt: &mut Receipt) -> Result<()> {
     let parent = checked_parent(receipt)?;
     let helper_parent = open(
         receipt.helper.parent().context("helper has no parent")?,
@@ -482,8 +500,7 @@ fn recover(directory: &Directory, receipt: &mut Receipt) -> Result<()> {
     )?);
     if verified(&parent, &receipt.installed, &receipt.replacement).is_ok() {
         receipt.phase = Phase::Published;
-        save(directory, receipt)?;
-        return cleanup(directory, receipt);
+        return save(directory, receipt);
     }
     if verified(&parent, &receipt.installed, &receipt.original).is_ok() {
         return rolled_back(directory, receipt);
@@ -1040,10 +1057,10 @@ async fn run_helper_observed(
         let _lease = lock(&directory)?;
         let mut receipt = load(&directory)?.context("no pending update receipt")?;
         let _running = checked_helper(&receipt.helper, &receipt.helper_image, &trace)?;
-        recover(&directory, &mut receipt)?;
+        recover_for_installer(&directory, &mut receipt).await?;
         ensure!(
             receipt.phase != Phase::CleanupPending,
-            "old Kuru processes still hold the displaced image; recovery retained"
+            "could not confirm removal of the old Kuru executable; recovery retained"
         );
         return Ok(());
     }
@@ -1111,7 +1128,7 @@ async fn run_helper_observed(
         return Ok(());
     }
     trace.at("cleanup_after_parent_exit");
-    let record = cleanup_after_exit(&directory, &mut receipt, &mut observer).await?;
+    let record = cleanup_with_confirmation(&directory, &mut receipt, &mut observer).await?;
     // Older releases reopen the recorded helper even after cleanup. Only
     // retire our own completed record, under the installation lease. During
     // recovery the installer needs the record for its own verification.
@@ -1708,12 +1725,37 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn post_exit_cleanup_observes_deletion_without_removing_a_new_occupant() -> Result<()> {
+        check_cleanup_observation(false).await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn installer_recovery_confirms_delayed_deletion_and_retains_its_receipt() -> Result<()> {
+        check_cleanup_observation(true).await
+    }
+
+    async fn check_cleanup_observation(installer: bool) -> Result<()> {
         use std::os::windows::fs::OpenOptionsExt;
 
         for case in ["release", "still held", "rebound", "changed installation"] {
             let mut fixture = Fixture::new();
             publish(&fixture.state, &mut fixture.receipt, &mut |_, _| Ok(()))?;
             let displaced = fixture.receipt.displaced.clone();
+            if installer {
+                // First establish a pending receipt with an actual refusal.
+                let blocker = File::options()
+                    .read(true)
+                    .share_mode(3)
+                    .open(fixture.parent.path().join(&displaced))?;
+                tokio::time::timeout(
+                    Duration::from_millis(1),
+                    recover_for_installer(&fixture.state, &mut fixture.receipt),
+                )
+                .await
+                .context("rejected deletion entered the observation wait")??;
+                drop(blocker);
+                fixture.receipt = load(&fixture.state)?.context("lost recovery receipt")?;
+                assert_eq!(fixture.receipt.phase, Phase::CleanupPending);
+            }
             // Permit deletion but keep the old file alive until we close this handle.
             let mut reader = Some(
                 File::options()
@@ -1723,12 +1765,19 @@ mod tests {
             );
             let mut occupant = None;
             let result = {
-                let mut observe = |_: &str, _: &Receipt| Ok(());
-                let mut cleanup = std::pin::pin!(cleanup_after_exit(
-                    &fixture.state,
-                    &mut fixture.receipt,
-                    &mut observe,
-                ));
+                let mut cleanup = std::pin::pin!(async {
+                    if installer {
+                        recover_for_installer(&fixture.state, &mut fixture.receipt).await
+                    } else {
+                        cleanup_with_confirmation(
+                            &fixture.state,
+                            &mut fixture.receipt,
+                            &mut |_, _| Ok(()),
+                        )
+                        .await
+                        .map(drop)
+                    }
+                });
                 ensure!(
                     tokio::time::timeout(Duration::from_millis(1), cleanup.as_mut())
                         .await
@@ -1773,7 +1822,7 @@ mod tests {
                 );
                 continue;
             }
-            drop(result?);
+            result?;
             drop(verified(
                 &fixture.parent,
                 "kuru.exe",

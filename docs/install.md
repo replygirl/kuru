@@ -535,11 +535,13 @@ copies as long as the helper advances. Two minutes without a completed step
 or image transfer triggers a stall report. Connection startup and incomplete
 messages have shorter limits. Only the final acknowledgment and verification
 of the installed file establish that replacement succeeded.
-If the helper cannot confirm removal of the old executable because Windows
-denies access to its name, it checks for disappearance for up to two seconds.
-The helper never retries deletion during this wait. If the name remains
-occupied or removal is unconfirmed, the helper retains recovery evidence.
-Close other old Kuru instances if cleanup remains pending.
+During both post-exit cleanup and PowerShell installer recovery, Windows may
+accept deletion of the old executable but keep it open temporarily. If Windows
+denies access while the helper checks for removal, the helper waits up to two
+seconds for the name to disappear. It never repeats the deletion during this
+wait. If Windows refuses deletion or the helper cannot confirm removal, Kuru
+keeps the backup and recovery receipt. Close other old Kuru instances if
+cleanup remains pending.
 
 Rerunning the normal PowerShell installer reconciles the private receipt,
 including an interrupted update where `kuru.exe` is absent.
