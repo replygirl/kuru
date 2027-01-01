@@ -228,7 +228,7 @@ async fn trial(mode: Mode) -> Result<()> {
 
 #[tokio::test]
 async fn recover_and_recall() -> Result<()> {
-    test_support::closing(async {
+    kuru_memory::test_support::closing(async {
         let mut failures = Vec::new();
         for mode in Mode::ALL {
             if let Err(error) =
