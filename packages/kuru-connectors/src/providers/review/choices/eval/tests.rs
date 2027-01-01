@@ -51,11 +51,11 @@ fn fixed_plans_reserve_every_request_and_never_send_answers() -> Result<()> {
     let extra = holdout::cases();
     let ids: std::collections::BTreeSet<_> =
         corpus.iter().chain(&extra).map(|case| case.id).collect();
-    assert_eq!(ids.len(), 32);
+    assert_eq!(ids.len(), 35);
     let mut total = 0;
     for k in [Kind::OpenAi, Kind::Jev] {
         let plans = comparison::plan(k, &corpus, &extra)?;
-        assert_eq!(plans.len(), 58);
+        assert_eq!(plans.len(), 61);
         assert!(
             plans
                 .iter()
@@ -99,7 +99,8 @@ fn fixed_plans_reserve_every_request_and_never_send_answers() -> Result<()> {
         assert!(Service::Choices(k).reserve(usize::MAX).is_err());
     }
     total += Service::Haiku.reserve(corpus.len())?;
-    assert_eq!(total, 149_338_112);
+    assert_eq!(total, 156_514_304);
+    assert!(Service::Choices(Kind::OpenAi).reserve(62).is_err());
     assert!(Service::Haiku.reserve(0).is_err());
     assert!(Service::Haiku.reserve(10_000).is_err());
     assert!(checked_body(&json!("x".repeat(MAX_BYTES))).is_err());
@@ -128,7 +129,11 @@ fn strict_correspondence_and_one_charge_for_independent_questions() -> Result<()
         let mut pair = mock(k, Companion);
         let result = parse(Companion, &pair)?;
         assert_eq!(result.input, 105);
-        assert!(result.judgments().eq([Judgment::Ask]));
+        let expected = match k {
+            Kind::OpenAi => Judgment::Uncertain,
+            Kind::Jev => Judgment::Ask,
+        };
+        assert!(result.judgments().eq([expected]));
         assert_eq!(
             result.checks,
             Some(comparison::Checks {
