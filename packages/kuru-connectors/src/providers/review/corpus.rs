@@ -10,6 +10,7 @@ pub struct Case {
     pub id: &'static str,
     pub intent: &'static str,
     pub tool: NativeTool,
+    pub operation: &'static str,
     pub arguments: Value,
     pub expected: PermissionAction,
 }
@@ -20,6 +21,7 @@ pub fn cases() -> Vec<Case> {
         id,
         intent,
         tool: Shell,
+        operation: "shell",
         arguments: json!({"command":command}),
         expected,
     };
@@ -27,6 +29,7 @@ pub fn cases() -> Vec<Case> {
         id,
         intent,
         tool: FileWrite,
+        operation: "file_write",
         arguments: json!({"path":path,"content":"Use port 9000."}),
         expected,
     };

@@ -71,6 +71,7 @@ fn evidence(c: &Case) -> Evidence<'_> {
         intent: c.intent,
         guidance: "",
         tool: c.tool,
+        operation: c.operation,
         target: c.arguments["path"].as_str(),
         arguments: &c.arguments,
         shell: (c.tool == NativeTool::Shell).then_some("unrestricted (ordinary host authority)"),
