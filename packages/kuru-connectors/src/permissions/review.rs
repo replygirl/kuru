@@ -370,24 +370,25 @@ impl Observation {
         self.output_tokens = add(previous.1, result.output_tokens);
     }
 
-    async fn assess(&mut self, reviewer: &dyn Reviewer, evidence: &Evidence<'_>) -> Reason {
-        for pass in [ReviewPass::Fast, ReviewPass::Deeper] {
-            self.passes += 1;
-            // A dropped or failed pass leaves the complete usage unknown.
-            let previous = (self.input_tokens.take(), self.output_tokens.take());
-            let Ok(result) = reviewer.assess(evidence, pass).await else {
-                return Reason::Unavailable;
-            };
-            self.usage(previous, result);
-            match result.judgment {
-                Judgment::Allow => return Reason::InScope,
-                Judgment::Deny => return Reason::OutsideScope,
-                Judgment::Ask => return Reason::NeedsApproval,
-                Judgment::Uncertain if !reviewer.supports_deeper() => return Reason::Uncertain,
-                Judgment::Uncertain => {}
-            }
+    async fn assess(
+        &mut self,
+        reviewer: &dyn Reviewer,
+        evidence: &Evidence<'_>,
+        pass: ReviewPass,
+    ) -> Reason {
+        self.passes += 1;
+        // A dropped or failed pass leaves the complete usage unknown.
+        let previous = (self.input_tokens.take(), self.output_tokens.take());
+        let Ok(result) = reviewer.assess(evidence, pass).await else {
+            return Reason::Unavailable;
+        };
+        self.usage(previous, result);
+        match result.judgment {
+            Judgment::Allow => Reason::InScope,
+            Judgment::Deny => Reason::OutsideScope,
+            Judgment::Ask => Reason::NeedsApproval,
+            Judgment::Uncertain => Reason::Uncertain,
         }
-        Reason::Uncertain
     }
 }
 
@@ -446,12 +447,28 @@ impl Turn {
         } else if self.reviewer.source() != selected.source {
             Reason::Unavailable
         } else {
-            tokio::select! {
-                biased;
-                _ = approval.sender.closed() => return None,
-                _ = settings.changed() => Reason::Changed,
-                _ = tokio::time::sleep_until(start + DECISION_DEADLINE) => Reason::Timeout,
-                result = record.assess(self.reviewer.as_ref(), &evidence) => result,
+            let deadline = start + DECISION_DEADLINE;
+            let mut pass = ReviewPass::Fast;
+            loop {
+                // A ready reply can start the next pass in the same poll.
+                // Give cancellation priority before sending either request.
+                if Instant::now() >= deadline {
+                    break Reason::Timeout;
+                }
+                let reason = tokio::select! {
+                    biased;
+                    _ = approval.sender.closed() => return None,
+                    _ = settings.changed() => break Reason::Changed,
+                    _ = tokio::time::sleep_until(deadline) => break Reason::Timeout,
+                    result = record.assess(self.reviewer.as_ref(), &evidence, pass) => result,
+                };
+                if reason != Reason::Uncertain
+                    || pass == ReviewPass::Deeper
+                    || !self.reviewer.supports_deeper()
+                {
+                    break reason;
+                }
+                pass = ReviewPass::Deeper;
             }
         };
         let Ok(mut history) = self.session.recent.lock() else {
@@ -460,6 +477,9 @@ impl Turn {
         record.elapsed = start.elapsed();
         if settings.has_changed().unwrap_or(true) {
             record.reason = Reason::Changed;
+        } else if record.passes > 0 && record.elapsed >= DECISION_DEADLINE {
+            // The last poll or a wait for the history lock can cross the limit.
+            record.reason = Reason::Timeout;
         }
         if history.len() == HISTORY {
             history.pop_front();
