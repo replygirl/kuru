@@ -2735,7 +2735,7 @@ dependencies = [
 
 [[package]]
 name = "kuru"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2788,7 +2788,7 @@ dependencies = [
 
 [[package]]
 name = "kuru-archive"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -2799,7 +2799,7 @@ dependencies = [
 
 [[package]]
 name = "kuru-connectors"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2842,7 +2842,7 @@ dependencies = [
 
 [[package]]
 name = "kuru-core"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "jsonschema",
@@ -2861,7 +2861,7 @@ dependencies = [
 
 [[package]]
 name = "kuru-delivery"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2891,7 +2891,7 @@ dependencies = [
 
 [[package]]
 name = "kuru-gateway"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2910,7 +2910,7 @@ dependencies = [
 
 [[package]]
 name = "kuru-memory"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2940,7 +2940,7 @@ dependencies = [
 
 [[package]]
 name = "kuru-platform"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "apple-native-keyring-store",
  "flatbuffers",
@@ -2973,7 +2973,7 @@ dependencies = [
 
 [[package]]
 name = "kuru-runtime"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "async-trait",
