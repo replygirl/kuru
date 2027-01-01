@@ -112,8 +112,21 @@ async fn explicit_contributions_keep_the_sender_and_never_share_private_history(
             let output = harness.run("test contributions").await?;
             {
                 let requests = provider.requests.lock().unwrap();
+                let phases: Vec<_> = requests
+                    .iter()
+                    .flat_map(|r| r.instructions.lines())
+                    .filter(|line| line.starts_with("Phase: deliberate"))
+                    .collect();
+                assert!(!phases.is_empty());
+                for phase in phases {
+                    assert!(
+                        phase.contains("shared tool budget") && phase.contains("speaking phase"),
+                        "{phase}"
+                    );
+                }
                 let req = requests.last().unwrap();
                 assert_eq!(actor(req), output.speaker);
+                assert!(req.instructions.contains("Use the results you already have"));
                 let shared = req.messages.last().unwrap().text_projection();
                 let wire = serde_json::to_string(req)?;
                 for id in &ids {
