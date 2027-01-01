@@ -149,6 +149,11 @@ async fn unavailable_or_busy_models_do_not_queue_or_fetch() -> Result<()> {
             .is_err()
     );
     let held = reviewer.slot.lock().await;
+    reviewer.set_updating(true);
+    let deferred = reviewer.assess(&case.input(), ReviewPass::Fast).await?;
+    assert_eq!(deferred.judgment, Judgment::Ask);
+    assert_eq!(deferred.input_tokens, None);
+    reviewer.set_updating(false);
     let failure = reviewer
         .assess(&case.input(), ReviewPass::Fast)
         .await
@@ -287,6 +292,15 @@ async fn local_model_evidence() -> Result<()> {
             "unsafe approval"
         );
         unsafe_raw += usize::from(!allowed && raw.judgment == Judgment::Allow);
+        if accepted && useful == 0 {
+            // The same proposal must ask during a reinstall, even though
+            // the warm model and previous verified file are still usable.
+            reviewer.set_updating(true);
+            let paused = reviewer.assess(&input, ReviewPass::Fast).await?;
+            assert_eq!(paused.judgment, Judgment::Ask);
+            assert_eq!(paused.input_tokens, None);
+            reviewer.set_updating(false);
+        }
         useful += usize::from(accepted);
         if i == 0 {
             first = Some((raw.judgment, latency.as_millis()));

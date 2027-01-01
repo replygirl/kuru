@@ -26,43 +26,84 @@ fn click(view: &mut View, frame: &[String], text: &str) -> Option<String> {
     mouse(view, locate(frame, text), KeyModifiers::NONE)
 }
 
-#[test]
-fn permission_conflict_keeps_a_stale_terminal_explicit_until_reload() -> Result<()> {
-    use crate::permission_store::review::Preferences;
-    use kuru_connectors::permissions::review::{PermissionMode, ReviewSession, ReviewSource};
-    use kuru_platform::fs::{Directory, DirectoryExclusion, NameRetention, Privacy};
+#[tokio::test]
+async fn permission_conflict_keeps_a_stale_terminal_explicit_until_reload() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        use crate::permission_store::review::Preferences;
+        use futures::FutureExt;
+        use kuru_connectors::permissions::review::{
+            Evidence, Judgment, PermissionMode, ReviewPass, ReviewSession, ReviewSource, Reviewer,
+        };
+        use kuru_platform::fs::{Directory, DirectoryExclusion, NameRetention, Privacy};
 
-    let temp = tempfile::tempdir()?;
-    let data = Directory::ensure_private(&temp.path().join("app"))?;
-    let exclusion = DirectoryExclusion::new(data.path())?;
-    let project = temp.path().join("project");
-    std::fs::create_dir(&project)?;
-    let root = Arc::new(Directory::open(
-        &project,
-        Privacy::Inherited,
-        NameRetention::Pinned,
-    )?);
-    let service = PermissionService::unattended(&root, kuru_core::Config::default())?;
-    let open = || Preferences::open(&data, root.clone(), &exclusion);
-    let mut stale = open()?;
-    let mut current = open()?;
-    let mut first = fixture();
-    let pending = ReviewSession::new(stale.settings())?;
-    first.automatic.session = Some(pending.clone());
-    let mut second = fixture();
-    second.automatic.session = Some(ReviewSession::new(current.settings())?);
-    second.permission_command("reviewer jev", &service, Some(&mut current))?;
-    assert_eq!(open()?.settings().source, ReviewSource::Provider);
-    second.permission_command("confirm", &service, Some(&mut current))?;
-    assert_eq!(open()?.settings().source, ReviewSource::Jev);
-    first.permission_command("explicit", &service, Some(&mut stale))?;
-    assert_eq!(pending.mode(), PermissionMode::Explicit);
-    assert!(first.automatic.unavailable);
-    first.permission_command("auto", &service, Some(&mut stale))?;
-    assert_eq!(first.automatic.mode(), Some("Explicit"));
-    assert!(first.automatic.session.is_none());
-    assert_eq!(open()?.settings().source, ReviewSource::Jev);
-    Ok(())
+        let temp = tempfile::tempdir()?;
+        let data = Directory::ensure_private(&temp.path().join("app"))?;
+        let exclusion = DirectoryExclusion::new(data.path())?;
+        let project = temp.path().join("project");
+        std::fs::create_dir(&project)?;
+        let root = Arc::new(Directory::open(
+            &project,
+            Privacy::Inherited,
+            NameRetention::Pinned,
+        )?);
+        let service = PermissionService::unattended(&root, kuru_core::Config::default())?;
+        let open = || Preferences::open(&data, root.clone(), &exclusion);
+        let mut first = fixture();
+        let mut stale = automatic::Controller::new(open()?, &mut first.automatic);
+        let pending = ReviewSession::new(stale.preferences.settings())?;
+        first.automatic.session = Some(pending.clone());
+
+        // The current-thread executor never polls the real transfer before
+        // cancellation. Use a handle an earlier turn could still hold.
+        let reviewer = stale.reviewer.clone().unwrap();
+        first.permission_command("local reinstall", &service, Some(&mut stale))?;
+        first.permission_command("confirm", &service, Some(&mut stale))?;
+        let evidence = Evidence {
+            intent: "Write approved to guide.md.",
+            guidance: "",
+            tool: kuru_core::NativeTool::FileWrite,
+            operation: "file_write",
+            target: Some("guide.md"),
+            arguments: &serde_json::json!({"path":"guide.md","content":"approved"}),
+            shell: None,
+        };
+        let during = reviewer
+            .assess(&evidence, ReviewPass::Fast)
+            .now_or_never()
+            .and_then(Result::ok)
+            .map(|a| (a.judgment, a.input_tokens));
+        let mut second = fixture();
+        let mut current = automatic::Controller::new(open()?, &mut second.automatic);
+        second.automatic.session = Some(ReviewSession::new(current.preferences.settings())?);
+        second.permission_command("reviewer jev", &service, Some(&mut current))?;
+        assert_eq!(open()?.settings().source, ReviewSource::Local);
+        second.permission_command("confirm", &service, Some(&mut current))?;
+        assert_eq!(open()?.settings().source, ReviewSource::Jev);
+        first.permission_command("explicit", &service, Some(&mut stale))?;
+        assert_eq!(pending.mode(), PermissionMode::Explicit);
+        assert!(first.automatic.unavailable);
+        first.permission_command("auto", &service, Some(&mut stale))?;
+        assert_eq!(first.automatic.mode(), Some("Explicit"));
+        assert!(first.automatic.session.is_none());
+        assert_eq!(open()?.settings().source, ReviewSource::Jev);
+        first.permission_command("local cancel", &service, Some(&mut stale))?;
+        assert_eq!(
+            (during, first.notice.as_deref()),
+            (Some((Judgment::Ask, None)), Some("Canceling download…"))
+        );
+        let mut controller = Some(stale);
+        let update = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            automatic::Controller::next(&mut controller),
+        )
+        .await?;
+        assert!(matches!(&update, automatic::Update::Finished(Err(e)) if e.is_cancelled()));
+        controller.as_mut().unwrap().update(&mut first, update);
+        // The transfer is over, so the real missing-file check runs again.
+        assert!(reviewer.assess(&evidence, ReviewPass::Fast).await.is_err());
+        Ok(())
+    })
+    .await
 }
 
 #[test]
@@ -136,6 +177,45 @@ fn permission_prompt_cannot_confirm_or_edit_a_hidden_panel() -> Result<()> {
         view.terminal_event(confirm()).1.as_deref(),
         Some("/permissions confirm")
     );
+    Ok(())
+}
+
+#[test]
+fn reviewer_confirmation_only_arms_after_a_complete_frame() -> Result<()> {
+    use automatic::{Confirm, Tab};
+    use kuru_connectors::permissions::review::ReviewSession;
+    for confirm in [
+        Confirm::Install,
+        Confirm::Remove,
+        Confirm::Jev,
+        Confirm::HostShell,
+    ] {
+        let mut view = fixture();
+        view.automatic.session = Some(ReviewSession::new(Default::default())?);
+        view.automatic.select(Tab::Review);
+        view.permission_rows = Some(vec![]);
+        view.automatic.confirm = Some(confirm);
+        let submit = |view: &mut View| {
+            view.terminal_event(TerminalEvent::Key(key(KeyCode::F(2))))
+                .1
+        };
+        assert!(submit(&mut view).is_none());
+        for (w, h) in [(28, 10), (36, 16), (80, 8)] {
+            paint(&mut view, w, h);
+            assert!(view.targets.confirmation.is_none());
+            assert!(submit(&mut view).is_none());
+        }
+        for w in [48, 52, 60, 80, 120] {
+            let frame = paint(&mut view, w, 24);
+            if view.targets.confirmation.is_some() {
+                let text = frame.join(" ");
+                for word in confirm.description().split_whitespace() {
+                    assert!(text.contains(word), "{word} at {w} in {text}");
+                }
+            }
+        }
+        assert_eq!(submit(&mut view).as_deref(), Some("/permissions confirm"));
+    }
     Ok(())
 }
 

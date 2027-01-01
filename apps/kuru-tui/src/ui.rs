@@ -1536,6 +1536,7 @@ impl View {
             TerminalEvent::Key(key) if key.kind == KeyEventKind::Release => return (false, None),
             TerminalEvent::Key(key) => {
                 self.memory_notice = None;
+                self.automatic.invite = false;
                 let pending = self.decision_context();
                 if let Some(context) = pending
                     && self.targets.decision != pending
@@ -1575,6 +1576,7 @@ impl View {
             }
             TerminalEvent::Paste(text) => {
                 self.memory_notice = None;
+                self.automatic.invite = false;
                 let search_owns_input = self.picker.is_none()
                     && self.permission_prompt.is_none()
                     && self.instruction_prompt.is_none()
@@ -3399,6 +3401,7 @@ async fn next_task<T: std::future::Future + Unpin>(slot: &mut Option<T>) -> T::O
 type WelcomeRead = (String, Vec<kuru_runtime::RecentConversation>);
 
 enum LoopWake {
+    Model(automatic::Update),
     Welcome(std::result::Result<WelcomeRead, tokio::task::JoinError>),
     History(std::result::Result<history::Loaded, tokio::task::JoinError>),
     Mention(Option<mentions::Finished>),
@@ -4273,6 +4276,9 @@ where
                 )?;
                 speech.before_frame(&mut view).await;
                 dirty = display.paint(&mut view, &terminal_signals, &mut background, notice.as_ref())?;
+                if let Some(controller) = permission_preferences.as_mut() {
+                    controller.after_paint(&mut view);
+                }
                 dirty |= speech.after_frame(&mut view).await;
                 if !view.show_scene || !view.transcript.is_empty() {
                     view.recent = None;
@@ -4383,10 +4389,11 @@ where
                 let tx=tx.clone();
                 let respondent=own.then(||questions.start(None));
                 let review=(local && routed).then(||reviews.start());
+                let reviewer = permission_preferences.as_ref().and_then(|c| c.reviewer.clone());
                 job=Some(tokio::spawn(crate::authentication::routes::scoped(review, async move {
                     let mut harness=harness.lock().await;
                     let turn = match session {
-                        Some((session,source))=>automatic::attach(turn,&harness,session,source),
+                        Some((session,source))=>automatic::attach(turn,&harness,session,source,reviewer),
                         None=>turn,
                     };
                     let id=turn.id().to_string();
@@ -4422,6 +4429,7 @@ where
                 diff = next_task(&mut diff_job) => LoopWake::ToolDiff(diff),
                 history = next_task(&mut history_read) => LoopWake::History(history),
                 welcome = next_task(&mut welcome_read) => LoopWake::Welcome(welcome),
+                update = automatic::Controller::next(&mut permission_preferences) => LoopWake::Model(update),
                 Some(finished) = checkins.join_next(), if !checkins.is_empty() => {
                     let line=match finished {
                         Ok(Ok(line))=>line,
@@ -4522,6 +4530,12 @@ where
                     let unavailable = diff_tag.take();
                     if let Some(result) = result.ok().or(unavailable) { view.accept_diff(result); }
                     dirty = true;
+                    continue;
+                }
+                LoopWake::Model(update) => {
+                    if let Some(controller) = &mut permission_preferences {
+                        dirty |= controller.update(&mut view, update);
+                    }
                     continue;
                 }
                 LoopWake::Welcome(result) => {
@@ -5261,6 +5275,9 @@ where
     }
     .await;
     drop(reviews);
+    if let Some(mut controller) = permission_preferences {
+        controller.stop().await;
+    }
     speech.stop(&mut view).await;
     // Blocking checked reads retain private directory handles. Await the one
     // owned read before final shutdown can release the fixture/project root.

@@ -62,6 +62,11 @@ impl Feed {
         if let Some(message) = notice {
             line(lines, "Notice", message);
         }
+        if let Some(offer) = view.automatic.offer(usize::MAX) {
+            line(lines, "Permissions", &offer);
+            targets.model_offer = true;
+            view.automatic.invite = false;
+        }
         self.access(view, targets, lines);
         let starting =
             self.active != view.active_operation_id && view.active_operation_id.is_some();

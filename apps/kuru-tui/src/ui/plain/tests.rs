@@ -28,6 +28,32 @@ fn choose(plain: &mut Plain, view: &mut View, digit: char) -> Option<String> {
 }
 
 #[test]
+fn local_progress_preserves_partially_typed_cancel() -> Result<()> {
+    use kuru_connectors::permissions::review::ReviewSession;
+    let (mut v, mut p) = terminal();
+    v.permission_rows = Some(vec![]);
+    v.automatic.session = Some(ReviewSession::new(Default::default())?);
+    v.automatic.select(crate::ui::automatic::Tab::Review);
+    v.automatic.choosing = true;
+    v.automatic.index = 2;
+    assert!(!v.local_progress(0));
+    assert!(paint(&mut p, &mut v).contains("cancel download"));
+    assert!(press(&mut p, &mut v, KeyCode::Char('4')).is_none());
+    assert!(!v.local_progress(24));
+    assert!(v.local_progress(25));
+    let progress = paint(&mut p, &mut v);
+    assert!(
+        progress.contains("25% downloaded") && !progress.contains("Choice changed"),
+        "{progress}"
+    );
+    assert_eq!(
+        press(&mut p, &mut v, KeyCode::Enter).as_deref(),
+        Some("/permissions local cancel")
+    );
+    Ok(())
+}
+
+#[test]
 fn permission_review_uses_numbered_choices_and_a_private_field() -> Result<()> {
     use kuru_connectors::permissions::review::ReviewSession;
     let (mut v, mut p) = terminal();

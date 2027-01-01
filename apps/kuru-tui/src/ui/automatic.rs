@@ -8,6 +8,11 @@ use kuru_connectors::permissions::review::{
 };
 use kuru_runtime::control::Admitted;
 
+mod model;
+use kuru_connectors::permissions::{local::LocalReviewer, review::Reviewer};
+pub(super) use model::{Controller, Update};
+use model::{MIB, State};
+
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tab {
     #[default]
@@ -31,6 +36,8 @@ impl Tab {
 pub(super) enum Confirm {
     HostShell,
     Jev,
+    Install,
+    Remove,
 }
 
 impl Confirm {
@@ -38,18 +45,22 @@ impl Confirm {
         match self {
             Self::HostShell => "Host shell",
             Self::Jev => "Use Jev",
+            Self::Install => "Use Local",
+            Self::Remove => "Remove model",
         }
     }
 
-    pub(super) fn description(self) -> &'static str {
+    pub(super) fn description(self) -> String {
         match self {
             Self::HostShell => {
                 "Review ordinary unrestricted commands this session? They can use the network and change files as you. Kuru will still ask before overriding a restricted shell."
             }
+            Self::Install => return format!("Select Local here and download {MIB} MiB from Hugging Face? Shared model for simple docs and checks. Until ready, Kuru asks you. Your chat still uses its provider."),
+            Self::Remove => "Remove the shared model from this device? All checkouts using it will ask you for permission until you reinstall. No reviewer will switch to the cloud.",
             Self::Jev => {
                 "Send your request, private guidance and tool arguments, including proposed file contents, to TypeSafe for automatic review? Requires TYPESAFE_API_KEY. Saved for this checkout."
             }
-        }
+        }.into()
     }
 }
 
@@ -62,6 +73,9 @@ pub(super) struct Panel {
     pub(super) confirm: Option<Confirm>,
     pub(super) message: String,
     pub(super) unavailable: bool,
+    pub(super) invite: bool,
+    pub(super) choosing: bool,
+    model: State,
 }
 
 impl std::fmt::Debug for Panel {
@@ -83,13 +97,16 @@ pub(super) fn attach(
     harness: &Harness,
     session: Arc<ReviewSession>,
     source: ReviewSource,
+    local: Option<Arc<LocalReviewer>>,
 ) -> Admitted {
     // A recipient change revokes pending review. Only the next local user
     // submission can give the new recipient access to that submission.
     let reviewer = match source {
         ReviewSource::Provider => harness.permission_reviewer(),
         ReviewSource::Jev => kuru_connectors::review_transport::jev(),
-        ReviewSource::Local => Err(anyhow::anyhow!("local reviewer unavailable")),
+        ReviewSource::Local => local
+            .map(|r| r as Arc<dyn Reviewer>)
+            .context("local reviewer unavailable"),
     }
     .unwrap_or_else(|_| Arc::new(Unavailable(source)));
     turn.with_permission_review(session, reviewer)
@@ -99,7 +116,7 @@ pub(super) fn start(
     view: &mut View,
     switches: Option<&WorkspaceSwitch>,
     harness: &Harness,
-) -> Option<Preferences> {
+) -> Option<Controller> {
     let launcher = &switches?.launcher;
     if harness.permission_service().is_guest() {
         return None;
@@ -111,7 +128,7 @@ pub(super) fn start(
             Ok(store)
         });
     match result {
-        Ok(store) => Some(store),
+        Ok(store) => Some(Controller::new(store, &mut view.automatic)),
         Err(_) => {
             view.automatic.unavailable = true;
             view.notify("Explicit prompts · cannot read private permission preferences");
@@ -192,12 +209,16 @@ impl Panel {
         self.message.clear();
         self.editor = None;
         self.confirm = None;
+        self.choosing = false;
     }
 
     pub(super) fn rows(&self) -> Vec<String> {
         let Some(session) = &self.session else {
             return vec![];
         };
+        if self.choosing {
+            return self.reviewer_rows(session.settings().source);
+        }
         match self.tab {
             Tab::Grants => vec![],
             Tab::Review => {
@@ -233,7 +254,10 @@ impl Panel {
         };
         let settings = session.settings();
         if let Some(confirm) = self.confirm {
-            return confirm.description().into();
+            return confirm.description();
+        }
+        if self.choosing {
+            return self.reviewer_detail();
         }
         if let Some(e) = &self.editor {
             return format!(
@@ -244,11 +268,8 @@ impl Panel {
         match self.tab {
             Tab::Review => match self.index {
                 0 => "Auto reviews unresolved actions. Explicit prompts you. Your rules and saved grants apply in both modes.",
-                1 => match settings.source {
-                    ReviewSource::Provider => "Use your current provider. Choose Jev to send requests, guidance and tool details to TypeSafe with TYPESAFE_API_KEY.",
-                    ReviewSource::Jev => "Jev sends the request, guidance and tool details to TypeSafe. Requires TYPESAFE_API_KEY. Switch back to your current provider.",
-                    ReviewSource::Local => "Use the installed local model. Unavailable models fall back to prompts.",
-                },
+                1 if settings.source == ReviewSource::Local && self.model != State::Installed => "Local unavailable · Kuru will ask you. Open to manage the model or change reviewer.",
+                1 => "Choose the current provider, Jev or a local model. You can manage the optional download here.",
                 2 => "Add private reviewer instructions for this checkout. Guidance cannot change existing rules or grant permission.",
                 _ => "Host commands have your user privileges. Review needs separate consent each session. Restricted shell exceptions always ask.",
             }
@@ -307,8 +328,18 @@ impl View {
         &mut self,
         args: &str,
         service: &PermissionService,
-        store: Option<&mut Preferences>,
+        controller: Option<&mut Controller>,
     ) -> Result<()> {
+        // The transfer can outlive the session that started it when a
+        // competing terminal changes the saved checkout preferences.
+        if args == "local cancel" {
+            self.permission_notice(if controller.as_deref().is_some_and(Controller::cancel) {
+                "Canceling download…"
+            } else {
+                "No local download in progress"
+            });
+            return Ok(());
+        }
         let Some(session) = self.automatic.session.clone() else {
             if args.is_empty() {
                 open_permission_inspector(service, self)?;
@@ -317,12 +348,62 @@ impl View {
             }
             return Ok(());
         };
+        let Some(controller) = controller else {
+            return Ok(());
+        };
         let mut settings = session.settings();
+        let mut install = false;
+        if args != "confirm" {
+            controller.refresh(&mut self.automatic);
+        }
         let message = match args {
+            "reviewer" | "local" | "local reinstall" | "local remove" | "reviewer local"
+                if args != "reviewer local" || self.automatic.model != State::Installed =>
+            {
+                if self.permission_rows.is_none() {
+                    open_permission_inspector(service, self)?;
+                }
+                self.automatic.choose(if args == "reviewer" {
+                    settings.source
+                } else {
+                    ReviewSource::Local
+                });
+                self.automatic.confirm = match (args, self.automatic.model) {
+                    ("local remove", State::Installed) => Some(Confirm::Remove),
+                    ("local reinstall", State::Installed | State::Missing)
+                    | ("reviewer local" | "local", State::Missing) => Some(Confirm::Install),
+                    _ => None,
+                };
+                return Ok(());
+            }
+            "confirm" if self.automatic.confirm == Some(Confirm::Remove) => {
+                self.automatic.confirm = None;
+                // Discard any outstanding verdict from the old asset.
+                if settings.source == ReviewSource::Local {
+                    session.configure(settings)?;
+                }
+                controller.remove(&mut self.automatic);
+                return Ok(());
+            }
+            "reviewer local" | "confirm"
+                if args == "reviewer local" || self.automatic.confirm == Some(Confirm::Install) =>
+            {
+                install = args == "confirm";
+                self.automatic.confirm = None;
+                settings.source = ReviewSource::Local;
+                if install {
+                    "Local selected · downloading · /permissions local cancel".into()
+                } else if self.busy {
+                    "Local · applies to your next request".into()
+                } else {
+                    "Reviewer · Local".into()
+                }
+            }
             "" | "review" | "history" | "guidance" | "shell review" | "reviewer jev" => {
                 if self.permission_rows.is_none() {
                     open_permission_inspector(service, self)?;
                 }
+                let choosing = self.automatic.choosing;
                 self.automatic.select(match args {
                     "" => Tab::Grants,
                     "history" => Tab::History,
@@ -336,6 +417,7 @@ impl View {
                     self.automatic.confirm = Some(Confirm::HostShell);
                 }
                 if args == "reviewer jev" {
+                    self.automatic.choosing = choosing;
                     self.automatic.index = 1;
                     self.automatic.confirm = Some(Confirm::Jev);
                 }
@@ -402,14 +484,14 @@ impl View {
                 }
             }
             _ => {
-                self.permission_notice("Use /permissions, auto, explicit, review, guidance, history or reviewer provider|jev");
+                self.permission_notice("Use /permissions, auto, explicit, review, guidance, history, local or reviewer provider|jev|local");
                 return Ok(());
             }
         };
 
         // Invalidate pending verdicts before touching disk. A concurrent
         // writer or an uncertain save must never turn on automatic approval.
-        let Some(store) = store else { return Ok(()) };
+        let store = &mut controller.preferences;
         let mut saved = settings.clone();
         saved.unrestricted_shell = false;
         if saved != store.settings() {
@@ -430,6 +512,12 @@ impl View {
             }
         }
         session.configure(settings)?;
+        if install {
+            controller.install(&mut self.automatic);
+        } else if self.automatic.choosing {
+            self.automatic.select(Tab::Review);
+            self.automatic.index = 1;
+        }
         self.permission_notice(message);
         Ok(())
     }
@@ -441,8 +529,13 @@ impl View {
         panel.message.clear();
         if action == KeyAction::GrantClose {
             if panel.editor.take().is_none() && panel.confirm.take().is_none() {
-                self.permission_rows = None;
-                panel.select(Tab::Grants);
+                if panel.choosing {
+                    panel.select(Tab::Review);
+                    panel.index = 1;
+                } else {
+                    self.permission_rows = None;
+                    panel.select(Tab::Grants);
+                }
             }
             return None;
         }
@@ -530,12 +623,14 @@ impl View {
             KeyAction::GrantPageUp => panel.index = panel.index.saturating_sub(5),
             KeyAction::GrantPageDown => panel.index = (panel.index + 5).min(max),
             KeyAction::GrantApply if press && panel.tab == Tab::Review => {
+                if panel.choosing {
+                    return Some(format!("/permissions {}", panel.reviewer_command()));
+                }
                 let settings = session.settings();
                 let action = match panel.index {
                     0 if settings.mode == PermissionMode::Auto => "explicit",
                     0 => "auto",
-                    1 if settings.source == ReviewSource::Provider => "reviewer jev",
-                    1 => "reviewer provider",
+                    1 => "reviewer",
                     2 => {
                         panel.begin_edit(settings);
                         return None;

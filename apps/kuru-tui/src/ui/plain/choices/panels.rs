@@ -69,7 +69,7 @@ impl Choices {
                 m.tell("Permissions", &control.message);
             }
             if let Some(confirm) = control.confirm {
-                m.tell(confirm.title(), confirm.description());
+                m.tell(confirm.title(), &confirm.description());
                 m.key("Confirm this change", GrantConfirm);
                 m.close("Cancel", GrantClose);
                 targets.confirmation = view.confirmation();
@@ -104,7 +104,14 @@ impl Choices {
                     } else if !rows.is_empty() {
                         m.key("Clear review history", Revoke);
                     }
-                    m.close("Close", GrantClose);
+                    m.close(
+                        if control.choosing {
+                            "Back to review"
+                        } else {
+                            "Close"
+                        },
+                        GrantClose,
+                    );
                     return Some(m);
                 }
             }

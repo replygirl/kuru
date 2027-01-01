@@ -751,7 +751,7 @@ pub(in crate::ui) fn clamp_scroll(view: &mut View, mut size: Rect) {
         size.y += 1;
         size.height -= 1;
     }
-    let size = body_area(view, size);
+    let (size, _) = super::model_offer(view, body_area(view, size));
     if view.transcript.is_empty() || size.width < 14 || size.height < 7 {
         view.scroll = 0;
         return;

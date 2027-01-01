@@ -11,7 +11,14 @@ use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
 use candle_core::quantized::gguf_file;
 pub use files::{DOWNLOAD_BYTES, MODEL, ModelFiles, REVISION};
-use std::{io::Cursor, sync::Arc, time::Duration};
+use std::{
+    io::Cursor,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use tokenizers::Tokenizer;
 use tokio::{sync::Mutex, time::Instant};
 use weights::ModelWeights;
@@ -22,6 +29,7 @@ const IDLE: Duration = Duration::from_secs(120);
 pub struct LocalReviewer {
     files: ModelFiles,
     slot: Arc<Mutex<Option<Loaded>>>,
+    updating: AtomicBool,
 }
 
 impl LocalReviewer {
@@ -29,7 +37,14 @@ impl LocalReviewer {
         Self {
             files,
             slot: Arc::default(),
+            updating: AtomicBool::new(false),
         }
+    }
+
+    /// The owning terminal pauses all handles while replacing or removing
+    /// weights. The previous verified file can still exist during a transfer.
+    pub fn set_updating(&self, updating: bool) {
+        self.updating.store(updating, Ordering::Release);
     }
 
     pub async fn unload(&self) {
@@ -89,10 +104,14 @@ impl Reviewer for LocalReviewer {
             pass == ReviewPass::Fast,
             "local reviewer has no effort control"
         );
-        if !scope::eligible(input) {
+        if self.updating.load(Ordering::Acquire) || !scope::eligible(input) {
             return Ok(Assessment::new(Judgment::Ask));
         }
-        self.score(render(input)?).await
+        let mut result = self.score(render(input)?).await?;
+        if self.updating.load(Ordering::Acquire) {
+            result.judgment = Judgment::Ask;
+        }
+        Ok(result)
     }
 }
 

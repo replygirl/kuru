@@ -426,6 +426,14 @@ pub(super) fn draw_with_targets(frame: &mut Frame<'_>, view: &View, targets: &mu
         draw_tiny(frame, view, editor, targets);
         return;
     }
+    let (area, offer) = model_offer(view, area);
+    if let Some(offer) = offer {
+        frame.render_widget(
+            Paragraph::new(offer).centered().style(style(theme, MINT)),
+            Rect::new(area.x, area.bottom(), area.width, 1),
+        );
+        targets.model_offer = true;
+    }
     let screen = draw_base(frame, view, area, targets);
     screen.editor.draw(frame, view, screen.dock, targets);
     let bottom = if view.mentions.is_some() && screen.status.y < area.y + 2 {
@@ -685,6 +693,18 @@ fn draw_tiny(frame: &mut Frame<'_>, view: &View, area: Rect, targets: &mut Targe
         area.x + (x as u16).min(area.width - 1),
         area.y + ((y - scroll) as u16).min(area.height - 1),
     ));
+}
+
+fn model_offer(view: &View, mut area: Rect) -> (Rect, Option<String>) {
+    if area.height >= 12
+        && let Some(text) = view
+            .automatic
+            .offer(usize::from(area.width.saturating_sub(4)))
+    {
+        area.height -= 1;
+        return (area, Some(text));
+    }
+    (area, None)
 }
 
 // Keep the exit key outside every popup, including full-screen editors.
@@ -1265,6 +1285,18 @@ fn draw_permission_inspector(
         return;
     };
     if area.width < 8 || area.height < 5 {
+        // The narrow dock can leave less room than a sheet requires.
+        // Keep the review visible without arming its confirmation.
+        let close = view.keys.hint(KeyAction::GrantClose, "Esc");
+        frame.render_widget(Clear, area);
+        frame.render_widget(
+            Paragraph::new(format!(
+                "Enlarge the terminal to view permissions · {close} back"
+            ))
+            .style(bold(theme, AMBER))
+            .wrap(Wrap { trim: true }),
+            area,
+        );
         return;
     }
     let Some(inner) = permissions::draw(frame, view, area, targets) else {

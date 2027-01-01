@@ -17,6 +17,7 @@ pub(super) use controls::Control;
 pub(super) struct Targets {
     pub(super) controls: Vec<(Rect, Control)>,
     pub(super) welcome: bool,
+    pub(super) model_offer: bool,
     pub(super) sessions: Rect,
     pub(super) recent: Vec<(Rect, String)>,
     pub(super) exchanges: Vec<(Rect, super::detail::Exchange, uuid::Uuid)>,
@@ -61,6 +62,7 @@ impl Targets {
     pub(super) fn clear(&mut self) {
         self.controls.clear();
         self.welcome = false;
+        self.model_offer = false;
         self.sessions = Rect::default();
         self.recent.clear();
         self.clear_details();

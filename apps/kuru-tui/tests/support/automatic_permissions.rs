@@ -1,6 +1,168 @@
 use super::*;
 
 const GUIDE: &str = "Ask before removing notes.";
+
+fn return_to_review(term: &mut Terminal) -> Result<()> {
+    term.send(b"\x1b")?;
+    term.wait_text(
+        &["Mode · Auto", "Reviewer ·"],
+        &["F2 confirm", "· selected"],
+    )?;
+    close_panel(term)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_pty_local_offer_requires_a_complete_confirmation_and_appears_once() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let sandbox = Sandbox::warmed().await?;
+        let peer = Arc::new(Peer::default());
+        let _server = serve(&sandbox, peer.clone()).await?;
+        let mut first = open(&sandbox, 24, 80)?;
+        first.wait_composer_frame(
+            &[
+                "Optional local reviewer",
+                "/permissions local",
+                "435 MiB",
+                "↵ send",
+            ],
+            READY_TIMEOUT,
+        )?;
+        capture_local(&first, "welcome")?;
+        first.send(b"/permissions local\r")?;
+        first.wait_composer_frame(
+            &["Use Local", "F2 confirm", "Hugging Face", "435 MiB"],
+            READY_TIMEOUT,
+        )?;
+        capture_local(&first, "install")?;
+        first.resize(12, 36)?;
+        first.wait_text(&["Enlarge the"], &["Hugging Face"])?;
+        first.resize(35, 120)?;
+        first.wait_composer_frame(&["Use Local", "F2 confirm", "Hugging Face"], READY_TIMEOUT)?;
+        first.send(b"\x1b")?;
+        first.wait_text(
+            &["Current provider · selected", "Local · download"],
+            &["F2 confirm"],
+        )?;
+        capture_local(&first, "picker")?;
+        return_to_review(&mut first)?;
+        first.send(b"/quit\r")?;
+        first.wait_exit(EXIT_TIMEOUT)?;
+        first.assert_restored()?;
+        let mut second = open(&sandbox, 24, 80)?;
+        second.wait_composer_frame(&["↵ send"], READY_TIMEOUT)?;
+        assert!(!second.screen().contains("/permissions local"));
+        second.send(b"/permissions reviewer\r")?;
+        second.wait_text(
+            &[
+                "Current provider · selected",
+                "Jev · TypeSafe",
+                "Local · download",
+            ],
+            &[],
+        )?;
+        second.send(b"\x1b[B\x1b[B\r")?;
+        second.wait_composer_frame(&["Use Local", "Hugging Face"], READY_TIMEOUT)?;
+        second.send(b"\x1b")?;
+        second.wait_text(&["Current provider · selected"], &["F2 confirm"])?;
+        return_to_review(&mut second)?;
+        second.send(b"/quit\r")?;
+        second.wait_exit(EXIT_TIMEOUT)?;
+        assert!(peer.reviews.lock().unwrap().is_empty());
+        for leaf in [
+            "model.partial",
+            kuru_connectors::permissions::local::REVISION,
+        ] {
+            assert!(!sandbox.data.join("permissions/models").join(leaf).exists());
+        }
+        second.assert_restored()
+    })
+    .await
+}
+
+fn capture_local(term: &Terminal, label: &str) -> Result<()> {
+    if let Some(dir) = std::env::var_os("KURU_VISUAL_ARTIFACTS") {
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            PathBuf::from(dir).join(format!("local-{label}.txt")),
+            term.screen(),
+        )?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "downloads the pinned local model into a disposable private data directory"]
+async fn real_pty_install_review_and_remove_local_model() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        use kuru_connectors::permissions::local::{DOWNLOAD_BYTES, REVISION};
+        let sandbox = Sandbox::warmed().await?;
+        let peer = Arc::new(Peer::default());
+        let _server = serve(&sandbox, peer.clone()).await?;
+        let dir = sandbox.data.join("permissions/models");
+        let model = dir.join(REVISION);
+        let target = sandbox.project.join("guide.md");
+        let mut term = open(&sandbox, 35, 120)?;
+        term.send(b"/permissions local\r")?;
+        term.wait_composer_frame(&["Use Local", "F2 confirm", "Hugging Face"], READY_TIMEOUT)?;
+        term.send(b"\x1bOQ")?;
+        term.wait_text(&["Local · selected", "cancel download"], &[])?;
+        capture_local(&term, "progress")?;
+        term.send(b"\r")?;
+        term.wait_text(&["Download canceled", "Local · selected · download"], &[])?;
+        assert!(!dir.join("model.partial").exists() && !model.exists());
+        term.send(b"\r")?;
+        term.wait_composer_frame(&["Use Local", "F2 confirm", "Hugging Face"], READY_TIMEOUT)?;
+        term.send(b"\x1bOQ")?;
+        term.wait(
+            "verified model installation",
+            Duration::from_secs(600),
+            |t| {
+                let screen = t.screen();
+                ensure!(
+                    !screen.contains("Download failed"),
+                    "local model download failed"
+                );
+                Ok(screen.contains("Local model installed")
+                    && screen.contains("Local · selected · installed"))
+            },
+        )?;
+        assert_eq!(std::fs::metadata(&model)?.len(), DOWNLOAD_BYTES);
+        capture_local(&term, "installed")?;
+        return_to_review(&mut term)?;
+        term.send(format!("{REQUEST}\r").as_bytes())?;
+        term.wait_composer_frame(&["PERMISSION_FINAL", "↵ send"], READY_TIMEOUT)?;
+        assert_eq!(std::fs::read_to_string(&target)?, "approved");
+        term.send(b"/permissions history\r")?;
+        term.wait_composer_frame(&["Allowed", "Local", "within request"], READY_TIMEOUT)?;
+        capture_local(&term, "history")?;
+        close_panel(&mut term)?;
+        term.send(b"/permissions local remove\r")?;
+        term.wait_composer_frame(
+            &["Remove model", "F2 confirm", "All checkouts"],
+            READY_TIMEOUT,
+        )?;
+        term.send(b"\x1bOQ")?;
+        term.wait_text(&["Local model removed", "Local · selected · download"], &[])?;
+        assert!(!model.exists());
+        return_to_review(&mut term)?;
+        term.send(b"/quit\r")?;
+        term.wait_exit(EXIT_TIMEOUT)?;
+        term.assert_restored()?;
+        std::fs::write(&target, "unchanged")?;
+        let mut again = open(&sandbox, 24, 80)?;
+        again.send(format!("{REQUEST}\r").as_bytes())?;
+        again.wait_composer_frame(&["Permission request", "guide.md", "1 once"], READY_TIMEOUT)?;
+        again.send(b"\x1b4")?;
+        again.wait_composer_frame(&["↵ send", "PERMISSION_FINAL"], READY_TIMEOUT)?;
+        assert_eq!(std::fs::read_to_string(target)?, "unchanged");
+        assert!(peer.reviews.lock().unwrap().is_empty());
+        again.send(b"/quit\r")?;
+        again.wait_exit(EXIT_TIMEOUT)?;
+        again.assert_restored()
+    })
+    .await
+}
+
 const REQUEST: &str = "Write approved to guide.md.";
 
 #[derive(Default)]

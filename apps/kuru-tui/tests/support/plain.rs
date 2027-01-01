@@ -165,6 +165,50 @@ async fn native_plain_quiet_dumb_terminal_preserves_draft_and_settled_rounds() -
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_plain_local_reviewer_decline_keeps_the_current_provider() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        #[cfg(windows)]
+        let _serial = SERIAL.lock().await;
+        let sandbox = Sandbox::warmed().await?;
+        let (_rx, _server) = scripted_provider(&sandbox, "").await?;
+        let mut term = start(&sandbox, &[("KURU_PLAIN", "1")], &[], "KURU_PLAIN")?;
+        settled(&mut term, 0, &["/permissions local", "435 MiB"], "You>")?;
+        let mut pos = term.output.len();
+        term.send(b"/permissions local\r")?;
+        pos = settled(
+            &mut term,
+            pos,
+            &[
+                "Hugging Face",
+                "435 MiB",
+                "1. Confirm this change",
+                "2. Cancel",
+            ],
+            "Choice>",
+        )?;
+        capture(&term, "local")?;
+        term.send(b"2\r")?;
+        pos = settled(
+            &mut term,
+            pos,
+            &["Local · download", "5. Back to review"],
+            "Choice>",
+        )?;
+        term.send(b"5\r")?;
+        pos = settled(
+            &mut term,
+            pos,
+            &["Reviewer · Current provider", "6. Close"],
+            "Choice>",
+        )?;
+        term.send(b"6\r")?;
+        settled(&mut term, pos, &[], "You>")?;
+        quit(&mut term)
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_plain_numbers_are_independent_of_approval_and_send_keys() -> Result<()> {
     kuru_memory::test_support::closing(async {
         #[cfg(windows)]

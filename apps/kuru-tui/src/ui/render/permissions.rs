@@ -23,6 +23,9 @@ pub(super) fn draw(
             Tab::Grants => {
                 legend!(view.keys, "Permissions · ", GrantPrevious/GrantNext => "↑↓", " select · ", GrantPageUp/GrantPageDown => "PgUp/PgDn", " detail · ", Revoke => "Delete", " revoke · ", GrantClose => "Esc", " close")
             }
+            Tab::Review if panel.choosing => {
+                legend!(view.keys, "Reviewer · ", GrantPrevious/GrantNext => "↑↓", " select · ", GrantClose => "Esc", " back")
+            }
             Tab::Review => {
                 legend!(view.keys, "Permissions · ", GrantPrevious/GrantNext => "↑↓", " select · ", GrantClose => "Esc", " close")
             }

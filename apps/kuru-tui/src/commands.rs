@@ -347,7 +347,7 @@ pub(crate) const BUILT_INS: &[CommandSpec] = &[
     CommandSpec {
         id: CommandId::Permissions,
         name: "/permissions",
-        usage: "/permissions [auto|explicit|review|history|guidance|reviewer provider|reviewer jev|shell review|shell ask]",
+        usage: "/permissions [auto|explicit|review|history|guidance|reviewer [provider|jev|local]|local [cancel|reinstall|remove]|shell review|shell ask]",
         summary: "Manage automatic review and tool grants",
     },
     CommandSpec {
