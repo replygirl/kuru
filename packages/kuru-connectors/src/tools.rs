@@ -1089,7 +1089,7 @@ impl ToolHost {
             specs.push(spec("file_write", "Create or replace a project file. Parent directories must exist. Instruction/config/memory paths are protected.", &["path", "content"], &["path", "content"]));
             let mut edit = spec(
                 "file_edit",
-                "Apply unique, ordered exact-context hunks to one checked UTF-8 project file. An ambiguous or stale hunk changes nothing.",
+                "Replace old with replacement in a UTF-8 project file. Each before + old + after must match exactly once in the original. Use empty strings for before and after if old is unique. Order hunks by source without overlapping context. Combine nearby changes into one hunk. An invalid hunk changes nothing.",
                 &["path", "hunks"],
                 &["path", "hunks"],
             );
@@ -4135,6 +4135,7 @@ mod tests {
         let private = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("valid.txt"), "alpha old omega\n").unwrap();
         std::fs::write(root.path().join("ambiguous.txt"), "old old\n").unwrap();
+        std::fs::write(root.path().join("repeat.txt"), "prefix aaa\n").unwrap();
         std::fs::write(root.path().join("stale.txt"), "new source\n").unwrap();
         std::fs::write(root.path().join(".env"), "protected secret\n").unwrap();
         let host = with_test_checkpoints(
@@ -4159,6 +4160,14 @@ mod tests {
             (
                 "ambiguous.txt",
                 json!([{"before":"","old":"old","after":"","replacement":"new"}]),
+                Some("ambiguous"),
+            ),
+            (
+                "repeat.txt",
+                json!([
+                    {"before":"","old":"prefix","after":"","replacement":"partial"},
+                    {"before":"","old":"aa","after":"","replacement":"b"}
+                ]),
                 Some("ambiguous"),
             ),
             (
@@ -4208,6 +4217,7 @@ mod tests {
         );
         for (path, expected) in [
             ("ambiguous.txt", "old old\n"),
+            ("repeat.txt", "prefix aaa\n"),
             ("stale.txt", "new source\n"),
             (".env", "protected secret\n"),
         ] {
@@ -4216,6 +4226,34 @@ mod tests {
                 expected
             );
         }
+        assert_eq!(host.list_file_checkpoints(10).await.unwrap().len(), 1);
+        let retry = ToolInvocationContext {
+            session_id: "session-1".into(),
+            turn_id: "turn-1".into(),
+            actor_id: "actor-1".into(),
+            invocation_id: "invocation-2".into(),
+            call_id: "retry".into(),
+        };
+        let result = host
+            .execute_for_actor_with_context(
+                "file_edit",
+                json!({
+                    "path":"repeat.txt",
+                    "hunks":[{"before":"a","old":"aa","after":"","replacement":"b"}]
+                }),
+                None,
+                None,
+                &retry,
+            )
+            .await
+            .result
+            .unwrap();
+        assert!(result.starts_with("file_edit completed; checkpoint "));
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("repeat.txt")).unwrap(),
+            "prefix ab\n"
+        );
+        assert_eq!(host.list_file_checkpoints(10).await.unwrap().len(), 2);
         host.shutdown().await.unwrap();
     }
 

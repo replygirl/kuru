@@ -563,6 +563,15 @@ Local permission checks and validation still apply to every call.
 | `file_delete` | `path` | Requires an effective allow decision or approval |
 | `shell` | `command`, optional `timeout_ms` | Requires an effective allow decision or approval |
 
+For `file_edit`, each `before + old + after` must occur exactly once in the
+original UTF-8 file, including whitespace. Overlapping occurrences count.
+For example, `aa` in `aaa` is ambiguous. Set `before` to `a` and `after`
+to the empty string to select the last two characters. Only `old` is
+replaced. Both context strings can be empty when `old` alone is unique.
+Submit hunks in source order without overlapping their context. Combine
+nearby changes in one replacement if needed. If any match fails, no hunk
+is applied.
+
 Paths are relative to the opened project capability. Absolute paths, parent
 traversal and symlinks are rejected; capability-relative filesystem operations
 provide containment beyond string-prefix checks. Sensitive directories such as
