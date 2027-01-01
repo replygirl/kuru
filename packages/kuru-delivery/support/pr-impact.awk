@@ -34,9 +34,11 @@ function location(file,    dirs) {
     source_file = file
     module_file = file
     sub(/\/mod[.]rs$/, ".rs", module_file)
+    module_path = "?" module_file SUBSEP
     sub(/^.*\//, "", module_file)
     sub(/[^\/]+$/, "", file)
-    scope = "?" file SUBSEP
+    directory = "?" file
+    scope = directory SUBSEP
 }
 function mark_edit(    child) {
     # A top-level function cannot be a receiver method. An indented
@@ -45,6 +47,8 @@ function mark_edit(    child) {
     else {
         free_edit[name] = 1
         if (test_unit && !data) edited_helper[module_file, name] = 1
+        if (!workspace && !integration && !test_unit && !data && !depth)
+            local_symbol[module_path name] = name
     }
     if (!workspace && !integration && !test_unit && indent && !depth && !data) {
         touched[scope] = 1
@@ -232,7 +236,7 @@ function field_types(line,    id, child) {
 function check_receiver(symbol, args) {
     if (args ~ /^ *(& *)?(mut +)?self *[,:)]/) method[symbol]++
 }
-function scan(line, edited,    id, token, rest, before, form, on_self, callee) {
+function scan(line, edited,    id, token, rest, before, form, on_self, callee, sibling) {
     # Keep an additional path through Type::method, even if a second
     # fixture defines a method with the same name in a different file.
     if (test_unit && line ~ /^[^ ]/) {
@@ -342,8 +346,18 @@ function scan(line, edited,    id, token, rest, before, form, on_self, callee) {
             on_self = form == "." && scope in touched && \
                 substr(rest, 1, RSTART - 1) ~ /(^|[^A-Za-z0-9_])self[.]$/
             token = substr(rest, RSTART, RLENGTH)
-            rest = substr(rest, RSTART + RLENGTH)
             sub(/ *(\(|::<)$/, "", token)
+            # In a unit test, holdout::cases() identifies a sibling even
+            # if several modules define cases. Keep longer paths separate.
+            if (form == "" && !workspace && !test_unit && name in tests &&
+                RSTART > 3 && substr(rest, RSTART - 2, 2) == "::") {
+                sibling = substr(rest, 1, RSTART - 3)
+                sub(/^.*[^A-Za-z0-9_:]/, "", sibling)
+                sub(/^super::/, "", sibling)
+                callee = directory sibling ".rs" SUBSEP owner SUBSEP token
+                if (callee in local_symbol) edge(callee, name, "")
+            }
+            rest = substr(rest, RSTART + RLENGTH)
             reference(token, form)
             if (form == "." && name in tests && scope in parent_scope)
                 edge(parent_scope[scope] owner SUBSEP token, name, "")
