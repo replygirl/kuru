@@ -330,6 +330,16 @@ impl View {
         service: &PermissionService,
         controller: Option<&mut Controller>,
     ) -> Result<()> {
+        // The transfer can outlive the session that started it when a
+        // competing terminal changes the saved checkout preferences.
+        if args == "local cancel" {
+            self.permission_notice(if controller.as_deref().is_some_and(Controller::cancel) {
+                "Canceling download…"
+            } else {
+                "No local download in progress"
+            });
+            return Ok(());
+        }
         let Some(session) = self.automatic.session.clone() else {
             if args.is_empty() {
                 open_permission_inspector(service, self)?;
@@ -364,15 +374,6 @@ impl View {
                     | ("reviewer local" | "local", State::Missing) => Some(Confirm::Install),
                     _ => None,
                 };
-                return Ok(());
-            }
-            "local cancel" => {
-                if matches!(self.automatic.model, State::Downloading(_)) {
-                    controller.cancel();
-                    self.permission_notice("Canceling download…");
-                } else {
-                    self.permission_notice("No local download in progress");
-                }
                 return Ok(());
             }
             "confirm" if self.automatic.confirm == Some(Confirm::Remove) => {

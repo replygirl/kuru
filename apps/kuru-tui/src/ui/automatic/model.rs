@@ -159,13 +159,19 @@ impl Controller {
         }
     }
 
+    fn begin_change(&self) -> Option<ModelFiles> {
+        if self.job.is_some() {
+            return None;
+        }
+        let files = self.files.clone()?;
+        self.reviewer.as_ref()?.set_updating(true);
+        Some(files)
+    }
+
     pub(super) fn install(&mut self, panel: &mut Panel) {
-        let Some(files) = self.files.clone() else {
+        let Some(files) = self.begin_change() else {
             return;
         };
-        if self.job.is_some() {
-            return;
-        }
         let (tx, rx) = watch::channel(0);
         let transfer = tokio::spawn(async move {
             files
@@ -190,12 +196,9 @@ impl Controller {
     }
 
     pub(super) fn remove(&mut self, panel: &mut Panel) {
-        let Some(files) = self.files.clone() else {
+        let Some(files) = self.begin_change() else {
             return;
         };
-        if self.job.is_some() {
-            return;
-        }
         let reviewer = self.reviewer.clone();
         let transfer = tokio::spawn(async move {
             tokio::task::spawn_blocking(move || files.remove()).await??;
@@ -211,12 +214,15 @@ impl Controller {
         });
     }
 
-    pub(super) fn cancel(&self) {
+    pub(super) fn cancel(&self) -> bool {
         if let Some(job) = &self.job
             && job.progress.is_some()
+            && !job.transfer.is_finished()
         {
             job.transfer.abort();
+            return true;
         }
+        false
     }
 
     pub(in crate::ui) async fn next(controller: &mut Option<Self>) -> Update {
@@ -236,6 +242,9 @@ impl Controller {
             Update::Progress(percent) => view.local_progress(percent),
             Update::Finished(result) => {
                 self.job = None;
+                if let Some(reviewer) = &self.reviewer {
+                    reviewer.set_updating(false);
+                }
                 let removing = view.automatic.model == State::Removing;
                 self.refresh(&mut view.automatic);
                 if view.automatic.choosing {

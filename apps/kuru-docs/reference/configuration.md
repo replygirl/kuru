@@ -841,7 +841,7 @@ Local works with any chat provider. Permission review runs on your CPU. Your con
 The small model handles a narrow set of direct English requests, such as “Write Ready in CHANGELOG.md.” It can review simple documentation writes and a few inspection commands. Shell permissions still apply. Other requests go to you. If the download is canceled or the model is missing, busy, uncertain or damaged, Kuru asks you instead of sending the review to another service.
 
 - Use `/permissions local cancel` to stop an active download. You can keep chatting during installation.
-- Use `/permissions local reinstall` to confirm a fresh download and select Local here.
+- Use `/permissions local reinstall` to confirm a fresh download and select Local here. During replacement, this terminal asks you about unresolved actions even if the old model is still loaded. Canceling keeps the previous installation.
 - Use `/permissions local remove` to remove the shared model after confirmation. This leaves every checkout’s reviewer choice intact.
 - Use `/permissions reviewer provider` to switch this checkout back to the current provider.
 
