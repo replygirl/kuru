@@ -942,7 +942,9 @@ available. The official Messages route prefers a listed Haiku 5.5 with
 and also recognizes Haiku 4.5. Compatible
 services keep the configured model. A completion review has an empty tool
 list, temporary continuation state, one send per pass and the lowest known
-supported effort. A second pass requires an explicit uncertainty response
+supported effort. Compatible Responses servers receive an explicit output
+limit of 32, 128 or 256 tokens at the selected effort. The subscription
+protocol omits that API parameter. A second pass requires an explicit uncertainty response
 and a higher supported effort. A mixed-provider turn without one recipient
 returns to human approval.
 

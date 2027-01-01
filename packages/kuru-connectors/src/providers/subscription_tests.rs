@@ -216,6 +216,7 @@ async fn permission_review_uses_subscription_login_without_actor_context() -> Re
     let body = &records[0].body;
     assert_eq!(body["model"], "gpt-6-luna");
     assert_eq!(body["reasoning"]["effort"], "low");
+    assert!(body.get("max_output_tokens").is_none());
     assert_eq!(body["store"], false);
     assert_eq!(body["tools"], json!([]));
     assert_eq!(body["input"].as_array().unwrap().len(), 1);

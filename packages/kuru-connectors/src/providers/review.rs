@@ -49,7 +49,7 @@ pub fn for_provider(
         api_base,
         api_key_env,
     } = route
-        && api_base.trim_end_matches('/') == choices::OPENAI
+        && official(api_base, choices::OPENAI)
     {
         config
             .model_settings
@@ -70,6 +70,12 @@ pub fn for_provider(
     }))
 }
 
+// Normalize the host and default port as for the actual HTTP transport.
+// Keep path, query and fragment in the comparison.
+fn official(base: &str, service: &str) -> bool {
+    crate::http::endpoint(base.trim_end_matches('/')).is_ok_and(|url| url.as_str() == service)
+}
+
 struct Selection {
     id: String,
     fast: Option<String>,
@@ -86,7 +92,7 @@ fn select(route: ProviderRoute<'_>, current: &str, catalog: &[ModelInfo]) -> Res
             "gpt-5.1-codex-mini",
         ],
         ProviderRoute::Messages { api_base, .. }
-            if api_base.trim_end_matches('/') == "https://api.anthropic.com/v1" =>
+            if official(api_base, "https://api.anthropic.com/v1") =>
         {
             &[
                 "claude-haiku-5-5",

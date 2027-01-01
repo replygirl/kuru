@@ -1583,6 +1583,7 @@ fn prepare_responses_request(
     prepare_projected_request(
         route,
         subscription,
+        None,
         request,
         pending,
         &mut vision::Projection::new(vision::Limits::default(), true),
@@ -1592,6 +1593,7 @@ fn prepare_responses_request(
 fn prepare_projected_request(
     route: ModelRoute,
     subscription: bool,
+    output_limit: Option<u64>,
     request: &CompletionRequest,
     pending: Option<&Pending>,
     projection: &mut vision::Projection,
@@ -1685,9 +1687,12 @@ fn prepare_projected_request(
                 .collect::<String>()
         );
     }
+    if let Some(limit) = output_limit {
+        body["max_output_tokens"] = json!(limit);
+    }
     if let Some(effort) = &request.effort {
         body["reasoning"] = json!({"effort":effort});
-        if effort != "none" {
+        if effort != "none" && output_limit.is_none() {
             body["reasoning"]["summary"] = json!("auto");
         }
     }
@@ -1986,6 +1991,7 @@ impl Provider for ResponsesProvider {
         Ok(prepare_projected_request(
             self.model_route(),
             self.is_subscription(),
+            None,
             request,
             pending.as_ref(),
             &mut self.project_images(request, pending.as_ref(), true),
@@ -2129,9 +2135,24 @@ impl ResponsesProvider {
         };
         let mut pending = actor.lock().await;
         let mut projection = self.project_images(&request, pending.as_ref(), false);
+        // The subscription transport rejects the API's max_output_tokens.
+        // On compatible Responses routes an isolated review reserves its
+        // whole generation budget and sends that exact cap on the wire.
+        let output_limit = if sink.isolated() && !self.is_subscription() {
+            Some(
+                request
+                    .context_budget
+                    .as_ref()
+                    .context("missing review budget")?
+                    .output_reserve_tokens,
+            )
+        } else {
+            None
+        };
         let mut plain = prepare_projected_request(
             self.model_route(),
             self.is_subscription(),
+            output_limit,
             &request,
             pending.as_ref(),
             &mut projection,

@@ -111,6 +111,55 @@ fn responses_recipient_matches_only_the_normalized_api_base() -> Result<()> {
 }
 
 #[test]
+fn native_selection_normalizes_only_equivalent_official_origins() -> Result<()> {
+    for (base, official) in [
+        ("https://API.OPENAI.COM:443/v1/", true),
+        ("https://api.openai.com:444/v1", false),
+        ("https://api.openai.com/v1/test", false),
+        ("https://api.openai.com/v1?route=test", false),
+        ("https://api.openai.com.test.invalid/v1", false),
+        ("http://api.openai.com/v1", false),
+    ] {
+        let config = Config {
+            provider: "responses".into(),
+            api_base: base.into(),
+            model: "configured".into(),
+            ..Default::default()
+        };
+        let provider = Arc::new(super::super::ResponsesProvider::new(base, "FIXTURE")?);
+        let reviewer = for_provider(&config, provider, &[])?;
+        assert_eq!(
+            reviewer.model(),
+            Some(if official {
+                choices::DECISIONS_MODEL
+            } else {
+                "configured"
+            }),
+            "{base}"
+        );
+    }
+    for (api_base, official) in [
+        ("https://API.ANTHROPIC.COM:443/v1/", true),
+        ("https://api.anthropic.com/v1?other", false),
+    ] {
+        let route = ProviderRoute::Messages {
+            api_base,
+            api_key_env: "FAKE",
+        };
+        let chosen = select(route, "configured", &[model("claude-haiku-5-5", &[])])?;
+        assert_eq!(
+            chosen.id,
+            if official {
+                "claude-haiku-5-5"
+            } else {
+                "configured"
+            }
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn incomplete_or_tool_responses_cannot_authorize() {
     for (label, expected) in [
         ("ALLOW", Judgment::Allow),
@@ -133,6 +182,36 @@ fn incomplete_or_tool_responses_cannot_authorize() {
     assert!(one.isolated());
     one.attempt_started().unwrap();
     assert!(one.send_limit_reached() && one.attempt_started().is_err());
+}
+
+#[tokio::test]
+async fn compatible_responses_limits_each_isolated_pass_on_the_wire() -> Result<()> {
+    let peer=HttpFixture::new((0..3).map(|_| Reply::json(json!({"output":[{"type":"message","content":[{"type":"output_text","text":"ALLOW"}]}]}))).collect()).await;
+    let config = Config {
+        provider: "responses".into(),
+        api_base: peer.url.clone(),
+        model: "configured".into(),
+        ..Default::default()
+    };
+    let provider = Arc::new(super::super::ResponsesProvider::new(&peer.url, "")?);
+    let args = json!({"path":"docs/setup.md","content":"9000"});
+    let input = evidence(&args);
+    for (efforts, pass) in [
+        (&[][..], ReviewPass::Fast),
+        (&["low", "medium"][..], ReviewPass::Fast),
+        (&["low", "medium"][..], ReviewPass::Deeper),
+    ] {
+        let reviewer = for_provider(&config, provider.clone(), &[model("configured", efforts)])?;
+        let result =
+            tokio::time::timeout(Duration::from_secs(7), reviewer.assess(&input, pass)).await??;
+        assert_eq!(result.judgment, Judgment::Allow);
+    }
+    let requests = peer.requests.lock().await;
+    assert_eq!(requests.len(), 3);
+    for (r, limit) in requests.iter().zip([32, 128, 256]) {
+        assert_eq!(r.body["max_output_tokens"], limit);
+    }
+    Ok(())
 }
 
 #[tokio::test]
