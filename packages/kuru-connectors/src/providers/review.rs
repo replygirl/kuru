@@ -88,7 +88,11 @@ fn select(route: ProviderRoute<'_>, current: &str, catalog: &[ModelInfo]) -> Res
         ProviderRoute::Messages { api_base, .. }
             if api_base.trim_end_matches('/') == "https://api.anthropic.com/v1" =>
         {
-            &["claude-haiku-4-5", "claude-haiku-4-5-20251001"]
+            &[
+                "claude-haiku-5-5",
+                "claude-haiku-4-5",
+                "claude-haiku-4-5-20251001",
+            ]
         }
         _ => &[],
     };
@@ -100,7 +104,17 @@ fn select(route: ProviderRoute<'_>, current: &str, catalog: &[ModelInfo]) -> Res
     ensure!(!id.is_empty() && id != "auto", "no resolved review model");
     // Sending an invented effort breaks many compatible endpoints. Never
     // select an unknown level or a higher effort just because it was first.
-    let supported = |effort: &&str| info.is_some_and(|m| m.efforts.iter().any(|e| e == effort));
+    // Official Haiku 5.5 accepts low and medium even when discovery omits
+    // the effort list. Never transfer this assumption to a compatible base.
+    let supported = |effort: &&str| {
+        info.is_some_and(|m| {
+            m.efforts.iter().any(|e| e == effort)
+                || (m.efforts.is_empty()
+                    && preferred.is_some()
+                    && m.id == "claude-haiku-5-5"
+                    && matches!(*effort, "low" | "medium"))
+        })
+    };
     let fast = ["none", "minimal", "low"].into_iter().find(supported);
     let deeper = match fast {
         Some("none" | "minimal") => ["low", "medium"].into_iter().find(supported),

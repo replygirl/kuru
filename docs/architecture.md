@@ -937,7 +937,9 @@ Automatic approval covers only the held call, with no saved grant. The last
 Provider review uses the active recipient. The official OpenAI API key
 route uses [Decisions](https://developers.openai.com/api/docs/guides/decisions).
 ChatGPT uses its existing subscription and a small listed model when
-available. The official Messages route prefers a listed Haiku. Compatible
+available. The official Messages route prefers a listed Haiku 5.5 with
+[low effort](https://platform.claude.com/docs/en/build-with-claude/effort)
+and also recognizes Haiku 4.5. Compatible
 services keep the configured model. A completion review has an empty tool
 list, temporary continuation state, one send per pass and the lowest known
 supported effort. A second pass requires an explicit uncertainty response

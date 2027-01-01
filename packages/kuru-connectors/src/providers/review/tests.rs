@@ -52,11 +52,17 @@ fn picks_only_models_and_efforts_the_route_can_serve() -> Result<()> {
     let chosen = select(anthropic, "other", &models)?;
     assert_eq!(chosen.id, models[0].id);
     assert_eq!(chosen.deeper.as_deref(), Some("medium"));
+    let models = [models[0].clone(), model("claude-haiku-5-5", &[])];
+    let chosen = select(anthropic, "other", &models)?;
+    assert_eq!(chosen.id, "claude-haiku-5-5");
+    assert_eq!(chosen.fast.as_deref(), Some("low"));
+    assert_eq!(chosen.deeper.as_deref(), Some("medium"));
     let other = ProviderRoute::Messages {
         api_base: "https://test.invalid",
         api_key_env: "FAKE",
     };
     assert_eq!(select(other, "other", &models)?.id, "other");
+    assert!(select(other, "claude-haiku-5-5", &models)?.fast.is_none());
     let config = Config {
         provider: "responses".into(),
         ..Default::default()
