@@ -2,6 +2,7 @@
 //! from project state, action logs, provider configuration or PR inputs.
 mod batch;
 mod comparison;
+mod holdout;
 mod tests;
 
 use super::*;
@@ -108,7 +109,7 @@ async fn live_permissions() -> Result<()> {
                 Kind::Jev => TYPESAFE,
                 Kind::OpenAi => OPENAI,
             };
-            comparison::run(k, &client, url, &key, &corpus).await
+            comparison::run(k, &client, url, &key, &corpus, &holdout::cases()).await
         }
         Service::Haiku => {
             batch::run(
