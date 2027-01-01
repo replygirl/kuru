@@ -78,6 +78,10 @@ URL, Markdown and MCP dependency paths. `Cargo.lock` records `ctutils` 0.4.9,
 | `tokio` | `1.53.2` | [sparse index](https://index.crates.io/to/ki/tokio) |
 | `reqwest` | `0.13.5` | [sparse index](https://index.crates.io/re/qw/reqwest) |
 | `tiktoken-rs` | `0.12.1` | [sparse index](https://index.crates.io/ti/kt/tiktoken-rs) |
+| `candle-core` | `0.11.1` | [sparse index](https://index.crates.io/ca/nd/candle-core) |
+| `candle-nn` | `0.11.1` | [sparse index](https://index.crates.io/ca/nd/candle-nn) |
+| `tokenizers` | `0.23.2` | [sparse index](https://index.crates.io/to/ke/tokenizers) |
+| `rayon` | `1.12.0` | [sparse index](https://index.crates.io/ra/yo/rayon) |
 | `futures` | `0.3.34` | [sparse index](https://index.crates.io/fu/tu/futures) |
 | `axum` | `0.8.9` | [sparse index](https://index.crates.io/ax/um/axum) |
 | `tower` | `0.5.3` | [sparse index](https://index.crates.io/to/we/tower) |

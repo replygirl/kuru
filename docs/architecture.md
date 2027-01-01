@@ -961,6 +961,28 @@ numbers are screening thresholds, not guarantees of correctness. There is
 no fallback between accounts or services. A broadcast, retry, expanded
 command or image submission cannot supply automatic review intent.
 
+Local review runs on the CPU inside Kuru. Its two optional data files come
+from the Apache-2.0 [0.6B reviewer](https://huggingface.co/HuKoTuH/auto-mode-reviewer-0.6b)
+and [Qwen3 tokenizer](https://huggingface.co/Qwen/Qwen3-0.6B) repositories.
+Kuru pins both revisions, verifies the byte counts and SHA-256 digests and
+publishes the pair together in private storage. Together they take 455,843,518
+bytes (about 435 MiB). Only a requested installation contacts the distributor.
+An unavailable model returns the action to the user.
+
+The small model can approve an unrelated action with high confidence.
+Kuru first checks for a direct, single-target request in English. Only
+simple text or documentation writes and a short list of inspection
+commands can qualify. A reviewer verdict alone cannot widen that list.
+For example, asking how to write a file does not authorize a write.
+The local path declines input over 768 tokens and accepts only an exact
+verdict prefix with at least 0.9 probability per token. It clears attention
+state after each decision, uses at most four inference threads and releases
+idle weights after two minutes. A busy reviewer returns to the prompt
+without queuing a second action. Budget more RAM than the download size.
+On an Apple silicon test host the isolated evaluation peaked at about
+1.6 GB including tokenizer, quantized CPU weights and working buffers.
+Other hardware and input lengths can change that figure.
+
 File tools retain root containment and protected-path checks regardless of
 grants. The [shell profile](configuration.md#shell-profiles) defaults to
 ordinary process authority. Changing the working directory offers no

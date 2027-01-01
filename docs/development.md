@@ -3387,6 +3387,19 @@ never affect the quality gate.
 
 ## Tests without credentials
 
+To evaluate the [local reviewer](architecture.md#bounds-and-permissions),
+set `KURU_REVIEW_MODEL_DIR` to the private directory containing the installed
+reviewer and run `mise run eval:local`. The release-profile test reads the
+verified data without downloading anything or making provider calls.
+It scores synthetic actions from the connector fixtures without executing
+them. Each JSON line distinguishes the raw model verdict from the decision
+after the independent scope and time checks. Timing includes model loading
+on the first example. Warm p50 and p95 include the raw model measurement
+even for actions the application would return to a human immediately.
+The last case repeats the first to detect leaked state. The check also
+verifies context limits and idle eviction. Ordinary CI exercises the scope
+and download logic with tiny fixtures and needs no reviewer data.
+
 The connector test task and combined test partitions use
 `//packages/kuru-connectors:setup:test-server` to install the workspace's
 locked Taplo for real language server tests. The fixture uses an isolated
