@@ -2767,7 +2767,7 @@ fn native_workflow_installs_and_accepts_the_previous_release_update_on_every_os(
     assert!(header.starts_with("    needs: dolt-windows-arm64\n    if: ${{ inputs.install && "));
     for required in [
         "runs-on: ${{ inputs.os }}",
-        "timeout-minutes: ${{ startsWith(inputs.os, 'macos-') && inputs.artifact-prefix == 'ci' && 60 || 45 }}",
+        "timeout-minutes: ${{ startsWith(inputs.os, 'ubuntu-') && 45 || startsWith(inputs.os, 'macos-') && inputs.artifact-prefix == 'ci' && 75 || 60 }}",
     ] {
         assert!(header.contains(required), "install job lost {required}");
     }
