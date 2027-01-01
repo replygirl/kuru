@@ -148,3 +148,79 @@ impl Session<'_> {
         Ok(last.apply(&self.model.words)?.flatten_all()?.to_vec1()?)
     }
 }
+
+// Exercise the real CPU forward pass without downloading the optional model.
+// Keep one small attention block. The paired sequences end with the same
+// token, so a broken cache cannot pass by returning only its embedding.
+#[test]
+fn cached_tokens_match_a_fresh_prompt_and_keep_prior_reviews_private() -> Result<()> {
+    use candle_core::quantized::{GgmlDType, QTensor, gguf_file};
+    use std::io::Cursor;
+
+    const HIDDEN: usize = 32;
+    let cpu = &Device::Cpu;
+    let norm = |width| QTensor::quantize(&Tensor::ones(width, DType::F32, cpu)?, GgmlDType::F32);
+    let matrix = |rows, cols| {
+        let values = (0..rows * cols)
+            .map(|i| ((i * 37 + 5) % 101) as f32 * 0.001 - 0.05)
+            .collect::<Vec<_>>();
+        QTensor::quantize(
+            &Tensor::from_vec(values, (rows, cols), cpu)?,
+            GgmlDType::Q8_0,
+        )
+    };
+    let scale = norm(HIDDEN)?;
+    let head_scale = norm(WIDTH)?;
+    let words = matrix(8, HIDDEN)?;
+    let query = matrix(QUERY_HEADS * WIDTH, HIDDEN)?;
+    let kv = matrix(KV_HEADS * WIDTH, HIDDEN)?;
+    let projection = matrix(HIDDEN, QUERY_HEADS * WIDTH)?;
+    let feed = matrix(HIDDEN, HIDDEN)?;
+    let mut names = vec![
+        ("token_embd.weight".into(), &words),
+        ("output_norm.weight".into(), &scale),
+    ];
+    for i in 0..28 {
+        for (name, tensor) in [
+            ("attn_norm", &scale),
+            ("attn_q", &query),
+            ("attn_k", &kv),
+            ("attn_v", &kv),
+            ("attn_q_norm", &head_scale),
+            ("attn_k_norm", &head_scale),
+            ("attn_output", &projection),
+            ("ffn_norm", &scale),
+            ("ffn_gate", &feed),
+            ("ffn_up", &feed),
+            ("ffn_down", &feed),
+        ] {
+            names.push((format!("blk.{i}.{name}.weight"), tensor));
+        }
+    }
+    let tensors: Vec<_> = names.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    let mut reader = Cursor::new(Vec::new());
+    gguf_file::write(&mut reader, &[], &tensors)?;
+    reader.set_position(0);
+    let mut model = ModelWeights::load(Content::read(&mut reader)?, &mut reader)?;
+    model.layers.truncate(1);
+
+    let mut active = model.session();
+    active.logits(&[5, 2])?;
+    let unrelated = model.session().logits(&[0, 4, 1])?;
+    let cached = active.logits(&[1])?;
+    let fresh = model.session().logits(&[5, 2, 1])?;
+    assert_eq!(cached.len(), 8);
+    assert!(
+        cached
+            .iter()
+            .zip(&fresh)
+            .all(|(a, b)| (a - b).abs() < 0.001)
+    );
+    assert!(
+        cached
+            .iter()
+            .zip(&unrelated)
+            .any(|(a, b)| (a - b).abs() > 0.01)
+    );
+    Ok(())
+}
