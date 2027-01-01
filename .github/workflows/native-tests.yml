@@ -453,9 +453,9 @@ jobs:
     # executable is also the previous-release updater candidate.
     name: Installation, offline runtime and update
     runs-on: ${{ inputs.os }}
-    # CI also lints the workspace on macOS. Allow 12 minutes for that pass
-    # and three for runner variation and cleanup (job 161171891071).
-    timeout-minutes: ${{ startsWith(inputs.os, 'macos-') && inputs.artifact-prefix == 'ci' && 60 || 45 }}
+    # Cold installs on macOS and Windows can approach 50 minutes before
+    # workspace lint. Keep 15 extra minutes for that macOS CI step and cleanup.
+    timeout-minutes: ${{ startsWith(inputs.os, 'ubuntu-') && 45 || startsWith(inputs.os, 'macos-') && inputs.artifact-prefix == 'ci' && 75 || 60 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
