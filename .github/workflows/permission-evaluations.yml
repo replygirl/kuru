@@ -1,0 +1,83 @@
+name: Permission evaluations
+
+on:
+  workflow_dispatch:
+    inputs:
+      service:
+        description: Run a paid synthetic comparison on the selected service
+        type: choice
+        required: true
+        default: all
+        options:
+          - all
+          - openai
+          - typesafe
+          - anthropic
+
+permissions:
+  contents: read
+
+concurrency:
+  group: permission-evaluations
+  cancel-in-progress: false
+
+env:
+  MISE_LOCKED: "1"
+  KURU_MBX: "0"
+  MISE_EXEC_AUTO_INSTALL: "false"
+  MISE_NO_HOOKS: "1"
+  MISE_TASK_RUN_AUTO_INSTALL: "false"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  compare:
+    if: github.repository == 'replygirl/kuru' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 145
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          experimental: true
+          version: 2026.9.18
+          install_args: rust
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Prepare and verify a single test executable without service keys
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          mise run --raw //packages/kuru-connectors:eval:prepare > "$RUNNER_TEMP/tests.jsonl"
+          bin="$(jq -ers '[.[] | select(.reason == "compiler-artifact" and .target.name == "kuru_connectors" and .profile.test) | .executable | strings] | unique | select(length == 1) | .[0]' "$RUNNER_TEMP/tests.jsonl")"
+          name='providers::review::choices::eval::live_permissions'
+          test -x "$bin"
+          "$bin" --list --ignored --exact "$name" | grep -Fx "$name: test"
+          git diff --exit-code -- Cargo.lock mise.lock
+          printf 'EVAL_BIN=%s\nEVAL_TEST=%s\n' "$bin" "$name" >> "$GITHUB_ENV"
+      - name: Compare OpenAI Decisions
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (inputs.service == 'all' || inputs.service == 'openai') }}
+        timeout-minutes: 8
+        env:
+          KURU_EVAL_SERVICE: openai
+          KURU_EVAL_OPENAI_API_KEY: ${{ secrets.KURU_EVAL_OPENAI_API_KEY }}
+        run: '"$EVAL_BIN" --ignored --exact "$EVAL_TEST" --nocapture'
+      - name: Compare TypeSafe Jev
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (inputs.service == 'all' || inputs.service == 'typesafe') }}
+        timeout-minutes: 8
+        env:
+          KURU_EVAL_SERVICE: typesafe
+          KURU_EVAL_TYPESAFE_API_KEY: ${{ secrets.KURU_EVAL_TYPESAFE_API_KEY }}
+        run: '"$EVAL_BIN" --ignored --exact "$EVAL_TEST" --nocapture'
+      - name: Score Anthropic Message Batches
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (inputs.service == 'all' || inputs.service == 'anthropic') }}
+        timeout-minutes: 96
+        env:
+          KURU_EVAL_SERVICE: anthropic
+          KURU_EVAL_ANTHROPIC_API_KEY: ${{ secrets.KURU_EVAL_ANTHROPIC_API_KEY }}
+        run: '"$EVAL_BIN" --ignored --exact "$EVAL_TEST" --nocapture'

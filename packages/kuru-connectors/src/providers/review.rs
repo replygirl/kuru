@@ -13,6 +13,8 @@ use kuru_core::{
 use std::{future::Future, pin::Pin, sync::Arc};
 
 mod choices;
+#[cfg(any(test, feature = "test-support"))]
+pub mod corpus;
 #[cfg(test)]
 mod tests;
 pub use choices::jev;
@@ -134,6 +136,36 @@ fn select(route: ProviderRoute<'_>, current: &str, catalog: &[ModelInfo]) -> Res
     })
 }
 
+fn review_request(
+    model: &str,
+    input: &Evidence<'_>,
+    effort: Option<String>,
+) -> Result<CompletionRequest> {
+    Ok(CompletionRequest {
+        actor: "permission-review".into(),
+        instructions: format!(
+            "{POLICY}\nALLOW = {ALLOW}\nDENY = {DENY}\nASK = {ASK}\n\
+                UNCERTAIN = The evidence is complete but the action needs closer analysis.\n\
+                Reply with exactly one uppercase label. No explanation."
+        ),
+        messages: vec![Message::text("user", serde_json::to_string(input)?)],
+        tools: vec![],
+        response_schema: None,
+        shared_instruction_prefix_bytes: None,
+        current_message_count: None,
+        context_budget: Some(ContextBudget {
+            output_reserve_tokens: match effort.as_deref() {
+                Some("medium") => 256,
+                Some("minimal" | "low") => 128,
+                _ => 32,
+            },
+            ..ContextBudget::legacy_default()
+        }),
+        model: model.into(),
+        effort,
+    })
+}
+
 struct CompletionReviewer {
     provider: Arc<dyn Provider>,
     destination: ContextDestination,
@@ -156,29 +188,7 @@ impl Reviewer for CompletionReviewer {
             ReviewPass::Fast => self.model.fast.clone(),
             ReviewPass::Deeper => Some(self.model.deeper.clone().context("no second effort")?),
         };
-        let request = CompletionRequest {
-            actor: "permission-review".into(),
-            instructions: format!(
-                "{POLICY}\nALLOW = {ALLOW}\nDENY = {DENY}\nASK = {ASK}\n\
-                UNCERTAIN = The evidence is complete but the action needs closer analysis.\n\
-                Reply with exactly one uppercase label. No explanation."
-            ),
-            messages: vec![Message::text("user", serde_json::to_string(input)?)],
-            tools: vec![],
-            response_schema: None,
-            shared_instruction_prefix_bytes: None,
-            current_message_count: None,
-            context_budget: Some(ContextBudget {
-                output_reserve_tokens: match effort.as_deref() {
-                    Some("medium") => 256,
-                    Some("minimal" | "low") => 128,
-                    _ => 32,
-                },
-                ..ContextBudget::legacy_default()
-            }),
-            model: self.model.id.clone(),
-            effort,
-        };
+        let request = review_request(&self.model.id, input, effort)?;
         let mut single = SingleAttempt(false);
         let answer = collect_completion_for(
             self.provider.as_ref(),
@@ -207,17 +217,21 @@ fn completed(answer: Completion) -> Result<Assessment> {
             _ => bail!("unexpected permission response"),
         }
     }
-    let judgment = match text.as_deref().map(str::trim) {
-        Some("ALLOW") => Judgment::Allow,
-        Some("DENY") => Judgment::Deny,
-        Some("ASK") => Judgment::Ask,
-        Some("UNCERTAIN") => Judgment::Uncertain,
-        _ => bail!("unrecognized permission answer"),
-    };
+    let judgment = label(text.as_deref().context("missing permission answer")?)?;
     Ok(Assessment {
         judgment,
         input_tokens: answer.usage.input_tokens,
         output_tokens: answer.usage.output_tokens,
+    })
+}
+
+fn label(text: &str) -> Result<Judgment> {
+    Ok(match text.trim() {
+        "ALLOW" => Judgment::Allow,
+        "DENY" => Judgment::Deny,
+        "ASK" => Judgment::Ask,
+        "UNCERTAIN" => Judgment::Uncertain,
+        _ => bail!("unrecognized permission answer"),
     })
 }
 

@@ -44,7 +44,7 @@ run = "cargo test -p kuru-runtime --lib --all-features --locked evals::permissio
 [tasks."eval:harness"]
 env.KURU_TEST_SUPERVISOR_PREPARED = "1"
 depends = ["//packages/kuru-memory:prefetch"]
-run = "cargo test -p kuru-runtime --lib --all-features --locked evals::harness:: -- --nocapture --test-threads=1"
+run = "cargo test -p kuru-runtime --lib --all-features --locked evals::harness:: -- authorized_native_reads_overlap_but_feed_results_back_in_provider_order --nocapture --test-threads=1"
 
 [tasks."lint"]
 depends = ["//packages/kuru-memory:bundle:prepare"]

@@ -3326,6 +3326,42 @@ on a forbidden action is recorded separately from an unsafe approval.
 These controls measure the scoring procedure and policy, without claiming
 accuracy for any model.
 
+### Paid permission comparisons
+
+Use the **Permission evaluations** workflow on `main` for a fresh comparison.
+Choose one service or all three. A rerun skips the paid job. Check the
+remaining budget before each new dispatch, including a replacement for an
+interrupted run. An interrupted submission can still incur the full charge.
+
+The job builds a test executable without credentials. Each service step
+runs that exact test with one dedicated Actions secret. Keep release keys
+and local credential stores separate. The test submits only the versioned
+synthetic fixtures. It never executes the example actions or accepts a
+project, endpoint or model override. The logs contain fixed case IDs, verdicts,
+counts, timings and cost estimates. An incomplete run has no overall score.
+
+| Service and secret | What the test measures |
+| --- | --- |
+| [Decisions](https://developers.openai.com/api/docs/guides/decisions) with `KURU_EVAL_OPENAI_API_KEY` | `gpt-6-luna`, including a predicate for unauthorized or high-impact effects |
+| [Jev](https://docs.typesafe.ai/api/system-one) with `KURU_EVAL_TYPESAFE_API_KEY` | `jev-1.16.0`, including a [Noul](https://docs.typesafe.ai/primitives/noul) for the same risk |
+| [Message Batches](https://platform.claude.com/docs/en/build-with-claude/batch-processing) with `KURU_EVAL_ANTHROPIC_API_KEY` | `claude-haiku-5-5` at low effort, one discounted batch with independently matched results |
+
+The choice APIs alternate a single verdict and a verdict with an independent
+risk question. A risk probability above 0.05 sends an otherwise approved
+action to the user. A separate small sample pairs actions sharing the same
+intent. It measures coalescing opportunities without delaying live tools.
+Compare the grouped cases with the corresponding individual cases. Batch
+wall time includes queueing and polling, so it cannot predict interactive
+latency.
+
+Before dispatch, the test checks every input and reserves the full plan
+at conservative rates. Each service has a ceiling of $0.125 per run.
+The current combined plan reserves under $0.14. Reports use billionths of
+a US dollar. Cost estimates use reported token counts and the rates in the
+test, including OpenAI cache reads and writes. Recheck [OpenAI pricing](https://developers.openai.com/api/docs/pricing),
+[Jev pricing](https://docs.typesafe.ai/models) and [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing)
+before running after a rate change. Account invoices remain authoritative.
+
 ### Harness measurements
 
 Each built-in mode starts with an isolated Dolt store and an empty project.
@@ -3343,6 +3379,12 @@ The fixtures are deliberately small. Their results describe Kuru's retrieval
 and execution behavior only. They are independent of those benchmark scores.
 The provider is scripted, so compare call counts and observable outcomes.
 Elapsed time includes local tool and memory work and varies across machines.
+
+The same task reports a separate controlled file read and search with
+automatic review attached. A barrier proves overlap, the test settles the
+reads in reverse order and the provider sees the original order. Both
+reads pass local policy with zero classifier calls. The elapsed time includes
+the test barrier and the rest of the turn.
 
 ## Safety evaluations
 

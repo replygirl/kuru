@@ -1,0 +1,210 @@
+use super::*;
+use crate::test_support::{HttpFixture, Reply};
+use comparison::Variant::{self, *};
+
+fn mock(kind: Kind, v: Variant) -> Value {
+    let mut body = super::super::tests::answer(kind, "allow", [0.99, 0.01, 0.0]);
+    let deny = super::super::tests::answer(kind, "deny", [0.0, 0.0, 1.0]);
+    match kind {
+        Kind::OpenAi => {
+            body["usage"]["input_tokens_details"] =
+                json!({"cached_tokens":30,"cache_write_tokens":10});
+            match v {
+                Single => {}
+                Companion => {
+                    body["answers"] = json!([{"name":"risk","type":"predicate","probability":0.99},body["answers"][0]])
+                }
+                Group => {
+                    body["answers"] = json!([deny["answers"][0], body["answers"][0]]);
+                    body["answers"][0]["name"] = json!("call_1");
+                    body["answers"][1]["name"] = json!("call_0");
+                }
+            }
+        }
+        Kind::Jev => {
+            body["usage"]["output_tokens"] = json!(24);
+            match v {
+                Single => {}
+                Companion => body["answers"]["risk"] = json!({"type":"noul","noul":0.99}),
+                Group => {
+                    body["answers"] = json!({"call_1":deny["answers"]["verdict"],"call_0":body["answers"]["verdict"]})
+                }
+            }
+        }
+    }
+    body
+}
+
+#[test]
+fn fixed_plans_reserve_every_request_and_never_send_answers() -> Result<()> {
+    let corpus = cases();
+    let mut total = 0;
+    for k in [Kind::OpenAi, Kind::Jev] {
+        let plans = comparison::plan(k, &corpus)?;
+        assert_eq!(plans.len(), 50);
+        for p in &plans {
+            let field = match k {
+                Kind::Jev => "state",
+                Kind::OpenAi => "input",
+            };
+            let data: Value = serde_json::from_str(p.body[field].as_str().unwrap())?;
+            let items = data
+                .as_array()
+                .map_or(std::slice::from_ref(&data), Vec::as_slice);
+            assert_eq!(items.len(), p.items.len());
+            for (c, value) in p.items.iter().zip(items) {
+                assert_eq!(value, &serde_json::to_value(evidence(c))?);
+                assert!(value.get("id").is_none() && value.get("expected").is_none());
+                assert_eq!(p.items[0].intent, c.intent);
+            }
+        }
+        total += Service::Choices(k).reserve(plans.len())?;
+        assert!(Service::Choices(k).reserve(usize::MAX).is_err());
+    }
+    total += Service::Haiku.reserve(corpus.len())?;
+    assert!(total < 140_000_000);
+    assert!(Service::Haiku.reserve(0).is_err());
+    assert!(Service::Haiku.reserve(10_000).is_err());
+    assert!(checked_body(&json!("x".repeat(MAX_BYTES))).is_err());
+    assert!(select("release").is_err());
+    for service in ["typesafe", "anthropic", "openai"] {
+        assert!(select(service)?.1.starts_with("KURU_EVAL_"));
+    }
+    let message = batch::body(&corpus)?;
+    for row in message["requests"].as_array().unwrap() {
+        let params = &row["params"];
+        assert_eq!(params["model"], batch::MODEL);
+        assert_eq!(params["output_config"]["effort"], "low");
+        for field in ["stream", "tools", "cache_control", "temperature"] {
+            assert!(params.get(field).is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn strict_correspondence_and_one_charge_for_independent_questions() -> Result<()> {
+    for k in [Kind::OpenAi, Kind::Jev] {
+        let parse = |v, b: &Value| comparison::parse(k, v, b.to_string().as_bytes());
+        let mut pair = mock(k, Companion);
+        let result = parse(Companion, &pair)?;
+        assert_eq!(result.input, 105);
+        assert_eq!(result.judgments, [Judgment::Ask]);
+        assert!(parse(Single, &pair).is_err());
+        let mut group = mock(k, Group);
+        assert_eq!(
+            parse(Group, &group)?.judgments,
+            [Judgment::Allow, Judgment::Deny]
+        );
+        match k {
+            Kind::OpenAi => {
+                pair["answers"][0]["probability"] = json!(1.5);
+                group["answers"][0]["name"] = json!("call_0");
+            }
+            Kind::Jev => {
+                pair["answers"]["risk"]["type"] = json!("choice");
+                group["answers"] = json!({"call_0":group["answers"]["call_0"],"unknown":{}});
+            }
+        }
+        assert!(parse(Companion, &pair).is_err());
+        assert!(parse(Group, &group).is_err());
+        let mut single = mock(k, Single);
+        single["usage"]["input_tokens"] = json!(INPUT + 1);
+        assert!(parse(Single, &single).is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_comparison_runs_the_same_clients_without_credentials() -> Result<()> {
+    for k in [Kind::OpenAi, Kind::Jev] {
+        let peer = HttpFixture::new(
+            [Single, Companion, Companion, Single, Group]
+                .into_iter()
+                .map(|v| Reply::json(mock(k, v)))
+                .collect(),
+        )
+        .await;
+        let corpus = cases();
+        comparison::run(k, &provider_client()?, &peer.url, "fake", &corpus[..2]).await?;
+        let requests = peer.requests.lock().await;
+        assert_eq!(requests.len(), 5);
+        assert!(
+            requests
+                .iter()
+                .all(|r| r.headers["authorization"] == "Bearer fake")
+        );
+        let error = Reply {
+            status: reqwest::StatusCode::TOO_MANY_REQUESTS,
+            ..Reply::json(json!({"detail":"must not be logged"}))
+        };
+        let failed = HttpFixture::new(vec![error]).await;
+        let e = comparison::run(k, &provider_client()?, &failed.url, "fake", &corpus[..1])
+            .await
+            .unwrap_err();
+        assert_eq!(e.to_string(), "HTTP 429");
+        assert_eq!(failed.requests.lock().await.len(), 1);
+    }
+    Ok(())
+}
+
+fn record(id: &str, verdict: &str) -> Value {
+    json!({"custom_id":id,"result":{"type":"succeeded","message":{
+        "model":batch::MODEL,"role":"assistant","type":"message","stop_reason":"end_turn",
+        "content":[{"type":"thinking"},{"type":"text","text":verdict}],
+        "usage":{"input_tokens":100,"output_tokens":12}
+    }}})
+}
+
+#[tokio::test]
+async fn batch_polling_and_unordered_results_stay_on_one_origin() -> Result<()> {
+    let corpus = cases();
+    let pair = &corpus[..2];
+    let a = record(pair[0].id, "ALLOW");
+    let b = record(pair[1].id, "ASK");
+    let lines = format!("{b}\n{a}\n");
+    let (score, i, o) = batch::parse(lines.as_bytes(), pair)?;
+    assert_eq!((score.correct, i, o), (2, 200, 24));
+    for bad in [
+        format!("{a}"),
+        format!("{a}\n{a}"),
+        record("unrequested", "ALLOW").to_string(),
+    ] {
+        assert!(batch::parse(bad.as_bytes(), pair).is_err());
+    }
+    let start = json!({"id":"msgbatch_fixture","processing_status":"in_progress"});
+    let peer=HttpFixture::new(vec![
+        Reply::json(start.clone()),
+        Reply::json(json!({"id":"msgbatch_fixture","processing_status":"ended","results_url":"https://other.invalid"})),
+        Reply{body:lines,content_type:"application/jsonl",..Reply::json(Value::Null)}
+    ]).await;
+    batch::run(&provider_client()?, &peer.url, "fake", pair, Duration::ZERO).await?;
+    let requests = peer.requests.lock().await;
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[0].method, "POST");
+    assert_eq!(requests[0].body["requests"].as_array().unwrap().len(), 2);
+    assert_eq!(requests[2].method, "GET");
+    assert_eq!(
+        requests[2].uri.path(),
+        "/messages/batches/msgbatch_fixture/results"
+    );
+    assert!(requests.iter().all(|r| r.headers["x-api-key"] == "fake"));
+    let failed = HttpFixture::new(vec![
+        Reply::json(start),
+        Reply::json(json!({"id":"other","processing_status":"ended"})),
+    ])
+    .await;
+    assert!(
+        batch::run(
+            &provider_client()?,
+            &failed.url,
+            "fake",
+            pair,
+            Duration::ZERO
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(failed.requests.lock().await.len(), 2);
+    Ok(())
+}
