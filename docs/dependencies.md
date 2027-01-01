@@ -43,9 +43,12 @@ records that edge for every target.
 
 ## Rust dependencies
 
-Both Linux credential paths share `zbus` 6.11.0. It addresses
+Both Linux credential paths share `zbus` 6.12.0, verified on 2026-12-31 for
+x86_64 and Arm64. It addresses
+[RUSTSEC-2026-0752](https://github.com/RustSec/advisory-db/blob/main/crates/zbus/RUSTSEC-2026-0752.md)
+and retains the fixes for
 [RUSTSEC-2026-0740](https://github.com/RustSec/advisory-db/blob/main/crates/zbus/RUSTSEC-2026-0740.md)
-and retains the fix for
+and
 [RUSTSEC-2026-0724](https://github.com/RustSec/advisory-db/blob/main/crates/zbus/RUSTSEC-2026-0724.md).
 The lockfile keeps `zruntime` 0.2 for `secret-service` 6.0 and resolves
 `zruntime` 0.3 for `zbus`.

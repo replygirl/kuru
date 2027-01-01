@@ -139,7 +139,7 @@ security-framework = "=3.7.0"
 # Share the adapter’s encrypted Secret Service and D-Bus dependencies.
 zbus-secret-service-keyring-store = { version = "=2.0.0", features = ["crypto-rust"] }
 secret-service = { version = "=6.0.0", features = ["crypto-rust"] }
-zbus = { version = "=6.11.0", default-features = false, features = ["default-rt", "proxy"] }
+zbus = { version = "=6.12.0", default-features = false, features = ["default-rt", "proxy"] }
 zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }
 crc32fast = "=1.5.2"
 portable-pty = "=0.9.0"
