@@ -41,6 +41,7 @@ async fn exact_wire_and_cost_of_a_real_exchange() -> Result<()> {
         ),
         (1, 1, 50, 8)
     );
+    assert!(ledger.settled());
     assert_eq!(ledger.reserved_nano_usd, SEND_NANO_USD);
     assert_eq!(ledger.flex_estimate_nano_usd, 4500);
     let requests = http.requests.lock().await;
@@ -102,9 +103,7 @@ async fn reserve_before_transmission_and_never_fall_back() -> Result<()> {
         status: reqwest::StatusCode::TOO_MANY_REQUESTS,
         ..Reply::json(json!({"error":"opaque"}))
     };
-    let mut wrong_tier = completed();
-    wrong_tier["service_tier"] = json!("default");
-    let http = HttpFixture::new(vec![rejected, Reply::json(wrong_tier)]).await;
+    let http = HttpFixture::new(vec![rejected, Reply::json(completed())]).await;
     let (provider, meter) = fixture(&http)?;
     let mut wrong = input();
     wrong.model = "wrong-model".into();
@@ -115,14 +114,63 @@ async fn reserve_before_transmission_and_never_fall_back() -> Result<()> {
     assert_eq!(meter.usage()?.status, Some(429));
     assert_eq!(http.requests.lock().await.len(), 1);
     assert!(provider.complete(input()).await.is_err());
-    for _ in 2..SENDS {
-        meter.reserve()?;
-    }
-    assert!(provider.complete(input()).await.is_err());
     let usage = meter.usage()?;
-    assert_eq!(usage.reserved_nano_usd, TRIAL_NANO_USD);
+    assert!(!usage.settled() && usage.halted);
+    assert_eq!(usage.reserved_nano_usd, SEND_NANO_USD);
     assert_eq!(usage.completed, 0);
-    assert_eq!(http.requests.lock().await.len(), 2);
+    assert_eq!(http.requests.lock().await.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unverified_service_never_receives_a_follow_up() -> Result<()> {
+    for (field, value) in [
+        ("service_tier", json!("default")),
+        ("model", json!("other")),
+        ("usage", Value::Null),
+    ] {
+        let mut invalid = completed();
+        invalid[field] = value;
+        let http = HttpFixture::new(vec![Reply::json(invalid), Reply::json(completed())]).await;
+        let (provider, meter) = fixture(&http)?;
+        assert!(provider.complete(input()).await.is_err());
+        assert!(
+            provider.complete(input()).await.is_err(),
+            "continued after {field}"
+        );
+        assert_eq!(http.requests.lock().await.len(), 1);
+        let usage = meter.usage()?;
+        assert_eq!(usage.reserved_nano_usd, SEND_NANO_USD);
+        assert_eq!(usage.completed, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn cancellation_stops_admission_but_preserves_in_flight_accounting() -> Result<()> {
+    let meter = Meter {
+        fixture: String::new(),
+        usage: Lock::default(),
+    };
+    assert!(!meter.usage()?.settled());
+    let first = meter.reserve()?;
+    let second = meter.reserve()?;
+    second.settle(&completed())?;
+    assert!(!meter.usage()?.settled());
+    first.settle(&completed())?;
+    assert!(meter.usage()?.settled());
+    let mut pending = (2..SENDS)
+        .map(|_| meter.reserve())
+        .collect::<Result<Vec<_>>>()?;
+    assert!(meter.reserve().is_err());
+    drop(pending.pop());
+    for entry in pending {
+        entry.settle(&completed())?;
+    }
+    let usage = meter.usage()?;
+    assert!(usage.halted && !usage.settled());
+    assert_eq!(usage.reserved_nano_usd, TRIAL_NANO_USD);
+    assert_eq!(usage.completed, SENDS - 1);
     Ok(())
 }
 
@@ -132,7 +180,7 @@ fn trials_reject_extra_authority_unbounded_cost_and_unknown_usage() -> Result<()
         fixture: String::new(),
         usage: Lock::default(),
     };
-    meter.reserve()?;
+    let _pending = meter.reserve()?;
     for (name, value) in [
         ("model", json!("other")),
         ("model", json!("gpt-6-luna-custom")),

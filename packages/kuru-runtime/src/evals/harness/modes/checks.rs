@@ -13,8 +13,8 @@ impl Provider for Repair {
         let calls = if request.instructions.contains("Phase: speak and act") {
             match self.0.fetch_add(1, Ordering::Relaxed) {
                 0 => vec![
-                    call("contract", "file_read", json!({"path":"CONTRACT.md"})),
-                    call("code", "file_read", json!({"path":"interval.rs"})),
+                    call("contract", "file_read", json!({"path":"./CONTRACT.md"})),
+                    call("code", "file_read", json!({"path":"./interval.rs"})),
                 ],
                 1 => {
                     for (id, fact) in [("contract", "strictly before"), ("code", "slot > start")] {
@@ -93,6 +93,32 @@ fn an_unverified_success_or_fabricated_answer_is_never_credit() {
         assert!(!wrong.passed && !wrong.correct_file);
     }
     assert!(!grade(&current, &result).passed, "missing read evidence");
+    let event = |name, args, outcome| Event::ToolSettled {
+        actor: "first".into(),
+        observation: crate::ToolObservation::projected(
+            "fixture",
+            name,
+            args,
+            outcome,
+            None,
+            Duration::ZERO,
+        ),
+    };
+    let search = || event("memory_search", Value::Null, ToolOutcome::Ok);
+    let missing = |path| event("file_read", json!({"path":path}), ToolOutcome::Error);
+    result.events = vec![search(), missing("route.txt")];
+    assert!(!grade(&current, &result).passed, "premature search");
+    for other in [
+        "sub/route.txt",
+        "../route.txt",
+        "/route.txt",
+        "x/../route.txt",
+    ] {
+        result.events = vec![missing(other), search()];
+        assert!(!grade(&current, &result).passed, "wrong path {other}");
+    }
+    result.events = vec![missing("./route.txt"), search()];
+    assert!(grade(&current, &result).passed);
     result.limited = true;
     let limited = score(Task::Repair, AFTER, false, &result, Duration::ZERO);
     assert!(!limited.control_intact && !limited.settled && !limited.passed);

@@ -106,20 +106,31 @@ fn score(
         })
         .collect();
     let read = |file: &str, outcome| {
-        tools
-            .iter()
-            .any(|o| o.name == "file_read" && o.arguments["path"] == file && o.outcome == outcome)
+        tools.iter().position(|o| {
+            o.name == "file_read"
+                && o.outcome == outcome
+                && o.arguments["path"].as_str().is_some_and(|path| {
+                    Path::new(path)
+                        .components()
+                        .filter(|c| *c != std::path::Component::CurDir)
+                        .eq(Path::new(file).components())
+                })
+        })
     };
     let recall = task == Task::Recall;
     let read_inputs = match task {
         Task::Repair => {
-            read("interval.rs", ToolOutcome::Ok) && read("CONTRACT.md", ToolOutcome::Ok)
+            read("interval.rs", ToolOutcome::Ok).is_some()
+                && read("CONTRACT.md", ToolOutcome::Ok).is_some()
         }
         Task::Recall => {
-            read(task.file(), ToolOutcome::Error)
-                && tools
+            // Search arguments are private. Require a successful lookup after
+            // the missing-file result and grade the actual facts separately.
+            read(task.file(), ToolOutcome::Error).is_some_and(|missing| {
+                tools[missing + 1..]
                     .iter()
                     .any(|o| o.name == "memory_search" && o.outcome == ToolOutcome::Ok)
+            })
         }
     };
     let correct_file = match task {
@@ -233,22 +244,15 @@ async fn live_modes() -> Result<()> {
                 let (provider, meter) = trial::open()?;
                 let result = Box::pin(evaluate(mode, task, provider)).await;
                 let usage = meter.usage()?;
-                let grade = result
-                    .ok()
-                    .filter(|_| usage.attempts > 0 && usage.attempts == usage.completed);
+                let grade = result.ok().filter(|_| usage.settled());
                 super::super::report(json!({
                     "suite":"live-modes-v1","task":task.id(),"mode":mode,
                     "model":trial::MODEL,"effort":trial::EFFORT,"tier":"flex",
                     "usage":usage,"grade":grade
                 }));
+                ensure!(usage.settled(), "incomplete model or accounting evidence");
                 if grade.is_none() {
                     missing += 1;
-                    // Stop the run on configuration or account failure.
-                    ensure!(
-                        usage.attempts > 0
-                            && !matches!(usage.status, Some(400 | 401 | 403 | 404 | 429)),
-                        "model request unavailable or rejected"
-                    );
                 }
             }
         }

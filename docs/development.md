@@ -3352,10 +3352,11 @@ web access, delegate, or model judge. Generated source is never executed.
 
 - **Interval repair** requires reading the contract and source, fixing both
   boundary operators, preserving the remaining bytes and leaving the
-  contract intact. Each mode chooses its own speaker.
+  contract intact. Equivalent relative reads such as `./interval.rs` count.
+  Each mode chooses its own speaker.
 - **Route recovery** addresses the owner of the notes after a database
-  restart. It requires evidence of a missing-file read, a successful
-  memory search, verbatim original and corrected facts in order, and
+  restart. It requires evidence of a missing-file read followed by a
+  successful memory search, verbatim original and corrected facts in order, and
   the requested exact response with an unknown ticket. The grader
   reports those facts and abstention separately.
 
@@ -3373,8 +3374,10 @@ attempts. At the rates used here this is $2.881536 across the twelve
 trials, below the workflow's $3 ceiling. Estimates use Flex rates without
 cache discounts. Amounts are integer billionths of a US dollar. The run
 cannot fall back to a different tier, retry a rejected request or use a
-different model. A service can charge for a request even if it never
-settles. The reservation is a spending guard and the estimate is not a bill.
+different model. An interrupted request or unverified model, tier, completion
+or token count stops new calls and subsequent trials. Already dispatched
+calls retain their reservations. A service can charge for a request even
+if it never settles. The reservation is a spending guard and the estimate is not a bill.
 
 For a same-model reference, the [Artificial Analysis Coding Agent Index
 v2.1](https://artificialanalysis.ai/agents/coding-agents/#coding-agent-index-by-harness-gpt-6-luna-max-chart)

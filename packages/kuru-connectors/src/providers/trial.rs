@@ -27,6 +27,38 @@ pub struct UsageReport {
     pub reserved_nano_usd: u64,
     pub flex_estimate_nano_usd: u64,
     pub status: Option<u16>,
+    pub halted: bool,
+}
+
+impl UsageReport {
+    pub fn settled(&self) -> bool {
+        !self.halted && self.attempts > 0 && self.attempts == self.completed
+    }
+}
+
+// Cancellation can drop the future at any await after dispatch. Keep its
+// reservation and close new admissions even when no error is returned.
+struct Pending<'a> {
+    meter: &'a Meter,
+    settled: bool,
+}
+
+impl Pending<'_> {
+    fn settle(mut self, result: &Value) -> Result<()> {
+        self.meter.record(result)?;
+        self.settled = true;
+        Ok(())
+    }
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        if !self.settled
+            && let Ok(mut ledger) = self.meter.ledger()
+        {
+            ledger.halted = true;
+        }
+    }
 }
 
 pub struct Meter {
@@ -117,12 +149,16 @@ impl Meter {
         Ok(*self.ledger()?)
     }
 
-    fn reserve(&self) -> Result<()> {
+    fn reserve(&self) -> Result<Pending<'_>> {
         let mut usage = self.ledger()?;
+        ensure!(!usage.halted, "trial accounting interrupted");
         ensure!(usage.attempts < SENDS, "trial attempt limit");
         usage.attempts += 1;
         usage.reserved_nano_usd += SEND_NANO_USD;
-        Ok(())
+        Ok(Pending {
+            meter: self,
+            settled: false,
+        })
     }
 
     fn record(&self, result: &Value) -> Result<()> {
@@ -185,7 +221,7 @@ impl Meter {
         if let Some(check) = sink.dispatch_check() {
             check.await?;
         }
-        self.reserve()?;
+        let pending = self.reserve()?;
         sink.attempt_started()?;
         let received = async {
             let reply = tokio::time::timeout(Duration::from_secs(90), request.send())
@@ -204,7 +240,7 @@ impl Meter {
                 sink,
             )
             .await?;
-            self.record(&response.value)?;
+            pending.settle(&response.value)?;
             Ok(response)
         }
         .await;
