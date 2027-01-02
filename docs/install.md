@@ -415,8 +415,8 @@ or operating-system service is installed. It exits once clients and accepted wor
 
 ## Build from source
 
-Building requires mise 2026.9.13 or later (2027.1.1 recommended), a C compiler for the legacy SQLite
-importer, and standard platform build tools:
+Building requires mise 2027.1.1 or newer, a C compiler for the legacy SQLite
+importer, and standard platform build tools.
 
 ```sh
 git clone https://github.com/replygirl/kuru.git

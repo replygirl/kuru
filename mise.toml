@@ -1,4 +1,4 @@
-min_version = { hard = "2026.9.13", soft = "2027.1.1" }
+min_version = "2027.1.1"
 monorepo_root = true
 
 [settings]

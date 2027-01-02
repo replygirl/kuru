@@ -10,8 +10,7 @@ not establish architecture or publisher-signing support. Release staged jobs
 instead provide `KURU_HOMEBREW_RELEASE_DIR` and `RELEASE_VERSION` for the complete
 real candidate. See [release signing and Homebrew](release.md#native-signing-setup).
 
-For full maintainer setup use mise 2026.12.23 or newer so locked npm tasks
-recognize the checksum option. CI uses 2027.1.1.
+Source builds and maintainer setup require mise 2027.1.1 or newer.
 Install pinned tooling with `mise install`, then run `mise run setup`. Rust 1.101.0
 is declared in both mise and rust-toolchain.toml. Cargo.lock pins runtime
 transitives. The [dependency audit](dependencies.md) records latest stable
@@ -2380,10 +2379,6 @@ worktree mostly restores its dependencies instead of recompiling them while
 concurrent worktrees keep separate Cargo locks. Calling rustup's `cargo`
 directly bypasses the wrapper; use `mise exec -- cargo` from editors and agents.
 
-Source builds require mise 2026.9.13 or newer (`min_version.hard`).
-Full maintainer setup requires at least 2026.12.23 for the npm checksum option.
-CI uses the recommended version, 2027.1.1 (`min_version.soft`).
-
 Do not run `mbx setup`, which writes machine-wide Cargo and editor
 configuration.
 
@@ -3271,6 +3266,10 @@ over a grant, even a longer one. Check both rule files together with
 This tests the command without executing it.
 
 ## Dependency and release updates
+
+When updating mise, set the root `min_version` and every `jdx/mise-action`
+`version` input to the same release. Use a single version string so mise
+enforces the minimum before resolving tools.
 
 Change workspace dependency pins centrally and regenerate Cargo.lock. Change
 tool pins with the matching five-platform lock refresh:
