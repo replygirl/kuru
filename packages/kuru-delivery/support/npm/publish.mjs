@@ -260,52 +260,83 @@ async function verifyDownloads(entries, pause) {
   throw new Error("Cannot download " + missing() + ". Check public npm availability before rerunning the failed job.");
 }
 
+function versions(entries) {
+  return entries.map(entry => entry.name + "@" + entry.version).join(", ");
+}
+
+function unconfirmed(entries, failure) {
+  return "Cannot confirm " + versions(entries) + ". " + (failure ?? "npm reported success.") +
+    " Check registry state before rerunning the failed job.";
+}
+
 export async function reconcile(files, read, publish, pause = wait) {
   let known = await inspect(files, read);
-  async function publishMissing(entry) {
-    if (known.has(entry.name)) return;
-    const spec = entry.name + "@" + entry.version;
-    const failure = await publish(entry);
-    const unconfirmed = "Cannot confirm " + spec + ". " +
-      (failure ?? "npm reported success.") + " Check registry state before rerunning the failed job.";
-    const confirm = async name => {
+  function confirmationReader(entries, failure) {
+    return async name => {
       try {
         return await read(name);
       } catch {
-        throw new Error(unconfirmed + " Registry metadata unavailable.");
+        throw new Error(unconfirmed(entries, failure) + " Registry metadata unavailable.");
       }
     };
-    // Publication can outlive a disconnected client. Retry only the read,
-    // and never act on a view that lost a previously confirmed version.
-    let missing = false;
+  }
+
+  async function refresh(entries, failure) {
+    const observed = await inspect(files, confirmationReader(entries, failure));
+    check(known.isSubsetOf(observed), unconfirmed(entries, failure) + " Lost a previously confirmed version.");
+    known = observed;
+  }
+
+  async function publishMissing(entry) {
+    if (known.has(entry.name)) return;
+    const failure = await publish(entry);
+    check(failure === null || (typeof failure === "string" && failure.length > 0), "Invalid npm client result.");
+    // Only acknowledged writes may await visibility together. A lost reply
+    // blocks the next upload until a complete read confirms this version.
     for (const delay of confirmationDelays(failure)) {
       if (delay) {
-        console.log("Waiting " + delay / 1000 + "s for npm to confirm " + spec);
+        console.log("Waiting " + delay / 1000 + "s for npm to confirm " + versions([entry]));
         await pause(delay);
       }
-      // After client success, skip redundant inventory reads while this
-      // version is absent. Keep the full checks for uncertain client errors.
-      // A single-package probe can never authorize another write.
-      if (!failure && missing && !published(await confirm(entry.name), entry)) continue;
-      const observed = await inspect(files, confirm);
-      missing = !observed.has(entry.name);
-      if (!missing && known.isSubsetOf(observed)) {
-        known = observed;
-        break;
+      await refresh([entry], failure);
+      if (failure === null || known.has(entry.name)) return;
+    }
+    throw new Error(unconfirmed([entry], failure));
+  }
+
+  async function publishGroup(entries) {
+    for (const entry of entries) await publishMissing(entry);
+    let pending = entries.filter(entry => !known.has(entry.name));
+    if (!pending.length) return;
+
+    // The last upload already included the immediate inventory check.
+    // Probe only outstanding names, then require one complete matching view.
+    for (const delay of confirmationDelays().slice(1)) {
+      console.log("Waiting " + delay / 1000 + "s for npm to confirm " + versions(pending));
+      await pause(delay);
+      const batch = pending;
+      const confirm = confirmationReader(batch);
+      const docs = await Promise.all(batch.map(entry => confirm(entry.name)));
+      pending = batch.filter((entry, index) => !published(docs[index], entry));
+      if (!pending.length) {
+        await refresh(batch);
+        const missing = entries.filter(entry => !known.has(entry.name));
+        check(!missing.length, unconfirmed(missing));
+        return;
       }
     }
-    check(known.has(entry.name), unconfirmed);
+    throw new Error(unconfirmed(pending));
   }
 
   const platforms = files.filter(entry => entry.name !== launcher);
   const wrapper = files.find(entry => entry.name === launcher);
-  for (const entry of platforms) await publishMissing(entry);
+  await publishGroup(platforms);
   await verifyDownloads(platforms, pause);
   // A newer release or a competing launcher may have appeared while waiting.
   const current = await inspect(files, read);
   check(known.isSubsetOf(current), "Lost a confirmed npm version during download verification.");
   known = current;
-  await publishMissing(wrapper);
+  await publishGroup([wrapper]);
   await verifyDownloads([wrapper], pause);
 }
 

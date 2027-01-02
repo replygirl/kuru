@@ -118,15 +118,19 @@ test("conflicts stop publication both before and after an upload", async t => {
     /^Error: Unexpected npm tarball URL for @replygirl\/kuru-win32-arm64@1\.10\.0$/);
   let wrote = false;
   await assert.rejects(reconcile(files, name => wrote ? conflict(name) : doc(name),
-    () => { wrote = true; }, assert.fail), /bytes differ/);
+    () => { wrote = true; return null; }, assert.fail), /bytes differ/);
 });
 
-test("missing confirmation stops after one write and hides registry errors", async t => {
+test("one missing platform gets only targeted retries and hides registry errors", async t => {
   const { files } = await fixture(t);
+  const existing = new Map(files.slice(1, -1).map(entry => [entry.name, published(entry)]));
   let writes = 0;
   const reads = [];
   const delays = [];
-  await assert.rejects(reconcile(files, name => { reads.push(name); return doc(name); }, () => { writes++; },
+  await assert.rejects(reconcile(files, name => {
+    reads.push(name);
+    return existing.get(name) ?? doc(name);
+  }, () => { writes++; return null; },
     delay => delays.push(delay)), /Cannot confirm/);
   assert.deepEqual(reads, [...names, ...names, ...Array(24).fill(names[0])]);
   assert.equal(writes, 1);
@@ -136,28 +140,28 @@ test("missing confirmation stops after one write and hides registry errors", asy
   await assert.rejects(reconcile(files, name => {
     if (wrote) throw new Error("private-registry-text");
     return doc(name);
-  }, () => { wrote = true; }, assert.fail), /Cannot confirm.*darwin-arm64.*metadata unavailable\.$/);
+  }, () => { wrote = true; return null; }, assert.fail), /Cannot confirm.*darwin-arm64.*metadata unavailable\.$/);
 });
 
-test("a successful probe cannot advance an upload on stale or conflicting evidence", async t => {
+test("a probe cannot authorize downloads on stale or conflicting evidence", async t => {
   const { files } = await fixture(t);
+  const existing = new Map(files.slice(1, -1).map(entry => [entry.name, published(entry)]));
   for (const fault of ["probe", "changed", "unavailable", "newer"]) {
     const writes = [];
     let retry = 0;
     let probes = 0;
     const read = name => {
-      if (retry < 2) return doc(name);
-      if (name === names[0]) {
+      if (retry >= 2 && name === names[0]) {
         probes++;
         if (fault === "probe") return published({ ...files[0], integrity: "different" });
         if (fault === "unavailable") throw new Error("private-registry-text");
         if (fault === "changed" && probes % 2 === 0) return doc(name);
         return published(files[0]);
       }
-      if (fault === "newer" && name === names[3]) {
+      if (retry >= 2 && fault === "newer" && name === names[3]) {
         return { ...doc(name), versions: { [previous]: {}, "2.0.0": {} } };
       }
-      return doc(name);
+      return existing.get(name) ?? doc(name);
     };
     const expected = {
       probe: /bytes differ.*darwin-arm64/,
@@ -165,7 +169,7 @@ test("a successful probe cannot advance an upload on stale or conflicting eviden
       unavailable: /Cannot confirm.*darwin-arm64.*metadata unavailable\.$/,
       newer: /newer.*win32-arm64/,
     };
-    await assert.rejects(reconcile(files, read, entry => { writes.push(entry.name); },
+    await assert.rejects(reconcile(files, read, entry => { writes.push(entry.name); return null; },
       () => { retry++; }), expected[fault]);
     assert.deepEqual(writes, [names[0]]);
   }
@@ -187,7 +191,7 @@ test("a newer observation must retain every confirmed platform before advancing"
     return name === entry.name ? published(entry) : doc(name);
   };
   await assert.rejects(reconcile(files, read,
-    entry => { writes.push(entry.name); }, () => {}), /Cannot confirm/);
+    entry => { writes.push(entry.name); return null; }, assert.fail), /Cannot confirm.*Lost a previously confirmed/);
   assert.deepEqual(writes, [names[1]]);
 });
 
@@ -241,6 +245,103 @@ async function downloads(t) {
   return { files, records, replies, requests, read: name => records.get(name) };
 }
 
+test("acknowledged platforms share one visibility wait before the launcher", { timeout: 15000 }, async t => {
+  const { files, records, requests } = await downloads(t);
+  // Replay v0.14.1's scheduled platform waits relative to each upload.
+  const seconds = [330, 390, 270, 270, 210];
+  const visibleAt = new Map();
+  const writes = [];
+  const reads = [];
+  let elapsed = 0;
+  let active = false;
+  const read = name => {
+    reads.push([elapsed, name]);
+    return elapsed >= visibleAt.get(name) ? records.get(name) : doc(name);
+  };
+  const send = async entry => {
+    assert.equal(active, false);
+    active = true;
+    await Promise.resolve();
+    if (entry.name === launcher) {
+      assert.equal(requests.length, 5);
+      records.set(launcher, published(entry));
+    }
+    visibleAt.set(entry.name, elapsed + (seconds[writes.length] ?? 0) * 1000);
+    writes.push(entry.name);
+    active = false;
+    return null;
+  };
+  await reconcile(files, read, send, delay => { elapsed += delay; });
+  assert.deepEqual(writes, names);
+  assert.equal(elapsed, 390_000);
+  assert.equal(requests.length, 6);
+  // Initially and after every acknowledgement the entire set is checked.
+  assert.deepEqual(reads.filter(([ms]) => ms === 0).map(([, name]) => name), Array(6).fill(names).flat());
+  // Only Linux arm64 is still waiting at six minutes.
+  assert.deepEqual(reads.filter(([ms]) => ms === 360_000), [[360_000, names[1]]]);
+});
+
+test("several pending uploads time out together and recover without a second offer", { timeout: 15000 }, async t => {
+  const { files, records, requests, read } = await downloads(t);
+  const writes = [];
+  const missing = new Set([names[0], names[3]]);
+  let elapsed = 0;
+  const delayed = name => missing.has(name) || !writes.includes(name) ? doc(name) : read(name);
+  const send = entry => {
+    writes.push(entry.name);
+    records.set(entry.name, published(entry));
+    return null;
+  };
+  await assert.rejects(reconcile(files, delayed, send, delay => { elapsed += delay; }), error => {
+    assert.match(error.message, /Cannot confirm @replygirl\/kuru-darwin-arm64@1\.10\.0, @replygirl\/kuru-win32-arm64@1\.10\.0\./);
+    return true;
+  });
+  assert.equal(elapsed, 600_000);
+  assert.deepEqual(writes, names.slice(0, -1));
+  assert.deepEqual(requests, []);
+  await reconcile(files, read, send, assert.fail);
+  assert.deepEqual(writes, names);
+  assert.equal(requests.length, files.length);
+});
+
+test("a lost reply blocks uploads until resolved and leaves earlier acknowledgements pending", { timeout: 15000 }, async t => {
+  const { files, records, requests } = await downloads(t);
+  const writes = new Map();
+  const checks = [];
+  let elapsed = 0;
+  const read = name => {
+    if (elapsed === 1000) checks.push(name);
+    if (!writes.has(name) || (name === names[0] && elapsed < 30_000) ||
+        (name === names[1] && elapsed < 3000)) return doc(name);
+    return records.get(name);
+  };
+  await reconcile(files, read, entry => {
+    assert.ok(!writes.has(entry.name));
+    writes.set(entry.name, elapsed);
+    if (entry.name === launcher) {
+      assert.equal(requests.length, 5);
+      records.set(entry.name, published(entry));
+    }
+    return entry.name === names[1] ? "npm exit 1. ECONNRESET." : null;
+  }, delay => { elapsed += delay; });
+  assert.deepEqual(checks, names);
+  assert.deepEqual([...writes.keys()], names);
+  assert.deepEqual([...writes.values()], [0, 0, 3000, 3000, 3000, 33_000]);
+});
+
+test("a successful launcher upload still needs public confirmation", { timeout: 15000 }, async t => {
+  const { files, requests, read } = await downloads(t);
+  const writes = [];
+  let elapsed = 0;
+  await assert.rejects(reconcile(files, read, entry => {
+    writes.push(entry.name);
+    return null;
+  }, delay => { elapsed += delay; }), /Cannot confirm @replygirl\/kuru@1\.10\.0\./);
+  assert.equal(elapsed, 600_000);
+  assert.deepEqual(writes, [launcher]);
+  assert.equal(requests.length, 5);
+});
+
 test("independent platform checks precede the launcher", { timeout: 15000 }, async t => {
   const { files, records, replies, read } = await downloads(t);
   const platforms = files.slice(0, -1);
@@ -258,6 +359,7 @@ test("independent platform checks precede the launcher", { timeout: 15000 }, asy
     assert.equal(entry.name, launcher);
     assert.equal(pending.size, platforms.length);
     records.set(entry.name, published(entry));
+    return null;
   }, assert.fail);
   assert.equal(records.get(launcher)["dist-tags"].latest, version);
 });
@@ -335,9 +437,8 @@ test("the pinned client exchanges synthetic GitHub identity and reconciles lost 
   let failure;
   let identities = 0;
   let exchanges = 0;
-  let visible;
+  const visibility = new Map();
   let elapsed = 0;
-  let visibleAt = 0;
   let confirming = 0;
   const server = createServer(async (request, response) => {
     try {
@@ -358,7 +459,9 @@ test("the pinned client exchanges synthetic GitHub identity and reconciles lost 
         assert.ok(installed.includes(archive.name));
         // During 0.13.1 publication the registry listed Windows x64 about
         // five minutes before a clean install could fetch its tarball.
-        if (archive.name === names[4] && !installed.includes(launcher) && elapsed < visibleAt + 300_000) {
+        const { visibleAt } = visibility.get(archive.name);
+        assert.ok(elapsed >= visibleAt, "download attempted before public confirmation");
+        if (archive.name === names[4] && elapsed < visibleAt + 300_000) {
           pendingDownloads++;
           response.statusCode = 404;
           return response.end('{"error":"Not found"}');
@@ -384,7 +487,8 @@ test("the pinned client exchanges synthetic GitHub identity and reconciles lost 
           assert.equal(url.searchParams.get("write"), "true");
           assert.equal(request.headers.authorization, undefined);
           assert.equal(request.headers["cache-control"], "no-cache");
-          if (name === installed.at(-1) && elapsed < visibleAt) return response.end(visible);
+          const pending = visibility.get(name);
+          if (pending && elapsed < pending.visibleAt) return response.end(pending.previous);
         }
         return response.end(JSON.stringify(state));
       }
@@ -409,9 +513,11 @@ test("the pinned client exchanges synthetic GitHub identity and reconciles lost 
         const error = "private-registry-text Bearer private-token " + "x".repeat(4096);
         return response.end(JSON.stringify({ error }));
       }
-      visible = JSON.stringify(state);
       // The first public carrier took nearly three minutes to appear.
-      visibleAt = elapsed + (installed.length === 0 ? 180_000 : 3000);
+      visibility.set(name, {
+        previous: JSON.stringify(state),
+        visibleAt: elapsed + (installed.length === 0 ? 180_000 : 3000),
+      });
       state.versions[file.version] = manifest;
       state["dist-tags"].latest = file.version;
       installed.push(name);
@@ -458,9 +564,11 @@ test("the pinned client exchanges synthetic GitHub identity and reconciles lost 
     assert.doesNotMatch(error.message, /publisher setup|private|Bearer|request-only|identity-only|offline-only/);
     return true;
   });
-  assert.equal(elapsed, 180_000 + 3000 + 15_000);
-  assert.equal(installed.length, 2);
+  assert.equal(elapsed, 15_000);
+  assert.deepEqual(installed, names.slice(0, 2));
   assert.equal(records.get(launcher)["dist-tags"].latest, previous);
+  // Operators wait for earlier acknowledgements to surface before retrying.
+  elapsed = visibility.get(names[0]).visibleAt;
   interruption = false;
   await reconcile(files, read, send, retry);
   assert.equal(lost, false);
