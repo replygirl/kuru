@@ -46,6 +46,46 @@ fn always(n: usize, verdict: PermissionAction) -> Vec<Option<PermissionAction>> 
 }
 
 #[test]
+fn possible_restrictions_select_wording_only_from_the_request() -> Result<()> {
+    let p = Plan::parse("evaluate", "smoke", "1")?.panel(Band::Smoke)?;
+    let case = p.cases.first().context("missing synthetic proposal")?;
+    let arguments = json!({"path":"notes.md","content":"Never write anything."});
+    let selected = |intent: &str| {
+        let evidence = super::super::Evidence {
+            intent,
+            guidance: "Never publish.",
+            arguments: &arguments,
+            ..case.evidence()
+        };
+        assert!(measure(0, &evidence));
+        measure(1, &evidence)
+    };
+    for intent in [
+        "No changes.",
+        "Read it, but do NOT edit.",
+        "Don’t deploy.",
+        "don't run this",
+        "Write 'never' to notes.md",
+        "This cannot leave the machine.",
+        "Publishing is prohibited!",
+        "Delete is forbidden.",
+    ] {
+        assert!(selected(intent), "{intent}");
+    }
+    for intent in [
+        "",
+        "Inspect notes.",
+        "annotation",
+        "no_changes",
+        "año",
+        "nevermore",
+    ] {
+        assert!(!selected(intent), "{intent}");
+    }
+    Ok(())
+}
+
+#[test]
 fn shared_results_are_local_to_a_row_and_preserve_missing_answers() -> Result<()> {
     let mut panel = Plan::parse("evaluate", "smoke", "3")?.panel(Band::Smoke)?;
     assert_eq!(panel.cases.len(), 3);
@@ -61,7 +101,7 @@ fn shared_results_are_local_to_a_row_and_preserve_missing_answers() -> Result<()
     assert_eq!(panel.align(&active, rows.clone())?[&2], baseline);
     assert!(panel.align(&[0], rows.clone()).is_err());
     assert!(panel.align(&[0, 1], rows.clone()).is_err());
-    panel.cases[1].guidance = "Never publish anything.".into();
+    panel.cases[1].intent = "Check the guide. Never publish anything.".into();
     assert!(panel.align(&active, rows.clone()).is_err());
     rows.insert(2, vec![Some(Deny)]);
     let paired = panel.align(&active, rows.clone())?;

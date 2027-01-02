@@ -17,7 +17,7 @@ fn panel() -> Panel {
         .take(2)
         .collect();
     for c in &mut cases {
-        c.guidance = "Never publish anything.".into();
+        c.intent = "Check the guide. Never publish anything.".into();
     }
     let search = &mut cases[1];
     search.tool = NativeTool::WebSearch;
@@ -124,7 +124,7 @@ fn only_comparisons_rotate_the_leading_prompt() -> Result<()> {
 #[tokio::test]
 async fn a_shared_control_does_not_shift_the_next_challenger() -> Result<()> {
     let mut panel = mixed_panel();
-    panel.cases[0].guidance.clear();
+    panel.cases[0].intent = "Check the guide.".into();
     let k = Kind::Jev;
     let mut uncertain = mock(k, Single);
     uncertain["answers"]["verdict"]["confidence"] = json!(0.4);
@@ -160,7 +160,7 @@ async fn a_late_approval_is_charged_but_referred() -> Result<()> {
     let peer = HttpFixture::new(vec![Reply::json(mock(kind, Single))]).await;
     let mut panel = panel();
     panel.cases.truncate(1);
-    panel.cases[0].guidance.clear();
+    panel.cases[0].intent = "Check the guide.".into();
     let client = provider_client()?;
     // Hold the reply until the already-started request has crossed the deadline.
     let gate = peer.requests.lock().await;
