@@ -1045,11 +1045,32 @@ async fn loaded_image_acknowledges_exact_new_bytes_while_old_process_is_still_al
     assert!(fixture.marker.is_file());
 }
 
+// Windows can accept a deletion while a reader still holds the image.
+// Only a missing name is evidence of removal. Never retry the deletion.
+async fn wait_for_displaced_image_removal(old: &Path) -> Result<()> {
+    tokio::time::timeout(kuru_delivery::update_budget::CLEANUP, async {
+        loop {
+            match fs::File::open(old) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(e) if e.raw_os_error() == Some(5) => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(e) => return Err(e.into()),
+                Ok(_) => anyhow::bail!("displaced image still occupied after accepted deletion"),
+            }
+        }
+    })
+    .await
+    .context("displaced name never disappeared after releasing the reader")?
+}
+
 #[tokio::test]
 async fn large_local_helper_cannot_block_the_installed_releases_next_update() -> Result<()> {
     use std::os::windows::fs::OpenOptionsExt;
 
-    for block_cleanup in [false, true] {
+    const BLOCK_DELETE: u32 = 3;
+    const SHARE_DELETE: u32 = 7;
+    for share in [None, Some(BLOCK_DELETE), Some(SHARE_DELETE)] {
         let fixture = Fixture::new();
         // Extend just past the old helper limit while staying inside the
         // current receiver limit. A downgraded updater must still start.
@@ -1062,7 +1083,7 @@ async fn large_local_helper_cannot_block_the_installed_releases_next_update() ->
         let mut input = child.take_stdin().context("fixture stdin")?;
         let mut output = child.take_stdout().context("fixture stdout")?;
         let errors = tokio::spawn(error_output(child.take_stderr().context("fixture stderr")?));
-        let result = async {
+        let publication = async {
             let ack = record(&mut output).await?;
             ensure!(
                 ack["cleanup_pending"] == true,
@@ -1072,35 +1093,73 @@ async fn large_local_helper_cannot_block_the_installed_releases_next_update() ->
             let old = fixture
                 .directory
                 .join(published["displaced"].as_str().context("old name")?);
-            let blocker = block_cleanup
-                .then(|| fs::OpenOptions::new().read(true).share_mode(3).open(&old))
+            ensure!(file_identity(&old)? == receipt_image(&published, "original")?);
+            let reader = share
+                .map(|mode| {
+                    fs::OpenOptions::new()
+                        .read(true)
+                        .share_mode(mode)
+                        .open(&old)
+                })
                 .transpose()?;
             input.write_all(b"x").await?;
             input.flush().await?;
             // The fixture owns the enclosing Job. Its wait includes the helper
             // that cleans up after the old parent exits.
             ensure!(child.wait(TIMEOUT).await?.success(), "old parent failed");
-
+            Ok::<_, anyhow::Error>((published, old, reader))
+        }
+        .await;
+        let cleanup = stop(&mut child, &mut input, &mut output).await;
+        // A retained process handle can keep an exited image alive.
+        drop(child);
+        let errors = tokio::time::timeout(TIMEOUT, errors).await;
+        let trace = match &errors {
+            Ok(Ok(Ok(bytes))) => trace_records(bytes),
+            Err(_) => Err(anyhow::anyhow!("timed out reading helper stderr")),
+            _ => Err(anyhow::anyhow!("helper stderr capture failed: {errors:?}")),
+        };
+        let result = async {
+            let (published, old, reader) = publication?;
+            cleanup?;
+            let steps = trace.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            let [.., start, end] = steps.as_slice() else {
+                anyhow::bail!("missing cleanup trace");
+            };
+            ensure!(start.phase == "cleanup_after_parent_exit");
             let state = fixture.directory.join(".kuru-update");
             let backup = state.join(published["backup"].as_str().context("backup name")?);
             ensure!(published["phase"] == "published");
             ensure!(published["helper_image"]["bytes"] == local_size);
-            if let Some(blocker) = blocker {
-                let pending = read_receipt(&fixture)?;
-                ensure!(pending["phase"] == "cleanup_pending");
-                ensure!(pending["operation"] == published["operation"]);
-                let original = receipt_image(&published, "original")?;
-                ensure!(file_identity(&old)? == original);
+            if end.phase == "old_image_cleanup_pending" {
+                let mut expected = published.clone();
+                expected["phase"] = "cleanup_pending".into();
+                ensure!(read_receipt(&fixture)? == expected, "pending transaction changed");
+                ensure!(file_identity(&fixture.current)? == receipt_image(&published, "replacement")?);
                 ensure!(file_identity(&backup)? == receipt_image(&published, "rollback")?);
-                drop(blocker);
+                if share == Some(BLOCK_DELETE) {
+                    ensure!(file_identity(&old)? == receipt_image(&published, "original")?);
+                    drop(reader);
+                } else {
+                    // Even without our own reader, an outside handle can outlive
+                    // the documented two-second observation period.
+                    ensure!(end.elapsed_ms - start.elapsed_ms >= 2_000, "cleanup returned early");
+                    if reader.is_some() {
+                        ensure!(matches!(fs::File::open(&old), Err(e) if e.raw_os_error() == Some(5)));
+                    }
+                    drop(reader);
+                    wait_for_displaced_image_removal(&old).await?;
+                }
                 recover(&fixture).with_context(|| {
                     format!(
-                        "after releasing the blocker: original still present={:?}, backup present={:?}, phase={:?}",
-                        file_identity(&old).map(|id| id == original),
+                        "after reader release: old={:?}, backup={:?}, phase={:?}",
+                        old.try_exists(),
                         backup.try_exists(),
                         read_receipt(&fixture).map(|receipt| receipt["phase"].clone())
                     )
                 })?;
+            } else {
+                ensure!(end.phase == "complete" && reader.is_none());
             }
             if state.join("receipt.json").try_exists()? {
                 let retained = read_receipt(&fixture)?;
@@ -1121,33 +1180,13 @@ async fn large_local_helper_cannot_block_the_installed_releases_next_update() ->
             Ok::<_, anyhow::Error>(())
         }
         .await;
-        let cleanup = stop(&mut child, &mut input, &mut output).await;
-        let errors = tokio::time::timeout(TIMEOUT, errors).await;
-        let trace = match &errors {
-            Ok(Ok(Ok(bytes))) => trace_records(bytes),
-            Err(_) => Err(anyhow::anyhow!("timed out reading helper stderr")),
-            _ => Err(anyhow::anyhow!("helper stderr capture failed: {errors:?}")),
-        };
-        if let Err(failure) = result.and(cleanup) {
+        if let Err(failure) = result {
             let retained = fixture._root.keep();
             anyhow::bail!(
-                "large local update, blocked={block_cleanup}: {failure:#}; trace={trace:?}; retained {}",
+                "large local update, share={share:?}: {failure:#}; trace={trace:?}; retained {}",
                 retained.display()
             );
         }
-        let trace = trace?;
-        let expected = if block_cleanup {
-            "old_image_cleanup_pending"
-        } else {
-            "complete"
-        };
-        ensure!(
-            matches!(
-                trace.as_slice(),
-                [.., cleanup, end] if cleanup.phase == "cleanup_after_parent_exit" && end.phase == expected
-            ),
-            "expected cleanup after parent exit then {expected}, blocked={block_cleanup}: {trace:?}"
-        );
     }
     Ok(())
 }
