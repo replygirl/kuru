@@ -3485,6 +3485,7 @@ struct Remote {
     tag_object: Option<Value>,
     release: Option<Value>,
     calls: Vec<(Method, String, Value)>,
+    denied: Option<(Method, &'static str)>,
     uploads: Vec<String>,
     fail_upload: Option<usize>,
     corrupt_upload: bool,
@@ -3500,6 +3501,7 @@ struct Remote {
 }
 struct Server {
     api: GitHub,
+    address: std::net::SocketAddr,
     state: Arc<Mutex<Remote>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -3516,13 +3518,15 @@ impl Server {
         }));
         let app = Router::new().fallback(handler).with_state(state.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+        let address = listener.local_addr().unwrap();
+        let endpoint = format!("http://{address}/");
         let task = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
         Self {
             api: GitHub::with_endpoints("fixture/kuru", "fixture-token", &endpoint, &endpoint)
                 .unwrap(),
+            address,
             state,
             task,
         }
@@ -3551,6 +3555,16 @@ async fn handler(State(shared): State<Arc<Mutex<Remote>>>, request: Request) -> 
         return (StatusCode::OK, "invalid-json").into_response();
     }
     let suffix = path.strip_prefix("/repos/fixture/kuru/").unwrap_or(&path);
+    if state
+        .denied
+        .as_ref()
+        .is_some_and(|(verb, route)| verb == method && *route == suffix)
+    {
+        return response(
+            StatusCode::FORBIDDEN,
+            json!({"message":"private response marker"}),
+        );
+    }
     let value = match (method.clone(), suffix) {
         (Method::GET, "actions/runs/42/artifacts") => {
             let page: usize = url::form_urlencoded::parse(query.as_bytes())
@@ -4187,6 +4201,46 @@ impl Archives {
     }
 }
 #[tokio::test]
+async fn github_publication_denials_identify_the_operation_and_stop() {
+    let archives = Archives::new();
+    for (method, path, operation) in [
+        (
+            Method::GET,
+            "git/ref/tags/v0.1.0",
+            "read release tag reference",
+        ),
+        (Method::GET, "releases", "list GitHub releases"),
+        (Method::POST, "git/tags", "create annotated tag object"),
+        (Method::POST, "git/refs", "create release tag reference"),
+        (Method::POST, "releases", "create draft release"),
+        (Method::GET, "releases/17", "read draft release"),
+        (Method::POST, "releases/17/assets", "upload release asset"),
+        (Method::PATCH, "releases/17", "publish draft release"),
+    ] {
+        let server = Server::new(A).await;
+        server.state.lock().unwrap().denied = Some((method.clone(), path));
+        let error = archives.publish(&server.api).await.unwrap_err();
+        let diagnostic = format!("{error:#}");
+        assert!(
+            diagnostic.contains(operation) && diagnostic.contains("403 Forbidden"),
+            "{method} {path} returned {diagnostic}"
+        );
+        for private in [
+            "fixture-token",
+            "private response marker",
+            "http://",
+            "?name=",
+        ] {
+            assert!(!diagnostic.contains(private), "{diagnostic}");
+        }
+        let state = server.state.lock().unwrap();
+        let (last_method, last_path, _) = state.calls.last().unwrap();
+        assert_eq!(last_method, method);
+        assert_eq!(*last_path, format!("/repos/fixture/kuru/{path}"));
+    }
+}
+
+#[tokio::test]
 async fn interrupted_draft_resumes_missing_assets_then_publishes_exact_commit() {
     let archives = Archives::new();
     let server = Server::new(A).await;
@@ -4276,6 +4330,25 @@ async fn lost_publication_response_recovers_from_remote_checksums_without_rebuil
             .all(|(method, _, _)| method == Method::GET)
     );
 }
+#[tokio::test]
+async fn checksum_transport_errors_omit_signed_storage_urls() {
+    let archives = Archives::new();
+    let server = Server::new(A).await;
+    archives.publish(&server.api).await.unwrap();
+    // The loopback server only speaks HTTP, so the TLS handshake fails.
+    server.state.lock().unwrap().manifest_redirect = Some(format!(
+        "https://{}/storage?signature=private-marker",
+        server.address
+    ));
+    let error = archives.publish(&server.api).await.unwrap_err();
+    let diagnostic = format!("{error:?}");
+    assert!(
+        diagnostic.contains("download published checksum manifest"),
+        "{diagnostic}"
+    );
+    assert!(!diagnostic.contains("private-marker"), "{diagnostic}");
+}
+
 #[tokio::test]
 async fn published_recovery_rejects_incomplete_or_mismatched_remote_content() {
     let archives = Archives::new();
