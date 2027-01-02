@@ -2634,6 +2634,100 @@ fn windows_only_rust_is_linted_by_a_required_static_job() {
 }
 
 #[test]
+fn release_restores_only_matching_main_dependency_caches() {
+    let read = |file: &str| -> Value {
+        let path = release_repository().join(".github").join(file);
+        serde_yaml_ng::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let release = read("workflows/release.yml");
+    let ci = read("workflows/ci.yml");
+    let native = read("workflows/native-tests.yml");
+    let action = read("actions/release-cargo-cache/action.yml");
+    let arm = &ci["jobs"]["native-build"];
+    let installs = ci["jobs"]["native-tests"]["strategy"]["matrix"]["os"]
+        .as_array()
+        .unwrap();
+    let arm_runner = &arm["strategy"]["matrix"]["include"][0];
+    assert_eq!(
+        arm_runner,
+        &json!({"os":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu"})
+    );
+    let uses = "./.github/actions/release-cargo-cache";
+    for id in ["build", "verify-staged"] {
+        let job = &release["jobs"][id];
+        assert_eq!(job["env"]["CARGO_INCREMENTAL"], "0");
+        let steps = job["steps"].as_array().unwrap();
+        assert_eq!(steps[0]["with"]["ref"], "${{ needs.bump.outputs.sha }}");
+        assert!(
+            steps[1]["run"]
+                .as_str()
+                .unwrap()
+                .contains("KURU_DOLT_BUNDLE_DIR=$env:RUNNER_TEMP/")
+        );
+        assert!(steps[1].get("if").is_none());
+        assert!(
+            steps[2]["uses"]
+                .as_str()
+                .unwrap()
+                .starts_with("jdx/mise-action@")
+        );
+        assert_eq!(steps[3]["uses"], uses);
+        assert_eq!(steps[3]["with"]["os"], "${{ matrix.os }}");
+        if id == "build" {
+            assert_eq!(steps[3]["if"], "matrix.os != 'ubuntu-24.04'");
+        } else {
+            assert!(steps[3].get("if").is_none());
+        }
+        for runner in job["strategy"]["matrix"]["include"].as_array().unwrap() {
+            if id == "build" && runner["os"] == "ubuntu-24.04" {
+                continue;
+            }
+            assert!(
+                installs.contains(&runner["os"]) || runner == arm_runner,
+                "{runner}"
+            );
+        }
+    }
+    // Match the same pinned action and Cargo environment used to save each key.
+    let steps = action["runs"]["steps"].as_array().unwrap();
+    assert_eq!(action["runs"]["using"], "composite");
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0]["if"], "inputs.os != 'ubuntu-24.04-arm'");
+    for setting in ["CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG"] {
+        let value = native["env"][setting].as_str().unwrap();
+        assert!(
+            steps[0]["run"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("{setting}={value}"))
+        );
+        assert!(arm["env"].get(setting).is_none());
+    }
+    let cache = &steps[1];
+    assert_eq!(cache["with"]["cache-bin"], false);
+    assert_eq!(cache["with"]["save-if"], "false");
+    assert_eq!(
+        cache["with"]["shared-key"],
+        "${{ inputs.os == 'ubuntu-24.04-arm' && 'native-build-aarch64-unknown-linux-gnu' || format('native-install-{0}', inputs.os) }}"
+    );
+    for (job, key) in [
+        (
+            &native["jobs"]["install"],
+            "native-install-${{ inputs.os }}",
+        ),
+        (arm, "native-build-${{ matrix.target }}"),
+    ] {
+        assert!(
+            job["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|step| step["uses"] == cache["uses"] && step["with"]["shared-key"] == key)
+        );
+    }
+}
+
+#[test]
 fn pull_request_cargo_settings_match_the_cache_producers() {
     let workflows = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
     let settings = |name: &str| {

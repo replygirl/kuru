@@ -1,0 +1,7 @@
+# Verification
+
+## 1. Reuse only matching main dependencies [critical]
+
+- [x] 1.1 @integration (agent) inspect main cache keys and producers, test both workflow consumers, run workflow lint and validate docs -> GitHub listed main caches for native-install on ubuntu-latest, macos-latest, windows-latest and windows-11-arm, and native-build-aarch64-unknown-linux-gnu for ubuntu-24.04-arm. All 83 active release-contract tests passed. The workflow test checks producer pins, profile settings, private runner paths and the fixed Ubuntu x64 exception. Delivery lint, format:code, lint:tooling, docs:check, cospec:validate and cospec:managed:check passed.
+- [~] 1.2 @runtime (human) observe the next authorized Release on GitHub-hosted Linux x64 and arm64, Apple silicon and Windows x64 and arm64 -> defer: live Release can publish and needs separate authorization. On that run check all native builds and staged checks, including cold fallback on the fixed Ubuntu x64 build.
+- [~] 1.3 @benchmark (human) compare the next hosted release with the compile and execution times in run 52919305956 -> defer: hosted timing needs a live release. Compare the Windows x64 test build in [job 163856781722](https://github.com/replygirl/kuru/actions/runs/52919305956/job/163856781722) and staged verification in [job 163890830336](https://github.com/replygirl/kuru/actions/runs/52919305956/job/163890830336). Record cache misses separately.
