@@ -60,7 +60,15 @@ async fn guidance_trials() -> Result<()> {
     for (index, entry) in PROMPTS.iter().enumerate() {
         let mut score = Score::default();
         let mut answers = Vec::new();
-        for case in &rows {
+        let mut reused = 0;
+        for (row, case) in rows.iter().enumerate() {
+            if !measure(index, &case.evidence()) {
+                let answer = *control.get(row).context("missing guidance control")?;
+                score.record(case.expected, answer);
+                answers.push(answer);
+                reused += 1;
+                continue;
+            }
             let (result, time) = observe(&reviewer, index, &case.evidence()).await?;
             ensure!(
                 result.input_tokens.is_some()
@@ -92,6 +100,7 @@ async fn guidance_trials() -> Result<()> {
             "model":MODEL,
             "prompt":entry.name,
             "eligible":score,
+            "reused_control":reused,
             "paired":paired,
         }));
     }

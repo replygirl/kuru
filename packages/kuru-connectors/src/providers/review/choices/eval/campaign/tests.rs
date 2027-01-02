@@ -69,8 +69,7 @@ fn reject_unknown_options_and_preflight_every_possible_input() -> Result<()> {
 
 fn complete(job: &Job, name: &str, perfect: bool) -> Result<()> {
     let slot = job.start(name)?.context("missing slot")?;
-    let n = slot.panel.cases.len();
-    let requests = n * slot.active.len();
+    let requests = proposals(&slot.panel, &slot.active)?.count();
     let decisions = slot
         .active
         .iter()
@@ -79,6 +78,7 @@ fn complete(job: &Job, name: &str, perfect: bool) -> Result<()> {
                 .panel
                 .cases
                 .iter()
+                .filter(|c| measure(i, &c.evidence()))
                 .map(|c| {
                     if i == 0 {
                         Ask

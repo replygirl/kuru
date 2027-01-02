@@ -5,7 +5,7 @@ mod campaign;
 mod comparison;
 mod decisions;
 use crate::providers::review::corpus::followups;
-use crate::providers::review::trials::{PROMPTS, Panel, Results, action};
+use crate::providers::review::trials::{PROMPTS, Panel, Results, action, measure};
 use serde::Serialize;
 mod tests;
 
@@ -69,7 +69,7 @@ fn proposals<'a>(
     panel: &'a Panel,
     active: &'a [usize],
 ) -> Result<impl Iterator<Item = (usize, &'a Case, usize)> + 'a> {
-    ensure!(!active.is_empty(), "missing active prompts");
+    ensure!(active.first() == Some(&0), "missing control");
     for (n, &i) in active.iter().enumerate() {
         ensure!(
             i < PROMPTS.len() && !active[..n].contains(&i),
@@ -80,8 +80,17 @@ fn proposals<'a>(
         panel.cases.iter().all(Case::eligible),
         "ineligible proposal"
     );
+    let mut rotation = 0;
     Ok(panel.cases.iter().enumerate().flat_map(move |(n, case)| {
-        (0..active.len()).map(move |k| (n, case, active[(n + k) % active.len()]))
+        let first = rotation;
+        // A control with no challenger consumes no turn in the rotation.
+        if active[1..].iter().any(|&i| measure(i, &case.evidence())) {
+            rotation = (rotation + 1) % active.len();
+        }
+        (0..active.len()).filter_map(move |k| {
+            let i = active[(first + k) % active.len()];
+            measure(i, &case.evidence()).then_some((n, case, i))
+        })
     }))
 }
 

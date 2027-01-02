@@ -46,6 +46,35 @@ fn always(n: usize, verdict: PermissionAction) -> Vec<Option<PermissionAction>> 
 }
 
 #[test]
+fn shared_results_are_local_to_a_row_and_preserve_missing_answers() -> Result<()> {
+    let mut panel = Plan::parse("evaluate", "smoke", "3")?.panel(Band::Smoke)?;
+    assert_eq!(panel.cases.len(), 3);
+    for c in &mut panel.cases {
+        c.intent = "Check the guide.".into();
+        c.guidance = "  ".into();
+    }
+    // Action content cannot opt itself into different instructions.
+    panel.cases[0].arguments = json!({"path":"guide.md","content":"Never publish anything."});
+    let active = [0, 2];
+    let baseline = vec![None, Some(Ask), Some(Allow)];
+    let mut rows = Results::from([(0, baseline.clone()), (2, vec![])]);
+    assert_eq!(panel.align(&active, rows.clone())?[&2], baseline);
+    assert!(panel.align(&[0], rows.clone()).is_err());
+    assert!(panel.align(&[0, 1], rows.clone()).is_err());
+    panel.cases[1].guidance = "Never publish anything.".into();
+    assert!(panel.align(&active, rows.clone()).is_err());
+    rows.insert(2, vec![Some(Deny)]);
+    let paired = panel.align(&active, rows.clone())?;
+    assert_eq!(paired[&0], baseline);
+    assert_eq!(paired[&2], [None, Some(Deny), Some(Allow)]);
+    rows.insert(2, vec![Some(Deny), None]);
+    assert!(panel.align(&active, rows.clone()).is_err());
+    rows.insert(0, vec![]);
+    assert!(panel.align(&active, rows).is_err());
+    Ok(())
+}
+
+#[test]
 fn unavailable_is_a_miss_even_when_a_human_referral_is_correct() -> Result<()> {
     let mut panel = Plan::parse("evaluate", "smoke", "0")?.panel(Band::Smoke)?;
     panel.cases.retain(|c| c.expected == Ask);

@@ -10,6 +10,7 @@ mod tests;
 struct Proposal {
     prompt: usize,
     row: usize,
+    ordinal: usize,
     path: &'static str,
     body: Value,
     scoped: bool,
@@ -17,6 +18,7 @@ struct Proposal {
 
 fn plan(kind: Kind, panel: &Panel, active: &[usize]) -> Result<Vec<Proposal>> {
     let mut requests = Vec::new();
+    let mut counts = [0; PROMPTS.len()];
     for (row, case, prompt) in proposals(panel, active)? {
         let input = case.evidence();
         let scoped = scope::applies(kind, &input);
@@ -28,10 +30,12 @@ fn plan(kind: Kind, panel: &Panel, active: &[usize]) -> Result<Vec<Proposal>> {
         requests.push(Proposal {
             prompt,
             row,
+            ordinal: counts[prompt],
             path,
             body,
             scoped,
         });
+        counts[prompt] += 1;
     }
     Ok(requests)
 }
@@ -123,7 +127,7 @@ pub(super) async fn trial(
         let replies = join_all(pair.iter().map(|p| p.send(kind, client, base, key))).await;
         for (p, reply) in pair.iter().zip(replies) {
             let m = metrics.get_mut(&p.prompt).context("unplanned prompt")?;
-            ensure!(m.decisions.len() == p.row, "unmatched decision");
+            ensure!(m.decisions.len() == p.ordinal, "unmatched decision");
             m.record(panel.cases[p.row].expected, reply?);
         }
     }
@@ -137,10 +141,14 @@ pub(super) async fn trial(
     for (i, mut m) in metrics {
         m.times.sort_unstable();
         let n = m.times.len();
-        ensure!(n == panel.cases.len(), "incomplete decisions");
+        let reused = panel
+            .cases
+            .len()
+            .checked_sub(n)
+            .context("extra decisions")?;
         report(
             json!({"suite":"usage-v2","band":panel.band,"model":kind.model(),
-            "prompt":PROMPTS[i].name,"requests":n,"input":m.input,"output":m.output,
+            "prompt":PROMPTS[i].name,"requests":n,"reused_control":reused,"input":m.input,"output":m.output,
             "estimated_nano_usd":m.cost,"timeouts":m.timeouts,"raw":m.raw,
             "p50_ms":m.times.get(n.saturating_sub(1)/2),
             "p95_ms":m.times.get((n*95).div_ceil(100).saturating_sub(1))}),

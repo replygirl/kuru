@@ -9,7 +9,7 @@ use crate::permissions::review::Judgment;
 use anyhow::{Context, Result, ensure};
 use kuru_core::PermissionAction;
 use prompts::NOMINEE;
-pub(crate) use prompts::PROMPTS;
+pub(crate) use prompts::{PROMPTS, measure};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{cmp::Reverse, collections::BTreeMap};
@@ -124,6 +124,31 @@ pub(crate) fn action(answer: Judgment) -> PermissionAction {
 pub(crate) type Results = BTreeMap<usize, Vec<Option<PermissionAction>>>;
 
 impl Panel {
+    // Each service records only actual reviews in proposal order. Restore
+    // unchanged pairs from this same control, including late/non-answers.
+    pub fn align(&self, active: &[usize], mut rows: Results) -> Result<Results> {
+        ensure!(
+            active.first() == Some(&0) && rows.len() == active.len(),
+            "missing comparison"
+        );
+        let control = rows.remove(&0).context("missing control")?;
+        ensure!(control.len() == self.cases.len(), "incomplete control");
+        for &i in &active[1..] {
+            let row = rows.get_mut(&i).context("missing challenger")?;
+            let mut measured = std::mem::take(row).into_iter();
+            for (case, &baseline) in self.cases.iter().zip(&control) {
+                row.push(if measure(i, &case.evidence()) {
+                    measured.next().context("missing observation")?
+                } else {
+                    baseline
+                });
+            }
+            ensure!(measured.next().is_none(), "extra observation");
+        }
+        rows.insert(0, control);
+        Ok(rows)
+    }
+
     pub fn summarize(
         &self,
         service: &str,
