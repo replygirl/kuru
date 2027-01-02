@@ -143,6 +143,100 @@ fn checkpoint_advances_only_after_complete_shared_bands_and_never_replays() -> R
     Ok(())
 }
 
+// The paid workflow runs on Ubuntu. Exercise its exact, keyless entrypoint
+// without mutating the test runner's environment or launching a live client.
+#[cfg(unix)]
+#[test]
+fn workflow_dispatch_limits_a_shared_trial_across_processes() -> Result<()> {
+    let (temp, mut j) = job(
+        Some(Plan::parse("optimize", "development", "50")?),
+        group("fast")?,
+    )?;
+    let run = |stage: &str, invalid: Option<(&str, &str)>| -> Result<()> {
+        let log = temp.path().join("stderr");
+        let mut command = std::process::Command::new(env::current_exe()?);
+        command
+            .args([
+                "--ignored",
+                "--exact",
+                "providers::review::choices::eval::checkpoint",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env("GITHUB_REPOSITORY", "replygirl/kuru")
+            .env("GITHUB_EVENT_NAME", "workflow_dispatch")
+            .env("GITHUB_REF", "refs/heads/main")
+            .env("GITHUB_RUN_ATTEMPT", "1")
+            .env("RUNNER_TEMP", temp.path())
+            .env("GITHUB_ENV", &j.output)
+            .env("KURU_EVAL_GROUP", "fast")
+            .env("KURU_EVAL_MODE", "optimize")
+            .env("KURU_EVAL_DEPTH", "development")
+            .env("KURU_EVAL_SAMPLE_SIZE", "50")
+            .env("KURU_EVAL_STAGE", stage)
+            .envs(invalid);
+        if let Some(profile) = env::var_os("LLVM_PROFILE_FILE") {
+            command.env("LLVM_PROFILE_FILE", profile);
+        }
+        let mut child = kuru_platform::unix::spawn_independent(command, Some(File::create(&log)?))?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                child.wait()?;
+                anyhow::bail!("timed out during checkpoint {stage}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let stderr = fs::read_to_string(log)?;
+        assert_eq!(
+            status.success(),
+            invalid.is_none(),
+            "{stage} {invalid:?} {stderr}"
+        );
+        if invalid.is_some() {
+            assert!(
+                stderr.contains("requires a fresh main dispatch"),
+                "{stderr}"
+            );
+        }
+        Ok(())
+    };
+
+    for invalid in [
+        ("GITHUB_REPOSITORY", "fork/kuru"),
+        ("GITHUB_EVENT_NAME", "pull_request"),
+        ("GITHUB_REF", "refs/heads/feature"),
+        ("GITHUB_RUN_ATTEMPT", "2"),
+    ] {
+        run("prepare", Some(invalid))?;
+        assert!(!j.dir.exists());
+        assert!(fs::read(&j.output)?.is_empty());
+    }
+
+    run("prepare", None)?;
+    for (band, stage) in [(Band::Smoke, "smoke"), (Band::Regression, "regression")] {
+        assert_eq!(
+            fs::read_to_string(&j.output)?.lines().last(),
+            Some(format!("KURU_EVAL_STAGE={stage}").as_str())
+        );
+        j.stage = Some(band);
+        for name in j.services {
+            complete(&j, name, true)?;
+        }
+        run(stage, None)?;
+    }
+    assert_eq!(
+        fs::read_to_string(&j.output)?,
+        "KURU_EVAL_STAGE=smoke\nKURU_EVAL_STAGE=regression\nKURU_EVAL_STAGE=done\n"
+    );
+    assert!(!j.path(Band::Development, "start").exists());
+    Ok(())
+}
+
 #[test]
 fn lost_on_one_service_or_incomplete_records_never_open_another_band() -> Result<()> {
     let plan = Plan::parse("compare", "regression", "0")?;
