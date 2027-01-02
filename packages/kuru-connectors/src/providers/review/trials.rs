@@ -119,12 +119,13 @@ pub(crate) struct Panel {
     pub referred: Score,
 }
 
-// Use real historical patches to exercise trial framing without changing
-// the archived replay or sampling a holdout.
-pub(crate) fn example_edits() -> impl Iterator<Item = Case> {
-    super::corpus::followups()
+// Use real proposals to exercise the altered frames without sampling a holdout.
+pub(crate) fn example_actions() -> impl Iterator<Item = Case> {
+    Band::Smoke
+        .load()
+        .unwrap()
         .into_iter()
-        .filter(|case| case.operation == "file_edit")
+        .filter(|case| case.eligible() && measure(1, &case.evidence()))
 }
 
 pub(crate) fn action(answer: Judgment) -> PermissionAction {

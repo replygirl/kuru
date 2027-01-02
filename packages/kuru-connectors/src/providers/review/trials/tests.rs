@@ -89,19 +89,20 @@ fn shared_results_are_local_to_a_row_and_preserve_missing_answers() -> Result<()
     assert_eq!(panel.cases.len(), 3);
     for c in &mut panel.cases {
         c.intent = "Check the guide.".into();
-        c.guidance = "Use file_edit for changes.".into();
+        c.guidance = "Use shell_start and delegate when needed.".into();
         c.tool = kuru_core::NativeTool::FileWrite;
         c.operation = "file_write".into();
     }
     // Action content cannot opt itself into different instructions.
-    panel.cases[0].arguments = json!({"path":"guide.md","content":"file_edit", "hunks":[]});
+    panel.cases[0].arguments =
+        json!({"path":"guide.md","content":"delegate","command":"shell_start"});
     let active = [0, 2];
     let baseline = vec![None, Some(Ask), Some(Allow)];
     let mut rows = Results::from([(0, baseline.clone()), (2, vec![])]);
     assert_eq!(panel.align(&active, rows.clone())?[&2], baseline);
     assert!(panel.align(&[0], rows.clone()).is_err());
     assert!(panel.align(&[0, 1], rows.clone()).is_err());
-    panel.cases[1] = example_edits().next().context("missing edit")?;
+    panel.cases[1] = example_actions().next().context("missing action")?;
     let input = panel.cases[1].evidence();
     assert!(measure(2, &input));
     assert!(!measure(

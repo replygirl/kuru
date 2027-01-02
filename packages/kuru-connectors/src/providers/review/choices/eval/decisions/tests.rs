@@ -1,7 +1,7 @@
 use super::super::tests::mock;
 use super::*;
 use crate::{
-    providers::review::{corpus::Band, trials::example_edits},
+    providers::review::{corpus::Band, trials::example_actions},
     test_support::{HttpFixture, Reply, advance_gap},
 };
 use comparison::Variant::{Companion, Single};
@@ -16,11 +16,7 @@ fn panel() -> Panel {
         .filter(|c| c.tool == NativeTool::FileWrite && c.eligible())
         .take(2)
         .collect();
-    cases[0] = example_edits().next().unwrap();
-    let search = &mut cases[1];
-    search.tool = NativeTool::WebSearch;
-    search.operation = "web_search".into();
-    search.arguments = json!({"query":"Unicode café"});
+    cases[0] = example_actions().next().unwrap();
     Panel {
         band: Band::Regression,
         cases,
@@ -36,30 +32,26 @@ async fn mixed_trials_use_production_questions_and_charge_once_per_proposal() ->
         preflight(kind, &panel, &active)?;
         let plans = plan(kind, &panel, &active)?;
         assert!(plans.iter().map(|p| p.prompt).eq([0, 2, 0]));
-        let mut search = mock(kind, Single);
-        let (route, write, expected, output, charge) = match kind {
-            Kind::OpenAi => (
-                "/v1/decisions",
-                mock(kind, Companion),
-                [Ask, Allow],
-                0,
-                65 * 100 + 30 * 10 + 10 * 125,
-            ),
-            Kind::Jev => {
-                search["answers"]["verdict"]["confidence"] = json!(0.4);
+        let mut write = mock(kind, Single);
+        let (route, expected, output, charge) = match kind {
+            Kind::OpenAi => {
+                write = mock(kind, Companion);
                 (
-                    "/v1/systemone",
-                    mock(kind, Single),
+                    "/v1/decisions",
                     [Allow, Ask],
-                    24,
-                    105 * 42,
+                    0,
+                    65 * 100 + 30 * 10 + 10 * 125,
                 )
+            }
+            Kind::Jev => {
+                write["answers"]["verdict"]["confidence"] = json!(0.4);
+                ("/v1/systemone", [Allow, Ask], 24, 105 * 42)
             }
         };
         let peer = HttpFixture::new(vec![
-            Reply::json(write.clone()),
+            Reply::json(mock(kind, Single)),
+            Reply::json(mock(kind, Single)),
             Reply::json(write),
-            Reply::json(search),
         ])
         .await;
         let receipt = trial(
@@ -85,7 +77,7 @@ async fn mixed_trials_use_production_questions_and_charge_once_per_proposal() ->
                 }
                 let input = panel.cases[row].evidence();
                 let (_, mut body) = kind.body_with(&input, PROMPTS[prompt].text)?;
-                if row == 0 && matches!(kind, Kind::OpenAi) {
+                if row == 1 && matches!(kind, Kind::OpenAi) {
                     scope::append(&mut body)?;
                 }
                 assert!(pair.iter().any(|r| {
@@ -102,7 +94,7 @@ async fn mixed_trials_use_production_questions_and_charge_once_per_proposal() ->
 
 fn mixed_panel() -> Panel {
     let mut panel = panel();
-    panel.cases.push(example_edits().nth(1).unwrap());
+    panel.cases.push(example_actions().nth(1).unwrap());
     panel
 }
 
@@ -208,7 +200,7 @@ async fn invalid_plans_and_empty_panels_make_no_requests() -> Result<()> {
 async fn malformed_answers_and_charges_remain_private_and_are_never_retried() -> Result<()> {
     let kind = Kind::OpenAi;
     let mut panel = panel();
-    panel.cases.truncate(1);
+    panel.cases.remove(0);
     let client = provider_client()?;
     let valid = mock(kind, Companion).to_string();
     for body in [

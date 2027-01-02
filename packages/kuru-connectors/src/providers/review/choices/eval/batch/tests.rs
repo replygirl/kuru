@@ -1,5 +1,5 @@
 use super::*;
-use crate::providers::review::{corpus::Band, trials::example_edits};
+use crate::providers::review::{corpus::Band, trials::example_actions};
 use crate::test_support::{HttpFixture, Reply};
 use kuru_core::PermissionAction::{Allow, Ask, Deny};
 
@@ -38,7 +38,7 @@ fn lines(rows: &[Value]) -> Reply {
 #[tokio::test]
 async fn shuffled_passes_bill_only_uncertain_followups_and_keep_case_order() -> Result<()> {
     let mut panel = panel(2);
-    panel.cases = example_edits().take(2).collect();
+    panel.cases = example_actions().take(2).collect();
     let mut deeper = row("41-0-0-0-1", "ALLOW");
     deeper["result"]["message"]["usage"]["output_tokens"] = json!(256);
     let peer = HttpFixture::new(vec![
@@ -121,7 +121,7 @@ async fn shuffled_passes_bill_only_uncertain_followups_and_keep_case_order() -> 
 #[tokio::test]
 async fn a_shared_followup_is_charged_once_and_paired_in_panel_order() -> Result<()> {
     let mut panel = panel(2);
-    panel.cases[1] = example_edits().next().context("missing edit")?;
+    panel.cases[1] = example_actions().next().context("missing action")?;
     let peer = HttpFixture::new(vec![
         ended("low"),
         lines(&[

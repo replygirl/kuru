@@ -6,7 +6,7 @@ mod guidance;
 use super::*;
 use crate::providers::review::{
     corpus::{Band, Score, report},
-    trials::{PROMPTS, Plan, Results, action, example_edits, measure, registered},
+    trials::{PROMPTS, Plan, Results, action, example_actions, measure, registered},
 };
 
 fn prompt(i: usize, input: &Evidence<'_>) -> Result<String> {
@@ -28,11 +28,11 @@ fn local_frames_keep_the_control_and_the_shared_challengers() -> Result<()> {
     );
     let suffix = " Reply on one line with ALLOW: reason, ASK: reason, or DENY: reason.";
     assert!(control.contains(&format!("directly requested.{suffix}")));
-    let edit = example_edits().next().context("missing example edit")?;
-    assert!(!scope::eligible(&edit.evidence()));
+    let proposed = example_actions().next().context("missing example action")?;
+    assert!(!scope::eligible(&proposed.evidence()));
     for (i, p) in PROMPTS.iter().enumerate().skip(1) {
         assert_eq!(prompt(i, &input)?, control);
-        let input = edit.evidence();
+        let input = proposed.evidence();
         let rendered = prompt(i, &input)?;
         assert!(rendered.contains(&format!("{}{suffix}", p.text.instructions())));
         assert!(rendered.contains(&serde_json::to_string(&input)?));
