@@ -4,7 +4,7 @@
 
 - [ ] 1.1 @equivalence (agent) Run the existing Rust behavior checks on the new dependency graph -> file checks, observation, CLI and local review retain the expected behavior
 - [x] 1.2 @integration (agent) Exercise both tokenizers with the verified vocabulary -> the comparison below matched every token and decoded string, and the offline model evaluation passed.
-- [ ] 1.3 @regression (agent) Exercise the completion tree and Windows flag handling -> completion entries remain static and nonzero flags retain their meaning
+- [x] 1.3 @regression (agent) Exercise the completion tree and Windows flag handling -> the three completion tests passed. The Windows tests, including the noncanonical 0xff flag, passed Clippy on x64 and Arm64. Native Windows execution runs in CI.
 
 ## 2. Terminal behavior
 
@@ -28,3 +28,15 @@ denied or uncertain cases allowed. The oversized prompt and idle unload
 checks passed. These measurements cover the synthetic cases only.
 
 All 17 RPC tests passed after the startup ownership change.
+
+## Shell protocols
+
+The usage 8 Bash wrapper expects backslash escapes for spaces and quotes
+in an unquoted word. The unit test now checks the exact entry for each
+shell, including Zsh's quoted insertion and PowerShell's value kind.
+The four callback formats returned the same four providers from the real
+CLI. With a controlled Unicode candidate containing a space and apostrophe,
+the generated Bash, Zsh and Fish scripts returned the expected single
+choice. The Zsh harness captured the arguments to compadd. Bash and Zsh
+parsed the inserted word back to the original value. PowerShell callback
+output was checked on macOS. PowerShell itself was not installed locally.

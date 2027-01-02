@@ -519,15 +519,19 @@ mod shell_support_tests {
             ])
             .unwrap()
         };
-        for shell in ["bash", "fish", "zsh", "powershell"] {
+        // Bash inserts an escaped word. Zsh separates display from insertion,
+        // while Fish and PowerShell use the literal value in the first field.
+        for (shell, expected) in [
+            ("bash", r"équipe\ d\'amis"),
+            ("fish", "équipe d'amis\tUnicode choice"),
+            ("zsh", "équipe d'amis\tUnicode choice\t'équipe d'\\''amis'"),
+            (
+                "powershell",
+                "équipe d'amis\tUnicode choice\téquipe d'amis\tvalue",
+            ),
+        ] {
             let output = usage_argv::complete::render_request(&candidates(), &request(shell));
-            assert!(output.contains("équipe d'amis"), "{shell}: {output}");
-            if shell != "bash" {
-                assert!(output.contains("Unicode choice"), "{shell}: {output}");
-            }
-            if shell == "zsh" {
-                assert!(output.contains("'équipe d'\\''amis'"), "{output}");
-            }
+            assert_eq!(output.lines().nth(1), Some(expected), "{shell}: {output}");
         }
     }
 

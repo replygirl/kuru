@@ -10,6 +10,21 @@
 - [x] 2.1 @runtime (agent) Provision Dolt 2.9.1 through bundle:prepare and prefetch on Apple Silicon and run the engine contract tests -> all nine test cases passed. Only same-host captures ran locally. The optional cross-OS capture input was absent.
 - [ ] 2.2 @integration (agent) Run the archive and delivery checks against the new asset manifest -> archive fixtures and lock checks pass
 
+## Existing session upgrade
+
+Built the macOS Arm64 application at `ac09f6210` with Dolt 2.3.5 and
+again with the upgraded libraries and Dolt 2.9.1. The isolated demo fixture
+started with an empty PATH, empty project, private user configuration, data
+and cache directories and offline memory. Both extracted engine sizes and
+SHA-256 digests matched their respective manifests.
+
+The old binary created and exported a session. The new binary reopened its
+original revision unchanged and resumed the same session ID. A second turn
+created a new revision. The session list retained the ID, the history query
+found both revisions, and the JSONL export contained both test messages in
+order. This checks a local source upgrade on an ordinary unsealed store.
+Staged release and sealed-store acceptance have their own fixtures.
+
 ## Release review
 
 Reviewed the [Dolt releases](https://github.com/dolthub/dolt/releases) from v2.4.0 through [v2.9.1](https://github.com/dolthub/dolt/releases/tag/v2.9.1) on 2027-01-02.
