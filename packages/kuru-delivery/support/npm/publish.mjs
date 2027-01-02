@@ -127,14 +127,8 @@ function published(doc, { name, version, integrity, tarball }) {
 
 // Every package has the same release version but an independent history.
 // Observe the complete set before publishing and after each attempted write.
-async function inspect(files, read, unconfirmed) {
-  let docs;
-  try {
-    docs = await Promise.all(files.map(entry => read(entry.name)));
-  } catch (error) {
-    if (unconfirmed) throw new Error(unconfirmed + " Registry metadata unavailable.");
-    throw error;
-  }
+async function inspect(files, read) {
+  const docs = await Promise.all(files.map(entry => read(entry.name)));
   const known = new Set();
   for (const [index, entry] of files.entries()) {
     if (published(docs[index], entry)) known.add(entry.name);
@@ -253,8 +247,13 @@ async function verifyDownloads(entries, pause) {
       console.log("Waiting " + delay / 1000 + "s for npm downloads of " + missing());
       await pause(delay);
     }
-    for (const entry of pending) {
-      if (await verifyDownload(entry)) pending.delete(entry);
+    // At most five independent platform streams. Drain the entire round
+    // before reporting errors or retrying only the unavailable downloads.
+    const batch = [...pending];
+    const results = await Promise.allSettled(batch.map(entry => verifyDownload(entry)));
+    for (const [index, result] of results.entries()) {
+      if (result.status === "rejected") throw result.reason;
+      if (result.value) pending.delete(batch[index]);
     }
     if (!pending.size) return;
   }
@@ -269,15 +268,28 @@ export async function reconcile(files, read, publish, pause = wait) {
     const failure = await publish(entry);
     const unconfirmed = "Cannot confirm " + spec + ". " +
       (failure ?? "npm reported success.") + " Check registry state before rerunning the failed job.";
+    const confirm = async name => {
+      try {
+        return await read(name);
+      } catch {
+        throw new Error(unconfirmed + " Registry metadata unavailable.");
+      }
+    };
     // Publication can outlive a disconnected client. Retry only the read,
     // and never act on a view that lost a previously confirmed version.
+    let missing = false;
     for (const delay of confirmationDelays(failure)) {
       if (delay) {
         console.log("Waiting " + delay / 1000 + "s for npm to confirm " + spec);
         await pause(delay);
       }
-      const observed = await inspect(files, read, unconfirmed);
-      if (observed.has(entry.name) && known.isSubsetOf(observed)) {
+      // After client success, skip redundant inventory reads while this
+      // version is absent. Keep the full checks for uncertain client errors.
+      // A single-package probe can never authorize another write.
+      if (!failure && missing && !published(await confirm(entry.name), entry)) continue;
+      const observed = await inspect(files, confirm);
+      missing = !observed.has(entry.name);
+      if (!missing && known.isSubsetOf(observed)) {
         known = observed;
         break;
       }

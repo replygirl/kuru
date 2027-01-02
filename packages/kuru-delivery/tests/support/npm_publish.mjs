@@ -124,9 +124,11 @@ test("conflicts stop publication both before and after an upload", async t => {
 test("missing confirmation stops after one write and hides registry errors", async t => {
   const { files } = await fixture(t);
   let writes = 0;
+  const reads = [];
   const delays = [];
-  await assert.rejects(reconcile(files, doc, () => { writes++; },
+  await assert.rejects(reconcile(files, name => { reads.push(name); return doc(name); }, () => { writes++; },
     delay => delays.push(delay)), /Cannot confirm/);
+  assert.deepEqual(reads, [...names, ...names, ...Array(24).fill(names[0])]);
   assert.equal(writes, 1);
   assert.equal(delays.reduce((sum, delay) => sum + delay, 0), 600_000);
   assert.ok(delays.length <= 25);
@@ -135,6 +137,38 @@ test("missing confirmation stops after one write and hides registry errors", asy
     if (wrote) throw new Error("private-registry-text");
     return doc(name);
   }, () => { wrote = true; }, assert.fail), /Cannot confirm.*darwin-arm64.*metadata unavailable\.$/);
+});
+
+test("a successful probe cannot advance an upload on stale or conflicting evidence", async t => {
+  const { files } = await fixture(t);
+  for (const fault of ["probe", "changed", "unavailable", "newer"]) {
+    const writes = [];
+    let retry = 0;
+    let probes = 0;
+    const read = name => {
+      if (retry < 2) return doc(name);
+      if (name === names[0]) {
+        probes++;
+        if (fault === "probe") return published({ ...files[0], integrity: "different" });
+        if (fault === "unavailable") throw new Error("private-registry-text");
+        if (fault === "changed" && probes % 2 === 0) return doc(name);
+        return published(files[0]);
+      }
+      if (fault === "newer" && name === names[3]) {
+        return { ...doc(name), versions: { [previous]: {}, "2.0.0": {} } };
+      }
+      return doc(name);
+    };
+    const expected = {
+      probe: /bytes differ.*darwin-arm64/,
+      changed: /Cannot confirm.*darwin-arm64/,
+      unavailable: /Cannot confirm.*darwin-arm64.*metadata unavailable\.$/,
+      newer: /newer.*win32-arm64/,
+    };
+    await assert.rejects(reconcile(files, read, entry => { writes.push(entry.name); },
+      () => { retry++; }), expected[fault]);
+    assert.deepEqual(writes, [names[0]]);
+  }
 });
 
 function github(base) {
@@ -207,6 +241,27 @@ async function downloads(t) {
   return { files, records, replies, requests, read: name => records.get(name) };
 }
 
+test("independent platform checks precede the launcher", { timeout: 15000 }, async t => {
+  const { files, records, replies, read } = await downloads(t);
+  const platforms = files.slice(0, -1);
+  const pending = new Map();
+  for (const entry of platforms) {
+    replies.set(entry.name, response => {
+      // Hold all replies until every independent request has reached us.
+      pending.set(entry, response);
+      if (pending.size === platforms.length) {
+        for (const [file, reply] of pending) reply.end(readFileSync(file.path));
+      }
+    });
+  }
+  await reconcile(files, read, entry => {
+    assert.equal(entry.name, launcher);
+    assert.equal(pending.size, platforms.length);
+    records.set(entry.name, published(entry));
+  }, assert.fail);
+  assert.equal(records.get(launcher)["dist-tags"].latest, version);
+});
+
 test("unavailable public downloads stop publication and fail a no-write rerun", { timeout: 15000 }, async t => {
   const { files, records, replies, requests, read } = await downloads(t);
   replies.set(names[4], response => response.writeHead(404).end("private-registry-text"));
@@ -227,7 +282,7 @@ test("download checks reject redirects, stalled reads and wrong bytes", { timeou
   const entry = files[0];
   replies.set(entry.name, response => response.writeHead(302, { location: "/private" }).end());
   await assert.rejects(reconcile(files, read, assert.fail, assert.fail), /Cannot download.*darwin-arm64/);
-  assert.equal(requests.length, 1);
+  assert.deepEqual(requests.sort(), files.slice(0, -1).map(file => new URL(file.tarball).pathname).sort());
   replies.set(entry.name, response => response.writeHead(403).end("private-registry-text"));
   await assert.rejects(reconcile(files, read, assert.fail, assert.fail), /Cannot download.*darwin-arm64.*HTTP 403\)\.$/);
   replies.set(entry.name, response => response.write("incomplete"));
