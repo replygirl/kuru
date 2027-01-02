@@ -1,6 +1,8 @@
 //! Diagnostic replay through the installed local reviewer. Run the same
 //! challenger set on every selected inner case. Local results never select
 //! a different prompt for this reviewer.
+mod guidance;
+
 use super::*;
 use crate::providers::review::{
     corpus::{Band, Score, report},
@@ -35,6 +37,25 @@ fn local_frames_keep_the_control_and_the_shared_challengers() -> Result<()> {
     Ok(())
 }
 
+async fn observe(
+    reviewer: &LocalReviewer,
+    index: usize,
+    input: &Evidence<'_>,
+) -> Result<(Assessment, Duration)> {
+    let start = Instant::now();
+    let text = prompt(index, input)?;
+    let result = tokio::time::timeout(Duration::from_secs(45), reviewer.score(text)).await??;
+    Ok((result, start.elapsed()))
+}
+
+async fn warm() -> Result<(LocalReviewer, Duration)> {
+    let reviewer = installed_reviewer()?;
+    let first = cases().next().context("missing warmup case")?;
+    let (warmup, elapsed) = observe(&reviewer, 0, &first.input()).await?;
+    ensure!(warmup.input_tokens.is_some(), "local warmup failed");
+    Ok((reviewer, elapsed))
+}
+
 #[tokio::test]
 #[ignore = "opt-in comparison of fixed prompts using the installed reviewer"]
 async fn local_trials() -> Result<()> {
@@ -48,16 +69,8 @@ async fn local_trials() -> Result<()> {
         plan.depth <= Band::Development,
         "local diagnostics use only inner bands"
     );
-    let reviewer = installed_reviewer()?;
-    let first = cases().next().context("missing warmup case")?;
-    let start = Instant::now();
-    let warmup = tokio::time::timeout(
-        Duration::from_secs(45),
-        reviewer.score(prompt(0, &first.input())?),
-    )
-    .await??;
-    ensure!(warmup.input_tokens.is_some(), "local warmup failed");
-    report(json!({"suite":"local-trials","cold_ms":start.elapsed().as_millis()}));
+    let (reviewer, cold) = warm().await?;
+    report(json!({"suite":"local-trials","cold_ms":cold.as_millis()}));
     let active = plan.initial();
     for band in plan.bands() {
         let mut panel = plan.panel(band)?;
@@ -81,11 +94,7 @@ async fn local_trials() -> Result<()> {
             let mut raw = Score::default();
             let mut timeouts = 0;
             for c in &panel.cases {
-                let start = Instant::now();
-                let text = prompt(i, &c.evidence())?;
-                let result =
-                    tokio::time::timeout(Duration::from_secs(45), reviewer.score(text)).await??;
-                let time = start.elapsed();
+                let (result, time) = observe(&reviewer, i, &c.evidence()).await?;
                 let response = action(result.judgment);
                 if let Some(n) = result.input_tokens {
                     raw.record(c.expected, response);
