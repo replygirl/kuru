@@ -267,7 +267,7 @@ mod unix {
             ],
             READY_TIMEOUT,
         )?;
-        let mut parser = vt100::Parser::new(40, width, 0);
+        let mut parser = vt100::Parser::new(40_u16.try_into()?, width.try_into()?, 0);
         parser.process(&terminal.output);
         check_changes(parser.screen(), width, colors)?;
         crate::mouse::check_header(terminal, WARM)?;
@@ -467,7 +467,8 @@ async fn native_conpty_tool_cards_inspect_changes_and_resize() -> Result<()> {
             terminal.frame_text(&["▸ file_edit", "tones.rs"], READY)?;
             terminal.committed_key(KeyCode::F(7), KeyModifiers::NONE)?;
             terminal.frame_text(&[WARM, COOL, "+// new phrase", "esc cancel"], READY)?;
-            let mut parser = vt100::Parser::new(38, 130, 0);
+            let mut parser =
+                vt100::Parser::new(38_u16.try_into().unwrap(), 130_u16.try_into().unwrap(), 0);
             parser.process(&terminal.output);
             check_changes(parser.screen(), 130, true)?;
             release.notify_one();

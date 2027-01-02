@@ -3,16 +3,17 @@
 Kuru's native search implementation uses the following upstream components
 from [BurntSushi/ripgrep](https://github.com/BurntSushi/ripgrep):
 
-- `ignore` 0.4.33
-- `grep-regex` 0.1.14
-- `grep-searcher` 0.1.17
+- `ignore` 0.4.35
+- `grep-matcher` 0.1.10
+- `grep-regex` 0.1.15
+- `grep-searcher` 0.1.18
 
 Each is licensed under either the MIT License or the Unlicense, at the user's
 option. The source distributions retain both license texts; Kuru preserves that
 choice and includes this notice with its connector source distribution.
 
-Kuru's offline input sizing embeds `tiktoken-rs` 0.12.1 from
-[zurawiki/tiktoken-rs](https://github.com/zurawiki/tiktoken-rs/tree/v0.12.1)
+Kuru's offline input sizing embeds `tiktoken-rs` 0.12.2 from
+[zurawiki/tiktoken-rs](https://github.com/zurawiki/tiktoken-rs/tree/v0.12.2)
 under the MIT License. Its embedded `o200k_base.tiktoken` asset matches the
 [OpenAI tiktoken](https://github.com/openai/tiktoken) public asset SHA-256
 `446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d`
@@ -56,8 +57,8 @@ AND NONINFRINGEMENT. In no event shall the authors be liable for any claim,
 damages or other liability arising from, out of or in connection with the
 software or its use.
 
-The local speech processors use [roest-whisper 0.1.0](https://docs.rs/crate/roest-whisper/0.1.0)
-and [flite-rs 0.3.0](https://docs.rs/crate/flite-rs/0.3.0) with its US English
+The local speech processors use [roest-whisper 0.2.0](https://docs.rs/crate/roest-whisper/0.2.0)
+and [flite-rs 0.3.1](https://docs.rs/crate/flite-rs/0.3.1) with its US English
 language data and the Kal and SLT voices. Their license texts, notices and
 data credits accompany [the speech processors](./SPEECH-LICENSES.txt).
 

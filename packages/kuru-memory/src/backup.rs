@@ -959,7 +959,7 @@ async fn drain_native_output(
     Ok(output)
 }
 
-/// The pinned Dolt 2.3.5 NBS v5 prefix is
+/// The pinned Dolt 2.9.1 NBS v5 prefix is
 /// `5:__DOLT__:<lock>:<dataset-root>:`. Do not interpret table records here.
 fn pinned_nbs_root(image: &Path, privacy: Privacy) -> Result<String> {
     // Native Dolt may create mode-0755 inner directories beneath Kuru's
@@ -2962,7 +2962,7 @@ mod tests {
         use std::future::Future;
         let cancellation = BackupCancellation::default();
         let next_step = cancellation.clone();
-        let mut waiting = Box::pin(cancellation.cancelled());
+        let mut waiting = std::pin::pin!(cancellation.cancelled());
         let waker = futures::task::noop_waker();
         let mut context = std::task::Context::from_waker(&waker);
         assert!(waiting.as_mut().poll(&mut context).is_pending());
@@ -2971,8 +2971,7 @@ mod tests {
         assert!(waiting.as_mut().poll(&mut context).is_ready());
         assert!(next_step.is_cancelled());
         assert!(
-            Box::pin(next_step.cancelled())
-                .as_mut()
+            std::pin::pin!(next_step.cancelled())
                 .poll(&mut context)
                 .is_ready()
         );

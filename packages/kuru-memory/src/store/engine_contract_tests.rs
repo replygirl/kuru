@@ -4,8 +4,8 @@
 //! They establish, against the pinned engine, the Dolt behaviours the store
 //! creation design (`tmp/roadmap/store-creation-design-2026-09-29.md`,
 //! sections 2-7 and 13, spike items S1-S7, plus S8) depends on. The pinned
-//! engine is Dolt 2.3.5, upstream commit
-//! `ad65af6cc937d10fa3c88e2041fed4325968b581`
+//! engine is Dolt 2.9.1, upstream commit
+//! `2ed0f350835d77d1091a6da1a8e03649576549d4`
 //! (`packages/kuru-memory/support/dolt-assets.json`); source links below are
 //! at that commit. Every test runs the real engine through the existing
 //! supervisor, server and pool code and isolated fixtures. They change no
@@ -249,16 +249,16 @@ async fn hostname(pool: &MemoryPool) -> Result<String> {
     .await
 }
 
-/// The host name as the operating system reports it, for S7. Dolt 2.3.5
-/// builds with Go 1.26.2 (`go/go.mod` at the pinned commit), whose
+/// The host name as the operating system reports it, for S7. Dolt 2.9.1
+/// requires Go 1.27.3 (`go/go.mod` at the pinned commit), whose
 /// `os.Hostname` reads the `uname` node name (falling back to
 /// `/proc/sys/kernel/hostname`) on Linux, the `kern.hostname` sysctl on macOS
 /// (what `/bin/hostname` prints) and the physical DNS host name on Windows
-/// (<https://github.com/golang/go/blob/go1.26.2/src/os/sys_linux.go>,
+/// (<https://github.com/golang/go/blob/go1.27.3/src/os/sys_linux.go>,
 /// `sys_bsd.go`, `sys_windows.go`). The engine's `@@hostname` defaults to
-/// `os.Hostname()` (go-mysql-server `a939809e084d`, Dolt 2.3.5's pin:
-/// <https://github.com/dolthub/go-mysql-server/blob/a939809e084d/sql/variables/system_variables.go#L197-L200>,
-/// `hostname` at L1031-L1038); S7 asserts the equality on Unix. Without a new dependency,
+/// `os.Hostname()` (go-mysql-server `a2d636972e13`, Dolt 2.9.1's pin:
+/// <https://github.com/dolthub/go-mysql-server/blob/a2d636972e13/sql/variables/system_variables.go#L234-L237>,
+/// `hostname` at L1040-L1047); S7 asserts the equality on Unix. Without a new dependency,
 /// Windows exposes only the NetBIOS `COMPUTERNAME`, which can differ in case
 /// and length, so there it is an extra needle rather than an equality.
 #[cfg(target_os = "linux")]
@@ -557,11 +557,11 @@ async fn sole_parent_on(pool: &MemoryPool, hash: &str) -> Result<Vec<String>> {
 ///
 /// Upstream: root creation is gated only on `privileges.db` being absent,
 /// independent of the data directory
-/// (<https://github.com/dolthub/dolt/blob/ad65af6cc937d10fa3c88e2041fed4325968b581/go/cmd/dolt/commands/sqlserver/server.go#L499-L553>,
-/// `doesPrivilegesDbExist` at L1155); the privileges file lives in the
+/// (<https://github.com/dolthub/dolt/blob/2ed0f350835d77d1091a6da1a8e03649576549d4/go/cmd/dolt/commands/sqlserver/server.go#L522-L554>,
+/// `doesPrivilegesDbExist` at L1184); the privileges file lives in the
 /// configured `privilege_file`, not `data/`
 /// (<https://www.dolthub.com/docs/sql-reference/server/access-management>).
-/// Dolt 2.3.5. If this fails, decision (b) must ship `config/` state or run
+/// Dolt 2.9.1. If this fails, decision (b) must ship `config/` state or run
 /// an explicit credential reset before the adoption bootstrap.
 #[tokio::test]
 async fn dolt_creates_root_from_environment_with_populated_data_and_empty_config() -> Result<()> {
@@ -598,7 +598,7 @@ async fn dolt_creates_root_from_environment_with_populated_data_and_empty_config
             users.sort();
             eprintln!("engine contract S1 users after bootstrap: {users:?}");
             // Dolt adds two engine accounts on every start: the ephemeral
-            // `__dolt_local_user__` superuser (server.go L68, L582-L618) and
+            // `__dolt_local_user__` superuser (server.go L69, L608-L637) and
             // the event scheduler's. Neither is carried by the copied data.
             let (engine, kuru): (Vec<_>, Vec<_>) = users.into_iter().partition(|(user, _)| {
                 matches!(user.as_str(), "__dolt_local_user__" | "event_scheduler")
@@ -662,7 +662,7 @@ async fn dolt_creates_root_from_environment_with_populated_data_and_empty_config
 /// (<https://www.dolthub.com/docs/sql-reference/version-control/branches#switch-heads-with-the-use-statement>);
 /// `DOLT_COMMIT` commits the session's working set on its active branch
 /// (<https://www.dolthub.com/docs/sql-reference/version-control/dolt-sql-procedures#dolt_commit>).
-/// Dolt 2.3.5. If this fails, adoption needs one pool per ref, which the
+/// Dolt 2.9.1. If this fails, adoption needs one pool per ref, which the
 /// identity check refuses for the usage branch before its adoption.
 #[tokio::test]
 async fn bootstrap_connection_commits_identity_on_main_and_usage_branch() -> Result<()> {
@@ -829,13 +829,13 @@ async fn make_dirty(pool: &MemoryPool, branch: &str) -> Result<()> {
 /// on the branch; both reflect an out-of-band change.
 ///
 /// Upstream: `dirty` compares the branch's working, staged and head roots
-/// (<https://github.com/dolthub/dolt/blob/ad65af6cc937d10fa3c88e2041fed4325968b581/go/libraries/doltcore/sqle/dtables/branches_table.go#L208>,
+/// (<https://github.com/dolthub/dolt/blob/2ed0f350835d77d1091a6da1a8e03649576549d4/go/libraries/doltcore/sqle/dtables/branches_table.go#L281>,
 /// `isDirty` L348-L389; documented at
 /// <https://www.dolthub.com/docs/sql-reference/version-control/dolt-system-tables#dolt_branches>);
 /// revision-qualified names are documented for user tables
 /// (<https://www.dolthub.com/docs/sql-reference/version-control/branches#use-fully-qualified-references-with-database-revisions>)
 /// and are silent on system tables, so that form is established here only.
-/// Dolt 2.3.5. The design should use `dolt_branches.dirty` (one batched
+/// Dolt 2.9.1. The design should use `dolt_branches.dirty` (one batched
 /// query); if neither worked, the dirty check would need a branch pool,
 /// which the identity check refuses on every template-era branch.
 #[tokio::test]
@@ -895,7 +895,7 @@ async fn engine_sessions(pool: &MemoryPool) -> Result<Vec<Option<String>>> {
 /// Upstream: `AS OF` accepts a branch, tag or commit hash
 /// (<https://www.dolthub.com/docs/sql-reference/version-control/querying-history>);
 /// privileges on revision databases are undocumented, so the reader grant
-/// (`SELECT ON kuru.*`) covering `AS OF` is established here only. Dolt 2.3.5.
+/// (`SELECT ON kuru.*`) covering `AS OF` is established here only. Dolt 2.9.1.
 /// If the reader could not use `AS OF`, record checks on read-only opens
 /// would need a root connection.
 #[tokio::test]
@@ -1008,10 +1008,10 @@ async fn as_of_reads_through_main_pool_open_no_revision_connection() -> Result<(
 /// which refuses a longer value.
 ///
 /// Upstream: `ByteLen = 20`, `StringLen = 32`, pattern `^([0-9a-v]{32})$`
-/// (<https://github.com/dolthub/dolt/blob/ad65af6cc937d10fa3c88e2041fed4325968b581/go/store/hash/hash.go#L61-L75>),
+/// (<https://github.com/dolthub/dolt/blob/2ed0f350835d77d1091a6da1a8e03649576549d4/go/store/hash/hash.go#L61-L75>),
 /// alphabet `0123456789abcdefghijklmnopqrstuv`
-/// (<https://github.com/dolthub/dolt/blob/ad65af6cc937d10fa3c88e2041fed4325968b581/go/store/hash/base32.go#L26>).
-/// Dolt 2.3.5. If this fails, the record columns must be widened and the
+/// (<https://github.com/dolthub/dolt/blob/2ed0f350835d77d1091a6da1a8e03649576549d4/go/store/hash/base32.go#L26>).
+/// Dolt 2.9.1. If this fails, the record columns must be widened and the
 /// `AS OF` hash check (store.rs `context_summary_source_unchanged`) revised.
 #[tokio::test]
 async fn commit_hash_width_matches_record_columns() -> Result<()> {
@@ -1204,11 +1204,11 @@ fn report(label: &str, entries: &[Entry], hits: &[Hit]) {
 /// out-of-band values is therefore not established by this test.
 ///
 /// Upstream: `repo_state.json` holds head, remotes, backups and branches
-/// (<https://github.com/dolthub/dolt/blob/ad65af6cc937d10fa3c88e2041fed4325968b581/go/libraries/doltcore/env/repo_state.go>);
+/// (<https://github.com/dolthub/dolt/blob/2ed0f350835d77d1091a6da1a8e03649576549d4/go/libraries/doltcore/env/repo_state.go>);
 /// storage is content-addressed
 /// (<https://www.dolthub.com/blog/2024-10-28-dolt-anatomy/>); stopped-server
 /// file copies are the documented backup method
-/// (<https://www.dolthub.com/docs/sql-reference/server/backups>). Dolt 2.3.5.
+/// (<https://www.dolthub.com/docs/sql-reference/server/backups>). Dolt 2.9.1.
 /// If a needle is found, the template producer must refuse those bytes and
 /// the capture must be rewritten or produced elsewhere.
 #[tokio::test]
@@ -1669,7 +1669,7 @@ async fn column_count(pool: &MemoryPool, schema: Option<&str>) -> Result<i64> {
 /// Upstream: system tables and `AS OF` as cited on S3 and S4;
 /// `SHOW CREATE TABLE ... AS OF` and `SHOW TABLES AS OF`
 /// (<https://www.dolthub.com/docs/sql-reference/version-control/querying-history>).
-/// Dolt 2.3.5. Where an equivalent is missing, the record design must bind
+/// Dolt 2.9.1. Where an equivalent is missing, the record design must bind
 /// that fact at publication time instead of re-deriving it on open, or
 /// compare `SHOW CREATE TABLE ... AS OF` output with the expected definitions.
 #[tokio::test]

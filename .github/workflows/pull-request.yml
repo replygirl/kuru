@@ -94,7 +94,7 @@ jobs:
           save-if: "false"
       - name: Prepare selected lint components
         if: runner.os == 'Linux' && matrix.batch.id == 1 && (contains(needs.plan.outputs.checks, ':lint') || contains(needs.plan.outputs.checks, 'format:code'))
-        run: rustup component add clippy rustfmt --toolchain 1.99.0
+        run: rustup component add clippy rustfmt --toolchain 1.101.0
       - name: Install app-owned documentation tools
         if: runner.os == 'Linux' && matrix.batch.id == 1 && contains(needs.plan.outputs.checks, 'docs:check')
         run: mise run //apps/kuru-docs:setup:tools
@@ -111,7 +111,7 @@ jobs:
         env:
           CHECKS: ${{ needs.plan.outputs.checks }}
         run: |
-          rustup component add clippy --toolchain 1.99.0
+          rustup component add clippy --toolchain 1.101.0
           read -ra tasks <<< "$CHECKS"
           for task in "${tasks[@]}"; do
             case "$task" in //apps/*:lint|//packages/*:lint) mise run "$task" ;; esac
@@ -181,7 +181,7 @@ jobs:
         id: instrument
         run: |
           mise install aqua:taiki-e/cargo-llvm-cov
-          rustup component add llvm-tools-preview --toolchain 1.99.0
+          rustup component add llvm-tools-preview --toolchain 1.101.0
           cov="$(mise bin-paths aqua:taiki-e/cargo-llvm-cov)/cargo-llvm-cov"
           "$cov" llvm-cov show-env --sh > "$RUNNER_TEMP/test-profile.sh"
       - name: Ensure an isolated X11 display for clipboard tests

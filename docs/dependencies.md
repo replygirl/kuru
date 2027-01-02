@@ -2,32 +2,31 @@
 
 The audit uses the crates.io sparse registry, npm registry and upstream GitHub release metadata. Direct dependencies are exactly pinned; lockfiles resolve their compatible transitive dependencies. Rust dependencies use stable releases. The docs app follows cospec's VitePress 2 preview architecture and pins the latest available alpha explicitly.
 
-The Dolt change checked SQLx 0.9.0, UUID 1.26.1 and full Dolt 2.3.3 on
-2026-09-10. The memory package's catalog records the measured native archive,
-executable and license digests for each cataloged target. The Windows change
-also pins the native API bindings, strict ZIP codec and ConPTY test driver below.
-The bundled engine moved to full Dolt 2.3.4 (release commit `373301a5`) on
-2026-09-27 for its `journal_writer` bootstrap fix on cancelled contexts
-([dolthub/dolt#11796](https://github.com/dolthub/dolt/pull/11796)) and its
-manifest-root preservation during automatic garbage collection
-([dolthub/dolt#11747](https://github.com/dolthub/dolt/issues/11747)). The four
-upstream archives were re-pinned from the v2.3.4 release assets; their
-`LICENSES` payload is byte-identical to 2.3.3. The Windows arm64 entry builds
-from Go module `v0.40.5-0.20260914203517-373301a56c9a`, and its archive pins
-are committed from the reproducible linux-x64 build.
-It moved to full Dolt 2.3.5 (release commit `ad65af6c`) on 2026-09-27
-because 2.3.5 is the current upstream release (published 2026-09-16); its
-release notes contain nothing aimed at the storage path, and it is not
-claimed to fix the macOS uncertain-write failure, which already recurred on
-2.3.4. The four upstream archives were re-pinned from the v2.3.5 release
-assets; their `LICENSES` payload is byte-identical to 2.3.4. The Windows
-arm64 entry builds from Go module `v0.40.5-0.20260916160725-ad65af6cc937`,
-and its archive pins come from the reproducible linux-x64 build.
+## Bundled engine
+
+The [Dolt 2.9.1 release](https://github.com/dolthub/dolt/releases/tag/v2.9.1)
+resolves to commit `2ed0f350835d77d1091a6da1a8e03649576549d4`. The memory
+package's [manifest](../packages/kuru-memory/support/dolt-assets.json) records
+the original macOS Arm64, Linux x64 and Arm64, and Windows x64 archives.
+All four carry the same 1,216,684-byte LICENSES payload. The release digest
+check passed for each asset. GitHub returned no public attestation listing
+for those digests.
+
+The Windows Arm64 build uses Dolt Go module
+`v0.40.5-0.20261224014824-2ed0f350835d`, Go 1.27.5, ICU 79.1 and
+llvm-mingw 20261215 (Clang 23.1.8) on Linux x64. See the
+[upstream checks and reproducibility procedure](development.md#check-an-upstream-engine-pin-refresh).
+Dolt 2.7 changed the format of persisted schema conflict artifacts. Older
+engines cannot read those artifacts. Protect the original store when
+testing upgrades and restores.
+
+## Application assets
+
 The offline tokenizer addition checked `tiktoken-rs` 0.12.0 on 2026-09-22;
 its embedded `o200k_base.tiktoken` SHA-256 matches [OpenAI's published
 asset hash](https://github.com/openai/tiktoken/blob/main/tiktoken_ext/openai_public.py),
 `446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d`.
-The 0.12.1 update, checked on 2026-09-26, embeds the same asset bytes and MIT
+The 0.12.2 update, checked on 2027-01-02, embeds the same asset bytes and MIT
 license. The connector package carries the crate and asset MIT attributions in
 `THIRD_PARTY_NOTICES.md`.
 
@@ -43,7 +42,7 @@ records that edge for every target.
 
 ## Rust dependencies
 
-Both Linux credential paths share `zbus` 6.12.0, verified on 2026-12-31 for
+Both Linux credential paths share `zbus` 6.12.0, verified on 2027-01-02 for
 x86_64 and Arm64. It addresses
 [RUSTSEC-2026-0752](https://github.com/RustSec/advisory-db/blob/main/crates/zbus/RUSTSEC-2026-0752.md)
 and retains the fixes for
@@ -59,55 +58,109 @@ When refreshing these pins, check that the adapter and the noninteractive
 client still share one patched D-Bus dependency. Existing credential names
 and record formats are unchanged.
 
-The December 6 release audit refresh updates the affected ZIP, SQLite, TLS,
-URL, Markdown and MCP dependency paths. `Cargo.lock` records `ctutils` 0.4.9,
-`libsqlite3-sys` 0.40.0, `pulldown-cmark` 0.13.6, `rmcp` 3.12.1,
-`rustls` 0.23.48, `rustls-webpki` 0.103.17 and `webpki-root-certs` 1.0.12.
+On 2027-01-02 all 92 external workspace dependencies matched the latest
+stable, non-yanked releases in the crates.io index.
 
-| Dependency | Latest stable pin | Registry |
+Local permission review uses `tokenizers` 1.0.1 with support for converting
+the pinned v1 JSON, BPE, normalization and regex splitting. Candle still
+requires `tokenizers` 0.23, so both releases appear in the lock. The CLI
+uses the matching 8.0.0 releases of the usage libraries. Speech notices include
+the revised Flite code and data attributions from `flite-rs` 0.3.1.
+
+| Dependency | Stable pin | Registry |
 | --- | --- | --- |
-| `anyhow` | `1.0.104` | [sparse index](https://index.crates.io/an/yh/anyhow) |
-| `async-trait` | `0.1.92` | [sparse index](https://index.crates.io/as/yn/async-trait) |
-| `serde` | `1.0.229` | [sparse index](https://index.crates.io/se/rd/serde) |
-| `serde_json` | `1.0.157` | [sparse index](https://index.crates.io/se/rd/serde_json) |
-| `toml` | `1.1.6+spec-1.1.0` | [sparse index](https://index.crates.io/to/ml/toml) |
-| `rusqlite` | `0.43.0` | [sparse index](https://index.crates.io/ru/sq/rusqlite) |
-| `uuid` | `1.27.0` | [sparse index](https://index.crates.io/uu/id/uuid) |
-| `sqlx` | `0.9.0` | [sparse index](https://index.crates.io/sq/lx/sqlx) |
-| `sha2` | `0.11.0` | [sparse index](https://index.crates.io/sh/a2/sha2) |
-| `tokio` | `1.53.2` | [sparse index](https://index.crates.io/to/ki/tokio) |
-| `reqwest` | `0.13.5` | [sparse index](https://index.crates.io/re/qw/reqwest) |
-| `tiktoken-rs` | `0.12.1` | [sparse index](https://index.crates.io/ti/kt/tiktoken-rs) |
+| `anyhow` | `1.0.106` | [sparse index](https://index.crates.io/an/yh/anyhow) |
+| `apple-native-keyring-store` | `1.0.3` | [sparse index](https://index.crates.io/ap/pl/apple-native-keyring-store) |
+| `async-trait` | `0.1.96` | [sparse index](https://index.crates.io/as/yn/async-trait) |
+| `axum` | `0.8.9` | [sparse index](https://index.crates.io/ax/um/axum) |
+| `base64` | `0.23.1` | [sparse index](https://index.crates.io/ba/se/base64) |
 | `candle-core` | `0.11.1` | [sparse index](https://index.crates.io/ca/nd/candle-core) |
 | `candle-nn` | `0.11.1` | [sparse index](https://index.crates.io/ca/nd/candle-nn) |
-| `tokenizers` | `0.23.2` | [sparse index](https://index.crates.io/to/ke/tokenizers) |
-| `rayon` | `1.12.0` | [sparse index](https://index.crates.io/ra/yo/rayon) |
-| `futures` | `0.3.34` | [sparse index](https://index.crates.io/fu/tu/futures) |
-| `axum` | `0.8.9` | [sparse index](https://index.crates.io/ax/um/axum) |
-| `tower` | `0.5.3` | [sparse index](https://index.crates.io/to/we/tower) |
-| `ratatui` | `0.30.2` | [sparse index](https://index.crates.io/ra/ta/ratatui) |
-| `crossterm` | `0.29.0` | [sparse index](https://index.crates.io/cr/os/crossterm) |
-| `clap` | `4.6.7` | [sparse index](https://index.crates.io/cl/ap/clap) |
-| `tempfile` | `3.27.0` | [sparse index](https://index.crates.io/te/mp/tempfile) |
-| `unicode-width` | `0.2.2` | [sparse index](https://index.crates.io/un/ic/unicode-width) |
-| `similar` | `3.3.0` | [sparse index](https://index.crates.io/si/mi/similar) |
-| `pulldown-cmark` | `0.13.6` | [sparse index](https://index.crates.io/pu/ll/pulldown-cmark) |
-| `url` | `2.5.9` | [sparse index](https://index.crates.io/3/u/url) |
-| `cap-std` | `4.0.3` | [sparse index](https://index.crates.io/ca/p-/cap-std) |
 | `cap-fs-ext` | `4.0.3` | [sparse index](https://index.crates.io/ca/p-/cap-fs-ext) |
-| `nix` | `0.31.3` | [sparse index](https://index.crates.io/3/n/nix) |
-| `base64` | `0.23.1` | [sparse index](https://index.crates.io/ba/se/base64) |
-| `rustix` | `1.1.5` | [sparse index](https://index.crates.io/ru/st/rustix) |
-| `vt100` | `0.16.2` | [sparse index](https://index.crates.io/vt/10/vt100) |
-| `tar` | `0.4.46` | [sparse index](https://index.crates.io/3/t/tar) |
-| `flate2` | `1.1.10` | [sparse index](https://index.crates.io/fl/at/flate2) |
-| `zip` | `9.9.0` | [sparse index](https://index.crates.io/3/z/zip) |
-| `crc32fast` | `1.5.2` | [sparse index](https://index.crates.io/cr/c3/crc32fast) |
-| `windows-sys` | `0.61.2` | [sparse index](https://index.crates.io/wi/nd/windows-sys) |
-| `portable-pty` (Windows terminal tests) | `0.9.0` | [sparse index](https://index.crates.io/po/rt/portable-pty) |
-| `scraper` | `0.27.0` | [sparse index](https://index.crates.io/sc/ra/scraper) |
-| `roxmltree` | `0.21.1` | [sparse index](https://index.crates.io/ro/xm/roxmltree) |
-| `jsonschema` (core schema tests) | `0.58.5` | [sparse index](https://index.crates.io/js/on/jsonschema) |
+| `cap-std` | `4.0.3` | [sparse index](https://index.crates.io/ca/p-/cap-std) |
+| `chacha20poly1305` | `0.11.0` | [sparse index](https://index.crates.io/ch/ac/chacha20poly1305) |
+| `clap` | `4.6.10` | [sparse index](https://index.crates.io/cl/ap/clap) |
+| `crc32fast` | `1.5.6` | [sparse index](https://index.crates.io/cr/c3/crc32fast) |
+| `crossterm` | `0.29.0` | [sparse index](https://index.crates.io/cr/os/crossterm) |
+| `flatbuffers` | `26.12.11` | [sparse index](https://index.crates.io/fl/at/flatbuffers) |
+| `flate2` | `1.2.0` | [sparse index](https://index.crates.io/fl/at/flate2) |
+| `flite-rs` | `0.3.1` | [sparse index](https://index.crates.io/fl/it/flite-rs) |
+| `futures` | `0.3.34` | [sparse index](https://index.crates.io/fu/tu/futures) |
+| `getrandom` | `0.4.4` | [sparse index](https://index.crates.io/ge/tr/getrandom) |
+| `grep-matcher` | `0.1.10` | [sparse index](https://index.crates.io/gr/ep/grep-matcher) |
+| `grep-regex` | `0.1.15` | [sparse index](https://index.crates.io/gr/ep/grep-regex) |
+| `grep-searcher` | `0.1.18` | [sparse index](https://index.crates.io/gr/ep/grep-searcher) |
+| `hmac` | `0.13.0` | [sparse index](https://index.crates.io/hm/ac/hmac) |
+| `httpdate` | `1.0.4` | [sparse index](https://index.crates.io/ht/tp/httpdate) |
+| `ignore` | `0.4.35` | [sparse index](https://index.crates.io/ig/no/ignore) |
+| `image` | `0.25.10` | [sparse index](https://index.crates.io/im/ag/image) |
+| `jsonschema` | `0.68.0` | [sparse index](https://index.crates.io/js/on/jsonschema) |
+| `keyring-core` | `1.1.1` | [sparse index](https://index.crates.io/ke/yr/keyring-core) |
+| `landlock` | `0.4.8` | [sparse index](https://index.crates.io/la/nd/landlock) |
+| `mac-stat` | `1.1.0` | [sparse index](https://index.crates.io/ma/c-/mac-stat) |
+| `maudio` | `0.1.16` | [sparse index](https://index.crates.io/ma/ud/maudio) |
+| `nix` | `0.32.0` | [sparse index](https://index.crates.io/3/n/nix) |
+| `objc2` | `0.6.5` | [sparse index](https://index.crates.io/ob/jc/objc2) |
+| `objc2-app-kit` | `0.3.2` | [sparse index](https://index.crates.io/ob/jc/objc2-app-kit) |
+| `objc2-foundation` | `0.3.2` | [sparse index](https://index.crates.io/ob/jc/objc2-foundation) |
+| `portable-pty` | `0.9.0` | [sparse index](https://index.crates.io/po/rt/portable-pty) |
+| `proc-macro2` | `1.0.113` | [sparse index](https://index.crates.io/pr/oc/proc-macro2) |
+| `pulldown-cmark` | `0.13.6` | [sparse index](https://index.crates.io/pu/ll/pulldown-cmark) |
+| `ratatui` | `0.30.2` | [sparse index](https://index.crates.io/ra/ta/ratatui) |
+| `rayon` | `1.12.0` | [sparse index](https://index.crates.io/ra/yo/rayon) |
+| `rcgen` | `0.14.12` | [sparse index](https://index.crates.io/rc/ge/rcgen) |
+| `regex` | `1.13.2` | [sparse index](https://index.crates.io/re/ge/regex) |
+| `reqwest` | `0.13.6` | [sparse index](https://index.crates.io/re/qw/reqwest) |
+| `roest-whisper` | `0.2.0` | [sparse index](https://index.crates.io/ro/es/roest-whisper) |
+| `roxmltree` | `0.21.3` | [sparse index](https://index.crates.io/ro/xm/roxmltree) |
+| `rusqlite` | `0.44.0` | [sparse index](https://index.crates.io/ru/sq/rusqlite) |
+| `rustix` | `1.1.7` | [sparse index](https://index.crates.io/ru/st/rustix) |
+| `rustls-native-certs` | `0.8.5` | [sparse index](https://index.crates.io/ru/st/rustls-native-certs) |
+| `scraper` | `0.29.0` | [sparse index](https://index.crates.io/sc/ra/scraper) |
+| `seccompy` | `0.1.1` | [sparse index](https://index.crates.io/se/cc/seccompy) |
+| `secret-service` | `6.0.0` | [sparse index](https://index.crates.io/se/cr/secret-service) |
+| `security-framework` | `3.7.0` | [sparse index](https://index.crates.io/se/cu/security-framework) |
+| `serde` | `1.0.230` | [sparse index](https://index.crates.io/se/rd/serde) |
+| `serde_json` | `1.0.158` | [sparse index](https://index.crates.io/se/rd/serde_json) |
+| `serde_yaml_ng` | `0.10.0` | [sparse index](https://index.crates.io/se/rd/serde_yaml_ng) |
+| `sha2` | `0.11.3` | [sparse index](https://index.crates.io/sh/a2/sha2) |
+| `shell-words` | `1.1.1` | [sparse index](https://index.crates.io/sh/el/shell-words) |
+| `similar` | `3.3.0` | [sparse index](https://index.crates.io/si/mi/similar) |
+| `sqlx` | `0.9.1` | [sparse index](https://index.crates.io/sq/lx/sqlx) |
+| `sqlx-core` | `0.9.1` | [sparse index](https://index.crates.io/sq/lx/sqlx-core) |
+| `symphonia` | `0.6.1` | [sparse index](https://index.crates.io/sy/mp/symphonia) |
+| `symphonia-opus` | `0.1.3` | [sparse index](https://index.crates.io/sy/mp/symphonia-opus) |
+| `syn` | `3.0.15` | [sparse index](https://index.crates.io/3/s/syn) |
+| `sysinfo` | `0.40.5` | [sparse index](https://index.crates.io/sy/si/sysinfo) |
+| `tar` | `0.4.47` | [sparse index](https://index.crates.io/3/t/tar) |
+| `tempfile` | `3.27.0` | [sparse index](https://index.crates.io/te/mp/tempfile) |
+| `tiktoken-rs` | `0.12.2` | [sparse index](https://index.crates.io/ti/kt/tiktoken-rs) |
+| `time` | `0.3.55` | [sparse index](https://index.crates.io/ti/me/time) |
+| `tokenizers` | `1.0.1` | [sparse index](https://index.crates.io/to/ke/tokenizers) |
+| `tokio` | `1.55.1` | [sparse index](https://index.crates.io/to/ki/tokio) |
+| `tokio-rustls` | `0.26.6` | [sparse index](https://index.crates.io/to/ki/tokio-rustls) |
+| `tokio-tungstenite` | `0.30.0` | [sparse index](https://index.crates.io/to/ki/tokio-tungstenite) |
+| `toml` | `1.2.3` | [sparse index](https://index.crates.io/to/ml/toml) |
+| `tower` | `0.5.3` | [sparse index](https://index.crates.io/to/we/tower) |
+| `tracing` | `0.1.45` | [sparse index](https://index.crates.io/tr/ac/tracing) |
+| `tracing-subscriber` | `0.3.24` | [sparse index](https://index.crates.io/tr/ac/tracing-subscriber) |
+| `unicode-normalization` | `0.1.26` | [sparse index](https://index.crates.io/un/ic/unicode-normalization) |
+| `unicode-segmentation` | `1.14.0` | [sparse index](https://index.crates.io/un/ic/unicode-segmentation) |
+| `unicode-width` | `0.2.3` | [sparse index](https://index.crates.io/un/ic/unicode-width) |
+| `url` | `2.5.9` | [sparse index](https://index.crates.io/3/u/url) |
+| `usage-argv` | `8.0.0` | [sparse index](https://index.crates.io/us/ag/usage-argv) |
+| `usage-cli` | `8.0.0` | [sparse index](https://index.crates.io/us/ag/usage-cli) |
+| `usage-lib` | `8.0.0` | [sparse index](https://index.crates.io/us/ag/usage-lib) |
+| `uuid` | `1.30.1` | [sparse index](https://index.crates.io/uu/id/uuid) |
+| `vt100` | `0.18.1` | [sparse index](https://index.crates.io/vt/10/vt100) |
+| `windows-native-keyring-store` | `1.1.0` | [sparse index](https://index.crates.io/wi/nd/windows-native-keyring-store) |
+| `windows-sys` | `0.101.0` | [sparse index](https://index.crates.io/wi/nd/windows-sys) |
+| `wl-clipboard-rs` | `0.9.5` | [sparse index](https://index.crates.io/wl/-c/wl-clipboard-rs) |
+| `x11rb` | `0.14.0` | [sparse index](https://index.crates.io/x1/1r/x11rb) |
+| `zbus` | `6.12.0` | [sparse index](https://index.crates.io/zb/us/zbus) |
+| `zbus-secret-service-keyring-store` | `2.1.1` | [sparse index](https://index.crates.io/zb/us/zbus-secret-service-keyring-store) |
+| `zeroize` | `1.9.2` | [sparse index](https://index.crates.io/ze/ro/zeroize) |
+| `zip` | `9.10.1` | [sparse index](https://index.crates.io/3/z/zip) |
 
 ## Development tools
 
@@ -117,7 +170,7 @@ Homebrew workflow template.
 
 | Tool | Version |
 | --- | --- |
-| `rust` | `1.99.0` |
+| `rust` | `1.101.0` |
 | `github:aligned-team/cospec` | `1.0.2` |
 | `aqua:jdx/hk` | `2.20.0` |
 | `aqua:tamasfe/taplo` | `0.10.0` |
@@ -210,15 +263,13 @@ All actions are pinned to the immutable commit for the latest stable release.
 | `jdx/mise-action` | [`v5.9.1`](https://github.com/jdx/mise-action/releases/tag/v5.9.1) | `bc30249b41c81d3b2b854c6d75811b645312ae9f` |
 | `Swatinem/rust-cache` | [`v2.9.3`](https://github.com/Swatinem/rust-cache/releases/tag/v2.9.3) | `d1527c8f67ef9af357290475d4af4b0fab8f12e0` |
 
-The reqwest 0.13 upgrade changes its TLS feature name to `rustls`; the capability filesystem crates move together to 4.0.3. Rust 1.99.0 is shared by mise and rust-toolchain.toml. Re-run format, lint, protocol tests and coverage after future updates instead of assuming minor version changes are compatible.
-
 ## Upstream transitive constraints
 
-All direct Rust pins are the latest stable releases. Cargo's full update resolves
-transitives to the latest compatible releases. Latest Axum 0.8.9 pins
-`matchit = 0.8.4` exactly, preventing 0.8.6; a `cargo update --precise` probe
-confirmed this constraint. The lockfile retains the supported resolution rather
-than overriding an upstream requirement with an unreviewed fork.
+Cargo 1.101.0 resolved the highest compatible transitive versions for the
+workspace minimum of Rust 1.98. The resolver reported six newer releases
+outside upstream constraints. Axum 0.8.9 pins `matchit` to 0.8.4, and
+`tk-encode` 0.1.1 requires the 2.3 series of ICU normalizer and properties
+crates, which also constrains their data and collections crates.
 
 Ratatui enables only its Crossterm 0.29 backend and layout cache. Disabling
 unused default widgets/backends removed the older optional termwiz/sha2 and

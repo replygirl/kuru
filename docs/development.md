@@ -12,7 +12,7 @@ real candidate. See [release signing and Homebrew](release.md#native-signing-set
 
 For full maintainer setup use mise 2026.12.23 or newer so locked npm tasks
 recognize the checksum option. CI uses 2027.1.0.
-Install pinned tooling with `mise install`, then run `mise run setup`. Rust 1.99.0
+Install pinned tooling with `mise install`, then run `mise run setup`. Rust 1.101.0
 is declared in both mise and rust-toolchain.toml. Cargo.lock pins runtime
 transitives. The [dependency audit](dependencies.md) records latest stable
 versions and the exact upstream constraints on transitive updates. mise.lock contains platform-specific tool URLs and checksums.
@@ -375,7 +375,7 @@ mapped and the most covered lines of any of its instantiations. Summed profiles
 cannot be recombined from per-file LCOV, so each partition also writes
 `coverage-lines.json`: every instantiation's source file, name, group location
 and mapped and covered lines, derived from its full `llvm-cov export` JSON with
-a port of llvm-cov's line statistics (originally LLVM 22.1.8; the Rust 1.99 toolchain supplies LLVM 23.1.1). Before its receipt is written the partition runs
+a port of llvm-cov's line statistics (originally LLVM 22.1.8; the Rust 1.101 toolchain supplies LLVM 23.1.8). Before its receipt is written the partition runs
 cargo-llvm-cov's `--json --summary-only` report over the same profiles and
 requires the export to reproduce it exactly, per file and in total; a mismatch
 fails the partition, names the first mismatching files and keeps the summary in
@@ -1700,7 +1700,7 @@ otherwise it prints and asserts a not-run result. Setting
 `KURU_ENGINE_CONTRACT_REQUIRE_CROSS_OS=1` turns that not-run result into a
 failure, for a job that consumes such a capture.
 
-Development and test builds optimize the pinned SHA-2 0.11.0 dependency to
+Development and test builds optimize the pinned SHA-2 0.11.3 dependency to
 keep full-executable verification responsive. Update the workspace profile
 selector alongside any SHA-2 version change.
 
@@ -1793,9 +1793,9 @@ macro-generated exceptions or flags supplied outside the repository.
 ## Lint configuration and Windows-target lint
 
 The root `clippy.toml` is the workspace's only Clippy configuration. Clippy
-1.99.0 searches `CLIPPY_CONF_DIR`, else the package directory, and walks up to
+1.101.0 searches `CLIPPY_CONF_DIR`, else the package directory, and walks up to
 the first directory holding `clippy.toml` or `.clippy.toml`
-([Clippy 1.99.0 configuration](https://github.com/rust-lang/rust/blob/1.99.0/src/tools/clippy/book/src/configuration.md)).
+([Clippy 1.101.0 configuration](https://github.com/rust-lang/rust/blob/1.101.0/src/tools/clippy/book/src/configuration.md)).
 A package-level file would therefore replace the root file and drop its bans.
 
 The file bans methods through
@@ -1850,7 +1850,7 @@ on Unix skips them. Every package with such code owns a `lint:windows` task. It
 runs Clippy for `x86_64-pc-windows-msvc` with warnings as errors, and the root
 `lint:windows` aggregates those tasks. Install the target first with
 `mise run setup`, or with
-`rustup target add x86_64-pc-windows-msvc --toolchain 1.99.0`.
+`rustup target add x86_64-pc-windows-msvc --toolchain 1.101.0`.
 
 Off Windows, the tasks point `CC_x86_64_pc_windows_msvc` and
 `AR_x86_64_pc_windows_msvc` at stand-ins in `packages/kuru-delivery/support`.

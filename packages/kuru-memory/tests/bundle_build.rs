@@ -308,7 +308,7 @@ fn standard_macos_temporary_directory_aliases_remain_valid_build_locations() {
         .unwrap();
     let manifest_path = temporary.path().join("manifest.json");
     fs::write(&manifest_path, MANIFEST).unwrap();
-    assert_eq!(Manifest::load(&manifest_path).unwrap().version, "2.3.5");
+    assert_eq!(Manifest::load(&manifest_path).unwrap().version, "2.9.1");
     let nested = temporary.path().join("nested-link");
     symlink(temporary.path(), &nested).unwrap();
     assert!(Manifest::load(&nested.join("manifest.json")).is_err());
@@ -386,7 +386,7 @@ fn pinned_built(valid: &Value) -> Value {
     asset["archive_sha256"] = json!("c".repeat(64));
     asset["executable_bytes"] = json!(118_142_976);
     asset["executable_sha256"] = json!("e".repeat(64));
-    asset["expanded_bytes"] = json!(118_142_976 + 1_212_811 + notices);
+    asset["expanded_bytes"] = json!(118_142_976 + 1_216_684 + notices);
     pinned
 }
 
@@ -406,9 +406,9 @@ fn committed_manifest_is_schema_two_with_one_pinned_built_entry() {
     assert!(asset.url.is_none());
     let build = asset.build.as_ref().unwrap();
     assert_eq!(build.host, "linux-x64");
-    assert_eq!(build.sources.icu.version, "78.3");
-    assert_eq!(build.toolchain.go.version, "go1.27.1");
-    assert_eq!(build.toolchain.llvm_mingw.version, "20260922");
+    assert_eq!(build.sources.icu.version, "79.1");
+    assert_eq!(build.toolchain.go.version, "go1.27.5");
+    assert_eq!(build.toolchain.llvm_mingw.version, "20261215");
     let names: Vec<_> = asset.notices().iter().map(|notice| &*notice.name).collect();
     assert_eq!(
         names,
@@ -418,11 +418,11 @@ fn committed_manifest_is_schema_two_with_one_pinned_built_entry() {
     assert_eq!(asset.notices()[1].from, NoticeSource::LlvmMingw);
     assert_eq!(
         build.sources.dolt.version,
-        "v0.40.5-0.20260916160725-ad65af6cc937"
+        "v0.40.5-0.20261224014824-2ed0f350835d"
     );
     assert_eq!(
         build.sources.dolt.sum,
-        "h1:Gr3gztfxO/h2IDl3N6rVmzVDbt5wYe2FKF0tWWMIlGU="
+        "h1:3dw1NJ7rDhLdmxaI5Wx7LcPzOVZTOi8Q7smlajaIYBY="
     );
     // The Dolt 2.3.5 pins observed by the reproducible linux-x64 CI build.
     let pins = asset.pins().unwrap();
@@ -495,7 +495,7 @@ fn pinned_built_asset_is_catalogued_with_its_notices() {
     let resized = with(
         &pinned,
         "/assets/4/expanded_bytes",
-        json!(118_142_976 + 1_212_811),
+        json!(118_142_976 + 1_216_684),
     );
     assert!(parse_error(&resized).contains("payload sizes"));
     // A pinned archive cannot carry unpinned notices.
@@ -607,7 +607,7 @@ fn schema_two_provenance_build_and_notice_rules_fail_closed() {
             with(
                 &valid,
                 "/assets/4/build/toolchain/go/version",
-                json!("1.27.1"),
+                json!("1.27.5"),
             ),
             "invalid Go toolchain pin",
         ),

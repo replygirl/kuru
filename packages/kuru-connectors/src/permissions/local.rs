@@ -19,7 +19,7 @@ use std::{
     },
     time::Duration,
 };
-use tokenizers::Tokenizer;
+use tokenizers::{DecodeOptions, EncodeOptions, Tokenizer};
 use tokio::{sync::Mutex, time::Instant};
 use weights::ModelWeights;
 
@@ -156,7 +156,7 @@ struct Loaded {
 impl Loaded {
     fn load((info, bytes): (kuru_platform::fs::FileInfo, Vec<u8>)) -> Result<Self> {
         let (gguf, vocab) = files::split(&bytes);
-        let tokenizer = Tokenizer::from_bytes(vocab)
+        let tokenizer = tokenizers::from_bytes(vocab)
             .map_err(|_| anyhow::anyhow!("invalid local reviewer vocabulary"))?;
         ensure!(
             tokenizer.get_truncation().is_none(),
@@ -194,9 +194,13 @@ impl Loaded {
     fn score(&self, prompt: &str) -> Result<Assessment> {
         let tokens = self
             .tokenizer
-            .encode(prompt, false)
+            .encode(prompt, &EncodeOptions::no_specials())
+            .wait()
             .map_err(|_| anyhow::anyhow!("review tokenization failed"))?;
-        let ids = tokens.get_ids();
+        let [encoding] = tokens.as_slice() else {
+            anyhow::bail!("expected a single review prompt");
+        };
+        let ids = encoding.ids();
         if ids.is_empty() || ids.len() > MAX_INPUT {
             return Ok(Assessment::new(Judgment::Ask));
         }
@@ -221,7 +225,7 @@ fn decode(weights: &ModelWeights, tokenizer: &Tokenizer, ids: &[u32]) -> Result<
         let token = u32::try_from(winner)?;
         output.push(token);
         let label = tokenizer
-            .decode(&output, false)
+            .decode(&output, &DecodeOptions::keep_specials())
             .map_err(|_| anyhow::anyhow!("invalid review output"))?;
         if let Some(decision) = verdict(&label, probability) {
             judgment = decision;

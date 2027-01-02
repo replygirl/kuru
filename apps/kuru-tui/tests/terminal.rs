@@ -6069,7 +6069,7 @@ fn real_pty_marker_lines_never_share_a_row_with_the_sentence() -> Result<()> {
             "{event} did not precede {sentence:?}"
         );
     }
-    let mut screen = vt100::Parser::new(35, 120, 0);
+    let mut screen = vt100::Parser::new(35_u16.try_into().unwrap(), 120_u16.try_into().unwrap(), 0);
     screen.process(startup);
     let rows: Vec<String> = screen
         .screen()

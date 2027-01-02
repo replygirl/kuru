@@ -217,10 +217,10 @@ impl Runner for FakeRunner {
                     behavior
                         .go_version
                         .clone()
-                        .unwrap_or_else(|| "go version go1.27.1 linux/amd64\n".into()),
+                        .unwrap_or_else(|| "go version go1.27.5 linux/amd64\n".into()),
                 ),
                 "clang version" => success(behavior.clang.clone().unwrap_or_else(|| {
-                    "clang version 23.1.2 (https://github.com/llvm/llvm-project abc)\nTarget: aarch64-w64-windows-gnu\n".into()
+                    "clang version 23.1.8 (https://github.com/llvm/llvm-project abc)\nTarget: aarch64-w64-windows-gnu\n".into()
                 })),
                 "go mod download" => {
                     assert_eq!(environment["GOFLAGS"], "-mod=mod -modcacherw");
@@ -233,7 +233,7 @@ impl Runner for FakeRunner {
                     fs::write(
                         directory.join("cmd/dolt/doltversion/version.go"),
                         behavior.version_go.clone().unwrap_or_else(|| {
-                            "package doltversion\n\nconst (\n\tVersion = \"2.3.5\"\n)\n".into()
+                            "package doltversion\n\nconst (\n\tVersion = \"2.9.1\"\n)\n".into()
                         }),
                     )
                     .unwrap();
@@ -246,7 +246,7 @@ impl Runner for FakeRunner {
                         json!({
                             "Path": path,
                             "Version": version,
-                            "Sum": behavior.sum.clone().unwrap_or_else(|| "h1:Gr3gztfxO/h2IDl3N6rVmzVDbt5wYe2FKF0tWWMIlGU=".into()),
+                            "Sum": behavior.sum.clone().unwrap_or_else(|| "h1:3dw1NJ7rDhLdmxaI5Wx7LcPzOVZTOi8Q7smlajaIYBY=".into()),
                             "Dir": directory,
                         })
                         .to_string(),
@@ -424,7 +424,7 @@ async fn unpinned_build_reports_pins_and_writes_the_exact_manifest_layout() {
     assert!(!report.verified);
     assert!(report.pins.authoritative);
     assert!(summary(&report).contains("unpinned: pin verification not yet possible"));
-    assert_eq!(report.pins.go_version, "go version go1.27.1 linux/amd64");
+    assert_eq!(report.pins.go_version, "go version go1.27.5 linux/amd64");
     assert_eq!(
         report.pins.imports,
         [
@@ -699,7 +699,7 @@ async fn unpinned_asset_requires_print_pins_and_override_is_non_authoritative() 
     options.host = MACOS;
     options.host_override = true;
     let behavior = Behavior {
-        go_version: Some("go version go1.27.1 darwin/arm64\n".into()),
+        go_version: Some("go version go1.27.5 darwin/arm64\n".into()),
         ..Behavior::default()
     };
     let report = fixture.run(&options, behavior.clone()).await.unwrap();
@@ -708,7 +708,7 @@ async fn unpinned_asset_requires_print_pins_and_override_is_non_authoritative() 
     assert!(summary(&report).contains("non-authoritative host override"));
     // The authoritative host requires the exact linux/amd64 toolchain.
     let message = error(fixture.run(&fixture.options("exact"), behavior).await);
-    assert!(message.contains("the recipe pins go1.27.1"), "{message}");
+    assert!(message.contains("the recipe pins go1.27.5"), "{message}");
     // A pre-existing work directory is never reused.
     let message = error(
         fixture
@@ -730,15 +730,15 @@ async fn tampered_or_mismatched_inputs_fail_closed() {
                 go_version: Some("go version go1.27.0 linux/amd64".into()),
                 ..Behavior::default()
             },
-            "the recipe pins go1.27.1",
+            "the recipe pins go1.27.5",
         ),
         (
             "clang",
             Behavior {
-                clang: Some("clang version 23.1.20 (fork)".into()),
+                clang: Some("clang version 23.1.80 (fork)".into()),
                 ..Behavior::default()
             },
-            "the recipe pins clang 23.1.2",
+            "the recipe pins clang 23.1.8",
         ),
         (
             "sum",
@@ -754,7 +754,7 @@ async fn tampered_or_mismatched_inputs_fail_closed() {
                 version_go: Some("const Version = \"2.3.4\"".into()),
                 ..Behavior::default()
             },
-            "does not declare version 2.3.5",
+            "does not declare version 2.9.1",
         ),
         (
             "licenses",

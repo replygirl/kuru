@@ -186,7 +186,7 @@ async fn wait_for_quiescence(root: &Path) -> Result<()> {
             .with_exe(sysinfo::UpdateKind::Always);
         let system = sysinfo::System::new_with_specifics(
             sysinfo::RefreshKind::nothing().with_processes(processes),
-        );
+        )?;
         let live = system
             .processes()
             .iter()

@@ -75,7 +75,7 @@ fn question_frame(terminal: &mut Terminal, present: &[&str], answer: &str) -> Re
                 return false;
             }
             let label = screen
-                .rows(0, screen.size().1)
+                .rows(0, screen.size().1.get())
                 .nth(usize::from(row - 1))
                 .unwrap_or_default();
             let entry = screen

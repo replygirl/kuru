@@ -1849,9 +1849,9 @@ const ENGINE_WARM_UP_TIMEOUT: Duration = Duration::from_secs(100);
 /// down. Every store's supervisor runs Dolt with `DOLT_ROOT_PATH`
 /// `<store>/home/root` (kuru-memory `engine.rs`), and in that root's `.dolt`
 /// Kuru stages Dolt's global config in `staging` (`provision.rs`
-/// `prepare_private_home`, `files.rs` `write_in`) while Dolt v2.3.5 creates
+/// `prepare_private_home`, `files.rs` `write_in`) while Dolt v2.9.1 creates
 /// `eventsData` on every start and `creds` when it keys credentials
-/// (`go/cmd/dolt/dolt.go:464`, `go/libraries/events/file_backed_proc.go:95`,
+/// (`go/cmd/dolt/dolt.go:465`, `go/libraries/events/file_backed_proc.go:104`,
 /// `go/libraries/doltcore/env/paths.go:70`): directories 9 levels down. The
 /// empty offline engine cache `private/<label>/empty-engine-cache` holds a
 /// provisioning stage, `<version>/.install-*/private/probe`, whose probe runs

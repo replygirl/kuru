@@ -49,7 +49,6 @@ required-features = ["test-support"]
 keyring-core.workspace = true
 zeroize.workspace = true
 maudio = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true
@@ -57,6 +56,7 @@ rustix = { workspace = true, features = ["fs", "pipe", "process"] }
 tokio.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+serde_json = { workspace = true, optional = true }
 windows-native-keyring-store.workspace = true
 tokio.workspace = true
 uuid.workspace = true
@@ -108,6 +108,7 @@ portable-pty.workspace = true
 landlock = { workspace = true, optional = true }
 seccompy = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dev-dependencies]
 flatbuffers.workspace = true

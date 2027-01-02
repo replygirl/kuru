@@ -9,7 +9,7 @@ pub fn ready(screen: &vt100::Screen, draft: &str) -> bool {
     }
     let (row, col) = screen.cursor_position();
     // contents() can concatenate the entire frame when ConPTY autowraps.
-    let Some(line) = screen.rows(0, screen.size().1).nth(usize::from(row)) else {
+    let Some(line) = screen.rows(0, screen.size().1.get()).nth(usize::from(row)) else {
         return false;
     };
     let at_caret = |end: usize| line[..end].width() == usize::from(col);
@@ -40,7 +40,7 @@ pub(super) fn wrapped_command(screen: &vt100::Screen, command: &str) -> bool {
     }
     let (row, col) = screen.cursor_position();
     let rows = screen
-        .rows(0, screen.size().1)
+        .rows(0, screen.size().1.get())
         .take(usize::from(row) + 1)
         .collect::<Vec<_>>();
     let wraps = rows
@@ -61,7 +61,9 @@ pub(super) fn wrapped_command(screen: &vt100::Screen, command: &str) -> bool {
     };
     let full = command.len().saturating_sub(tail);
     let width = full / wraps;
-    if width <= tail || width + start > usize::from(screen.size().1) || !full.is_multiple_of(wraps)
+    if width <= tail
+        || width + start > usize::from(screen.size().1.get())
+        || !full.is_multiple_of(wraps)
     {
         return false;
     }
@@ -84,7 +86,8 @@ fn empty_composer_waits_for_cursor_at_placeholder_origin() {
         "What shall we explore or build?",
         "Keep your next thought here…",
     ] {
-        let mut parser = vt100::Parser::new(6, 80, 0);
+        let mut parser =
+            vt100::Parser::new(6_u16.try_into().unwrap(), 80_u16.try_into().unwrap(), 0);
         parser.process(format!("\x1b[4;1H1│ {placeholder}\x1b[?25h").as_bytes());
         assert!(!ready(parser.screen(), ""));
         // Painting the placeholder leaves a visible cursor at its end. Only
@@ -100,7 +103,7 @@ fn empty_composer_waits_for_cursor_at_placeholder_origin() {
 
 #[test]
 fn a_line_number_cannot_acknowledge_a_literal_digit_in_a_draft() {
-    let mut parser = vt100::Parser::new(4, 48, 0);
+    let mut parser = vt100::Parser::new(4_u16.try_into().unwrap(), 48_u16.try_into().unwrap(), 0);
     parser.process(" 1│ ".as_bytes());
     assert!(!ready(parser.screen(), "1"));
     parser.process(b"1");
@@ -111,7 +114,7 @@ fn a_line_number_cannot_acknowledge_a_literal_digit_in_a_draft() {
 
 #[test]
 fn wrapped_commands_must_match_every_fragment_and_the_visible_caret() {
-    let mut parser = vt100::Parser::new(8, 40, 0);
+    let mut parser = vt100::Parser::new(8_u16.try_into().unwrap(), 40_u16.try_into().unwrap(), 0);
     parser.process(
         " 1│ !Set-Con     F2 demo\r\n ↳│ tent f y     F3 high\r\n ↳│ es           F5 Grants"
             .as_bytes(),
