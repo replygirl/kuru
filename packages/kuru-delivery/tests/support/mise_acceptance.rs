@@ -114,6 +114,14 @@ impl Drop for Server {
 fn asset_name() -> String {
     archive::archive_name(VERSION, *TARGET).unwrap()
 }
+
+// When the release lacks this target, mise also checks repo@version tags.
+// Neither spelling names a Kuru release.
+fn fallback_tags() -> [String; 2] {
+    ["kuru", "replygirl%2Fkuru"]
+        .map(|repo| format!("/api/repos/replygirl/kuru/releases/tags/{repo}%40{VERSION}"))
+}
+
 // Simulated numbering follows the target catalog's own order (matching a real
 // GitHub release's asset enumeration), plus one trailing slot for SHA256SUMS.
 // Deriving both ids from the catalog keeps the fixture correct regardless of
@@ -174,7 +182,8 @@ async fn serve(
     {
         serde_json::to_vec(&release(&data)).unwrap()
     } else if method == Method::GET
-        && path == format!("/api/repos/replygirl/kuru/releases/tags/{VERSION}")
+        && (path == format!("/api/repos/replygirl/kuru/releases/tags/{VERSION}")
+            || (data.scenario.missing && fallback_tags().contains(&path)))
         && query.is_none()
     {
         status = StatusCode::NOT_FOUND;
@@ -1028,7 +1037,16 @@ async fn run_archive(
                 "unexpected native mise traffic: {:?}",
                 traffic.rejected
             );
-            if !scenario.missing {
+            if scenario.missing {
+                for tag in fallback_tags() {
+                    ensure!(
+                        traffic.requests.iter().any(|request| {
+                            request.method == Method::GET && request.path == tag
+                        }),
+                        "mise did not check the missing target at {tag}"
+                    );
+                }
+            } else {
                 ensure!(
                     traffic
                         .requests
