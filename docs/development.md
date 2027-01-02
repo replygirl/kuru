@@ -375,9 +375,10 @@ mapped and the most covered lines of any of its instantiations. Summed profiles
 cannot be recombined from per-file LCOV, so each partition also writes
 `coverage-lines.json`: every instantiation's source file, name, group location
 and mapped and covered lines, derived from its full `llvm-cov export` JSON with
-a port of llvm-cov's line statistics (originally LLVM 22.1.8; the Rust 1.101 toolchain supplies LLVM 23.1.8). Before its receipt is written the partition runs
+a port of llvm-cov's line statistics from LLVM 22.1.8. Rust 1.101 ships
+LLVM 23.1.8. Before writing its receipt, the partition runs
 cargo-llvm-cov's `--json --summary-only` report over the same profiles and
-requires the export to reproduce it exactly, per file and in total; a mismatch
+requires the export to reproduce it exactly, per file and in total. A mismatch
 fails the partition, names the first mismatching files and keeps the summary in
 its diagnostics. The receipt carries the export's digest and self-checked
 totals. Every cargo-llvm-cov report re-merges the target's raw profiles, so the
@@ -2536,7 +2537,12 @@ configuration and lockfile. The native test workflow also includes the
 shard's test-profile debug setting. Profile or feature edits can publish
 a fresh seed even when Cargo.lock stays unchanged. The OS and mode prefix
 still allows partial reuse. Before the first build the orchestrator imports
-only allow-listed outputs of non-workspace dependencies. It never imports workspace
+only allow-listed outputs of non-workspace dependencies. With Cargo 1.101,
+the seed groups each package's units under `debug/build/<package>/<16 hex>`.
+Each unit needs `fingerprint` and `out` directories and may include `run`.
+One malformed unit excludes the entire package. Older seeds can still supply
+hash-suffixed entries under `deps`, `build` and `.fingerprint`.
+The orchestrator never imports workspace
 crate artifacts, raw profiles, shard state, supervisor snapshots, links or any
 other entry, and Cargo's own fingerprints rebuild anything stale. On `main`,
 partition 1 exports the seed with the same allow-list after its receipt is
@@ -3788,7 +3794,12 @@ enabled by package test tasks and their dev-dependency edges, so ordinary Cargo
 builds do not include it.
 Runtime/TUI test tasks depend on those fixtures. `mise run //packages/kuru-memory:prefetch` extracts and verifies
 the embedded engine into the shared test cache, then builds or verifies this
-build's store template beside it. Its build dependency prepares
+build's store template beside the supervisor snapshot in the Cargo profile.
+Tests resolve that profile from Cargo's `build/<package>/<16 hex>/out`
+directory, the older `deps` layout or a binary directly in the profile.
+The ordinary suites require the prepared snapshot. Coverage clears the
+snapshot setting and uses the supervisor in its own instrumented profile.
+The prefetch task's build dependency prepares
 the archive as described above, downloading it only when needed and permitted.
 Cold-cache tests
 also exercise first offline extraction, so a populated cache is not a runtime

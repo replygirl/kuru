@@ -1829,17 +1829,33 @@ pub fn warm_blocking() -> Result<()> {
     .map_err(|_| anyhow::anyhow!("the test cache warm-up thread panicked"))?
 }
 
-fn profile(executable: &Path) -> Result<&Path> {
+/// Resolve only Cargo's known test layouts. Never search ancestor directories
+/// for a supervisor or cross from an instrumented profile to an ordinary one.
+pub(crate) fn profile(executable: &Path) -> Result<&Path> {
     let parent = executable
         .parent()
         .context("test executable has no parent")?;
     if parent.file_name().is_some_and(|name| name == "deps") {
-        parent
+        return parent
             .parent()
-            .context("test executable has no profile directory")
-    } else {
-        Ok(parent)
+            .context("test executable has no profile directory");
     }
+    // Cargo 1.100+ places test binaries in build/<package>/<unit hash>/out.
+    if parent.ends_with("out")
+        && let Some(unit) = parent.parent()
+        && let Some(hash) = unit.file_name().and_then(OsStr::to_str)
+        && hash.len() == 16
+        && hash
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        && let Some(build) = unit.parent().and_then(Path::parent)
+        && build.ends_with("build")
+    {
+        return build
+            .parent()
+            .context("test executable has no profile directory");
+    }
+    Ok(parent)
 }
 
 fn digest(file: &mut File) -> Result<(u64, String)> {
@@ -1984,6 +2000,30 @@ pub(crate) fn prepared_supervisor() -> Result<Option<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supervisor_profile_matches_cargo_test_layouts() -> Result<()> {
+        let root = Path::new("target/aarch64-pc-windows-msvc/debug");
+        for binary in [
+            "kuru-memory.exe",
+            "deps/kuru_memory-abcd",
+            "build/kuru-runtime/b533c0920162913b/out/kuru_runtime-b533c0920162913b",
+            "build/kuru/0123456789abcdef/out/terminal-0123456789abcdef.exe",
+        ] {
+            assert_eq!(profile(&root.join(binary))?, root, "{binary}");
+        }
+        for other in [
+            "build/kuru/no-hash/out",
+            "build/kuru/0123456789abcdeg/out",
+            "build/kuru/0123456789abcdef/run",
+            "unrelated/kuru/0123456789abcdef/out",
+            "out",
+        ] {
+            let directory = root.join(other);
+            assert_eq!(profile(&directory.join("fixture"))?, directory, "{other}");
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn runtime_warm_up_is_shared_and_returns_the_cached_engine() -> Result<()> {

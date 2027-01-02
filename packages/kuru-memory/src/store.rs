@@ -9467,16 +9467,7 @@ pub(crate) fn test_supervisor() -> Result<PathBuf> {
         return Ok(snapshot);
     }
     let executable = std::env::current_exe()?;
-    let parent = executable
-        .parent()
-        .context("test executable has no parent")?;
-    let directory = if parent.file_name().is_some_and(|name| name == "deps") {
-        parent
-            .parent()
-            .context("test executable has no build directory")?
-    } else {
-        parent
-    };
+    let directory = crate::test_support::profile(&executable)?;
     let helper = directory.join(if cfg!(windows) {
         "kuru-memory.exe"
     } else {
