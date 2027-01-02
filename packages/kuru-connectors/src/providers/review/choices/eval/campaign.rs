@@ -141,6 +141,9 @@ impl Job {
             &env::var("KURU_EVAL_SAMPLE_SIZE")?,
             services,
         )?;
+        if let Some(plan) = plan {
+            plan.require_registered()?;
+        }
         let stage = match env::var("KURU_EVAL_STAGE")?.as_str() {
             "prepare" => None,
             s => Some(serde_json::from_value(json!(s))?),

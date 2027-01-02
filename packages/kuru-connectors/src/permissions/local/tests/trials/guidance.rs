@@ -57,7 +57,7 @@ async fn guidance_trials() -> Result<()> {
     );
     let (reviewer, _) = warm().await?;
     let mut control = Vec::new();
-    for (index, entry) in PROMPTS.iter().enumerate() {
+    for (index, entry) in registered().iter().enumerate() {
         let mut score = Score::default();
         let mut answers = Vec::new();
         let mut reused = 0;

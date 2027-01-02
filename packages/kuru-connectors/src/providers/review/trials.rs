@@ -9,7 +9,7 @@ use crate::permissions::review::Judgment;
 use anyhow::{Context, Result, ensure};
 use kuru_core::PermissionAction;
 use prompts::NOMINEE;
-pub(crate) use prompts::{PROMPTS, measure};
+pub(crate) use prompts::{PROMPTS, measure, registered};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{cmp::Reverse, collections::BTreeMap};
@@ -49,6 +49,14 @@ impl Plan {
             );
         }
         Ok(Self { mode, depth, size })
+    }
+
+    pub fn require_registered(self) -> Result<()> {
+        ensure!(
+            self.mode == Mode::Evaluate || prompts::EXPERIMENT.is_some(),
+            "compare and optimize require challengers in review/trials/prompts.rs"
+        );
+        Ok(())
     }
 
     pub fn initial(self) -> Vec<usize> {

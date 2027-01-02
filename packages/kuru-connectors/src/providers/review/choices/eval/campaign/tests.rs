@@ -148,8 +148,10 @@ fn checkpoint_advances_only_after_complete_shared_bands_and_never_replays() -> R
 #[cfg(unix)]
 #[test]
 fn workflow_dispatch_limits_a_shared_trial_across_processes() -> Result<()> {
+    let control_only = crate::providers::review::trials::registered().len() == 1;
+    let mode = if control_only { "evaluate" } else { "optimize" };
     let (temp, mut j) = job(
-        Some(Plan::parse("optimize", "development", "50")?),
+        Some(Plan::parse(mode, "development", "50")?),
         group("fast")?,
     )?;
     let run = |stage: &str, invalid: Option<(&str, &str)>| -> Result<()> {
@@ -170,7 +172,7 @@ fn workflow_dispatch_limits_a_shared_trial_across_processes() -> Result<()> {
             .env("RUNNER_TEMP", temp.path())
             .env("GITHUB_ENV", &j.output)
             .env("KURU_EVAL_GROUP", "fast")
-            .env("KURU_EVAL_MODE", "optimize")
+            .env("KURU_EVAL_MODE", mode)
             .env("KURU_EVAL_DEPTH", "development")
             .env("KURU_EVAL_SAMPLE_SIZE", "50")
             .env("KURU_EVAL_STAGE", stage)
@@ -197,11 +199,13 @@ fn workflow_dispatch_limits_a_shared_trial_across_processes() -> Result<()> {
             invalid.is_none(),
             "{stage} {invalid:?} {stderr}"
         );
-        if invalid.is_some() {
-            assert!(
-                stderr.contains("requires a fresh main dispatch"),
-                "{stderr}"
-            );
+        if let Some((key, _)) = invalid {
+            let reason = if key == "KURU_EVAL_MODE" {
+                "require challengers"
+            } else {
+                "requires a fresh main dispatch"
+            };
+            assert!(stderr.contains(reason), "{stderr}");
         }
         Ok(())
     };
@@ -217,6 +221,13 @@ fn workflow_dispatch_limits_a_shared_trial_across_processes() -> Result<()> {
         assert!(fs::read(&j.output)?.is_empty());
     }
 
+    if control_only {
+        for mode in ["compare", "optimize"] {
+            run("prepare", Some(("KURU_EVAL_MODE", mode)))?;
+            assert!(!j.dir.exists());
+            assert!(fs::read(&j.output)?.is_empty());
+        }
+    }
     run("prepare", None)?;
     for (band, stage) in [(Band::Smoke, "smoke"), (Band::Regression, "regression")] {
         assert_eq!(

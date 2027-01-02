@@ -3423,8 +3423,14 @@ holdout claim. The separate harness evaluations never train this reviewer.
 
 #### Shared prompt trials
 
-The [trial prompts](../packages/kuru-connectors/src/providers/review/trials/prompts.rs)
-are test inputs. Keep each candidate's policy and its three label descriptions
+The [trial registry](../packages/kuru-connectors/src/providers/review/trials/prompts.rs)
+normally contains only the installed control. To compare wording, set
+`EXPERIMENT` to four challengers and a shared rule for when they apply.
+With no experiment, `evaluate` and the local guidance check measure only
+the control. Both `compare` and `optimize` stop before loading weights or
+calling a service. The synthetic transport fixtures stay offline.
+
+Keep each candidate's policy and its three label descriptions
 identical across transports. Only the response format, fixed scope questions,
 and model framing vary. Use the installed instructions on each route as the
 control. Retain the same effort, thresholds and deterministic checks throughout.
@@ -3438,8 +3444,9 @@ paired without paying twice or counting random differences as prompt
 improvements. The reservation still covers the full panel.
 
 To measure the optional [local reviewer](#tests-without-credentials), set
-`KURU_REVIEW_MODEL_DIR` as for `eval:local`. The following command tests four
-challengers and the control on the first 128 proposals without provider keys.
+`KURU_REVIEW_MODEL_DIR` as for `eval:local`. With an experiment registered,
+the following command tests four challengers and the control on the first
+128 proposals without provider keys.
 
 ```sh
 KURU_EVAL_MODE=optimize KURU_EVAL_DEPTH=regression \
@@ -3503,8 +3510,9 @@ submission may incur the full reserved charge and has no overall score.
 | `sample_size` | `0` for full depth or a positive whole number up to the cumulative population |
 
 For a quick wiring check, choose `fast`, `evaluate`, `smoke` and `9`.
-For an inner search choose `all`, `optimize`, `development` and `0`. A
-sample size of 50 here would stop after smoke and 18 regression cases.
+For an inner search with registered challengers, choose `all`, `optimize`,
+`development` and `0`. A sample size of 50 here would stop after smoke
+and 18 regression cases.
 Restrict conclusions to the services and cases actually measured.
 
 Optimization compares four fixed challengers with the control. At most two
