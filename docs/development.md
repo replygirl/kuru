@@ -679,7 +679,7 @@ behind the platform, not a timeout.
 | `mise run //packages/kuru-delivery:test:previous-release-update` | [Previous published release's updater](release.md#previous-release-update-acceptance) installs `KURU_UPDATE_CANDIDATE_BINARY`; optional `GITHUB_TOKEN` |
 | `mise run lint:tooling` | Shell, GitHub Actions and metadata validation |
 | `mise run docs:dev` | Local VitePress server |
-| `mise run docs:check` | Docs formatting/lint, production build, local links, anchors and public content boundary |
+| `mise run docs:check` | Docs formatting/lint, production build, example choices, Markdown exports, local links, anchors and public content boundary |
 | `mise run release:version` | Conventional-commit version calculation without publication |
 | `mise run cospec:validate` | Strict validation of changes and durable specs |
 | `mise run cospec:managed:check` | Generated cospec-file drift |
@@ -1716,6 +1716,31 @@ runtime paths or add tautological assertions to inflate the score. Favor tests
 that observe peer routing, context isolation, persistence, bounded failure,
 protocol payloads and real CLI output. Live authenticated-provider checks are
 separate from deterministic fixture tests and must be reported accurately.
+
+## Editing the public guides
+
+Author the first-use examples in `apps/kuru-docs/guide/first-conversation.md`.
+The landing page, installer and provider guides include its named Markdown
+regions. Keep the complete installer and provider references linkable outside
+the controls. The release notes tool also reads guide sources directly.
+
+Use `ExampleSwitch` with `kind="install"`, `kind="provider"` or `kind="scope"`
+for instructions that vary. Give each option a `<template v-slot:NAME>`
+with ordinary Markdown and fenced code. The full slot syntax keeps the
+Markdown download clean. Add `follow` to show a later example without
+another picker. The options and tab preferences live in
+`.vitepress/theme/choices.ts`. Use the named `choose-file` region in
+`reference/configuration.md` only when all three scopes are supported.
+
+For a shell example that differs only by provider and model flags, write
+the default command in a `sh` fence. Put `<!-- kuru-provider -->` or
+`<!-- kuru-provider-follow -->` on its own line immediately before the fence.
+The Markdown hook expands `kuru` at the start of a line or after a pipe.
+Keep inspection commands, restricted features and offline tests separate.
+Check the static output and Markdown with `mise run docs:check`. In a
+production preview, try the default path and
+`?install=npm&provider=anthropic&scope=local`, copy a command, follow a
+guide link, reset the choices and check the page with scripts disabled.
 
 ## Panic policy
 

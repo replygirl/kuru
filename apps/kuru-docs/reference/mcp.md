@@ -132,7 +132,11 @@ with up to 4 KiB per supplied text field and 256 KiB of field data overall.
 
 ## Configure a transport
 
-For a local process:
+Choose where to save your MCP server definitions. Review the command or remote endpoint before enabling a server.
+
+<!-- @include: ./configuration.md#choose-file -->
+
+For a local process, use a command and arguments.
 
 ```toml
 [mcp.local_service]

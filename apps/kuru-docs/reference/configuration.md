@@ -2,6 +2,130 @@
 
 Kuru uses typed TOML. Run `kuru config` to inspect configured values and CLI overrides. MCP environment values are redacted, and saved project mode, model, and effort preferences are omitted so this command never opens or provisions memory. The stderr notice identifies that omission. Unknown keys, unsupported providers, invalid types, and invalid bounds produce an error rather than being silently ignored.
 
+## Save your defaults
+
+[Connect your provider](/guide/first-conversation#connect-a-provider) first. To use it again with just `kuru`, choose where to save its settings.
+
+<!-- #region choose-file -->
+
+<ExampleSwitch kind="scope">
+
+<template v-slot:user>
+
+**User** · Run `kuru profiles` and open `config.toml` in the **Personal settings** directory. For the default user, use `$XDG_CONFIG_HOME/kuru/config.toml` if set. Otherwise use `~/.config/kuru/config.toml` on macOS or Linux and `$env:APPDATA\kuru\config.toml` on Windows.
+
+</template>
+
+<template v-slot:project>
+
+**Project** · Edit `.kuru/config.toml` in the project root. Commit it to share these settings. Review [workspace trust](/reference/configuration#workspace-trust) before activating project settings.
+
+</template>
+
+<template v-slot:local>
+
+**Local** · Edit `.kuru/config.local.toml` in the directory you open as the project. Keep this file untracked. Kuru rejects a tracked local file. This layer overrides remembered project choices.
+
+</template>
+
+</ExampleSwitch>
+
+<!-- #endregion choose-file -->
+
+Put the top-level `provider` and `model` entries before any tables. Replace existing entries instead of adding a second copy.
+
+<ExampleSwitch kind="provider">
+
+<template v-slot:codex>
+
+ChatGPT with automatic model selection is already the default on a fresh install. To make that choice explicit, use these settings.
+
+```toml
+provider = "codex"
+model = "auto"
+```
+
+</template>
+
+<template v-slot:responses>
+
+Use an OpenAI Responses model ID in place of `MODEL_ID`. Keep `OPENAI_API_KEY` in your environment.
+
+```toml
+provider = "responses"
+model = "MODEL_ID"
+```
+
+</template>
+
+<template v-slot:anthropic>
+
+Use an Anthropic Messages model ID in place of `MODEL_ID`. Keep `ANTHROPIC_API_KEY` in your environment.
+
+```toml
+provider = "anthropic"
+model = "MODEL_ID"
+```
+
+</template>
+
+<template v-slot:compatible>
+
+Use the name of your [Chat Completions connection](#named-providers) and a model it serves. If you already defined `[providers.local]`, keep just one copy of the table.
+
+```toml
+provider = "local"
+model = "MODEL_ID"
+
+[providers.local]
+protocol = "chat-completions"
+api_base = "http://127.0.0.1:11434/v1"
+```
+
+</template>
+
+</ExampleSwitch>
+
+Restart Kuru to pick up file edits. Check `/config` inside the session if a [remembered choice](#remembered-choices) takes precedence.
+
+### Save a mode in this scope
+
+<ExampleSwitch kind="scope" follow>
+
+<template v-slot:user>
+
+For the active user, put a mode at the top level of the same file.
+
+```toml
+mode = "jungian"
+```
+
+</template>
+
+<template v-slot:project>
+
+From the project root, save a mode in the shareable `.kuru/config.toml`.
+
+```sh
+kuru config set mode jungian --project
+```
+
+</template>
+
+<template v-slot:local>
+
+From the project root, save a mode in the untracked `.kuru/config.local.toml`.
+
+```sh
+kuru config set mode jungian --local
+```
+
+</template>
+
+</ExampleSwitch>
+
+`kuru config set` supports mode, model and effort in project and local files. Use TOML for user defaults and for the provider itself. See [saving choices in a file](#saving-choices-in-a-file).
+
 ## Precedence
 
 Later layers take precedence:
@@ -239,16 +363,48 @@ Hook commands receive only their event payload and a finite compatibility enviro
 
 ## Saving choices in a file
 
-To pin one setting for this checkout, run `kuru config set` under its
-project root, or select the directory with `-C`.
+Choose the [settings file](#save-your-defaults) to edit. For example, pin a model and restore its default effort. Replace `MODEL_ID` with an exact model ID for your provider.
 
-```sh
-kuru config set mode jungian --project
-kuru config set model custom-model
-kuru config set effort --default
+<ExampleSwitch kind="scope">
+
+<template v-slot:user>
+
+Edit the active user's `config.toml`. Put these entries before any tables.
+
+```toml
+model = "MODEL_ID"
+effort = false
 ```
 
-The default target, also selected by `--local`, is the untracked
+</template>
+
+<template v-slot:project>
+
+From the project root, write the shared settings to `.kuru/config.toml`.
+
+```sh
+kuru config set model MODEL_ID --project
+kuru config set effort --default --project
+```
+
+</template>
+
+<template v-slot:local>
+
+From the project root, write the untracked settings to `.kuru/config.local.toml`.
+
+```sh
+kuru config set model MODEL_ID --local
+kuru config set effort --default --local
+```
+
+</template>
+
+</ExampleSwitch>
+
+For project and local changes, `kuru config set` accepts `-C` to select a different directory.
+
+The command's default target, also selected by `--local`, is the untracked
 `.kuru/config.local.toml`. Use `--project` for the shareable
 `.kuru/config.toml` at the same root. When a local file is created in Git,
 Kuru checks whether Git already ignores it and otherwise adds its path to
@@ -1194,7 +1350,7 @@ Palette overrides accept `#RRGGBB` values for `background`, `surface`, `raised`,
 `scene_ghost`, and `scene_trace`. Unknown roles and malformed values are rejected.
 These leaves follow normal configuration precedence and managed constraints.
 
-[Labelled code fences](/guide/first-conversation#read-formatted-conversations) also accept the
+[Labelled code fences](/guide/everyday-use#read-formatted-conversations) also accept the
 following optional token overrides. Each inherits the resolved role shown
 here, including any override of that role.
 

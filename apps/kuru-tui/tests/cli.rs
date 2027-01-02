@@ -619,12 +619,17 @@ fn installed_help_manual_and_shell_answers_agree_without_project_access() {
         text
     };
     let manual = invoke(&["man"], true).replace("\\-", "-");
+    let run_help = invoke(&["run", "--help"], true);
+    for text in [&run_help, &manual] {
+        assert!(text.contains("kuru run hello"));
+        assert!(text.contains("echo hello | kuru run --json"));
+        assert!(!text.contains("kuru --provider demo run"));
+    }
     for expected in [
         "Memory and chat do not expire automatically.",
         "Original/shared legacy SQLite inputs",
         "kuru sessions fork SESSION NODE --label Review",
         "kuru sessions share SESSION --output conversation.html",
-        "echo hello | kuru --provider demo run --json",
         "kuru memory history --limit 5",
         "kuru tool file_list --args",
         "kuru mcp serve",

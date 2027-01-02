@@ -8,6 +8,8 @@ Hook commands run in the reviewed project directory with your filesystem, proces
 
 Add the example for your platform to your [configuration](./configuration). Both entries refuse an actor's `file_delete` call. Other calls skip this command. This protects just that tool. A shell command, an external service or a direct `kuru tool` invocation has separate authority.
 
+<!-- @include: ./configuration.md#choose-file -->
+
 ### POSIX shell
 
 ```toml

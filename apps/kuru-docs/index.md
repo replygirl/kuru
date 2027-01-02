@@ -8,21 +8,13 @@ title: A harness for composite agents
 
 <template v-slot:install>
 
-```sh
-mise use -g github:replygirl/kuru
-```
+<!-- @include: ./guide/first-conversation.md#quick-install -->
 
 </template>
 
 ## Start in your own terminal
 
-[Install the executable](/guide/installation), open a project, and try a conversation without credentials:
-
-```sh
-kuru --provider demo
-```
-
-The demo provider is deterministic and works offline. Kuru includes its verified native Dolt engine, so even the first conversation needs no separate engine installation or download. To do real work, [connect an inference provider](/guide/authentication), then choose a model and effort beside the composer.
+[Get started](/guide/first-conversation) with your ChatGPT subscription. Run `kuru login` and then `kuru` in a project directory. You can also [choose another provider](/guide/first-conversation#connect-a-provider) or [check the interface offline](/guide/first-conversation#try-it-offline).
 
 ## Different perspectives. Shared work.
 
@@ -44,6 +36,6 @@ Choose IFS, polyvagal, Freudian, Jungian, Transactional Analysis or Dialogical S
 
 Chat in the terminal or run a prompt from a script. Read project files, opt into writes or shell commands, follow `AGENTS.md`, and connect MCP tools or external A2A peers. The ordinary working surface stays small; the peer pool is where Kuru takes a different shape.
 
-[Take the first-conversation guide →](/guide/first-conversation)
+[Get started →](/guide/first-conversation)
 
 </Landing>

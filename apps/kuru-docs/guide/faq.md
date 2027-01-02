@@ -19,11 +19,9 @@ The [installation guide](./installation) explains what gets installed.
 
 ## Do I need a subscription or an API key?
 
-Try `kuru --provider demo` offline with scripted replies. For live models,
-`codex` uses your ChatGPT subscription. `responses` and `anthropic` use API
-keys from your environment. You can also use a [Chat Completions
-server](./authentication#use-a-chat-completions-server) without a key if
-the server allows it. See [authentication](./authentication) for setup.
+By default, Kuru uses your ChatGPT subscription. [Sign in with `kuru login`](./first-conversation#connect-a-provider) and launch with `kuru`. For API access, [choose OpenAI or Anthropic](./authentication) and supply a key in your environment.
+
+A [Chat Completions server](./authentication#use-a-chat-completions-server) can work without a key if the server allows it. You can also [try the interface offline](./first-conversation#try-it-offline) with fixed replies.
 
 ## Can I use a screen reader?
 

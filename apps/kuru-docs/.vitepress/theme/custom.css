@@ -177,6 +177,22 @@ select {
   outline-offset: -2px;
 }
 
+.getting-started .vp-doc div.language-text :is(pre, code),
+.vp-doc .example-switch div[class*="language-"] pre,
+.vp-doc .example-switch div[class*="language-"] code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 460px) {
+  .vp-doc .example-switch {
+    --vp-code-font-size: clamp(12px, 3.15vw, 14px);
+  }
+  .vp-doc .example-switch div[class*="language-"] {
+    padding-inline: 12px;
+  }
+}
+
 .vp-doc .framework-portrait {
   margin: 28px 0;
   padding: 20px 0;

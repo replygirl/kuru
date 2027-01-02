@@ -2244,7 +2244,9 @@ message intent and provides a future federation path without imposing a tree of
 owners on the pool. Push notification delivery, unattended polling
 and automatic agent discovery remain outside this subset.
 
-Inbound service is optional:
+The inbound service is optional. For a loopback test, use the demo to
+exercise the protocol without sending a live model request. Omit
+`--provider demo` to use your configured provider.
 
 ```sh
 # Supply KURU_A2A_TOKEN through your secret/environment manager.

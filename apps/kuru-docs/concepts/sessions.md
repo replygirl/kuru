@@ -9,9 +9,19 @@ On the welcome screen, click a recent conversation to resume it without losing y
 If a session is in use or a retry is refused, check the
 [session troubleshooting steps](../guide/troubleshooting#a-session-is-busy-or-a-retry-is-refused).
 
+Run `kuru sessions` to find a session ID. Use `--resume` with that ID or `--continue` for the latest conversation.
+
+<!-- @include: ../guide/everyday-use.md#launch-options -->
+
+<!-- kuru-provider -->
+
 ```sh
-kuru sessions
 kuru --resume SESSION_ID
+```
+
+<!-- kuru-provider-follow -->
+
+```sh
 kuru --continue
 ```
 
@@ -134,7 +144,9 @@ and how to settle ties. In IFS, focus can break a tie at the highest
 current score. Without a bid, authored order decides.
 The trace shows the reason for each selection and the score when one exists.
 
-You can resume from a script too:
+To resume from a script, run one turn in the saved session.
+
+<!-- kuru-provider-follow -->
 
 ```sh
 kuru --resume SESSION_ID run "Continue from our last turn."
@@ -233,6 +245,8 @@ Purging the project deletes the stored originals. Copies you saved remain.
 Each new local CLI or terminal submission receives its own turn ID. Scripted
 callers can supply one explicitly:
 
+<!-- kuru-provider-follow -->
+
 ```sh
 kuru --resume SESSION_ID run "Continue from our last turn." --turn-id TURN_ID
 ```
@@ -292,8 +306,15 @@ marks peer and relationship replies, even if an older name resembles a notice.
 
 Run a dream in the terminal with `/dream`, or target a saved session:
 
+<!-- kuru-provider -->
+
 ```sh
 kuru --resume SESSION_ID dream
+```
+
+To reverse the latest eligible dream, run this separately.
+
+```sh
 kuru --resume SESSION_ID undo-dream
 ```
 
@@ -339,6 +360,8 @@ Three triggers share the same validation path:
 
 Set `dream_every = 0` to disable periodic dreaming and `dream_on_exit = false` to disable the exit trigger. These settings are independent. For one invocation, disable both automatic triggers with:
 
+<!-- kuru-provider-follow -->
+
 ```sh
 kuru --no-dream
 ```
@@ -357,9 +380,20 @@ for published changes and `kuru memory candidates` for retained work.
 
 ## Script a turn
 
+<!-- @include: ../guide/everyday-use.md#script-review -->
+
+Choose a live example for plain text or JSON.
+
+<!-- kuru-provider -->
+
 ```sh
-kuru --provider demo --mode jungian run "Explore this design."
-kuru --provider demo run "Plan the next step." --json
+kuru --mode jungian run "What could go wrong with a database migration?"
+```
+
+<!-- kuru-provider-follow -->
+
+```sh
+kuru run "List three checks before a migration." --json
 ```
 
 JSON output includes the session, speaker, response text, relationship, token

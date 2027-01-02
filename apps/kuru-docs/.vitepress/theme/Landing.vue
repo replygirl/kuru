@@ -4,9 +4,11 @@ import { useData, useRoute, withBase } from "vitepress";
 import { VPNavBarSearch } from "vitepress/theme-without-fonts";
 import PartDrawing from "./PartDrawing.vue";
 import Wordmark from "./Wordmark.vue";
+import { useChoices } from "./choices";
 import "./landing.css";
 
 const { isDark } = useData();
+const { state } = useChoices();
 const route = useRoute();
 const source = "https://github.com/replygirl/kuru";
 const install = withBase("/guide/installation");
@@ -50,17 +52,18 @@ watch(
         </button>
       </div>
       <nav aria-label="Primary">
-        <a :href="guide">Guide</a>
+        <a :href="install" class="install-link">Install</a>
         <a :href="modes" class="extra">Modes</a>
         <a :href="keys" class="extra">Keys</a>
         <a :href="source" target="_blank" rel="noopener noreferrer" class="source"
           >GitHub <span aria-hidden="true">↗</span></a
         >
-        <a :href="install" class="install">Install</a>
+        <a :href="guide" class="install">Get started</a>
       </nav>
     </header>
 
     <main id="VPContent" tabindex="-1">
+      <div class="visually-hidden" role="status">{{ state.announcement }}</div>
       <div class="intro">
         <h1>A harness for <span>composite agents</span></h1>
         <div class="lead">
@@ -96,9 +99,9 @@ watch(
       </figure>
 
       <div class="actions">
-        <a class="primary" :href="install">Install Kuru <span aria-hidden="true">→</span></a>
-        <a class="more" :href="guide + '#see-who-replied'"
-          >Open this conversation <span aria-hidden="true">↗</span></a
+        <a class="primary" :href="guide">Get started <span aria-hidden="true">→</span></a>
+        <a class="more" :href="withBase('/guide/everyday-use#see-who-replied')"
+          >See the joint reply <span aria-hidden="true">↗</span></a
         >
         <div class="install-command vp-doc"><slot name="install" /></div>
       </div>
@@ -112,7 +115,7 @@ watch(
               Each part has its own instructions and history. One part can ask another for help
               without sharing its entire history.
             </p>
-            <a class="more" :href="guide">First conversation <span aria-hidden="true">→</span></a>
+            <a class="more" :href="guide">Get started <span aria-hidden="true">→</span></a>
           </div>
         </section>
         <section>
@@ -143,7 +146,7 @@ watch(
     <footer>
       <a :href="withBase('/')"><Wordmark /></a>
       <nav aria-label="Project">
-        <a :href="guide">First conversation</a>
+        <a :href="guide">Get started</a>
         <a :href="workshop">Write a mode</a>
         <a :href="keys">Keyboard reference</a>
         <button

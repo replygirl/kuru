@@ -7,8 +7,8 @@ use usage::{Spec, SpecChoices, SpecCommand, spec::cmd::SpecExample};
 
 pub(super) const RUN_EXAMPLES: &str = "\
 Examples
-  kuru --provider demo run hello
-  echo hello | kuru --provider demo run --json
+  kuru run hello
+  echo hello | kuru run --json
   kuru run 'Count the items' --output-schema count.json";
 
 pub(super) const GATEWAY_EXAMPLES: &str = "\

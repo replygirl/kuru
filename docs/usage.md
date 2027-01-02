@@ -1,13 +1,28 @@
 # Using Kuru
 
-Run `kuru --provider demo` to explore the terminal without provider credentials.
-The executable includes the verified Dolt engine, so the first demo conversation
-works offline with an empty cache. See [memory storage](memory.md) for local
-extraction and storage details. Open `kuru` and use `/login` for the default
-`codex` provider, sign in beforehand with `kuru login`, or
-set `OPENAI_API_KEY` and select `--provider responses --model MODEL_ID`.
-The selected model and effort are visible in the
-composer beside their shortcuts; `kuru models` prints the provider's current catalog.
+[Install Kuru](install.md) and open a terminal in the directory where you
+want to work. For the default ChatGPT subscription provider (`codex`),
+complete the browser sign-in and launch Kuru.
+
+```sh
+kuru login
+kuru
+```
+
+Ask a question in Kuru. When it finishes replying, use `/drivers` or
+`/parts` to explore who answered. Use `/quit` to exit. From the same
+directory, run `kuru --continue` to return to the latest conversation.
+
+[Choose another provider](https://replygirl.github.io/kuru/guide/first-conversation#connect-a-provider)
+for the OpenAI API, Anthropic Messages or a named Chat Completions server.
+Repeat `--provider NAME --model MODEL_ID` before the subcommand for each
+live invocation unless you [save the settings](configuration.md).
+The composer shows the selected model and effort. Use `kuru models` to see
+the configured provider's catalog or `/login` to sign in inside Kuru.
+
+To explore the interface offline without credentials, run `kuru --provider demo`.
+It gives fixed replies. Kuru includes the verified Dolt engine, so even the
+first offline conversation works with an empty cache. See [memory storage](memory.md).
 
 Use `kuru config set model MODEL_ID` to pin a model in the untracked local
 configuration. To share a mode with the project, use
@@ -795,9 +810,23 @@ See [terminal design](interface.md#terminal-design) for the visual system and it
 
 ## Scripted conversations and sessions
 
+Each `run` command sends a live turn to the selected provider. Check
+`kuru trust status` in the project first. If approval is needed,
+[review the workspace](configuration.md#workspace-trust) before scripting
+a turn. Choose one example at a time.
+
 ```sh
-kuru --provider demo --mode jungian run "Explore the assumptions in this design."
-kuru --provider demo run "Plan the next step." --json
+kuru --mode jungian run "What could go wrong with a database migration?"
+```
+
+```sh
+kuru run "List three checks before a migration." --json
+```
+
+Use `kuru sessions` to find a session ID. Pick the operation you need and
+replace the placeholders before running it.
+
+```sh
 kuru sessions
 kuru sessions rename SESSION_ID "New label"
 kuru sessions remove SESSION_ID
@@ -808,9 +837,9 @@ kuru sessions export SESSION_ID --format markdown --output transcript.md
 kuru sessions share SESSION_ID --output conversation.html
 kuru sessions workers SESSION_ID
 kuru sessions worker-export SESSION_ID WORKER_ID --output private-worker.json
-kuru --continue --provider demo run "Continue the latest active session."
-kuru --resume SESSION_ID --provider demo run "Continue from our last turn."
-kuru --resume SESSION_ID --provider demo run "Continue from our last turn." --turn-id TURN_ID
+kuru --continue run "Continue the latest active session."
+kuru --resume SESSION_ID run "Continue from our last turn."
+kuru --resume SESSION_ID run "Continue from our last turn." --turn-id TURN_ID
 kuru memory notes ID --limit 100
 kuru memory parents
 kuru memory diff FROM TO --owner ID --limit 100

@@ -274,23 +274,22 @@ html:not(.dark) .preferences .vpi-sun {
 }
 .install-command {
   margin-left: auto;
-  max-width: 44%;
+  flex: 1 1 610px;
+  max-width: 760px;
   font-weight: 400;
   min-width: 0;
   --vp-code-font-size: clamp(13.5px, 0.98vw, 15px);
 }
-.landing .install-command div[class*="language-"] {
-  align-items: center;
-  padding: 0;
-  margin: 0;
-  gap: 12px;
-  background: none;
+.landing .install-command p {
+  font-size: 15px;
+  line-height: 1.45;
+  margin: 8px 0;
 }
-.landing .install-command pre span {
-  color: var(--vp-c-text-2) !important;
+.landing .install-command fieldset {
+  margin-top: 0;
 }
-.landing .install-command div[class*="language-"] > button.copy {
-  font-weight: 540;
+.landing .install-command p:last-child {
+  margin-bottom: 0;
 }
 
 .features {
@@ -532,6 +531,11 @@ html:not(.dark) .preferences .vpi-sun {
     width: 100%;
   }
 }
+@media (max-width: 500px) {
+  .landing header .source {
+    display: none;
+  }
+}
 @media (max-width: 460px) {
   .landing .intro {
     margin-top: 17px;
@@ -575,9 +579,6 @@ html:not(.dark) .preferences .vpi-sun {
   .landing header nav {
     gap: 11px;
   }
-  .landing header .source {
-    display: none;
-  }
   .landing .actions,
   .landing .more {
     font-size: 13px;
@@ -602,5 +603,11 @@ html:not(.dark) .preferences .vpi-sun {
   }
   .exchange .label small {
     font-size: 12.5px;
+  }
+}
+
+@media (max-width: 350px) {
+  .landing header .install-link {
+    display: none;
   }
 }
