@@ -1,5 +1,43 @@
+use super::super::{Policy, tests::SYNTHETIC};
 use super::*;
 use kuru_core::PermissionAction::{Allow, Ask, Deny};
+use prompts::{Experiment, Prompt};
+
+// Exercise the full rotation and paired reuse with distinct wire markers.
+const fn fixture(name: &'static str) -> Prompt {
+    Prompt {
+        name,
+        text: Policy {
+            policy: name,
+            ..SYNTHETIC
+        },
+    }
+}
+
+pub(super) const FIXTURE: Experiment = Experiment {
+    challengers: [
+        fixture("one"),
+        fixture("two"),
+        fixture("three"),
+        fixture("four"),
+    ],
+    applies: |input| !input.guidance.trim().is_empty(),
+};
+
+#[test]
+fn opt_in_runs_cannot_select_offline_fixtures() -> Result<()> {
+    assert_eq!(registered()[0].name, "current");
+    for mode in ["evaluate", "compare", "optimize"] {
+        let plan = Plan::parse(mode, "smoke", "0")?;
+        let ready = mode == "evaluate" || prompts::EXPERIMENT.is_some();
+        assert_eq!(plan.require_registered().is_ok(), ready);
+        assert_eq!(
+            plan.initial().iter().all(|&i| i < registered().len()),
+            ready
+        );
+    }
+    Ok(())
+}
 
 #[test]
 fn settings_are_closed_and_holdouts_cannot_be_sampled_or_searched() -> Result<()> {

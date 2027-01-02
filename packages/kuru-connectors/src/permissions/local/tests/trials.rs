@@ -6,7 +6,7 @@ mod guidance;
 use super::*;
 use crate::providers::review::{
     corpus::{Band, Score, report},
-    trials::{PROMPTS, Plan, Results, action, measure},
+    trials::{PROMPTS, Plan, Results, action, measure, registered},
 };
 
 fn prompt(i: usize, input: &Evidence<'_>) -> Result<String> {
@@ -75,6 +75,7 @@ async fn local_trials() -> Result<()> {
         plan.depth <= Band::Development,
         "local diagnostics use only inner bands"
     );
+    plan.require_registered()?;
     let (reviewer, cold) = warm().await?;
     report(json!({"suite":"local-trials","cold_ms":cold.as_millis()}));
     let active = plan.initial();
