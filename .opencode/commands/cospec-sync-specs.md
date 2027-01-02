@@ -2,8 +2,8 @@
 description: Merge a change's delta specs into the main specs without archiving it, exactly as archive would. Also use when the user says "cospec sync specs", "sync the specs", or "openspec sync".
 metadata:
   author: cospec
-  generatedBy: cospec@1.0.0
-  contentHash: sha256:e9b6e390f9cb617b136b81516e8f3426e47c34dfa069dfd8e233e528fda77033
+  generatedBy: cospec@1.0.2
+  contentHash: sha256:ad1d17a9742e3367e9ecdcb4b2b8cc35d8e36dc018b7ce7c3cc0a1e982bfbdda
 ---
 
 Merge a change's delta specs into the main specs under `openspec/specs/` without
@@ -107,7 +107,7 @@ report a retirement, and give the user a way to recover the file.
 
 ## Afterwards
 
-The change is still active: finish its tasks and verification, then run
+The change is still active: finish its artifacts, tasks and verification, then run
 `/cospec-archive`. Its merge finds the specs already in sync, and both hard
 archive gates still run. To sanity-check the living specs on their own, run
 `cospec validate --specs`.

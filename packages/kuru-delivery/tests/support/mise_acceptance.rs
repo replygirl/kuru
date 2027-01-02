@@ -114,6 +114,14 @@ impl Drop for Server {
 fn asset_name() -> String {
     archive::archive_name(VERSION, *TARGET).unwrap()
 }
+
+// When the release lacks this target, mise also checks repo@version tags.
+// Neither spelling names a Kuru release.
+fn fallback_tags() -> [String; 2] {
+    ["kuru", "replygirl%2Fkuru"]
+        .map(|repo| format!("/api/repos/replygirl/kuru/releases/tags/{repo}%40{VERSION}"))
+}
+
 // Simulated numbering follows the target catalog's own order (matching a real
 // GitHub release's asset enumeration), plus one trailing slot for SHA256SUMS.
 // Deriving both ids from the catalog keeps the fixture correct regardless of
@@ -174,7 +182,8 @@ async fn serve(
     {
         serde_json::to_vec(&release(&data)).unwrap()
     } else if method == Method::GET
-        && path == format!("/api/repos/replygirl/kuru/releases/tags/{VERSION}")
+        && (path == format!("/api/repos/replygirl/kuru/releases/tags/{VERSION}")
+            || (data.scenario.missing && fallback_tags().contains(&path)))
         && query.is_none()
     {
         status = StatusCode::NOT_FOUND;
@@ -963,20 +972,29 @@ async fn run_archive(
                 "mise selected incorrect executable bytes"
             );
             if index == 0 {
-                // Reproduce the isolated-environment failure independently of
-                // archive installation: the pinned resolver has no default
-                // executable extensions when PATHEXT is absent.
+                // Mise supplies defaults when PATHEXT is absent, but honors
+                // an explicit list even when it excludes .EXE.
                 let mut missing_extensions = installed.command();
                 missing_extensions
                     .env_remove("PATHEXT")
                     .args(["exec", "--", "kuru", "--version"]);
-                let rejected = command::output(&mut missing_extensions, *DEADLINE).await?;
+                let activated = command::output(&mut missing_extensions, *DEADLINE).await?;
+                ensure!(
+                    activated.status.success()
+                        && String::from_utf8_lossy(&activated.stdout).trim()
+                            == format!("kuru {VERSION}"),
+                    "mise activation with default PATHEXT failed: {activated:?}"
+                );
+                let mut without_exe = installed.command();
+                without_exe
+                    .env("PATHEXT", ".CMD")
+                    .args(["exec", "--", "kuru", "--version"]);
+                let rejected = command::output(&mut without_exe, *DEADLINE).await?;
                 ensure!(
                     !rejected.status.success()
                         && String::from_utf8_lossy(&rejected.stderr)
                             .contains("cannot find binary path"),
-                    "missing-PATHEXT control did not reproduce native lookup rejection: {}",
-                    String::from_utf8_lossy(&rejected.stderr)
+                    "mise lookup with .EXE excluded from PATHEXT was not rejected: {rejected:?}"
                 );
             }
             ensure!(
@@ -1019,7 +1037,16 @@ async fn run_archive(
                 "unexpected native mise traffic: {:?}",
                 traffic.rejected
             );
-            if !scenario.missing {
+            if scenario.missing {
+                for tag in fallback_tags() {
+                    ensure!(
+                        traffic.requests.iter().any(|request| {
+                            request.method == Method::GET && request.path == tag
+                        }),
+                        "mise did not check the missing target at {tag}"
+                    );
+                }
+            } else {
                 ensure!(
                     traffic
                         .requests

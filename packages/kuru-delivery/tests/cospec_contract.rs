@@ -186,20 +186,19 @@ async fn standalone_cospec_emits_one_document_and_preserves_every_gate() {
         .await
         .succeeded();
     let doctor: Value = serde_json::from_slice(&doctor.stdout).unwrap();
-    let resolutions: Vec<&str> = doctor["findings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|finding| finding["check"] == "openspec-resolve")
-        .map(|finding| finding["message"].as_str().unwrap())
-        .collect();
-    report(&format!("cospec doctor openspec-resolve: {resolutions:?}"));
-    assert!(
-        resolutions
-            .iter()
-            .any(|message| message.contains("embedded pinned")),
-        "{resolutions:?}"
-    );
+    assert_eq!(doctor["summary"]["errors"], 0, "{doctor}");
+
+    // The version report identifies the embedded engine even when a healthy
+    // installation has no resolution finding in the doctor's output.
+    let version = cospec(root, "version", &["version", "--json"])
+        .await
+        .succeeded();
+    let version: Value = serde_json::from_slice(&version.stdout).unwrap();
+    let engine = &version["openspec"];
+    assert_eq!(engine["source"], "embedded", "{version}");
+    assert_eq!(engine["version"], "1.17.0", "{version}");
+    assert_eq!(engine["range"], engine["version"], "{version}");
+    assert_eq!(engine["inRange"], true, "{version}");
 
     for (heading, code, state, label) in [
         ("Blocked by", 2, "blocked", "apply blocked"),

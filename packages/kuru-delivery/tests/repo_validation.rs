@@ -637,14 +637,14 @@ fn incident_exec_auto_install_workflow_is_rejected() {
 #[test]
 fn mise_steps_must_name_the_tools_they_install() {
     let repo = Repository::new();
-    let workflow = "name: Fixture\non: push\nenv:\n  MISE_EXEC_AUTO_INSTALL: false\n  MISE_TASK_RUN_AUTO_INSTALL: false\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0\n        with:\n          install_args: rust\n      - name: Selected tools\n        run: |\n          mise install --locked rust aqua:rhysd/actionlint\n          MISE_LOCKED=1 mise i cargo:cargo-audit\n";
+    let workflow = "name: Fixture\non: push\nenv:\n  MISE_EXEC_AUTO_INSTALL: false\n  MISE_TASK_RUN_AUTO_INSTALL: false\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1\n        with:\n          install_args: rust\n      - name: Selected tools\n        run: |\n          mise install --locked rust aqua:rhysd/actionlint\n          MISE_LOCKED=1 mise i cargo:cargo-audit\n";
     repo.write(".github/workflows/fixture.yaml", workflow);
     repo.write(".github/workflows/notes.md", "mise install");
     assert!(repo.errors().is_empty(), "{:?}", repo.errors());
     repo.replace(
         ".github/workflows/fixture.yaml",
         "        with:\n          install_args: rust\n",
-        "        with:\n          install_args: \" \"\n      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0\n",
+        "        with:\n          install_args: \" \"\n      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1\n",
     );
     repo.replace(
         ".github/workflows/fixture.yaml",
@@ -655,7 +655,7 @@ fn mise_steps_must_name_the_tools_they_install() {
         repo.workflow_errors(),
         [
             ".github/workflows/fixture.yaml: job build step Selected tools runs `mise install` without naming the tools to install",
-            ".github/workflows/fixture.yaml: job build step jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c uses jdx/mise-action without explicit install_args naming the tools the job uses",
+            ".github/workflows/fixture.yaml: job build step jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f uses jdx/mise-action without explicit install_args naming the tools the job uses",
         ]
     );
     // A workflow that never runs mise needs no opt-out.
@@ -677,7 +677,7 @@ fn mise_steps_must_name_the_tools_they_install() {
         ]
     );
     // Options, their values and prefixes do not hide a bare install. The
-    // value options are mise 2026.9.18's global `-C/--cd`, `-E/--env` and
+    // value options are mise 2027.1.0's global `-C/--cd`, `-E/--env` and
     // `-j/--jobs`, and install's `-j/--jobs`, `--minimum-release-age` and
     // `--shared`.
     let script = |command: &str| {
@@ -729,12 +729,26 @@ fn mise_steps_must_name_the_tools_they_install() {
         assert!(repo.errors().is_empty(), "{named}: {:?}", repo.errors());
     }
     // `upgrade` and `bootstrap` also install every configured tool when
-    // given none (mise 2026.9.18 `docs/cli/upgrade.md`, `docs/cli/bootstrap.md`:
-    // phase 6, versioned tools).
+    // given none (mise 2027.1.0 `docs/cli/upgrade.md`, `docs/cli/bootstrap.md`:
+    // phase 7, versioned tools).
     for (bare, subcommand) in [
         ("mise upgrade", "upgrade"),
         ("mise up -x go --minimum-release-age 90d", "upgrade"),
+        ("mise upgrade --pr --group ci", "upgrade"),
+        (
+            "mise upgrade --pr --pr-branch tools --pr-base main --pr-verify check --pr-title update",
+            "upgrade",
+        ),
+        ("mise upgrade --pr --pr-rebase 42", "upgrade"),
         ("mise bootstrap", "bootstrap"),
+        (
+            "mise bootstrap --from example/repo --config-dir config",
+            "bootstrap",
+        ),
+        (
+            "mise bootstrap --adopt example/repo --keep-local file",
+            "bootstrap",
+        ),
         ("mise bs --yes --only tools", "bootstrap"),
         (
             "timeout 900 mise bootstrap --from-dir /tmp/x -y",
@@ -754,7 +768,7 @@ fn mise_steps_must_name_the_tools_they_install() {
     // same bare install.
     let action = |arguments: &str| {
         format!(
-            "on: push\nenv:\n  MISE_EXEC_AUTO_INSTALL: \"false\"\n  MISE_TASK_RUN_AUTO_INSTALL: \"false\"\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0\n        with:\n          install_args: {arguments}\n"
+            "on: push\nenv:\n  MISE_EXEC_AUTO_INSTALL: \"false\"\n  MISE_TASK_RUN_AUTO_INSTALL: \"false\"\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1\n        with:\n          install_args: {arguments}\n"
         )
     };
     for bare in [
@@ -768,7 +782,7 @@ fn mise_steps_must_name_the_tools_they_install() {
         assert_eq!(
             repo.workflow_errors(),
             [
-                ".github/workflows/plain.yml: job lint step jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c uses jdx/mise-action without explicit install_args naming the tools the job uses"
+                ".github/workflows/plain.yml: job lint step jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f uses jdx/mise-action without explicit install_args naming the tools the job uses"
             ],
             "{bare}"
         );

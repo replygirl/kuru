@@ -372,7 +372,7 @@ fn coverage_tasks_run_the_rust_orchestrator_without_shell_metacharacters() {
     assert_eq!(shard["depends"].as_array().unwrap(), &bundle);
     assert_eq!(
         shard["tools"]["aqua:taiki-e/cargo-llvm-cov"].as_str(),
-        Some("0.9.1")
+        Some("0.9.4")
     );
     // Uninstrumented partitions use the prepared snapshot, as kuru-memory:test.
     let partition = coverage_task("test:partition");

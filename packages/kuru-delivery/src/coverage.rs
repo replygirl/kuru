@@ -33,7 +33,7 @@ use std::{
 /// Schema of every inventory, plan, ledger and receipt. Schema 1 (package
 /// shards with uploaded raw profiles) is refused by name.
 const SCHEMA: u32 = 2;
-const LLVM_COV_VERSION: &str = "cargo-llvm-cov 0.9.1";
+const LLVM_COV_VERSION: &str = "cargo-llvm-cov 0.9.4";
 const INSTRUMENTATION: &str = "cargo-test-no-run;workspace;all-targets;all-features;locked;instrument-coverage;exact-libtest-executables;partitioned-exact-tests";
 const UNINSTRUMENTED: &str = "cargo-test-no-run;packages;all-targets;all-features;locked;uninstrumented;exact-libtest-executables;partitioned-exact-tests";
 const COMMAND_OUTPUT_LIMIT: usize = 64 * 1024;

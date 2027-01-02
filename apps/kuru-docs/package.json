@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "devDependencies": {
-    "oxfmt": "0.70.0",
-    "oxlint": "1.85.0",
-    "vitepress": "2.0.0-alpha.20",
+    "oxfmt": "0.85.0",
+    "oxlint": "1.100.0",
+    "vitepress": "2.0.0-alpha.21",
     "vitepress-plugin-llms": "1.16.0"
   }
 }

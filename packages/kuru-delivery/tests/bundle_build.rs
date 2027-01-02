@@ -287,7 +287,10 @@ const ROOT_MISE_TOOLS: &[&str] = &[
 const ROOT_MISE_EXACT: &[(&str, &str)] = &[
     ("settings", "experimental = true\nlockfile = true"),
     ("tool_alias", "npm = \"npm:npm\""),
-    ("monorepo", "config_roots = [\"apps/*\", \"packages/*\"]"),
+    (
+        "monorepo",
+        "lockfile = false\nconfig_roots = [\"apps/*\", \"packages/*\"]",
+    ),
 ];
 const ROOT_MISE_HOOKS: &[&str] = &["postinstall"];
 /// Directories whose mise configuration the task loads.
@@ -1658,6 +1661,11 @@ fn an_unkeyed_build_input_or_a_non_input_in_the_key_is_rejected() {
         &|root, _| replace(root, ROOT_TASKS, "lockfile = true", "lockfile = false"),
         HELP,
         "mise.toml settings differ from the reviewed values",
+    );
+    expect(
+        &|root, _| replace(root, ROOT_TASKS, "lockfile = false", "lockfile = true"),
+        HELP,
+        "mise.toml monorepo differ from the reviewed values",
     );
 
     // The input job's environment and steps.

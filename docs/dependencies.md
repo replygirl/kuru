@@ -1,6 +1,6 @@
 # Dependency audit
 
-Releases were checked on 2026-10-05 against the official crates.io sparse registry, npm registry, upstream GitHub releases and mise release metadata. Direct dependencies are exactly pinned; lockfiles resolve their compatible transitive dependencies. Rust dependencies use stable releases. The docs app follows cospec's VitePress 2 preview architecture and pins the latest available alpha explicitly.
+The audit uses the crates.io sparse registry, npm registry and upstream GitHub release metadata. Direct dependencies are exactly pinned; lockfiles resolve their compatible transitive dependencies. Rust dependencies use stable releases. The docs app follows cospec's VitePress 2 preview architecture and pins the latest available alpha explicitly.
 
 The Dolt change checked SQLx 0.9.0, UUID 1.26.1 and full Dolt 2.3.3 on
 2026-09-10. The memory package's catalog records the measured native archive,
@@ -111,46 +111,42 @@ URL, Markdown and MCP dependency paths. `Cargo.lock` records `ctutils` 0.4.9,
 
 ## Development tools
 
-| Tool | Stable pin |
+Tool versions, npm packages and action release tags were checked on 2027-01-02.
+All action pins use the commit resolved from the release tag, including the
+Homebrew workflow template.
+
+| Tool | Version |
 | --- | --- |
 | `rust` | `1.99.0` |
-| `github:aligned-team/cospec` | `1.0.0` |
-| `aqua:jdx/hk` | `2.5.0` |
+| `github:aligned-team/cospec` | `1.0.2` |
+| `aqua:jdx/hk` | `2.20.0` |
 | `aqua:tamasfe/taplo` | `0.10.0` |
-| `aqua:koalaman/shellcheck` | `0.11.0` |
+| `aqua:koalaman/shellcheck` | `0.12.0` |
 | `aqua:rhysd/actionlint` | `1.7.12` |
-| `aqua:taiki-e/cargo-llvm-cov` | `0.9.1` |
-| `mr-boxington` | `1.22.0` |
-| `cargo:cargo-audit` (delivery package) | `0.22.2` |
-| Node (docs app only) | `26.10.0` |
-| npm (docs app only) | `12.2.0` |
-| VitePress (docs app) | `2.0.0-alpha.20` |
-| `vitepress-plugin-llms` (docs app) | `1.14.0` |
-| `oxfmt` (docs app) | `0.70.0` |
-| `oxlint` (docs app) | `1.85.0` |
+| `aqua:taiki-e/cargo-llvm-cov` | `0.9.4` |
+| `mr-boxington` | `2.7.2` |
+| `cargo:cargo-audit` (delivery package) | `0.23.0` |
+| Node (docs and delivery) | `26.15.1` |
+| npm (docs and delivery) | `12.2.3` |
+| VitePress (docs app) | `2.0.0-alpha.21` |
+| `vitepress-plugin-llms` (docs app) | `1.16.0` |
+| `oxfmt` (docs app) | `0.85.0` |
+| `oxlint` (docs app) | `1.100.0` |
 | Cocogitto (delivery package) | `7.0.0` |
-| Communiqué (delivery package) | [1.12.0](https://github.com/jdx/communique/releases/tag/v1.12.0) (2026-12-28 refresh) |
-| mise (CI; root `min_version` soft) | `2026.9.18` |
+| Communiqué (delivery package) | [1.19.0](https://github.com/jdx/communique/releases/tag/v1.19.0) |
+| mise (CI and root `min_version` soft) | `2027.1.0` |
 
 mr-boxington's exact pin and signed lock entries cover every supported platform.
 
-Mise is excluded from this update. Every workflow continues to install mise `2026.9.18` (2026-09-30). Root `min_version` is `{ hard = "2026.9.13", soft = "2026.9.18" }`:
-Homebrew's `mise` formula was 2026.9.15 on 2026-10-01, so a hard 2026.9.18
-floor would reject a package-manager installation, and lockfile behavior was
-measured identical from 2026.9.13 through 2026.9.18. The locks stay at lockfile
-revision 1 so that floor can read them; see
+[mise 2027.1.0](https://github.com/jdx/mise/releases/tag/v2027.1.0) runs in CI
+and is the recommended local version. The root keeps its 2026.9.13 minimum
+for source builds. Use 2026.12.23 or newer for the full maintainer setup.
+The locked npm checksum option resolves on 2026.12.23 and 2027.1.0, while
+2026.9.13 and 2026.10.13 report a missing npm entry. Keep each package's
+lockfile and refresh it with the CI version as described in
 [dependency and release updates](development.md#dependency-and-release-updates).
-Raise mise in its own change, updating these together: the root `mise.toml`
-`min_version`; every `jdx/mise-action` `version:` input in the bundle-build, CI,
-quality, native-tests and release workflows; `WORKFLOW_MISE_VERSION` in
-`packages/kuru-delivery/src/published_windows.rs`; the delivery tests
-`tests/release_workflow.rs`, `tests/support/mise_acceptance.rs` and the
-`tests/repo_validation.rs` workflow fixtures; the mise CLI citations in
-`src/repo/workflows.rs` after rechecking them; every `mise.lock` through the
-documented refresh; and the minimum mise version stated in development and
-installation docs.
 
-The [cospec 1.0.0 release](https://github.com/aligned-team/cospec/releases/tag/v1.0.0) embeds OpenSpec 1.17.0 in its standalone executable and supplies native archives for all five maintainer targets, including Windows Arm64. See [development](development.md#change-workflow) for the pinned workflow and strict scenario checks.
+The [cospec 1.0.2 release](https://github.com/aligned-team/cospec/releases/tag/v1.0.2) embeds OpenSpec 1.17.0 in its standalone executable and supplies native archives for all five maintainer targets, including Windows Arm64. See [development](development.md#change-workflow) for the pinned workflow and strict scenario checks.
 
 `cargo-audit` is scoped to delivery's advisory quality tasks. It scans only the
 current workspace root `Cargo.lock` against an explicitly refreshed RustSec database;
@@ -166,7 +162,7 @@ cargo-audit configuration lookup so a user's Cargo Home audit policy cannot
 change the repository scan.
 
 The delivery task installs the Rust source tool through mise's Cargo backend at
-the exact `0.22.2` pin with Cargo's locked resolution and default features
+the exact `0.23.0` pin with Cargo's locked resolution and default features
 disabled; see [mise's Cargo backend options](https://mise.jdx.dev/dev-tools/backends/cargo.html#default-features).
 Refresh the public database in an isolated absolute directory, then scan it:
 
@@ -184,13 +180,13 @@ revision older than 90 days; refresh it again rather than bypassing the
 freshness check. The database is public advisory data, never a project or user
 credential store.
 
-The docs app selects npm `12.2.0` separately because Node `26.10.0` bundles
-npm `11.19.1`. Its app-owned mise alias retains npm's PATH priority over Node's
-bundled copy, and the tool option pins the official tarball's SHA-512 digest.
+The docs and delivery tasks select npm `12.2.3` separately because Node `26.15.1` bundles
+npm `11.21.3`. The shared mise alias selects the npm backend. Each
+package pins the official tarball's SHA-512 digest in its own configuration.
 The npm backend does not supply per-platform archive URLs or attestations in
 mise.lock; its exact version and explicit checksum remain authoritative.
-[npm's declared Node range](https://registry.npmjs.org/npm/12.2.0) includes
-26.10.0. A clean locked installation selects these versions; dependency lifecycle
+[npm's declared Node range](https://registry.npmjs.org/npm/12.2.3) includes
+26.15.1. A clean locked installation selects these versions; dependency lifecycle
 scripts retain npm 12's default-deny policy, including optional `fsevents`.
 
 ## CI actions
@@ -199,11 +195,20 @@ All actions are pinned to the immutable commit for the latest stable release.
 
 | Action | Release | Commit |
 | --- | --- | --- |
+| `actions/attest` | [`v4.2.2`](https://github.com/actions/attest/releases/tag/v4.2.2) | `1e69f48acb82d1966a394da916b4c1698aa569d6` |
+| `actions/cache/restore`, `actions/cache/save` | [`v6.1.0`](https://github.com/actions/cache/releases/tag/v6.1.0) | `55cc8345863c7cc4c66a329aec7e433d2d1c52a9` |
 | `actions/checkout` | [`v7.0.1`](https://github.com/actions/checkout/releases/tag/v7.0.1) | `3d3c42e5aac5ba805825da76410c181273ba90b1` |
-| `jdx/mise-action` | [`v4.3.0`](https://github.com/jdx/mise-action/releases/tag/v4.3.0) | `c2a87611a18de5b3828c5652fe268e992400cb5c` |
-| `actions/upload-artifact` | [`v7.0.1`](https://github.com/actions/upload-artifact/releases/tag/v7.0.1) | `043fb46d1a93c77aae656e7c1c64a875d1fc6a0a` |
-| `actions/download-artifact` | [`v8.0.1`](https://github.com/actions/download-artifact/releases/tag/v8.0.1) | `3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c` |
-| `Swatinem/rust-cache` | [`v2.9.2`](https://github.com/Swatinem/rust-cache/releases/tag/v2.9.2) | `6323deb102c322ba6fcbdcafc7e3dddab59af2b6` |
+| `actions/configure-pages` | [`v6.0.0`](https://github.com/actions/configure-pages/releases/tag/v6.0.0) | `45bfe0192ca1faeb007ade9deae92b16b8254a0d` |
+| `actions/create-github-app-token` | [`v3.5.0`](https://github.com/actions/create-github-app-token/releases/tag/v3.5.0) | `acaece7d8da19e4b5d04e168913c70a76932682e` |
+| `actions/deploy-pages` | [`v5.0.1`](https://github.com/actions/deploy-pages/releases/tag/v5.0.1) | `368f82528645a54fb793d4d04e342629a3f51346` |
+| `actions/download-artifact` | [`v8.0.2`](https://github.com/actions/download-artifact/releases/tag/v8.0.2) | `9000827ccba6bdab643e8b6fd33ac0654aef8333` |
+| `actions/upload-artifact` | [`v7.0.2`](https://github.com/actions/upload-artifact/releases/tag/v7.0.2) | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` |
+| `actions/upload-pages-artifact` | [`v5.0.1`](https://github.com/actions/upload-pages-artifact/releases/tag/v5.0.1) | `184611a949513b20f61dfa428290541c8711cfdf` |
+| `Azure/artifact-signing-action` | [`v2.0.0`](https://github.com/Azure/artifact-signing-action/releases/tag/v2.0.0) | `c7ab2a863ab5f9a846ddb8265964877ef296ee82` |
+| `azure/login` | [`v3.1.1`](https://github.com/azure/login/releases/tag/v3.1.1) | `dd104cccd42cbd608de2c6d3d0c5822097a29b4e` |
+| `Homebrew/actions/setup-homebrew` | [`2026.12.28.1`](https://github.com/Homebrew/actions/releases/tag/2026.12.28.1) | `8cb84bb24421587dec8b6428eaff69339e71b29c` |
+| `jdx/mise-action` | [`v5.9.1`](https://github.com/jdx/mise-action/releases/tag/v5.9.1) | `bc30249b41c81d3b2b854c6d75811b645312ae9f` |
+| `Swatinem/rust-cache` | [`v2.9.3`](https://github.com/Swatinem/rust-cache/releases/tag/v2.9.3) | `d1527c8f67ef9af357290475d4af4b0fab8f12e0` |
 
 The reqwest 0.13 upgrade changes its TLS feature name to `rustls`; the capability filesystem crates move together to 4.0.3. Rust 1.99.0 is shared by mise and rust-toolchain.toml. Re-run format, lint, protocol tests and coverage after future updates instead of assuming minor version changes are compatible.
 
@@ -223,4 +228,4 @@ OpenAI authentication and model requests use Kuru's Rust connector package and
 the existing HTTP, cryptography and private-filesystem dependencies. Codex CLI
 and app-server are no longer runtime or development-tool prerequisites for
 these providers. No separate harness is installed or bundled. Node and npm
-remain scoped to the documentation app.
+remain scoped to documentation and delivery tasks.

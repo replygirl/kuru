@@ -478,7 +478,7 @@ pub async fn scan(database: &Path, audit_binary: &Path) -> Result<DatabaseRevisi
 
     let mut command = crate::command::rooted(&package, audit_binary);
     environment.configure_environment(&mut command);
-    // cargo-audit 0.22.2 consults the project configuration before Cargo Home,
+    // cargo-audit 0.23.0 consults the project configuration before Cargo Home,
     // but still receives an owned empty Cargo Home so an inherited user policy
     // cannot become its fallback configuration.
     let cargo_home =

@@ -16,10 +16,13 @@ Add the example for your platform to your [configuration](./configuration). Both
 [[hooks.pre_tool]]
 matcher = { tool = "file_delete" }
 command = "/bin/sh"
-args = ["-c", '''
+args = [
+  "-c",
+  '''
 IFS= read -r request || exit 1
 printf '%s\n' '{"decision":"deny","reason":"Delete files manually after review."}'
-''']
+''',
+]
 ```
 
 ### Stock Windows PowerShell
@@ -31,10 +34,16 @@ Adjust the absolute executable path if Windows is installed elsewhere. A cold Po
 matcher = { tool = "file_delete" }
 command = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
 timeout_ms = 30000
-args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", '''
+args = [
+  "-NoLogo",
+  "-NoProfile",
+  "-NonInteractive",
+  "-Command",
+  '''
 $null = [Console]::In.ReadToEnd()
 [Console]::Out.WriteLine('{"decision":"deny","reason":"Delete files manually after review."}')
-''']
+''',
+]
 ```
 
 These examples drain the request and return a fixed decision because the matcher already identifies the tool. For a decision based on input, use a JSON parser. Never evaluate request text as a command. Kuru passes `args` directly to the program. The examples explicitly select their interpreter.

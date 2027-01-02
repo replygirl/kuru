@@ -44,7 +44,7 @@ The build job has `contents: read` and `pages: read`; only the deploy job receiv
 `pages: write` and `id-token: write`. There is no standalone Pages workflow.
 
 Release notes run on Ubuntu with the delivery package's task-scoped Cocogitto
-7.0.0 and Communiqué 1.12.0 pins. Native archive build jobs use only the Rust
+7.0.0 and Communiqué 1.19.0 pins. Native archive build jobs use only the Rust
 packaging task and do not need the notes toolchain. Full maintainer tests and notes generation run on
 Linux, Apple Silicon macOS or Windows x86_64. App installation does not require these tools.
 
@@ -720,7 +720,7 @@ gets no new "protocol is incompatible" refusal.
 ## Notes model and configuration
 
 `communique.toml` uses top-level `context` and `system_extra` plus `[defaults]`.
-Kuru leaves the model, provider and endpoint unset. [Communiqué 1.12.0](https://github.com/jdx/communique/releases/tag/v1.12.0)
+Kuru leaves the model, provider and endpoint unset. [Communiqué 1.19.0](https://github.com/jdx/communique/releases/tag/v1.19.0)
 defaults to Claude Opus 5.6 (`claude-opus-5-6`) and calls Anthropic's native
 Messages API. [Anthropic requires 30-day retention](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention#model-specific-data-retention-requirements)
 unless the organization qualifies for zero retention with this model.
@@ -751,9 +751,9 @@ and complete output preservation. Inspect generated notes against the selected
 source, including defaults, provider identities and configuration persistence.
 
 See [Cocogitto versioning](https://docs.cocogitto.io/guide/bump.html),
-[Communiqué configuration](https://github.com/jdx/communique/blob/v1.12.0/src/config.rs),
-[model selection](https://github.com/jdx/communique/blob/v1.12.0/src/generate.rs)
-and the [native Anthropic adapter](https://github.com/jdx/communique/blob/v1.12.0/src/providers/anthropic.rs).
+[Communiqué configuration](https://github.com/jdx/communique/blob/v1.19.0/src/config.rs),
+[model selection](https://github.com/jdx/communique/blob/v1.19.0/src/generate.rs)
+and the [native Anthropic adapter](https://github.com/jdx/communique/blob/v1.19.0/src/providers/anthropic.rs).
 
 ## Recover an interrupted run
 

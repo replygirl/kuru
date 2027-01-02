@@ -26,7 +26,7 @@ const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 const RECEIPT_LIMIT: usize = 64 * 1024;
 const RECEIPT_SCHEMA: u32 = 2;
 /// The exact mise release every workflow's `jdx/mise-action` `version:` installs.
-pub const WORKFLOW_MISE_VERSION: &str = "2026.9.18";
+pub const WORKFLOW_MISE_VERSION: &str = "2027.1.0";
 /// A publication time old enough for every release-age policy (mise's own e2e
 /// fixture uses the same instant), so an isolated update check never depends
 /// on the wall clock.
@@ -34,7 +34,7 @@ const MISE_RELEASE_INDEX_PUBLISHED: i64 = 946_684_800;
 /// PE optional headers follow a bounded DOS stub; a larger offset is malformed.
 const PE_HEADER_LIMIT: usize = 64 * 1024;
 /// The release that `mise --version` reports on stdout: its first field, as in
-/// `2026.9.18 windows-x64 (2026-09-30)`. The remaining fields name the build
+/// `2027.1.0 windows-x64 (2027-01-01)`. The remaining fields name the build
 /// platform and date; update notices are written to stderr.
 pub fn reported_mise_version(stdout: &str) -> Option<&str> {
     stdout.split_whitespace().next()
@@ -1116,9 +1116,8 @@ mod tests {
     use crate::published::ReleaseAsset;
     use serde_json::json;
 
-    /// Captured from CI run 36828480881: the Windows x64 runner's
-    /// `mise --version` stdout for the workflow pin.
-    const CI_MISE_VERSION_STDOUT: &str = "2026.9.18 windows-x64 (2026-09-30)\n";
+    /// Windows x64 version fixture in the format observed in CI run 36828480881.
+    const CI_MISE_VERSION_STDOUT: &str = "2027.1.0 windows-x64 (2027-01-01)\n";
 
     #[test]
     fn reported_mise_version_is_the_exact_first_field() {
@@ -1127,11 +1126,11 @@ mod tests {
             Some(WORKFLOW_MISE_VERSION)
         );
         assert_ne!(
-            reported_mise_version("2026.9.180 windows-x64 (2026-09-30)\n"),
+            reported_mise_version("2027.1.01 windows-x64 (2027-01-01)\n"),
             Some(WORKFLOW_MISE_VERSION)
         );
         assert_ne!(
-            reported_mise_version("v2026.9.18 windows-x64\n"),
+            reported_mise_version("v2027.1.0 windows-x64\n"),
             Some(WORKFLOW_MISE_VERSION)
         );
         assert_eq!(reported_mise_version(""), None);
