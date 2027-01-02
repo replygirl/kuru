@@ -62,6 +62,24 @@ pub use canary::{
 #[cfg(feature = "test-support")]
 pub use canary::{subscription_canary_test_endpoint, subscription_canary_with_auth_test_endpoint};
 
+// The two paid evaluation workflows check out the dispatch SHA. Both
+// executables repeat their job conditions before reading any service key.
+#[cfg(any(test, feature = "test-support"))]
+fn require_evaluation_dispatch() -> Result<()> {
+    for (name, value) in [
+        ("GITHUB_REPOSITORY", "replygirl/kuru"),
+        ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+        ("GITHUB_REF_TYPE", "branch"),
+        ("GITHUB_RUN_ATTEMPT", "1"),
+    ] {
+        ensure!(
+            std::env::var(name).as_deref() == Ok(value),
+            "requires a fresh manual dispatch on a repository branch"
+        );
+    }
+    Ok(())
+}
+
 const SUBSCRIPTION_BASE: &str = "https://chatgpt.com/backend-api/codex";
 /// How long to wait without response headers on a completion attempt.
 /// Streaming uses [`crate::STREAM_IDLE_TIMEOUT`].

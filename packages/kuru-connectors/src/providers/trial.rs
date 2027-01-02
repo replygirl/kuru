@@ -70,18 +70,11 @@ pub struct Meter {
 /// The executable supplies neither a model name nor an endpoint.
 #[cfg(not(test))]
 pub fn open() -> Result<(Arc<ResponsesProvider>, Arc<Meter>)> {
-    for (name, value) in [
-        ("GITHUB_REPOSITORY", "replygirl/kuru"),
-        ("GITHUB_REF", "refs/heads/main"),
-        ("GITHUB_EVENT_NAME", "workflow_dispatch"),
-        ("GITHUB_RUN_ATTEMPT", "1"),
-        ("KURU_EVAL_SERVICE", "harness"),
-    ] {
-        ensure!(
-            std::env::var(name).as_deref() == Ok(value),
-            "expected a manual main dispatch"
-        );
-    }
+    require_evaluation_dispatch()?;
+    ensure!(
+        std::env::var("KURU_EVAL_SERVICE").as_deref() == Ok("harness"),
+        "expected the harness evaluation service"
+    );
     ensure!(
         std::env::var_os(KEY).is_some_and(|k| !k.is_empty()),
         "missing evaluation key"

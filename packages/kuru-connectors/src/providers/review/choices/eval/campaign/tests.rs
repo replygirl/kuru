@@ -167,7 +167,8 @@ fn workflow_dispatch_limits_a_shared_trial_across_processes() -> Result<()> {
             .env_clear()
             .env("GITHUB_REPOSITORY", "replygirl/kuru")
             .env("GITHUB_EVENT_NAME", "workflow_dispatch")
-            .env("GITHUB_REF", "refs/heads/main")
+            .env("GITHUB_REF_TYPE", "branch")
+            .env("GITHUB_REF", "refs/heads/experiments/shared")
             .env("GITHUB_RUN_ATTEMPT", "1")
             .env("RUNNER_TEMP", temp.path())
             .env("GITHUB_ENV", &j.output)
@@ -203,7 +204,7 @@ fn workflow_dispatch_limits_a_shared_trial_across_processes() -> Result<()> {
             let reason = if key == "KURU_EVAL_MODE" {
                 "require challengers"
             } else {
-                "requires a fresh main dispatch"
+                "requires a fresh manual dispatch on a repository branch"
             };
             assert!(stderr.contains(reason), "{stderr}");
         }
@@ -213,7 +214,7 @@ fn workflow_dispatch_limits_a_shared_trial_across_processes() -> Result<()> {
     for invalid in [
         ("GITHUB_REPOSITORY", "fork/kuru"),
         ("GITHUB_EVENT_NAME", "pull_request"),
-        ("GITHUB_REF", "refs/heads/feature"),
+        ("GITHUB_REF_TYPE", "tag"),
         ("GITHUB_RUN_ATTEMPT", "2"),
     ] {
         run("prepare", Some(invalid))?;

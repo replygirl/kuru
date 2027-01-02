@@ -60,7 +60,7 @@ env:
 
 jobs:
   compare:
-    if: github.repository == 'replygirl/kuru' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    if: github.repository == 'replygirl/kuru' && github.ref_type == 'branch' && github.run_attempt == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 355
     env:
