@@ -200,10 +200,11 @@ Linux arm64 memory partitions and the scaling gate to import offline; an Ubuntu
 which has no macOS or Windows counterpart; and an Ubuntu
 [usage-scan scaling gate](development.md#usage-scan-scaling-check).
 
-The release workflow validates its source and selected version commit with the
-quality jobs, runs one ordinary native test pass on Ubuntu without repeating the
-coverage gate, and builds a native archive for each of its five targets, each
-verifying its packaged offline runtime. The macOS executable is signed with
+The release workflow requires the successful main push CI run and its
+`ci-gate` on the dispatch commit. It also refreshes and scans RustSec before
+planning. It runs the full quality jobs on the selected version commit and
+builds an archive for each of its five targets, each verifying its packaged
+offline runtime. The macOS executable is signed with
 Developer ID and notarized, and must receive an Accepted result and a verified
 Team ID signature before it is packaged. Each Windows executable is
 Authenticode-signed in a separate job that verifies the configured publisher

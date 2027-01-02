@@ -1,0 +1,29 @@
+name: RustSec advisories
+description: Refresh the RustSec database and scan the checked-out Cargo.lock
+runs:
+  using: composite
+  steps:
+    - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
+      with:
+        experimental: true
+        version: 2027.1.1
+        install_args: rust
+        # Include the scanner installed by the next step. Only main CI writes.
+        cache_key_prefix: kuru-rustsec-v1-${{ hashFiles('packages/kuru-delivery/mise.toml', 'packages/kuru-delivery/mise.lock') }}
+        cache_save_post: true
+        cache_save: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+    - name: Install delivery-owned advisory scanner
+      shell: bash
+      run: mise run //packages/kuru-delivery:setup:advisories
+    - name: Refresh and scan the isolated RustSec advisory database
+      shell: bash
+      env:
+        KURU_ADVISORY_DB: ${{ runner.temp }}/kuru-rustsec-advisory-db
+      run: |
+        mise run //packages/kuru-delivery:audit:advisories:refresh
+        mise run //packages/kuru-delivery:audit:advisories
+    - name: Require unchanged dependency locks
+      shell: bash
+      run: git diff --exit-code -- mise.lock apps/kuru-docs/mise.lock apps/kuru-docs/package-lock.json packages/kuru-delivery/mise.lock packages/kuru-delivery/mise.npm.lock packages/kuru-memory/mise.lock Cargo.lock

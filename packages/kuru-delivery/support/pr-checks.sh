@@ -79,7 +79,7 @@ for manifest in apps/*/Cargo.toml packages/*/Cargo.toml; do
     project=${manifest%/Cargo.toml}
     [[ $project =~ ^(apps|packages)/[a-z0-9-]+$ && -f $manifest ]] || exit 1
     if "$shared" || changed "$project" || grep -Fxq "$project" <<< "$dependency_owners" || {
-        [[ $project == packages/kuru-delivery ]] && changed .github/workflows scripts
+        [[ $project == packages/kuru-delivery ]] && changed .github/workflows .github/actions scripts
     }; then
         checks+=("//$project:lint")
         tests+=("//$project:test")

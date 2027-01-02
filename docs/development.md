@@ -727,12 +727,16 @@ refreshed. Every matrix job that runs a partition task (`coverage:shard` or
 ([import](#bundled-engine-build-inputs)).
 
 On Linux, PR jobs that need the native secret store use the same Ubuntu
-archive and retry limits as full CI and release tests. They select Ubuntu's
+archive and retry limits as full CI. They select Ubuntu's
 official HTTPS archive for the runner's mirror list, keep signature checks
 and try the update and install sequence at most twice. A second failure
 stops the job before the tests.
 
-The release workflow is held to the same rule. No job is exempt. PR CI cannot
+Unix delivery tests need Bash and `jq` on PATH. They exercise Release's
+main CI lookup using a local stand-in for `gh` with no GitHub credentials.
+Changes to shared actions also select the delivery tests on PRs.
+
+The release workflow also requires explicit tool installation. PR CI cannot
 run it, so the delivery package's `release_workflow` tests stand in for its
 `notes` and `build-docs` jobs. For each job they derive the tools its steps
 need from the workflow text and the mise task graph those steps reach: each

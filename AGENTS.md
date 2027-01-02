@@ -331,6 +331,8 @@ which is authored directly.
 manual dispatch on main with only the bump strategy as input. Recover interrupted
 runs through automatic reuse of their exact version commit and release; keep
 reruns anchored to the original dispatch SHA and published assets immutable.
+Require full push CI for that main SHA and a fresh RustSec scan before planning.
+Keep the quality checks on the selected version commit.
 Follow [release operations](docs/release.md) for the
 conventional version calculation, signed app commit, exact-SHA checks, verified
 archives and Communiqué notes. Keep [artifact signing](docs/release.md#signed-candidate-evidence)

@@ -24,140 +24,48 @@ env:
   MISE_TASK_RUN_AUTO_INSTALL: "false"
 
 concurrency:
-  group: release
+  # A dispatch on another ref skips all jobs and cannot replace a pending release.
+  group: ${{ github.ref == 'refs/heads/main' && 'release' || github.run_id }}
   cancel-in-progress: false
 
 jobs:
-  source-quality:
+  source-ci:
+    name: Verify main push CI
     if: github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/quality.yml
-    with:
-      ref: ${{ github.sha }}
-      artifact-prefix: validation-plan
-
-  tests:
-    if: github.ref == 'refs/heads/main'
-    # Run the two parts of the root test aggregate in parallel. The app's
-    # test build otherwise competes with the database suites on one runner.
-    name: Tests (${{ matrix.task }})
-    strategy:
-      fail-fast: false
-      matrix:
-        task: ["//apps/kuru-tui:test", "//packages/...:test"]
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require successful CI for the exact dispatch commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash packages/kuru-delivery/support/release-ci.sh
+
+  advisories:
+    name: RustSec advisories
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       MISE_NO_HOOKS: "1"
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      # Keep the genuine test-profile Kuru input below its production archive bound.
-      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
-      # The delivery tests bound launches with no budget of their own by this
-      # job's inner test deadline, as coverage jobs do, instead of a window
-      # from their own first launch.
-      - name: Record the job start for the inner test deadline
-        shell: bash
-        run: printf 'KURU_COVERAGE_JOB_STARTED=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 0
           persist-credentials: false
-      - name: Select private bundle build inputs
-        shell: bash
-        # Leave the leaf absent so the preparer creates this runner's private ACLs.
-        run: printf 'KURU_DOLT_BUNDLE_DIR=%s/kuru-bundles\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - name: Reserve space for bundled runtime tests
-        shell: bash
-        run: |
-          # This Rust/Node job does not use the hosted image's mobile or Swift SDKs.
-          df -h /
-          for sdk in /usr/local/lib/android /usr/share/swift; do
-            if [ -d "$sdk" ]; then
-              sudo du -sh "$sdk"
-              sudo rm -rf -- "$sdk"
-            fi
-          done
-          df -h /
-      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
-        with:
-          experimental: true
-          version: 2027.1.1
-          # Cospec is exercised by delivery's real standalone contract tests.
-          install_args: rust github:aligned-team/cospec
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-      - name: Install package-owned test tools
-        run: mise run //packages/kuru-delivery:setup:test-tools
-      - name: Install Ubuntu native secret-store fixture tools
-        shell: bash
-        # Backstop if a timed-out apt outlives its signal: 2 attempts x 2
-        # fetches x 187 s = 748 s, rounded up to whole minutes (GitHub takes
-        # integer minutes) = 13; the 32 s left covers the guard and the attempt
-        # messages, which take well under a second.
-        timeout-minutes: 13
-        run: |
-          # These packages come from the Ubuntu archive. apt reads only its deb822
-          # list and no other sources.list.d entry, so an outage of a third-party
-          # repository on the runner image cannot fail this step; errors from the
-          # archive still fail it.
-          if [ ! -f /etc/apt/sources.list.d/ubuntu.sources ]; then
-            echo 'The runner image has no Ubuntu archive list at /etc/apt/sources.list.d/ubuntu.sources' >&2
-            exit 1
-          fi
-          # Runner mirror-list entries can route package indexes through a slow
-          # HTTP Azure mirror. Pin only that deb822 URI to the official HTTPS
-          # archive, preserving the signed suites and components.
-          ubuntu_source=/etc/apt/sources.list.d/ubuntu.sources
-          if grep -Fxq 'URIs: mirror+file:/etc/apt/apt-mirrors.txt' "$ubuntu_source"; then
-            sudo sed -i 's#^URIs: mirror+file:/etc/apt/apt-mirrors\.txt$#URIs: https://archive.ubuntu.com/ubuntu#' "$ubuntu_source"
-          elif ! grep -Eq '^URIs: https://archive\.ubuntu\.com/ubuntu/?$' "$ubuntu_source"; then
-            echo 'The Ubuntu archive list has no recognized mirror-list or official HTTPS archive URI' >&2
-            exit 1
-          fi
-          # Job 110454097537 stalled 42 minutes inside apt-get update, past apt's
-          # own bounds, so coreutils timeout caps each fetch. The cap lets apt's
-          # bounds end a failure first, with apt's own error; derivation in the
-          # Measured basis of openspec change bound-apt-fixture-tools-step:
-          #   127 s  one stalled item under apt 2.8.3 defaults: (1 + 3 retries)
-          #          x 30 s per wait + 1 + 2 + 4 s retry delays (basehttp.cc
-          #          TimeOut(30), acquire-item.cc Acquire::Retries 3,
-          #          acquire-worker.cc Acquire::Retries::Delay)
-          #  + 17 s  that hang's mirror fallback, mirror list to first Hit:
-          #  + 43 s  slowest whole step over 200 healthy partition jobs
-          #  = 187 s for each fetch
-          budget=187
-          # The update and install pair runs at most twice; nothing else retries.
-          for attempt in 1 2; do
-            echo "Ubuntu archive apt attempt $attempt of 2"
-            status=0
-            timeout "$budget" sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=/dev/null update || status=$?
-            if [ "$status" -eq 0 ]; then
-              timeout "$budget" sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=/dev/null \
-                install -y --no-install-recommends dbus gnome-keyring libsecret-tools || status=$?
-            fi
-            if [ "$status" -eq 0 ]; then
-              exit 0
-            elif [ "$attempt" -eq 1 ]; then
-              echo "::warning::Ubuntu archive apt attempt 1 of 2 failed with exit status $status (124 = timed out after $budget s), retrying once"
-            fi
-          done
-          echo "::error::Ubuntu archive apt attempt 2 of 2 failed with exit status $status (124 = timed out after $budget s)"
-          exit "$status"
-      - name: Run Ubuntu native tests with the OS secret store
-        shell: bash
-        env:
-          # Must equal this job's timeout-minutes.
-          KURU_COVERAGE_JOB_MINUTES: "60"
-          TEST_TASK: ${{ matrix.task }}
-        run: bash packages/kuru-delivery/support/with-secret-service.sh mise run "$TEST_TASK"
-      - name: Require unchanged dependency locks
-        run: git diff --exit-code -- mise.lock apps/kuru-docs/mise.lock apps/kuru-docs/package-lock.json packages/kuru-delivery/mise.lock Cargo.lock
+      - uses: ./.github/actions/rustsec
 
   plan:
     if: github.ref == 'refs/heads/main'
-    needs: [source-quality, tests]
+    needs: [source-ci, advisories]
     runs-on: ubuntu-latest
     env:
       MISE_NO_HOOKS: "1"

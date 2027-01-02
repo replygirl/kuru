@@ -492,7 +492,7 @@ const WORKFLOWS: &[&str] = &[
     "release.yml",
 ];
 
-/// The fixed apt step text in native-tests.yml and release.yml: each fetch is
+/// The fixed apt step text in native-tests.yml and pull-request.yml: each fetch is
 /// bounded and the update and install pair runs at most twice.
 const FIXED_APT: &str = r#"          # These packages come from the Ubuntu archive. apt reads only its deb822
           # list and no other sources.list.d entry, so an outage of a third-party
@@ -805,7 +805,7 @@ fn incident_apt_update_over_every_source_is_rejected() {
     // Run 36453397286, Ubuntu coverage partition 7: `apt-get update` failed
     // on packages.microsoft.com (403), a runner-image list the step never used.
     let repo = Repository::with_workflows();
-    for name in ["native-tests.yml", "release.yml"] {
+    for name in ["native-tests.yml", "pull-request.yml"] {
         repo.replace(
             &format!(".github/workflows/{name}"),
             FIXED_APT,
@@ -815,7 +815,7 @@ fn incident_apt_update_over_every_source_is_rejected() {
     let errors = repo.workflow_errors();
     let expected: Vec<String> = [
         ("native-tests.yml", "shard"),
-        ("release.yml", "tests"),
+        ("pull-request.yml", "checks"),
     ]
     .iter()
     .flat_map(|(name, job)| {
@@ -846,7 +846,10 @@ fn incident_apt_update_over_every_source_is_rejected() {
             ),
         ),
     ];
-    for (name, job) in [("native-tests.yml", "shard"), ("release.yml", "tests")] {
+    for (name, job) in [
+        ("native-tests.yml", "shard"),
+        ("pull-request.yml", "checks"),
+    ] {
         for (line, command) in &fetches {
             let repo = Repository::with_workflows();
             repo.replace(
@@ -866,13 +869,13 @@ fn incident_apt_update_over_every_source_is_rejected() {
     // and the `apt` front end fetches the same way.
     let repo = Repository::with_workflows();
     repo.replace(
-        ".github/workflows/release.yml",
+        ".github/workflows/pull-request.yml",
         FIXED_APT,
         "          sudo apt -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources update; sudo apt-get -oDir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -oDir::Etc::sourceparts=/dev/null install -y dbus\n          sudo -E DEBIAN_FRONTEND=noninteractive apt-get upgrade\n",
     );
     let unrestricted = |command: &str| {
         format!(
-            ".github/workflows/release.yml: job tests step Install Ubuntu native secret-store fixture tools runs `{command}` over every configured apt source; name the needed list with one -o Dir::Etc::sourcelist=/..., make the last -o Dir::Etc::sourceparts=/dev/null, and pass no -c"
+            ".github/workflows/pull-request.yml: job checks step Install Ubuntu native secret-store fixture tools runs `{command}` over every configured apt source; name the needed list with one -o Dir::Etc::sourcelist=/..., make the last -o Dir::Etc::sourceparts=/dev/null, and pass no -c"
         )
     };
     assert_eq!(
@@ -889,14 +892,14 @@ fn incident_apt_update_over_every_source_is_rejected() {
     // --no-update`), are read as the fetches they run.
     let repo = Repository::with_workflows();
     repo.replace(
-        ".github/workflows/release.yml",
+        ".github/workflows/pull-request.yml",
         FIXED_APT,
         "          sudo sh -c 'apt-get update'\n          bash --noprofile -ec \"apt-get -y upgrade\"\n          bash -o pipefail -c 'apt-get dist-upgrade'\n          sudo add-apt-repository -y universe\n          sudo add-apt-repository -yn universe\n          sudo apt-add-repository --no-update ppa:example/tools\n",
     );
     assert_eq!(
         repo.workflow_errors(),
         [
-            ".github/workflows/release.yml: job tests step Install Ubuntu native secret-store fixture tools runs `add-apt-repository -y universe`, which refreshes every configured apt source; pass -n (--no-update) and update only the needed list".to_owned(),
+            ".github/workflows/pull-request.yml: job checks step Install Ubuntu native secret-store fixture tools runs `add-apt-repository -y universe`, which refreshes every configured apt source; pass -n (--no-update) and update only the needed list".to_owned(),
             unrestricted("apt-get -y upgrade"),
             unrestricted("apt-get dist-upgrade"),
             unrestricted("apt-get update"),
@@ -909,7 +912,7 @@ fn incident_apt_update_over_every_source_is_rejected() {
     let repo = Repository::with_workflows();
     let restricted = "-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=/dev/null";
     repo.replace(
-        ".github/workflows/release.yml",
+        ".github/workflows/pull-request.yml",
         FIXED_APT,
         &format!(
             "          sudo -u root apt-get update\n          timeout 300 sudo apt-get -q update\n          sudo apt-get {restricted} -o Dir::Etc::sourceparts=/etc/apt/sources.list.d update\n          sudo apt-get {restricted} -o Dir::Etc::sourcelist=/etc/apt/sources.list install -y dbus\n          sudo apt-get -c /tmp/apt.conf {restricted} upgrade\n          sudo apt-get -o dir::etc::SOURCELIST=/etc/apt/sources.list.d/ubuntu.sources --option=DIR::ETC::SOURCEPARTS=/dev/null -yo Dir::Etc::sourceparts=/dev/null update\n"
@@ -932,7 +935,7 @@ fn incident_apt_update_over_every_source_is_rejected() {
     // APT_CONFIG names a configuration file apt reads, at any level.
     let repo = Repository::with_workflows();
     repo.replace(
-        ".github/workflows/release.yml",
+        ".github/workflows/pull-request.yml",
         FIXED_APT,
         &format!("          APT_CONFIG=/tmp/apt.conf sudo -E apt-get {restricted} update\n"),
     );
@@ -945,7 +948,7 @@ fn incident_apt_update_over_every_source_is_rejected() {
         repo.workflow_errors(),
         [
             ".github/workflows/native-tests.yml: sets APT_CONFIG at workflow level; apt must read only the lists each fetch names",
-            ".github/workflows/release.yml: job tests step Install Ubuntu native secret-store fixture tools sets APT_CONFIG; apt must read only the lists each fetch names",
+            ".github/workflows/pull-request.yml: job checks step Install Ubuntu native secret-store fixture tools sets APT_CONFIG; apt must read only the lists each fetch names",
         ]
     );
 }
@@ -1621,6 +1624,16 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
             .collect()
     }
     let original = repo.write("packages/kuru-core/src/lib.rs", "pub fn first() {}");
+    let delivery = repo.write(
+        "packages/kuru-delivery/Cargo.toml",
+        "[package]\nname='kuru-delivery'\n",
+    );
+    let before_action = tree().await;
+    repo.write(".github/actions/rustsec/action.yml", "runs: {}");
+    let action = plan(&before_action, &tree().await).await;
+    assert_eq!(batches(&action), ["//packages/kuru-delivery:test"]);
+    assert!(action.contains("lint:tooling"));
+    fs::remove_file(delivery).unwrap();
     let base = tree().await;
     repo.write("apps/kuru-docs/guide/renamed\ntests=bogus.md", "Guide");
     repo.write("openspec/changes/archive/record/tasks.md", "Done");
