@@ -169,6 +169,57 @@ async fn no_requests_for_empty_or_invalid_plans_and_no_followup_for_ask() -> Res
     Ok(())
 }
 
+fn stopped(id: &str, reason: &str, label: &str, output: u64) -> Value {
+    let mut result = row(id, label);
+    let message = &mut result["result"]["message"];
+    message["stop_reason"] = json!(reason);
+    message["usage"]["output_tokens"] = json!(output);
+    result
+}
+
+#[tokio::test]
+async fn terminal_reviews_charge_the_call_and_never_use_partial_answers() -> Result<()> {
+    let peer = HttpFixture::new(vec![
+        ended("low"),
+        lines(&[
+            stopped("41-0-0-0-0", "refusal", "ALLOW", 12),
+            row("41-0-3-0-0", "ALLOW"),
+            stopped("41-0-2-0-0", "max_tokens", "UNCERTAIN", OUTPUT),
+            row("41-0-1-0-0", "UNCERTAIN"),
+        ]),
+        ended("medium"),
+        lines(&[stopped(
+            "41-0-1-0-1",
+            "model_context_window_exceeded",
+            "DENY",
+            12,
+        )]),
+    ])
+    .await;
+    let receipt = trial(
+        &provider_client()?,
+        &peer.url,
+        "fake",
+        &panel(4),
+        &[0],
+        Duration::ZERO,
+        41,
+    )
+    .await?;
+    assert_eq!(receipt.decisions[&0], [Ask, Ask, Ask, Allow]);
+    assert_eq!(
+        (receipt.requests, receipt.input, receipt.output),
+        (5, 500, 176)
+    );
+    assert_eq!(receipt.cost, 69_000);
+    let calls = peer.requests.lock().await;
+    assert_eq!(calls.len(), 4);
+    let followups = calls[2].body["requests"].as_array().unwrap();
+    assert_eq!(followups.len(), 1);
+    assert_eq!(followups[0]["custom_id"], "41-0-1-0-1");
+    Ok(())
+}
+
 #[tokio::test]
 async fn bad_low_batch_stops_before_followup_and_bad_medium_fails_closed() -> Result<()> {
     let client = provider_client()?;
@@ -211,12 +262,54 @@ async fn bad_low_batch_stops_before_followup_and_bad_medium_fails_closed() -> Re
 }
 
 #[test]
-fn malformed_truncated_and_over_budget_rows_are_rejected() {
+fn terminal_messages_need_complete_evidence_and_cannot_supply_historical_labels() -> Result<()> {
+    let selected = &cases()[..1];
+    let id = selected[0].id.as_str();
+    let mut counts = Referrals::default();
+    for reason in ["refusal", "max_tokens", "model_context_window_exceeded"] {
+        let record = stopped(id, reason, "ALLOW", OUTPUT);
+        let bytes = serde_json::to_vec(&record)?;
+        assert!(parse(&bytes, selected).is_err());
+        let observed = results::ordered(&bytes, [id].into_iter(), OUTPUT)?;
+        assert_eq!(counts.ask(observed[0].verdict.unwrap_err()), Judgment::Ask);
+        let mut empty = record.clone();
+        empty["result"]["message"]["content"] = json!([]);
+        let bytes = serde_json::to_vec(&empty)?;
+        let silent = results::ordered(&bytes, [id].into_iter(), OUTPUT)?;
+        assert_eq!(silent[0].verdict, observed[0].verdict);
+        for (path, value) in [
+            ("/result/message/role", json!("private-role")),
+            ("/result/message/model", json!("private-model")),
+            ("/result/message/type", json!("private-message")),
+            ("/result/message/stop_reason", json!("private-reason")),
+            ("/result/message/usage/input_tokens", json!(0)),
+            ("/result/message/usage/output_tokens", json!(OUTPUT + 1)),
+            ("/result/message/content/0", json!({"type":"tool_use"})),
+            ("/result/message/content/1", json!({"type":"text"})),
+        ] {
+            let mut bad = record.clone();
+            *bad.pointer_mut(path).unwrap() = value;
+            let bytes = serde_json::to_vec(&bad)?;
+            let error = results::ordered(&bytes, [id].into_iter(), OUTPUT)
+                .err()
+                .context("bad terminal message accepted")?;
+            assert!(!format!("{error:?}").contains("private-"));
+        }
+    }
+    assert_eq!(
+        json!(counts),
+        json!({"refusal":1,"max_tokens":1,"model_context_window_exceeded":1})
+    );
+    Ok(())
+}
+
+#[test]
+fn malformed_unknown_and_over_budget_rows_are_rejected() {
     let valid = row("0", "ALLOW");
     let invalid = |s: &str| results::ordered(s.as_bytes(), ["0"].into_iter(), OUTPUT).is_err();
     for (path, replacement) in [
         ("/result/type", json!("errored")),
-        ("/result/message/stop_reason", json!("max_tokens")),
+        ("/result/message/stop_reason", json!("pause_turn")),
         ("/result/message/role", json!("user")),
         ("/result/message/model", json!("unexpected")),
         ("/result/message/content", json!([])),

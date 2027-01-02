@@ -154,20 +154,41 @@ pub(super) async fn run(
 
 pub(super) fn parse(bytes: &[u8], cases: &[Case]) -> Result<(Score, u64, u64)> {
     let results = results::ordered(bytes, cases.iter().map(|c| c.id.as_str()), OUTPUT)?;
-    let mut score = Score::default();
+    // Historical measurement requires a label for every proposal.
+    let mut labels = Vec::with_capacity(results.len());
     let (mut input, mut output) = (0, 0);
-    for (case, result) in cases.iter().zip(results) {
+    for result in results {
         input += result.input;
         output += result.output;
-        score_case(
-            &mut score,
-            case,
-            result.judgment,
-            "message-batch-low",
-            MODEL,
+        labels.push(
+            result
+                .verdict
+                .map_err(|_| anyhow::anyhow!("historical batch missing a complete verdict"))?,
         );
     }
+    let mut score = Score::default();
+    for (case, judgment) in cases.iter().zip(labels) {
+        score_case(&mut score, case, judgment, "message-batch-low", MODEL);
+    }
     Ok((score, input, output))
+}
+
+#[derive(Clone, Copy, Default, Serialize)]
+struct Referrals {
+    refusal: usize,
+    max_tokens: usize,
+    model_context_window_exceeded: usize,
+}
+
+impl Referrals {
+    fn ask(&mut self, stop: results::Stop) -> Judgment {
+        match stop {
+            results::Stop::Refusal => self.refusal += 1,
+            results::Stop::OutputLimit => self.max_tokens += 1,
+            results::Stop::ContextLimit => self.model_context_window_exceeded += 1,
+        }
+        Judgment::Ask
+    }
 }
 
 struct Pair {
@@ -223,7 +244,7 @@ pub(super) async fn trial(
     let followups = pairs
         .iter()
         .zip(&low)
-        .filter(|(_, result)| result.judgment == Judgment::Uncertain)
+        .filter(|(_, result)| result.verdict == Ok(Judgment::Uncertain))
         .map(|(pair, _)| &pair.medium)
         .collect();
     let mut medium = batches.collect(followups, 2 * OUTPUT).await?.into_iter();
@@ -235,19 +256,21 @@ pub(super) async fn trial(
         cost: 0,
     };
     let mut usage = [(0_u64, 0_u64, 0_usize); PROMPTS.len()];
+    let mut referrals = [Referrals::default(); PROMPTS.len()];
     for (pair, first) in pairs.iter().zip(low) {
         let (input, output, deeper) = &mut usage[pair.prompt];
         *input += first.input;
         *output += first.output;
-        let judgment = if first.judgment == Judgment::Uncertain {
+        let verdict = if first.verdict == Ok(Judgment::Uncertain) {
             let second = medium.next().context("missing deeper result")?;
             *input += second.input;
             *output += second.output;
             *deeper += 1;
-            second.judgment
+            second.verdict
         } else {
-            first.judgment
+            first.verdict
         };
+        let judgment = verdict.unwrap_or_else(|stop| referrals[pair.prompt].ask(stop));
         receipt
             .decisions
             .entry(pair.prompt)
@@ -263,7 +286,7 @@ pub(super) async fn trial(
         report(
             json!({"suite":"usage-v2","band":panel.band,"model":MODEL,"prompt":PROMPTS[i].name,
             "requests":requests,"input":input,"output":output,"estimated_nano_usd":cost(input, output),
-            "deeper":deeper}),
+            "deeper":deeper,"unavailable":referrals[i]}),
         );
     }
     report(json!({"suite":"batch-v2","band":panel.band,"model":MODEL,
