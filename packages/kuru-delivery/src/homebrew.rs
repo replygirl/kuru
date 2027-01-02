@@ -101,7 +101,8 @@ pub async fn publish(api: &GitHub, version: Version, formula: &str) -> Result<bo
     let path = format!("repos/{}/contents/{FORMULA_PATH}", api.repository);
     let current = api
         .api(Method::GET, &format!("{path}?ref=main"), None, true)
-        .await?;
+        .await
+        .context("read Homebrew formula from the tap")?;
     let mut payload = json!({"message":format!("chore: update kuru to v{version}"), "content":STANDARD.encode(formula), "branch":"main"});
     if let Some(current) = current {
         ensure!(
@@ -149,7 +150,8 @@ pub async fn publish(api: &GitHub, version: Version, formula: &str) -> Result<bo
     }
     let response = api
         .api(Method::PUT, &path, Some(payload), false)
-        .await?
+        .await
+        .context("update Homebrew formula in the tap")?
         .context("tap publication returned no result")?;
     ensure!(
         response["content"]["path"] == FORMULA_PATH

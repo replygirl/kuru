@@ -771,6 +771,13 @@ artifacts. Later commits on main do
 not enter the release. A completed publication returns its existing URL after
 verifying the tag, source marker and published checksums; it remains unchanged.
 
+For a GitHub API denial, use the operation name and HTTP status in the
+failed job. For example, `create release tag reference (POST git/refs)`
+with a 403 means GitHub rejected the tag reference write. Check the repository rules
+and the permissions of the job that made that request. A failure in
+`publish` stops the run before `publish-npm` can use npm trusted publishing.
+Avoid making another tag or changing credentials based on the status alone.
+
 A tag pointing to another commit, an unrelated first commit after the original
 base, an unrelated draft, or a draft asset with a mismatched digest stops the run.
 Matching draft assets are retained, missing assets are uploaded, and publication

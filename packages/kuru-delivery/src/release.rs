@@ -359,13 +359,14 @@ impl GitHub {
         if missing && status == StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        ensure!(
-            status.is_success(),
-            "GitHub API request failed ({status}); inspect permissions and expected main head"
-        );
+        ensure!(status.is_success(), "GitHub API request failed ({status})");
         let mut response = response;
         let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(reqwest::Error::without_url)?
+        {
             ensure!(
                 body.len() + chunk.len() <= 4 * 1024 * 1024,
                 "GitHub response exceeds limit"
@@ -377,10 +378,7 @@ impl GitHub {
         } else {
             serde_json::from_slice(&body)?
         };
-        ensure!(
-            data.get("errors").is_none(),
-            "GitHub rejected request; check permissions and expected main head"
-        );
+        ensure!(data.get("errors").is_none(), "GitHub rejected the request");
         Ok(Some(data))
     }
     pub async fn api(
@@ -399,7 +397,8 @@ impl GitHub {
         if let Some(payload) = payload {
             request = request.json(&payload);
         }
-        Self::decode(request.send().await?, missing).await
+        let response = request.send().await.map_err(reqwest::Error::without_url)?;
+        Self::decode(response, missing).await
     }
     async fn required(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
         self.api(method, path, body, false)
@@ -428,7 +427,8 @@ impl GitHub {
             .header("Content-Type", "application/octet-stream")
             .body(fs::read(path)?)
             .send()
-            .await?;
+            .await
+            .map_err(reqwest::Error::without_url)?;
         Self::decode(response, false).await?;
         Ok(())
     }
@@ -443,7 +443,8 @@ impl GitHub {
             .header("User-Agent", "kuru-release")
             .header("Accept", "application/octet-stream")
             .send()
-            .await?;
+            .await
+            .map_err(reqwest::Error::without_url)?;
         // GitHub may redirect asset downloads to a signed storage URL. Never
         // forward the API token, and never follow a downgrade to plain HTTP.
         if response.status() == StatusCode::FOUND {
@@ -457,11 +458,22 @@ impl GitHub {
                 url.scheme() == "https" && url.username().is_empty() && url.password().is_none(),
                 "invalid asset redirect"
             );
-            response = self.client.get(url).send().await?;
+            // Keep signed storage URLs out of the entire release error chain.
+            response = self
+                .client
+                .get(url)
+                .send()
+                .await
+                .map_err(reqwest::Error::without_url)?;
         }
-        ensure!(response.status().is_success(), "checksum download failed");
+        let status = response.status();
+        ensure!(status.is_success(), "checksum download failed ({status})");
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(reqwest::Error::without_url)?
+        {
             ensure!(
                 bytes.len() + chunk.len() <= 4096,
                 "checksum manifest exceeds limit"
@@ -500,7 +512,8 @@ pub async fn commit_version(
     );
     let current = api
         .required(Method::GET, &api.path("commits/main"), None)
-        .await?;
+        .await
+        .context("read main head")?;
     let head = checked_sha(current["sha"].as_str().context("missing main SHA")?)?;
     if head != expected {
         // Compare immutable SHAs, not a moving branch. The first descendant must
@@ -511,7 +524,8 @@ pub async fn commit_version(
                 &api.path(&format!("compare/{expected}...{head}?per_page=1")),
                 None,
             )
-            .await?;
+            .await
+            .context("compare release base with main")?;
         ensure!(
             comparison["status"] == "ahead" && comparison["merge_base_commit"]["sha"] == expected,
             "main diverged from expected release base"
@@ -543,7 +557,19 @@ pub async fn commit_version(
         .into_iter()
         .map(|path| Ok(json!({"path":path,"contents":STANDARD.encode(fs::read(root.join(path))?)})))
         .collect::<Result<Vec<_>>>()?;
-    let result = api.required(Method::POST, "graphql", Some(json!({"query":"mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }", "variables":{"input":{"branch":{"repositoryNameWithOwner":api.repository,"branchName":"main"},"message":{"headline":format!("chore(release): v{selected}")},"expectedHeadOid":expected,"fileChanges":{"additions":additions}}}}))).await?;
+    let payload = json!({
+        "query": "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+        "variables": {"input": {
+            "branch": {"repositoryNameWithOwner": api.repository, "branchName": "main"},
+            "message": {"headline": format!("chore(release): v{selected}")},
+            "expectedHeadOid": expected,
+            "fileChanges": {"additions": additions}
+        }}
+    });
+    let result = api
+        .required(Method::POST, "graphql", Some(payload))
+        .await
+        .context("create signed version commit on main (GraphQL createCommitOnBranch)")?;
     Ok(checked_sha(
         result["data"]["createCommitOnBranch"]["commit"]["oid"]
             .as_str()
@@ -577,7 +603,8 @@ pub async fn tag_commit(api: &GitHub, selected: Version) -> Result<Option<String
             None,
             true,
         )
-        .await?
+        .await
+        .context("read release tag reference (GET git/ref/tags)")?
     else {
         return Ok(None);
     };
@@ -589,7 +616,8 @@ pub async fn tag_commit(api: &GitHub, selected: Version) -> Result<Option<String
             Some("tag") => {
                 object = api
                     .required(Method::GET, &api.path(&format!("git/tags/{id}")), None)
-                    .await?["object"]
+                    .await
+                    .context("read annotated tag object (GET git/tags)")?["object"]
                     .clone()
             }
             _ => break,
@@ -606,14 +634,24 @@ pub async fn ensure_tag(api: &GitHub, selected: Version, candidate: &str) -> Res
         );
         return Ok(());
     }
-    let object = api.required(Method::POST, &api.path("git/tags"), Some(json!({"tag":format!("v{selected}"),"message":format!("Kuru v{selected}"),"object":candidate,"type":"commit"}))).await?;
+    let tag = json!({
+        "tag": format!("v{selected}"),
+        "message": format!("Kuru v{selected}"),
+        "object": candidate,
+        "type": "commit"
+    });
+    let object = api
+        .required(Method::POST, &api.path("git/tags"), Some(tag))
+        .await
+        .context("create annotated tag object (POST git/tags)")?;
     let id = checked_sha(object["sha"].as_str().context("missing new tag SHA")?)?;
     api.required(
         Method::POST,
         &api.path("git/refs"),
         Some(json!({"ref":format!("refs/tags/v{selected}"),"sha":id})),
     )
-    .await?;
+    .await
+    .context("create release tag reference (POST git/refs)")?;
     Ok(())
 }
 fn archive_assets(
@@ -767,7 +805,8 @@ async fn find_release(api: &GitHub, selected: Version) -> Result<Option<Value>> 
                 &api.path(&format!("releases?per_page=100&page={page}")),
                 None,
             )
-            .await?;
+            .await
+            .context("list GitHub releases (GET releases)")?;
         let rows = data
             .as_array()
             .context("release listing must be an array")?;
@@ -821,7 +860,10 @@ async fn published_checksums(
     let id = manifest_asset["id"]
         .as_u64()
         .context("missing checksum asset ID")?;
-    let bytes = api.checksum_manifest(id).await?;
+    let bytes = api
+        .checksum_manifest(id)
+        .await
+        .context("download published checksum manifest")?;
     let text = std::str::from_utf8(&bytes)?;
     ensure!(
         text.lines().count() == TARGETS.len() * 2,
@@ -908,7 +950,8 @@ pub async fn retained_package(
                 )),
                 None,
             )
-            .await?;
+            .await
+            .context("list retained release artifacts")?;
         let rows = data["artifacts"]
             .as_array()
             .context("missing workflow artifacts")?;
@@ -947,7 +990,8 @@ pub async fn retained_package(
                 )),
                 None,
             )
-            .await?;
+            .await
+            .context("list release workflow jobs")?;
         let rows = data["jobs"].as_array().context("missing workflow jobs")?;
         for job in rows
             .iter()
@@ -1069,7 +1113,17 @@ pub async fn publish(
     let release = if let Some(release) = existing {
         release
     } else {
-        api.required(Method::POST, &api.path("releases"), Some(json!({"tag_name":format!("v{selected}"),"target_commitish":candidate,"name":format!("v{selected}"),"body":format!("{}\n\n{marker}\n",body.trim()),"draft":true,"prerelease":false}))).await?
+        let draft = json!({
+            "tag_name": format!("v{selected}"),
+            "target_commitish": candidate,
+            "name": format!("v{selected}"),
+            "body": format!("{}\n\n{marker}\n", body.trim()),
+            "draft": true,
+            "prerelease": false
+        });
+        api.required(Method::POST, &api.path("releases"), Some(draft))
+            .await
+            .context("create draft release (POST releases)")?
     };
     let id = release["id"]
         .as_u64()
@@ -1077,16 +1131,20 @@ pub async fn publish(
     for name in checksums.keys().filter(|name| !present.contains(*name)) {
         let current = api
             .required(Method::GET, &api.path(&format!("releases/{id}")), None)
-            .await?;
+            .await
+            .context("read draft release before upload (GET releases)")?;
         ensure!(
             current["draft"].as_bool() == Some(true),
             "draft was published concurrently; refusing further uploads"
         );
-        api.upload(id, &directory.join(name)).await?;
+        api.upload(id, &directory.join(name))
+            .await
+            .context("upload release asset (POST releases/assets)")?;
     }
     let current = api
         .required(Method::GET, &api.path(&format!("releases/{id}")), None)
-        .await?;
+        .await
+        .context("read draft release before promotion (GET releases)")?;
     ensure!(
         current["draft"].as_bool() == Some(true)
             && remote_assets(&current, &checksums)? == checksums.keys().cloned().collect(),
@@ -1100,7 +1158,8 @@ pub async fn publish(
             // draft must not unconditionally promote it above newer releases.
             Some(json!({"draft":false,"make_latest":"legacy"})),
         )
-        .await?;
+        .await
+        .context("publish draft release (PATCH releases)")?;
     Ok(published["html_url"]
         .as_str()
         .context("missing release URL")?
