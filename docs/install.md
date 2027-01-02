@@ -536,7 +536,13 @@ An already-running Linux Kuru keeps self-launching its own mapped build for memo
 services after its installation pathname is replaced.
 
 On Windows, the current trusted executable performs replacement through a
-verified helper copy. It records publication before reporting success and waits
+verified helper copy. Before moving the installed executable, the helper
+reserves rename access to that file. If a reader blocks renaming, the helper
+waits up to two seconds for access. If the reader still blocks the move,
+the update fails with the original executable in place. Close applications
+holding that file before trying again.
+
+The helper records publication before reporting success and waits
 for the old process to exit before cleanup. The parent waits through slow verified
 copies as long as the helper advances. Two minutes without a completed step
 or image transfer triggers a stall report. Connection startup and incomplete

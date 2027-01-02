@@ -17,6 +17,9 @@ mod native;
 #[path = "fs/windows.rs"]
 mod native;
 
+#[cfg(windows)]
+pub use native::is_sharing_violation;
+
 /// Test-only seam inside checked tree removal, invoked on every enumerated
 /// entry after the enumeration observes its name and before any handle on that
 /// name is opened. It exists so a test can make an enumerated entry disappear
@@ -237,6 +240,25 @@ pub enum NameRetention {
     Movable,
     /// Windows denies delete sharing; Unix detects substitution on verification.
     Pinned,
+}
+
+/// Holds DELETE access so new readers must share it. This does not pin the
+/// name, prevent writes or authorize a move without the usual identity checks.
+#[cfg(windows)]
+#[derive(Debug)]
+#[must_use = "keep the reservation until the rename has finished"]
+pub struct RenameReservation {
+    _access: File,
+}
+
+/// Reserve rename access to this exact regular file without moving it.
+/// An existing incompatible reader causes a sharing violation before effects.
+#[cfg(windows)]
+pub fn reserve_file_rename(file: &File) -> io::Result<RenameReservation> {
+    checked_file(file)?;
+    Ok(RenameReservation {
+        _access: native::reopen_for_rename(file)?,
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

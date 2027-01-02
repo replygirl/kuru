@@ -1,0 +1,12 @@
+# Verification
+
+## 1. Windows replacement [critical]
+
+- [x] 1.1 @regression (agent) Run the large-image recovery test that failed before old_moved in Arm64 job 165184004266 -> [Windows Arm64](https://github.com/replygirl/kuru/actions/runs/53344570050/job/165204797769) and [x64](https://github.com/replygirl/kuru/actions/runs/53344570050/job/165204797780) passed `recovery_keeps_distinct_release_and_local_receipt_limits`. The process reached old_moved. Both oversized records were refused, recovery restored the same identity and length, and the next install succeeded.
+- [x] 1.2 @integration (agent) Hold a real reader denying delete sharing and release it while the original move waits -> Both delivery jobs passed `a_temporary_reader_releases_before_the_single_original_move`. The controlled reader closed only after the conflict was observed under the lease with a prepared receipt and the intact original. Exactly one move checkpoint was observed, and recovery restored the original.
+- [x] 1.3 @integration (agent) Keep a blocker, attempt another incompatible open under reservation and change evidence while waiting -> On [Arm64](https://github.com/replygirl/kuru/actions/runs/53344570050/job/165204797786) and [x64](https://github.com/replygirl/kuru/actions/runs/53344570050/job/165204797742), the unreserved control reproduced uncertain native-move error 32. A reservation excluded a late reader until after the checked rename. Both delivery jobs passed the persistent-blocker, changed-original, changed-candidate and rebound-name checks without moving the original.
+- [x] 1.4 @integration (agent) Run native delivery and platform checks on both Windows architectures -> All four Windows jobs above passed on the proposed merge of d7027fac0. Each delivery suite passed 554 tests with one opt-in test ignored. Both platform selections exercised the two real sharing regressions. No Windows tests or workflows were disabled.
+
+## 2. Repository checks
+
+- [x] 2.1 @integration (agent) Run host tests, Windows-target lint, formatting, repository checks, installation guide build and strict validation -> macOS passed 194 platform and 565 delivery tests. The four opt-in Homebrew, npm, pnpm and previous-release tests require separate tools or release inputs and were excluded from the ordinary suite. Both host lint tasks, both Windows x64 lint tasks, platform Windows Arm64 lint, format:code, docs:check (six content tests), lint:tooling, cospec:validate, strict change validation and cospec:managed:check passed.
