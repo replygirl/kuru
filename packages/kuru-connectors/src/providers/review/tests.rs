@@ -55,7 +55,7 @@ fn completion_changes_only_the_shared_policy_text() -> Result<()> {
             allow,
             ..
         } = prompt.text;
-        expected.instructions = format!("{policy} DENY {deny} ASK {ask} ALLOW {allow}{suffix}");
+        expected.instructions = format!("{policy}\nDENY {deny}\nASK {ask}\nALLOW {allow}{suffix}");
         assert_eq!(
             review_request_with("fixture", &input, effort.clone(), prompt.text)?,
             expected
