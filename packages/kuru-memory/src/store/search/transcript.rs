@@ -404,3 +404,140 @@ impl Scan<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate as kuru_memory;
+    use crate::store::tests::pending_public_turn;
+    use serde_json::json;
+
+    #[test]
+    fn visible_rewrites_reject_foreign_turns_and_never_erase_structured_input() -> Result<()> {
+        let turn = pending_public_turn();
+        let rewrite = json!({
+            "format": PRE_TURN_REWRITE_FORMAT,
+            "session_id": turn.origin_session_id,
+            "turn_id": turn.turn_id,
+            "input": "replacement"
+        });
+        let mut user = turn.user_entry.clone().unwrap();
+        for (field, value) in [
+            ("session_id", json!("foreign")),
+            ("turn_id", json!("old")),
+            ("format", json!(0)),
+            ("input", Value::Null),
+        ] {
+            let mut invalid = rewrite.clone();
+            invalid[field] = value;
+            let error = turn
+                .visible_input("fixture", Some(invalid), &user, None)
+                .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("pre-turn rewrite record fixture")
+            );
+            assert!(!error.to_string().contains("replacement"));
+        }
+        assert_eq!(
+            turn.visible_input("fixture", Some(rewrite.clone()), &user, None)?
+                .text_projection(),
+            "replacement"
+        );
+        assert_eq!(user.text_projection(), "hello");
+        user.blocks.push(ContentBlock::Text {
+            text: "additional data".into(),
+        });
+        assert!(
+            turn.visible_input("fixture", Some(rewrite.clone()), &user, None)
+                .unwrap_err()
+                .to_string()
+                .contains("structured user input")
+        );
+        user.blocks.clear();
+        assert!(
+            turn.visible_input("fixture", Some(rewrite), &user, None)
+                .unwrap_err()
+                .to_string()
+                .contains("text-led")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn search_projects_only_settled_questions_and_the_matching_private_rewrite() -> Result<()>
+    {
+        kuru_memory::test_support::closing(async {
+            let store = MemoryStore::temporary().await?;
+            crate::test_support::closing::register(store.server_for_teardown());
+            let read = Read {
+                actor: None,
+                request: SearchRequest::Find {
+                    query: SearchQuery::new("branch".into()),
+                },
+            };
+            let scan = Scan {
+                pool: &store.pool,
+                scope: store.history_scope(),
+                actor: None,
+                through: i64::MAX,
+                matches: Matches::new(&store, &read)?,
+            };
+            let mut turn = pending_public_turn();
+            let entry = |text: &str, question, rewritten| TurnAddition {
+                before: TurnBoundary::Speaking(2),
+                text: text.into(),
+                question,
+                rewritten,
+            };
+            let question = kuru_core::PublicQuestion {
+                actor: "north".into(),
+                name: "North".into(),
+                prompt: "Which branch?".into(),
+            };
+            turn.record_format = PublicTurnFormat::Additions;
+            turn.added_inputs = Some(Box::new(TurnAdditions {
+                after_terminal_entries: 0,
+                entries: vec![
+                    entry("main", Some(Box::new(question)), false),
+                    entry("private input", None, true),
+                ],
+            }));
+            let mut entries = Vec::new();
+            scan.entries(turn.clone(), &mut entries).await?;
+            assert_eq!(entries.len(), 4);
+            assert!(entries.iter().all(|e| e.projected.is_none()));
+
+            turn.settlement = PublicTurnSettlement::Completed;
+            let error = scan
+                .entries(turn.clone(), &mut Vec::new())
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("lacks its private rewrite"));
+            let key = addition_rewrite_key(scan.scope, &turn.node_id, 1);
+            let rewrite = json!({
+                "format": PRE_TURN_REWRITE_FORMAT,
+                "session_id": turn.origin_session_id,
+                "turn_id": turn.turn_id,
+                "addition": 1,
+                "input": "branch visible"
+            });
+            store.put(&key, &rewrite).await?;
+            entries.clear();
+            scan.entries(turn, &mut entries).await?;
+            assert_eq!(entries.len(), 4);
+            let shown = |i: usize| entries[i].projected.as_ref().unwrap().text_projection();
+            assert_eq!(entries[0].raw.text_projection(), "private input");
+            assert_eq!(shown(0), "branch visible");
+            assert_eq!(entries[1].owner, "user");
+            assert_eq!(shown(1), "main");
+            assert_eq!(entries[2].owner, "north");
+            assert!(entries[2].raw.text_projection().contains("North"));
+            assert_eq!(shown(2), "A part asks\nWhich branch?");
+            assert_eq!(shown(3), "hello");
+            Ok(())
+        })
+        .await
+    }
+}

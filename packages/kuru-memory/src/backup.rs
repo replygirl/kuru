@@ -3057,6 +3057,52 @@ mod tests {
         let checked = CheckedBackup::read(&backup)?;
         checked.verify_unchanged()?;
         assert_eq!(checked.manifest, manifest);
+        let refused = |change: fn(&mut BackupManifest), reason: &str| {
+            let mut candidate = manifest.clone();
+            change(&mut candidate);
+            let error = candidate.validate_fields().unwrap_err();
+            assert!(error.to_string().contains(reason), "{reason}: {error:#}");
+        };
+        refused(|m| m.format = u32::MAX, "unsupported Kuru backup format");
+        refused(|m| m.dolt_version.push('\n'), "engine provenance");
+        refused(|m| m.schema_version = 0, "schema provenance");
+        refused(|m| m.source_project_path.clear(), "source project path");
+        refused(|m| m.source_store_instance.clear(), "source store instance");
+        refused(|m| m.dataset_root.truncate(31), "dataset root");
+        refused(|m| m.refs[0].name.push('\n'), "ref name");
+        refused(
+            |m| m.refs[0].working.as_mut().unwrap().staged_root.clear(),
+            "working roots",
+        );
+        refused(
+            |m| m.refs[0].name = "old-main".into(),
+            "main ref observation",
+        );
+        refused(
+            |m| m.directories = vec!["a".into(), "a".into()],
+            "strictly sorted",
+        );
+        refused(|m| m.directories = vec!["a/b".into()], "omits a parent");
+        refused(
+            |m| m.files[0].name = "a/manifest".into(),
+            "parent directory",
+        );
+        refused(|m| m.files[0].sha256 = "A".repeat(64), "file digest");
+        refused(
+            |m| m.files[0].name = "other".into(),
+            "omits the Dolt dataset manifest",
+        );
+        refused(|m| m.files.clear(), "file count");
+        let mut with_tag = manifest.clone();
+        with_tag.refs.push(BackupRef {
+            name: "release".into(),
+            kind: BackupRefKind::Tag,
+            head: hash.into(),
+            working: None,
+        });
+        with_tag.refs.sort_by_key(|r| r.kind);
+        with_tag.validate_fields()?;
+        checked.verify_unchanged()?;
         let mut duplicate = manifest.clone();
         duplicate.files.push(duplicate.files[0].clone());
         assert!(duplicate.validate_fields().is_err());

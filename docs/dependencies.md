@@ -205,14 +205,14 @@ Homebrew workflow template.
 | `oxlint` (docs app) | `1.100.0` |
 | Cocogitto (delivery package) | `7.0.0` |
 | Communiqué (delivery package) | [1.19.0](https://github.com/jdx/communique/releases/tag/v1.19.0) |
-| mise (CI and root `min_version` soft) | `2027.1.0` |
+| mise (CI and root `min_version` soft) | `2027.1.1` |
 
 mr-boxington's exact pin and signed lock entries cover every supported platform.
 
-[mise 2027.1.0](https://github.com/jdx/mise/releases/tag/v2027.1.0) runs in CI
+[mise 2027.1.1](https://github.com/jdx/mise/releases/tag/v2027.1.1) runs in CI
 and is the recommended local version. The root keeps its 2026.9.13 minimum
 for source builds. Use 2026.12.23 or newer for the full maintainer setup.
-The locked npm checksum option resolves on 2026.12.23 and 2027.1.0, while
+The locked npm checksum option resolves on 2026.12.23 and 2027.1.1, while
 2026.9.13 and 2026.10.13 report a missing npm entry. Keep each package's
 lockfile and refresh it with the CI version as described in
 [dependency and release updates](development.md#dependency-and-release-updates).

@@ -220,6 +220,262 @@ fn reviewer_confirmation_only_arms_after_a_complete_frame() -> Result<()> {
 }
 
 #[test]
+fn inactive_session_actions_refuse_locally_and_keep_the_unsent_draft() {
+    use SessionLifecycleState::{Active, Removed};
+    let mut view = fixture();
+    view.paste("private draft");
+    let restore = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL);
+    let fork = KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL);
+    for (state, event, reason) in [
+        (Active, key(KeyCode::Delete), "another session"),
+        (Active, restore, "already active"),
+        (Active, fork, "no settled boundary"),
+        (Removed, fork, "Restore this session"),
+        (Removed, key(KeyCode::Delete), "already removed"),
+        (Removed, key(KeyCode::Enter), "before resume"),
+    ] {
+        let id = if state == Active {
+            &view.session
+        } else {
+            "old"
+        };
+        view.sessions = vec![session_summary(id, state, None)];
+        view.open_picker(Picker::Sessions);
+        assert_eq!(view.key(event), None);
+        assert!(
+            view.notice.as_deref().is_some_and(|m| m.contains(reason)),
+            "{reason}: {:?}",
+            view.notice
+        );
+        assert_eq!(view.input, "private draft");
+    }
+    view.open_picker(Picker::Sessions);
+    assert_eq!(view.key(restore).as_deref(), Some("/session-restore old"));
+}
+
+#[test]
+fn public_search_steps_by_utf8_byte_in_one_visible_row_before_requesting_older_pages() {
+    let mut view = fixture();
+    view.paste("draft 猫");
+    let row = public_read_page(2, "猫 and 猫", Some(public_read_cursor(1)));
+    view.key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+    for code in [KeyCode::Char('猫'), KeyCode::Char('x'), KeyCode::Backspace] {
+        view.key(key(code));
+    }
+    assert_eq!(view.transcript_search.as_ref().unwrap().query, "猫");
+    install_public_read(&mut view, PublicReadKind::Search("猫".into()), Ok(row));
+    for offset in [0, "猫 and ".len()] {
+        if offset > 0 {
+            view.key(key(KeyCode::Enter));
+        }
+        let search = view.transcript_search.as_ref().unwrap();
+        assert!(!search.requested);
+        let (item, end) = search.last_match.as_ref().unwrap();
+        assert_eq!(*end, offset + "猫".len());
+        assert_eq!(
+            view.transcript_navigation.match_byte,
+            Some((item.clone(), offset))
+        );
+    }
+    view.key(key(KeyCode::Enter));
+    let search = view.transcript_search.as_ref().unwrap();
+    assert!(search.requested && search.last_match.is_none());
+    view.key(key(KeyCode::Esc));
+    assert_eq!(view.input, "draft 猫");
+}
+
+#[test]
+fn worker_and_consent_notices_keep_uncertain_and_refused_effects_distinct() {
+    use kuru_core::interaction::{Refusal, Step};
+    use kuru_runtime::{Consent, InteractionNotice, WorkerState};
+    let view = fixture();
+    for (state, requests, expected) in [
+        (WorkerState::Started, 0, "started"),
+        (WorkerState::ToolReturned, 1, "tool returned · 1 request"),
+        (WorkerState::ToolFailed, 2, "tool failed · 2 requests"),
+        (WorkerState::Unconfirmed, 1, "outcome unknown · 1 request"),
+        (WorkerState::Returned, 0, "returned"),
+        (WorkerState::Limited, 0, "limited"),
+        (WorkerState::Failed, 0, "failed"),
+        (WorkerState::Cancelled, 0, "cancelled"),
+        (WorkerState::PermissionRequired, 0, "permission required"),
+        (WorkerState::Denied, 0, "denied"),
+    ] {
+        let (title, detail) = view.interaction_label(&InteractionNotice::Worker {
+            ordinal: 3,
+            state,
+            requests,
+        });
+        assert_eq!(title, "worker 3");
+        assert_eq!(detail, expected);
+    }
+    for (step, decision, consequence, label, effect) in [
+        (
+            Step::Join,
+            Consent::Accepted,
+            None,
+            "join · accepted",
+            "this turn",
+        ),
+        (
+            Step::Work,
+            Consent::Declined,
+            Some(Refusal::Hold),
+            "work · declined",
+            "on hold this turn",
+        ),
+        (
+            Step::Work,
+            Consent::Unanswered,
+            None,
+            "work · unanswered",
+            "this turn",
+        ),
+        (
+            Step::Join,
+            Consent::Missing,
+            Some(Refusal::Hold),
+            "join · needs consent",
+            "blocked until accepted",
+        ),
+    ] {
+        let (title, detail) = view.interaction_label(&InteractionNotice::Consent {
+            holder: "part-a".into(),
+            step,
+            decision,
+            consequence,
+        });
+        assert_eq!(title, label);
+        assert!(detail.ends_with(effect), "{detail}");
+    }
+}
+
+#[test]
+fn permission_guidance_survives_reopen_but_shell_consent_ends_with_the_session() -> Result<()> {
+    use crate::permission_store::review::Preferences;
+    use kuru_connectors::permissions::review::{
+        MAX_GUIDANCE, PermissionMode, ReviewSession, ReviewSource,
+    };
+    use kuru_platform::fs::{Directory, DirectoryExclusion, NameRetention, Privacy};
+
+    let temp = tempfile::tempdir()?;
+    let data = Directory::ensure_private(&temp.path().join("data"))?;
+    let exclusion = DirectoryExclusion::new(data.path())?;
+    let project = temp.path().join("project");
+    std::fs::create_dir(&project)?;
+    let root = Arc::new(Directory::open(
+        &project,
+        Privacy::Inherited,
+        NameRetention::Pinned,
+    )?);
+    let service = PermissionService::unattended(&root, kuru_core::Config::default())?;
+    let open = || Preferences::open(&data, root.clone(), &exclusion);
+    let mut view = fixture();
+    view.paste("ordinary draft");
+    let mut controller = automatic::Controller::new(open()?, &mut view.automatic);
+    let session = ReviewSession::new(controller.preferences.settings())?;
+    view.automatic.session = Some(session.clone());
+    let mut run = |view: &mut View, args: &str| {
+        view.permission_command(args, &service, Some(&mut controller))
+    };
+
+    run(&mut view, "guidance")?;
+    view.automatic.paste("AB");
+    for code in [
+        KeyCode::Home,
+        KeyCode::Delete,
+        KeyCode::End,
+        KeyCode::Backspace,
+    ] {
+        assert!(view.permission_key(key(code)).is_none());
+    }
+    view.automatic.paste("Review 界 docs");
+    let editing = paint(&mut view, 120, 33).join("\n");
+    assert!(editing.contains("Private guidance") && editing.contains("Review 界"));
+    for code in [
+        KeyCode::Left,
+        KeyCode::Char('x'),
+        KeyCode::Backspace,
+        KeyCode::Right,
+    ] {
+        assert!(view.permission_key(key(code)).is_none());
+    }
+    view.automatic.paste(&"x".repeat(MAX_GUIDANCE + 1));
+    assert!(view.automatic.message.contains("one plain line"));
+    assert_eq!(
+        view.automatic.editor.as_ref().unwrap().value,
+        "Review 界 docs"
+    );
+    assert_eq!(
+        view.permission_key(key(KeyCode::Enter)).as_deref(),
+        Some("/permissions save")
+    );
+    run(&mut view, "save")?;
+    assert_eq!(open()?.settings().guidance, "Review 界 docs");
+    assert_eq!(view.automatic.message, "Guidance saved privately");
+    run(&mut view, "shell review")?;
+    assert!(!session.settings().unrestricted_shell);
+    assert!(view.automatic.detail().contains("this session"));
+    assert!(view.permission_key(key(KeyCode::Esc)).is_none());
+    run(&mut view, "confirm")?;
+    assert!(!session.settings().unrestricted_shell);
+    run(&mut view, "shell review")?;
+    let enter = || TerminalEvent::Key(key(KeyCode::F(2)));
+    let small = paint(&mut view, 39, 20).join("\n");
+    assert!(small.contains("Enlarge"), "{small}");
+    assert!(view.terminal_event(enter()).1.is_none());
+    assert!(!session.settings().unrestricted_shell);
+    let large = paint(&mut view, 120, 33).join("\n");
+    assert!(
+        large.contains("Host shell") && large.contains("change files"),
+        "{large}"
+    );
+    assert_eq!(
+        view.terminal_event(enter()).1.as_deref(),
+        Some("/permissions confirm")
+    );
+    run(&mut view, "confirm")?;
+    assert!(session.settings().unrestricted_shell);
+    assert!(!open()?.settings().unrestricted_shell);
+    run(&mut view, "explicit")?;
+    assert!(view.automatic.submission_source().is_none());
+    run(&mut view, "auto")?;
+    assert_eq!(
+        view.automatic.submission_source(),
+        Some(ReviewSource::Provider)
+    );
+    view.automatic.switch_session();
+    assert_eq!(session.mode(), PermissionMode::Explicit);
+    assert!(
+        !view
+            .automatic
+            .session
+            .as_ref()
+            .unwrap()
+            .settings()
+            .unrestricted_shell
+    );
+    assert_eq!(open()?.settings().guidance, "Review 界 docs");
+    run(&mut view, "guidance")?;
+    assert!(
+        view.permission_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL))
+            .is_none()
+    );
+    run(&mut view, "save")?;
+    assert_eq!(view.automatic.message, "Guidance cleared");
+    assert!(open()?.settings().guidance.is_empty());
+    run(&mut view, "reviewer local")?;
+    assert_eq!(view.automatic.confirm, Some(automatic::Confirm::Install));
+    assert!(view.permission_key(key(KeyCode::Esc)).is_none());
+    run(&mut view, "local cancel")?;
+    assert_eq!(view.automatic.message, "No local download in progress");
+    run(&mut view, "history")?;
+    assert!(view.automatic.detail().contains("No automatic reviews"));
+    assert_eq!(view.input, "ordinary draft");
+    Ok(())
+}
+
+#[test]
 fn permission_panel_clicks_select_visible_rows_and_preserve_the_draft() -> Result<()> {
     use crate::ui::automatic::Tab;
     use kuru_connectors::permissions::review::ReviewSession;

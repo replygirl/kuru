@@ -709,6 +709,28 @@ pub fn request() -> kuru_core::CompletionRequest {
     }
 }
 
+#[test]
+fn native_fixture_diagnostics_bound_wire_data_and_omit_environment_files() -> anyhow::Result<()> {
+    let peer = StdioFixture::new([Step::Read]);
+    let root = peer.directory.path();
+    std::fs::write(root.join("00.environment"), "PRIVATE_ENVIRONMENT")?;
+    std::fs::write(
+        root.join("01.error"),
+        [b"x".repeat(2048), b"TAIL".to_vec()].concat(),
+    )?;
+    for index in 2..=9 {
+        std::fs::write(
+            root.join(format!("0{index}.started")),
+            format!("attempt-{index}"),
+        )?;
+    }
+    let details = peer.diagnostics();
+    assert!(details.contains(&"x".repeat(2048)));
+    assert!(!details.contains("TAIL") && !details.contains("PRIVATE_ENVIRONMENT"));
+    assert!(details.contains("attempt-8") && !details.contains("attempt-9"));
+    Ok(())
+}
+
 #[cfg(unix)]
 mod tests {
     use super::{FixtureCache, StdioFixture, Step};

@@ -4,6 +4,53 @@ use super::*;
 
 const PRIVATE: &str = "PRIVATE";
 
+#[tokio::test]
+async fn stale_or_inaccessible_oauth_records_never_advertise_scopes_or_authorize_calls()
+-> Result<()> {
+    let peer = HttpFixture::new(vec![Reply::json(json!({})), Reply::json(json!({}))]).await;
+    let project = tempfile::tempdir()?;
+    let private = tempfile::tempdir()?;
+    let store = credential_store(project.path(), private.path());
+    let mut config = http_config(&peer.url);
+    config.get_mut("test").unwrap().oauth = Some(McpOAuthConfig {
+        enabled: true,
+        client_id: Some("native-client".into()),
+        ..Default::default()
+    });
+    let hosts = McpHosts::new(project.path(), &config)?;
+    hosts.install_credentials(store.clone())?;
+    assert!(hosts.install_credentials(store.clone()).is_err());
+    let stale = fixture_credential(&store, "other-alias", &peer.url, unix_time()? + 600);
+    let generation = store.acquire("test").await?.create(stale.encode()?).await?;
+    let status = hosts.oauth_status("test").await?;
+    assert_eq!(status.state, "authorization_failure");
+    assert!(status.scopes.is_empty() && status.expires_at.is_none());
+    assert!(!serde_json::to_string(&status)?.contains("recognizable-"));
+    store.acquire("test").await?.delete(generation).await?;
+    let data = private.path().join("oauth-data");
+    std::fs::rename(&data, private.path().join("saved"))?;
+    std::fs::write(&data, b"blocked")?;
+    let status = hosts.oauth_status("test").await?;
+    assert_eq!(status.state, "native_store_unavailable");
+    assert!(status.scopes.is_empty() && status.expires_at.is_none());
+    assert_eq!(std::fs::read(&data)?, b"blocked");
+    {
+        let calls = peer.requests.lock().await;
+        assert_eq!(calls.len(), 2);
+        for call in calls.iter() {
+            assert_eq!(call.method, axum::http::Method::GET);
+            assert!(
+                call.uri
+                    .path()
+                    .starts_with("/.well-known/oauth-protected-resource")
+            );
+            assert!(!call.headers.contains_key(AUTHORIZATION));
+        }
+    }
+    hosts.shutdown().await?;
+    Ok(())
+}
+
 fn refused(status: StatusCode) -> Reply {
     let mut reply = Reply::json(json!({"error":PRIVATE}));
     reply.status = status;

@@ -236,6 +236,13 @@ async fn native_auth_status_and_api_key_have_no_fresh_store_effects() {
     assert_eq!(selected.route(), AuthRoute::ApiKey);
     assert!(selected.account_id().is_none());
     assert!(selected.session_id().is_none());
+    let error = key.refresh_rejected(&selected).await.err().unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("API-key requests cannot refresh")
+    );
+    assert_eq!(key.refresh_attempts(), 0);
     assert!(!fixture.temp.path().join("data").exists());
     key.logout().await.unwrap();
     assert!(!key.status().await.unwrap().authenticated);
@@ -1335,6 +1342,97 @@ async fn native_auth_refresh_survives_caller_runtime_destruction_and_persists_ro
     assert!(!session.refresh_pending);
     assert_eq!(session.refresh_token, "synthetic-refresh");
     assert_eq!(fixture.count(), 1);
+}
+
+#[tokio::test]
+async fn unconfirmed_pending_or_invalid_rotation_cannot_dispatch_again() -> Result<()> {
+    // A failed read of the pending record happens before dispatch. A
+    // malformed success can already have consumed the refresh grant.
+    for (fault, requests, reason) in [
+        (Some(2), 0, "pending publication is uncertain"),
+        (Some(3), 1, "refresh state is unknown"),
+        (None, 1, "invalid refresh response fields"),
+    ] {
+        let fixture = Fixture::new(vec![Reply::json(json!({"access_token":["marker"]}))]).await;
+        fixture.seed().await;
+        let manager = &fixture.manager;
+        let observed = manager.credentials_snapshot().await?;
+        if let Some(read) = fault {
+            manager.inner.store.fail_on_read(read);
+        }
+        let error = manager.refresh_rejected(&observed).await.err().unwrap();
+        assert!(error.to_string().contains(reason), "{error:#}");
+        assert!(!format!("{error:#}").contains("marker"));
+        let record = manager.inner.store.read()?.unwrap();
+        let session = record.session.unwrap();
+        assert!(session.refresh_pending);
+        assert_eq!(session.generation, 0);
+        assert!(manager.refresh_rejected(&observed).await.is_err());
+        assert_eq!(fixture.count(), requests);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn rollback_requires_the_same_pending_record_and_a_confirmed_read_back() -> Result<()> {
+    for failure in [1, 2] {
+        let fixture = Fixture::new(vec![]).await;
+        fixture.seed().await;
+        let store = &fixture.manager.inner.store;
+        let lease = store.lease(false, Duration::from_secs(5)).await?.unwrap();
+        let previous = lease.read().await?.unwrap().session.unwrap();
+        let mut rotating = previous.clone();
+        rotating.refresh_pending = true;
+        let pending = store::Record::new(Some(rotating))?;
+        // A different revision must survive both preflight checks intact.
+        assert!(ensure_pending(&lease, &pending).await.is_err());
+        assert!(rollback_refresh(&lease, &pending, &previous).await.is_err());
+        assert!(lease.read().await?.unwrap().session.as_ref() == Some(&previous));
+        lease.write(&pending).await?;
+        store.fail_on_read(failure);
+        let error = rollback_refresh(&lease, &pending, &previous)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("rollback state is unknown"));
+        let actual = lease.read().await?.unwrap();
+        if failure == 1 {
+            assert!(actual == pending);
+        } else {
+            assert!(actual.session.as_ref() == Some(&previous));
+        }
+        assert_eq!(fixture.count(), 0);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn rotation_never_rewinds_or_wraps_a_session_generation() -> Result<()> {
+    let fixture = Fixture::new(vec![Reply::json(tokens("account-one"))]).await;
+    fixture.seed().await;
+    let manager = &fixture.manager;
+    let mut record = manager.inner.store.read()?.unwrap();
+    let session = record.session.as_mut().unwrap();
+    session.generation = u64::MAX;
+    let observed = session.credentials();
+    let error = manager.refresh_rejected(&observed).await.err().unwrap();
+    assert!(error.to_string().contains("generation moved backwards"));
+    assert_eq!(fixture.count(), 0);
+    {
+        let lease = manager
+            .inner
+            .store
+            .lease(false, Duration::from_secs(5))
+            .await?
+            .unwrap();
+        lease.write(&record).await?;
+    }
+    let error = manager.refresh_rejected(&observed).await.err().unwrap();
+    assert!(error.to_string().contains("generation exhausted"));
+    let saved = manager.inner.store.read()?.unwrap().session.unwrap();
+    assert!(saved.refresh_pending);
+    assert_eq!(saved.generation, u64::MAX);
+    assert_eq!(fixture.count(), 1);
+    Ok(())
 }
 
 #[tokio::test]

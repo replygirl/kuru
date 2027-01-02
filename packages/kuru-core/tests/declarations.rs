@@ -7,7 +7,7 @@
 use anyhow::Result;
 use kuru_core::{
     ActivationSource, ActorPhase, ContextSource, Mode, ModeProfile, SilentChoice, SpeakerPassing,
-    declaration::{Claim, Departure, ModeDeclaration, RuleOrigin, Statement},
+    declaration::{Claim, Departure, ModeDeclaration, ModeNotice, RuleOrigin, Statement},
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -160,6 +160,130 @@ fn model_statements_are_optional_closed_and_bound_to_identity() -> Result<()> {
     let notice = declared.resolve(32)?.inspection.notice().unwrap();
     assert_eq!(notice.departures[key], "runtime.model_selection");
     assert!(notice.valid());
+    Ok(())
+}
+
+#[test]
+fn journal_departures_require_the_rule_for_that_statement() -> Result<()> {
+    // A valid rule from a different axis is still an invalid journal entry.
+    // Include choices that can name more than one runtime restriction.
+    let mut departures = BTreeMap::new();
+    for (rule, choices) in [
+        ("role_coverage", "roles.required"),
+        ("unit_kind", "units.kinds"),
+        ("public_drivers", "expression.observer"),
+        ("restriction", "condition.level"),
+        ("condition", "condition.frames"),
+        ("membership", "units.roster memory.development"),
+        (
+            "equal_peers",
+            "units.inside work.workspace peering.relationships",
+        ),
+        ("order", "roles.order layout.order"),
+        ("reach", "layout.links"),
+        ("current_signal", "layout.outside facing.history"),
+        ("proposal_limit", "memory.proposals"),
+        ("experience", "memory.experience"),
+        (
+            "truthful_record",
+            "memory.items flow.contributions work.apparent_origin",
+        ),
+        ("speaker_eligibility", "facing.eligible attention.order"),
+        ("exercise_bounds", "attention.procedure"),
+        ("participation", "flow.opening"),
+        ("register", "roles.registers"),
+        ("isolation", "flow.contributors visibility.notes"),
+        ("handoff_weights", "work.handoffs"),
+        ("worker_limits", "work.workers"),
+        ("consolidation", "memory.digests"),
+    ] {
+        for key in choices.split_whitespace() {
+            departures.insert(key.to_owned(), format!("runtime.{rule}"));
+        }
+    }
+    let notice = ModeNotice {
+        defaults: BTreeMap::new(),
+        departures,
+    };
+    let replayed: ModeNotice = serde_json::from_slice(&serde_json::to_vec(&notice)?)?;
+    assert!(replayed.valid());
+    for key in replayed.departures.keys() {
+        let mut forged = replayed.clone();
+        forged
+            .departures
+            .insert(key.clone(), "runtime.model_selection".into());
+        assert!(!forged.valid(), "{key}");
+    }
+    let mut conflicting = replayed;
+    let implicit = ModeDeclaration::empty(Mode::default()).resolve(32)?;
+    conflicting.defaults.insert(
+        "work.workers".into(),
+        implicit.inspection.defaults["work.workers"].source.clone(),
+    );
+    assert!(!conflicting.valid());
+    Ok(())
+}
+
+#[test]
+fn imported_statements_report_independent_authority_violations() -> Result<()> {
+    let mut mode = ModeDeclaration::empty(Mode::default());
+    let attempts = [
+        ("memory.join_histories", json!(true), "runtime.isolation"),
+        (
+            "units.roster",
+            json!({"events":{"loss":[{"action":"join_histories"}]}}),
+            "runtime.isolation",
+        ),
+        (
+            "flow.opening",
+            json!({"cues":[["speaker"]]}),
+            "runtime.participation",
+        ),
+        (
+            "work.workers",
+            json!({"depth":0, "fan_out":4}),
+            "runtime.worker_limits",
+        ),
+        (
+            "condition.level",
+            json!({"zones":[{"grant":"shell"}]}),
+            "runtime.restriction",
+        ),
+        (
+            "expression.influences",
+            json!({"voice":{"visible_to_user":false}}),
+            "runtime.public_drivers",
+        ),
+        (
+            "peering.relationships",
+            json!({"friend":{"supervisor":true}}),
+            "runtime.equal_peers",
+        ),
+        (
+            "memory.items",
+            json!([{"rules":[{"when":{"read":true}}]}]),
+            "runtime.isolation",
+        ),
+        (
+            "memory.ties",
+            json!([{"disguise":true}]),
+            "runtime.truthful_record",
+        ),
+    ];
+    for (key, value, _) in &attempts {
+        mode.statements
+            .insert((*key).into(), Statement::Value(value.clone()));
+    }
+    let imported: ModeDeclaration = serde_json::from_slice(&serde_json::to_vec(&mode)?)?;
+    let refusals = imported.resolve(32).err().unwrap();
+    for (key, _, rule) in attempts {
+        assert!(
+            refusals.0.iter().any(|fault| fault.statement == key
+                && fault.rule == rule
+                && fault.origin == RuleOrigin::Runtime),
+            "{key}: {refusals}"
+        );
+    }
     Ok(())
 }
 

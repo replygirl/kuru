@@ -963,6 +963,7 @@ async fn cancelling_a_waiting_requester_reaps_the_peer_shell_without_replay() {
 }
 
 async fn cancel_shell(hand_off: bool) {
+    use crate::progress_wait::{Waited, describe_result, settle, until_event};
     #[cfg(unix)]
     use kuru_platform::unix::snapshot;
     #[cfg(unix)]
@@ -1025,28 +1026,47 @@ async fn cancel_shell(hand_off: bool) {
         (harness, result, target)
     });
     let pid_path = project.path().join("shell-owner.pid");
-    let pid = tokio::time::timeout(crate::tests::turn_admission_deadline(), async {
-        loop {
-            if let Ok(value) = std::fs::read_to_string(&pid_path)
-                && let Ok(pid) = value.parse::<i32>()
-                && pid > 0
-                && cards.snapshot().0.iter().any(|card| {
-                    card.call_id == "held-shell"
-                        && card.progress.as_ref().is_some_and(|progress| {
-                            progress.snapshot().stdout.is_some_and(|preview| {
-                                preview.text.contains("CARD_SAFE")
-                                    && !preview.text.contains("sk-proj-")
-                            })
+    // A peer handoff can persist several steps before PowerShell starts.
+    // Use the same silence budget as cleanup, keeping the admission barrier
+    // at both the actual process identity and its redacted output.
+    let mut owner = None;
+    let admitted = || {
+        owner = std::fs::read_to_string(&pid_path)
+            .ok()
+            .and_then(|value| value.parse::<i32>().ok())
+            .filter(|pid| *pid > 0);
+        owner.is_some()
+            && cards.snapshot().0.iter().any(|card| {
+                card.call_id == "held-shell"
+                    && card.progress.as_ref().is_some_and(|progress| {
+                        progress.snapshot().stdout.is_some_and(|preview| {
+                            preview.text.contains("CARD_SAFE") && !preview.text.contains("sk-proj-")
                         })
-                })
-            {
-                break pid;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    })
+            })
+    };
+    let pid = match until_event(&mut task, admitted, || watch.progress(), gap).await {
+        Waited::Reached => owner.unwrap(),
+        Waited::Finished(joined) => {
+            let reason = match joined {
+                Ok((_, result, _)) => describe_result(&result),
+                Err(error) => error.to_string(),
+            };
+            panic!(
+                "turn ended before shell admission: {reason}\n{}",
+                watch.report()
+            )
         }
-    })
-    .await
-    .expect("shell never published its admitted process identity");
+        Waited::Stalled { progress_changes } => {
+            let report = watch.report();
+            cancellation.cancel();
+            let cleanup = settle(&mut task, gap, |(_, result, _)| describe_result(&result)).await;
+            panic!(
+                "shell admission stalled for {gap:?} after {progress_changes} changes, \
+                 pid {owner:?}; after cancellation {cleanup}\n{report}"
+            )
+        }
+    };
     #[cfg(windows)]
     assert!(pid > 0 && std::fs::File::open(project.path().join("shell-owner.lock")).is_err());
     let admitted_card = cards

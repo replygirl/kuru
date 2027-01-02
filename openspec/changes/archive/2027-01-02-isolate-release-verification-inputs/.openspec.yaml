@@ -1,0 +1,4 @@
+schema: refactor
+skip_specs: true
+created: 2027-01-02
+x-cospec-schema-version: 2

@@ -1386,8 +1386,7 @@ mod tests {
                 ),
             "main",
         );
-        let ensure_secret_free = |record: &SlowAcquireRecord| {
-            let text = format!("{record:?}");
+        let ensure_secret_free = |text: &str| {
             for secret in [
                 "198.51.100.7",
                 "record_secret_user",
@@ -1416,7 +1415,7 @@ mod tests {
             (1, 0, 0, 0)
         );
         assert_eq!(unscoped.waiting.phase, None);
-        ensure_secret_free(&unscoped);
+        ensure_secret_free(&format!("{pool:?} {unscoped:?}"));
         let budget = Duration::from_secs(5);
         let scoped = within(budget, async {
             let scope = BUDGET_SCOPE.try_with(BudgetScope::clone).ok();
@@ -1428,7 +1427,22 @@ mod tests {
         assert_eq!(scoped.waiting.budget, budget);
         assert!(scoped.waiting.window <= budget);
         assert!(scoped.remaining <= scoped.waiting.window);
-        ensure_secret_free(&scoped);
+        ensure_secret_free(&format!("{scoped:?}"));
+
+        let events = crate::provision::pool_reports(|| {
+            unscoped.emit();
+            scoped.emit();
+            diagnostic(PoolWait::HeldConnections, None).report();
+            diagnostic(PoolWait::NewConnection, Some("login")).report();
+        });
+        assert_eq!(events.len(), 4);
+        for event in &events {
+            ensure_secret_free(event);
+        }
+        assert!(events[0].contains("pool ceiling") && events[0].contains("no identity callback"));
+        assert!(events[1].contains("statement budget") && events[1].contains("still waiting"));
+        assert!(events[2].contains("held connections") && events[2].contains("timed out"));
+        assert!(events[3].contains("new connection") && events[3].contains("login"));
     }
 
     #[tokio::test(start_paused = true)]

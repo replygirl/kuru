@@ -79,7 +79,11 @@ pub fn event(kind: &str, fields: std::fmt::Arguments<'_>) {
     let Some(root) = root() else {
         return;
     };
-    if fs::create_dir_all(&root).is_err() {
+    append_event(&root, kind, fields);
+}
+
+fn append_event(root: &Path, kind: &str, fields: std::fmt::Arguments<'_>) {
+    if fs::create_dir_all(root).is_err() {
         return;
     }
     let line = format!(
@@ -110,8 +114,11 @@ pub struct DoltMirror {
 
 impl DoltMirror {
     pub fn open(directory: &Path, secrets: Vec<String>) -> Option<Arc<Self>> {
-        let root = root()?;
-        fs::create_dir_all(&root).ok()?;
+        Self::open_at(&root()?, directory, secrets)
+    }
+
+    fn open_at(root: &Path, directory: &Path, secrets: Vec<String>) -> Option<Arc<Self>> {
+        fs::create_dir_all(root).ok()?;
         let path = root.join(format!("dolt-{}-{}.log", std::process::id(), nanos()));
         let mut file = OpenOptions::new()
             .create_new(true)
@@ -158,6 +165,52 @@ impl DoltMirror {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_dolt_log_still_records_reaping_and_never_repeats_the_password() -> std::io::Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("trace");
+        let mirror = DoltMirror::open_at(
+            &root,
+            temp.path(),
+            vec!["synthetic-secret".into(), String::new()],
+        )
+        .unwrap();
+        mirror.write(b"credential: synthetic-secret\n");
+        mirror.write(&vec![b'x'; MIRROR_CAP]);
+        mirror.write(b"later server output");
+        mirror.note("reaped", format_args!("status=success"));
+        drop(mirror);
+        let entries = fs::read_dir(&root)?.collect::<std::io::Result<Vec<_>>>()?;
+        assert_eq!(entries.len(), 1);
+        let log = fs::read_to_string(entries[0].path())?;
+        assert!(log.contains("kind=spawn"));
+        assert!(log.contains("credential: [redacted]"));
+        assert!(!log.contains("synthetic-secret"));
+        assert!(!log.contains("later server output"));
+        assert!(log.ends_with("kind=reaped status=success\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn lifecycle_events_append_in_order_and_cannot_replace_a_blocked_log_root()
+    -> std::io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("trace");
+        append_event(&root, "owner-reaped", format_args!("id=1"));
+        append_event(&root, "lease-released", format_args!("id=1"));
+        let events = root.join(format!("events-{}.log", std::process::id()));
+        let before = fs::read_to_string(&events)?;
+        let lines = before.lines().collect::<Vec<_>>();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].ends_with("kind=owner-reaped id=1"));
+        assert!(lines[1].ends_with("kind=lease-released id=1"));
+        append_event(&events, "ignored", format_args!(""));
+        assert!(DoltMirror::open_at(&events, temp.path(), Vec::new()).is_none());
+        assert_eq!(fs::read_to_string(&events)?, before);
+        Ok(())
+    }
 
     #[test]
     fn labels_are_single_printable_tokens() {

@@ -1120,6 +1120,7 @@ mod tests {
         let replacement = record(2, b"replacement-fake-secret");
         let sentinel = record(3, b"adjacent-fake-secret");
         for kind in [
+            NativeSecretErrorKind::Locked,
             NativeSecretErrorKind::Denied,
             NativeSecretErrorKind::Unavailable,
             NativeSecretErrorKind::Corrupt,
@@ -1134,6 +1135,9 @@ mod tests {
             let error = store.create(&account, &original).unwrap_err();
             assert_eq!(error.kind(), kind);
             assert!(!error.to_string().contains("fake-secret"));
+            if kind == NativeSecretErrorKind::Locked {
+                assert_eq!(error.to_string(), "native secret store is locked");
+            }
             assert_eq!(store.get(&adjacent).unwrap(), sentinel);
             assert_eq!(
                 store.get(&account).unwrap_err().kind(),
@@ -1217,6 +1221,35 @@ mod tests {
             NativeSecretErrorKind::Denied
         );
         assert_eq!(store.get(&account).unwrap(), original);
+    }
+
+    #[test]
+    fn a_changed_readback_during_replacement_cannot_authorize_a_stale_delete() {
+        let account = NativeSecretAccount::from_digest([5; 32]);
+        let original = record(1, b"old");
+        let rotated = record(2, b"new");
+        let divergent = record(2, b"different");
+        let backend = FaultBackend::default();
+        let encoded = Service::Mcp.encode(&original).unwrap();
+        backend.inner.set(&account, None, &encoded).unwrap();
+        backend
+            .reads
+            .lock()
+            .unwrap()
+            .extend([Ok(encoded), Ok(Service::Mcp.encode(&divergent).unwrap())]);
+        let store = Store::new(backend);
+        let error = store
+            .replace(&account, original.generation(), &rotated)
+            .unwrap_err();
+        assert_eq!(error.kind(), NativeSecretErrorKind::Corrupt);
+        assert_eq!(
+            store
+                .delete(&account, original.generation())
+                .unwrap_err()
+                .kind(),
+            NativeSecretErrorKind::Stale
+        );
+        assert_eq!(store.get(&account).unwrap(), rotated);
     }
 
     #[test]

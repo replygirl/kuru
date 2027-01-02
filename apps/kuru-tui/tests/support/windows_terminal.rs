@@ -29,6 +29,62 @@ mod composer_frame;
 
 pub(super) use composer_frame::ready as composer_frame_ready;
 
+/// The observer clears its environment. Give the application only private
+/// fixture paths, the system tools and the runner's instrumented output path.
+pub fn app_environment(
+    root: &Path,
+    config: &Path,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    use std::collections::BTreeMap;
+
+    let system = kuru_platform::windows::process::system_directory()?;
+    let mut environment = BTreeMap::from([
+        (
+            "SystemRoot".into(),
+            system
+                .parent()
+                .context("System32 parent")?
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        ("PATH".into(), system.to_string_lossy().into_owned()),
+        (
+            "HOME".into(),
+            root.join("home").to_string_lossy().into_owned(),
+        ),
+        (
+            "USERPROFILE".into(),
+            root.join("home").to_string_lossy().into_owned(),
+        ),
+        (
+            "LOCALAPPDATA".into(),
+            root.join("local").to_string_lossy().into_owned(),
+        ),
+        ("APPDATA".into(), config.to_string_lossy().into_owned()),
+        (
+            "XDG_CONFIG_HOME".into(),
+            config.to_string_lossy().into_owned(),
+        ),
+        (
+            "TEMP".into(),
+            root.join("tmp").to_string_lossy().into_owned(),
+        ),
+        (
+            "TMP".into(),
+            root.join("tmp").to_string_lossy().into_owned(),
+        ),
+        ("TERM".into(), "xterm-256color".into()),
+        ("COLORTERM".into(), "truecolor".into()),
+    ]);
+    // The owner open timeline gate travels with the coverage destination.
+    for key in ["LLVM_PROFILE_FILE", "KURU_OPEN_TIMELINE"] {
+        if let Ok(value) = std::env::var(key) {
+            environment.insert(key.into(), value);
+        }
+    }
+    Ok(environment)
+}
+
 pub struct Terminal {
     child: Box<dyn Child + Send + Sync>,
     console: Console,

@@ -511,6 +511,54 @@ fn records_in(path: &Path) -> Vec<Value> {
 /// budget, so one more full series is measured beside it, misses too and
 /// decides.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_series_keeps_partial_evidence_and_never_reports_a_gate_verdict() {
+    for retry in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let out = root.path().join("output");
+        fs::create_dir_all(&out).unwrap();
+        if retry {
+            fs::write(out.join("retry"), b"existing").unwrap();
+        } else {
+            fs::create_dir(out.join("records.jsonl")).unwrap();
+        }
+        let summary = root.path().join("job-summary");
+        fs::write(&summary, "prior\n").unwrap();
+        let mut gate = fixture_gate("0");
+        for (name, value) in &mut gate {
+            if name.starts_with("KURU_OPEN_TIME_BUDGET_") {
+                *value = "0";
+            }
+        }
+        gate.push(("GITHUB_STEP_SUMMARY", summary.to_str().unwrap()));
+        let output = command(root.path(), &gate).await;
+        assert!(!output.status.success());
+        let error = text(&output.stderr);
+        assert!(error.contains("open-time measurement stopped"), "{error}");
+        let note = fs::read_to_string(out.join("summary.md")).unwrap();
+        assert!(
+            note.contains("not evaluated") && !note.contains("gate: passed"),
+            "{note}"
+        );
+        assert_eq!(
+            fs::read_to_string(summary).unwrap(),
+            format!("prior\n{note}\n")
+        );
+        if retry {
+            assert_eq!(records(root.path()).len(), 4);
+            assert!(error.contains("no scratch root"), "{error}");
+            assert_eq!(fs::read(out.join("retry")).unwrap(), b"existing");
+            assert!(note.contains("second series"));
+        } else {
+            assert!(
+                error.contains("after 0 records") && error.contains("scratch kept"),
+                "{error}"
+            );
+            assert!(!out.join("retry").exists());
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_median_miss_measures_one_more_series_which_decides() {
     let root = tempfile::tempdir().unwrap();
     let mut gate = fixture_gate("0");

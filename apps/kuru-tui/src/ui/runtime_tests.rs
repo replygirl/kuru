@@ -259,6 +259,217 @@ async fn pool_inspection_reports_unavailable_selections_and_archived_members_wit
 }
 
 #[tokio::test]
+async fn terminal_drive_grants_bind_one_client_and_withdraw_only_its_waiting_input()
+-> anyhow::Result<()> {
+    kuru_memory::test_support::closing(async {
+        use kuru_runtime::control::Host;
+
+        let (_root, mut harness, _) = fixture().await;
+        let surface = super::control::Surface::start(Host::new(&harness).await?, None).await?;
+        let guest = surface.host.attach()?;
+        let id = guest.id();
+        let listed = surface.clients("")?;
+        assert!(listed.contains(&format!("{} · this terminal", surface.client.id())));
+        assert!(listed.contains(&format!("{id} · watching only")));
+        let prefix = id.to_string();
+        let prefix = &prefix[..12];
+        for (args, reason) in [
+            ("grant", "Usage: /clients"),
+            ("revoke", "Supply the other client's ID"),
+            ("allow 123", "at least 8 characters"),
+            ("allow invalid_id", "unique ID"),
+            ("allow invalid_id extra", "at least 8 characters"),
+        ] {
+            let error = surface.clients(args).unwrap_err();
+            assert!(error.to_string().contains(reason), "{args}: {error:#}");
+        }
+        assert!(
+            surface
+                .clients(&format!("allow {}", surface.client.id()))
+                .is_err()
+        );
+        assert!(guest.submit("before".into(), None).is_err());
+        assert_eq!(
+            surface.clients(&format!("allow {prefix}"))?,
+            format!("{id} · can submit, add and cancel")
+        );
+        let local = surface.composer.queue("private local draft".into(), None)?;
+        let (_, queued) = guest.submit("private guest draft".into(), None)?;
+        assert!(queued);
+        let listing = surface.clients("")?;
+        assert!(listing.contains(&format!("{id} · can submit, add and cancel")));
+        assert!(listing.contains(&format!("2 · {id} · queued")));
+        assert!(!listing.contains("private"));
+        assert_eq!(
+            surface.clients(&format!("revoke {id}"))?,
+            format!("{id} · watching only")
+        );
+        assert!(guest.submit("after".into(), None).is_err());
+        assert_eq!(surface.composer.waiting().len(), 1);
+        assert!(surface.composer.withdraw(local));
+        drop(guest);
+        assert!(!surface.clients("")?.contains(&id.to_string()));
+        drop(surface);
+        harness.shutdown(false).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn headless_dispatch_refuses_interactive_and_malformed_recovery_commands_without_effects()
+-> anyhow::Result<()> {
+    kuru_memory::test_support::closing(async {
+        let provider = CapturingProvider::new();
+        let (_root, mut harness, models) =
+            harness_with_provider(temporary_memory().await, provider.clone()).await;
+        let before = harness.memory().revision().await?;
+        for (command, message) in [
+            ("/theme", "requires an interactive terminal"),
+            ("/shell-profile", "requires an interactive terminal"),
+            ("/copy", "requires an interactive terminal"),
+            ("/config set model demo", "requires an interactive terminal"),
+            ("/model @north demo", "Per-part model changes require Codex"),
+            (
+                "/effort @north high",
+                "Per-part effort changes require Codex",
+            ),
+            ("/effort clear", "/effort default"),
+            ("/model clear", "=clear"),
+            ("/file-inspect one two", "usage: /file-inspect"),
+            ("/file-undo one two", "usage: /file-undo"),
+            ("/file-prune a --yes", "usage: /file-prune"),
+            ("/file-prune a --discard-uncertain b", "usage: /file-prune"),
+            ("/memory-candidate-status a b", "cannot contain whitespace"),
+            (
+                "/memory-candidate-abandon a b c d",
+                "usage: /memory-candidate-abandon",
+            ),
+            ("/resume a b", "cannot contain whitespace"),
+            ("/session-remove a b", "cannot contain whitespace"),
+            ("/session-restore a b", "cannot contain whitespace"),
+            ("/session-rename a", "usage: /session-rename"),
+            ("/session-fork a", "usage: /session-fork"),
+        ] {
+            let error = dispatch(&mut harness, &models, command).await.unwrap_err();
+            assert!(error.to_string().contains(message), "{command}: {error:#}");
+        }
+        assert!(provider.requests().is_empty());
+        assert_eq!(harness.memory().revision().await?, before);
+        harness.shutdown(false).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn file_recovery_commands_undo_and_prune_only_the_selected_private_checkpoint()
+-> anyhow::Result<()> {
+    kuru_memory::test_support::closing(async {
+        use kuru_connectors::{CheckpointStore, ToolHost};
+        use kuru_platform::fs::{Directory, NameRetention, Privacy};
+
+        let project = tempfile::tempdir()?;
+        let private = tempfile::tempdir()?;
+        let workspace = project.path().canonicalize()?;
+        let root = Arc::new(Directory::open(
+            &workspace,
+            Privacy::Inherited,
+            NameRetention::Pinned,
+        )?);
+        let file = workspace.join("note.txt");
+        std::fs::write(&file, "prior text")?;
+        let config = Config {
+            provider: "demo".into(),
+            model: "demo".into(),
+            allow_write: true,
+            dream_on_exit: false,
+            ..Default::default()
+        };
+        let checkpoints = CheckpointStore::new(&private.path().join("store"), root.clone())?;
+        let host = ToolHost::with_retained_root(root, &config)?
+            .with_checkpoint_store(Arc::new(checkpoints))?;
+        host.execute(
+            "file_write",
+            serde_json::json!({"path":"note.txt","content":"revised text"}),
+        )
+        .await?;
+        let mut harness = Harness::with_tool_host(
+            config,
+            &workspace,
+            temporary_memory().await,
+            Arc::new(DemoProvider),
+            None,
+            host,
+        )
+        .await?;
+        let first = harness.file_checkpoints(1).await?.remove(0);
+        let inspect = format!("/file-inspect {}", first.id);
+        let metadata = command_text(dispatch(&mut harness, &[], &inspect).await?);
+        assert!(
+            metadata.contains("note.txt")
+                && !metadata.contains("prior text")
+                && !metadata.contains("revised text")
+        );
+        let undo = format!("/file-undo {}", first.id);
+        let restored = command_text(dispatch(&mut harness, &[], &undo).await?);
+        assert_eq!(std::fs::read_to_string(&file)?, "prior text");
+        let receipt: serde_json::Value = serde_json::from_str(&restored)?;
+        assert_eq!(receipt["undo_of"], first.id);
+        let prune = format!("/file-prune {}", first.id);
+        let notice = command_text(dispatch(&mut harness, &[], &prune).await?);
+        assert!(notice.contains("settled file checkpoint pruned"));
+        assert!(
+            dispatch(&mut harness, &[], &inspect)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("does not exist")
+        );
+        let remaining = harness.file_checkpoints(2).await?;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(receipt["id"], remaining[0].id);
+        assert_eq!(std::fs::read_to_string(file)?, "prior text");
+        harness.shutdown(false).await
+    })
+    .await
+}
+
+#[tokio::test]
+async fn terminal_rejects_unknown_mcp_login_targets_before_displaying_guidance()
+-> anyhow::Result<()> {
+    kuru_memory::test_support::closing(async {
+        let (_root, mut harness, models) = fixture().await;
+        let mut events = harness.subscribe();
+        for command in [
+            "/mcp login --no-browser missing",
+            "/mcp login --device missing",
+            "/mcp status missing",
+            "/mcp logout missing",
+        ] {
+            let Err(error) = dispatch(&mut harness, &models, command).await else {
+                anyhow::bail!("admitted {command}");
+            };
+            assert!(
+                format!("{error:#}").contains("configured MCP alias missing is unavailable"),
+                "{command}: {error:#}"
+            );
+        }
+        harness.publish_mcp_login_guidance("selected login".into());
+        let mut messages = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let kuru_runtime::Event::Mcp { actor, detail } = event {
+                messages.push((actor, detail));
+            }
+        }
+        assert_eq!(
+            messages,
+            [("kuru-auth".to_owned(), "selected login".to_owned())]
+        );
+        harness.shutdown(false).await
+    })
+    .await
+}
+
+#[tokio::test]
 async fn codex_part_arguments_and_archived_cost_rows_retain_exact_values() -> anyhow::Result<()> {
     kuru_memory::test_support::closing(async {
         use kuru_core::{InvocationOutcome, InvocationStart, UsagePhase};
@@ -288,6 +499,28 @@ async fn codex_part_arguments_and_archived_cost_rows_retain_exact_values() -> an
             metadata: Default::default(),
         }];
         harness.use_model_catalog(&models);
+        let mut view = View::from_initial(project_initial_view(&harness).await?, models.clone());
+        for args in [
+            "/model @",
+            "/effort @Reality clear",
+            "/model @Reality =clear",
+            "/mode @Reality",
+        ] {
+            assert!(!view.pick_for_part(&harness, crate::commands::parse(args).unwrap())?);
+            assert!(view.model_target.is_none());
+        }
+        assert!(view.pick_for_part(&harness, crate::commands::parse("/model @Reality").unwrap())?);
+        assert_eq!(view.picker_model(), "shared");
+        assert_eq!(view.picker_effort(), "default");
+        assert!(view.picker == Some(super::Picker::Models));
+        assert!(
+            view.pick_for_part(&harness, crate::commands::parse("/model @Missing").unwrap())
+                .is_err()
+        );
+        assert_eq!(
+            view.model_target.as_ref().unwrap().id,
+            harness.part_model("Reality")?.id
+        );
         for (command, effective) in [
             (
                 "/model @\"Reality\" =clear",
@@ -317,6 +550,14 @@ async fn codex_part_arguments_and_archived_cost_rows_retain_exact_values() -> an
                 );
             }
             if command.ends_with("=clear") && command.starts_with("/model") {
+                assert!(view.pick_for_part(
+                    &harness,
+                    crate::commands::parse("/effort @Reality").unwrap()
+                )?);
+                assert!(view.picker == Some(super::Picker::Efforts));
+                assert_eq!(view.picker_model(), "clear");
+                assert_eq!(view.picker_effort(), "future");
+                assert_eq!(view.model, "shared");
                 assert!(
                     dispatch(&mut harness, &models, "/effort @Reality other")
                         .await
@@ -760,6 +1001,11 @@ async fn session_commands_switch_and_export_without_provider_dispatch() {
             DispatchOutcome::Sessions(sessions)
                 if sessions.iter().any(|session| session.id == fresh && session.catalog.lifecycle_state == kuru_memory::SessionLifecycleState::Removed)
         ));
+        let refused = dispatch(&mut harness, &models, &format!("/session-boundaries {fresh}"))
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("restore this session"));
+        assert_eq!(harness.session.id, original);
         let restored = dispatch(&mut harness, &models, &format!("/session-restore {fresh}"))
             .await
             .unwrap();

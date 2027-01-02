@@ -1707,6 +1707,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn metadata_follows_same_origin_once_and_rejects_unbounded_replies() -> Result<()> {
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}", socket.local_addr()?);
+        let location = format!("{base}/document");
+        let routes = Router::new()
+            .route(
+                "/start",
+                get(move || async { (StatusCode::FOUND, [("location", location)]) }),
+            )
+            .route("/document", get(|| async { "{}" }))
+            .route("/missing", get(|| async { StatusCode::TEMPORARY_REDIRECT }))
+            .route("/denied", get(|| async { StatusCode::FORBIDDEN }))
+            .route(
+                "/large",
+                get(|| async { vec![b'x'; MAX_OAUTH_DOCUMENT_BYTES + 1] }),
+            );
+        let task = tokio::spawn(async move { axum::serve(socket, routes).await });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        let policy = UrlPolicy::LoopbackFixture;
+        let start = loopback(&format!("{base}/start"));
+        assert_eq!(
+            fetch_metadata_document(&client, &start, policy)
+                .await?
+                .unwrap(),
+            b"{}"
+        );
+        for (path, reason) in [
+            ("missing", "lacks Location"),
+            ("denied", "403"),
+            ("large", "byte bound"),
+        ] {
+            let url = loopback(&format!("{base}/{path}"));
+            let error = fetch_metadata_document(&client, &url, policy)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
+        }
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn metadata_discovery_uses_exact_fallback_order_without_forwarded_secrets() {
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", socket.local_addr().unwrap());
@@ -1855,6 +1902,76 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.is::<tokio::time::error::Elapsed>());
+    }
+
+    #[tokio::test]
+    async fn callback_rejects_ambiguous_or_nonlocal_requests_without_echoing_codes() {
+        let valid = "GET /oauth/callback?state=ok&code=private-marker HTTP/1.1\r\nHost: 127.0.0.1:4299\r\n\r\n";
+        let parse = |request| read_authorization_callback(request, 4299, "ok");
+        let mut wire = valid.as_bytes();
+        assert_eq!(
+            parse(&mut wire).await.unwrap().code.as_deref(),
+            Some("private-marker")
+        );
+        for (field, replacement, reason) in [
+            ("GET", "POST", "method"),
+            ("/oauth/", "//oauth/", "target"),
+            ("Host:", "Bad Header:", "header name"),
+            ("Host:", "HOST: duplicate\r\nHost:", "duplicate"),
+            ("4299", "4300", "Host"),
+            ("Host:", "Content-Length: 1\r\nHost:", "unsupported"),
+            ("/callback", "/different", "path"),
+            ("ok&", "ok&state=ok&", "duplicate"),
+            ("ok&", "ok&error=declined&", "ambiguous"),
+            ("code=", "unrelated=", "lacks a result"),
+            ("private-marker", "", "code exceeds"),
+            ("\r\n\r\n", "\r\n\r\nbody", "contain a body"),
+        ] {
+            let invalid = valid.replace(field, replacement);
+            let error = read_authorization_callback(&mut invalid.as_bytes(), 4299, "ok")
+                .await
+                .err()
+                .unwrap();
+            assert!(error.to_string().contains(reason), "{field}: {error}");
+            assert!(!format!("{error:#}").contains("private-marker"));
+        }
+        let large = vec![b'x'; MAX_CALLBACK_BYTES + 1];
+        let error = read_authorization_callback(&mut large.as_slice(), 4299, "ok")
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("byte bound"));
+    }
+
+    #[tokio::test]
+    async fn declined_login_and_issuer_mismatch_close_the_bound_listener() -> Result<()> {
+        for (query, reason) in [
+            ("error=access_denied", "declined"),
+            ("code=private-marker&iss=https://other.test", "issuer"),
+        ] {
+            let login = AuthorizationCodeLogin::bind(
+                &authorization_metadata("http://127.0.0.1:4200"),
+                "client",
+                &loopback("http://127.0.0.1:4100/mcp"),
+                None,
+                Duration::from_secs(5),
+                UrlPolicy::LoopbackFixture,
+            )
+            .await?;
+            let redirect = login.redirect_uri().to_owned();
+            let query = format!("state={}&{query}", login.state);
+            let (reply, result) = tokio::join!(callback(&redirect, &query), login.finish());
+            assert!(reply.starts_with("HTTP/1.1 400"));
+            let error = result.err().unwrap();
+            assert!(error.to_string().contains(reason), "{error}");
+            assert!(!format!("{error:#} {reply}").contains("private-marker"));
+            assert!(
+                TcpStream::connect(("127.0.0.1", Url::parse(&redirect)?.port().unwrap()))
+                    .await
+                    .is_err()
+            );
+        }
+        Ok(())
     }
 
     #[tokio::test]
@@ -2054,6 +2171,46 @@ mod tests {
     }
 
     #[test]
+    fn authentication_parameters_preserve_quotes_but_refuse_malformed_or_excess_fields()
+    -> Result<()> {
+        assert_eq!(
+            parse_auth_parameters(r#"realm = "a\"b", extension = token"#)?,
+            [
+                ("realm".into(), "a\"b".into()),
+                ("extension".into(), "token".into())
+            ]
+        );
+        for invalid in [
+            "=value",
+            "realm",
+            "name=",
+            "realm=\"open\\",
+            "realm=\"a\nb\"",
+        ] {
+            assert!(parse_auth_parameters(invalid).is_err(), "{invalid:?}");
+        }
+        let many = (0..17)
+            .map(|i| format!("field{i}=one"))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(parse_auth_parameters(&many).is_err());
+        for invalid in [
+            "",
+            "two words",
+            "a\"b",
+            "a\\b",
+            &"a".repeat(MAX_SCOPE_BYTES + 1),
+        ] {
+            assert!(ScopeSet::from_values([invalid]).is_err());
+        }
+        for invalid in [r#"error="two words""#, r#"scope="read read""#] {
+            let value = format!(r#"Bearer resource_metadata="https://one.test/meta", {invalid}"#);
+            assert!(AuthorizationChallenge::parse(&value, UrlPolicy::Https).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn bearer_challenge_is_bounded_and_preserves_authoritative_scope() {
         let challenge = AuthorizationChallenge::parse(
             r#"Bearer resource_metadata="http://127.0.0.1:4100/.well-known/oauth-protected-resource", scope="files:read files:write", error="insufficient_scope""#,
@@ -2087,6 +2244,46 @@ mod tests {
                 UrlPolicy::Https
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn optional_credential_fields_must_be_valid_when_present() {
+        for policy in [UrlPolicy::LoopbackRedirect, UrlPolicy::LoopbackFixture] {
+            assert!(CheckedUrl::parse("http://[::1]/ok", policy).is_ok());
+            for bad in ["", "http://example.test", "https://user@example.test"] {
+                assert!(CheckedUrl::parse(bad, policy).is_err(), "{bad:?}");
+            }
+        }
+        for bad in [
+            json!({"client_id":""}),
+            json!({"client_id":"id","client_secret":""}),
+        ] {
+            assert!(RegistrationResponse::parse(bad.to_string().as_bytes()).is_err());
+        }
+        for (key, value) in [
+            ("expires_in", json!(31_536_001)),
+            ("refresh_token", json!("")),
+            ("scope", json!("read read")),
+        ] {
+            let mut reply = json!({"access_token":"private-marker","token_type":"Bearer"});
+            reply[key] = value;
+            let error = TokenResponse::parse(reply.to_string().as_bytes()).unwrap_err();
+            assert!(!format!("{error:#}").contains("private-marker"));
+        }
+        assert!(OAuthErrorResponse::parse(br#"{"error":"invalid code"}"#).is_err());
+        let mut device = json!({"device_code":"private-marker","user_code":"shown",
+            "verification_uri":"https://example.test","verification_uri_complete":"http://example.test",
+            "expires_in":300,"interval":5});
+        assert!(
+            DeviceAuthorizationResponse::parse(device.to_string().as_bytes(), UrlPolicy::Https)
+                .is_err()
+        );
+        device["verification_uri_complete"] = json!("https://example.test/verify");
+        device["user_code"] = json!("x".repeat(MAX_USER_CODE_BYTES + 1));
+        assert!(
+            DeviceAuthorizationResponse::parse(device.to_string().as_bytes(), UrlPolicy::Https)
+                .is_err()
         );
     }
 
@@ -2144,6 +2341,7 @@ mod tests {
         assert_eq!(protocol_error.code(), "authorization_pending");
         assert!(!format!("{protocol_error:?}").contains(secret));
         assert_eq!(token.access_token.expose(), secret);
+        assert!(!format!("{:?}", token.access_token).contains(secret));
         assert!(TokenResponse::parse(&vec![b' '; MAX_OAUTH_DOCUMENT_BYTES + 1]).is_err());
         assert!(TokenResponse::parse(br#"{"access_token":"x","token_type":"mac"}"#).is_err());
         for (expires_in, interval) in [(0, 1), (u64::MAX, 1), (300, 0)] {

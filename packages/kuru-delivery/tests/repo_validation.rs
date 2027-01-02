@@ -677,7 +677,7 @@ fn mise_steps_must_name_the_tools_they_install() {
         ]
     );
     // Options, their values and prefixes do not hide a bare install. The
-    // value options are mise 2027.1.0's global `-C/--cd`, `-E/--env` and
+    // value options are mise 2027.1.1's global `-C/--cd`, `-E/--env` and
     // `-j/--jobs`, and install's `-j/--jobs`, `--minimum-release-age` and
     // `--shared`.
     let script = |command: &str| {
@@ -729,7 +729,7 @@ fn mise_steps_must_name_the_tools_they_install() {
         assert!(repo.errors().is_empty(), "{named}: {:?}", repo.errors());
     }
     // `upgrade` and `bootstrap` also install every configured tool when
-    // given none (mise 2027.1.0 `docs/cli/upgrade.md`, `docs/cli/bootstrap.md`:
+    // given none (mise 2027.1.1 `docs/cli/upgrade.md`, `docs/cli/bootstrap.md`:
     // phase 7, versioned tools).
     for (bare, subcommand) in [
         ("mise upgrade", "upgrade"),
@@ -989,8 +989,8 @@ fn incident_partition_download_is_rejected() {
     repo.replace(".github/workflows/native-tests.yml", PARTITION_OFFLINE, "");
     repo.replace(
         ".github/workflows/native-tests.yml",
-        "        partition: ${{ fromJSON",
-        "        part: ${{ fromJSON",
+        "        partition: [",
+        "        part: [",
     );
     assert_eq!(
         repo.workflow_errors(),

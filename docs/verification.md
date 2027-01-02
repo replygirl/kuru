@@ -170,8 +170,8 @@ verification category to succeed. Local reproduction and task ownership are
 documented in [development](development.md).
 
 Ubuntu x86-64, macOS arm64 and Windows x64 run the whole workspace suite
-instrumented in per-test partitions (eight on Ubuntu and Windows, four on macOS),
-which one Ubuntu merge job per OS aggregates. A merge requires every partition
+instrumented in eight per-test partitions each. macOS runs at most four
+at once. An Ubuntu job merges each OS's results. A merge requires every partition
 job to have succeeded, takes each partition's latest uploaded attempt, requires
 identical source, toolchain, profile and inventory identity with per-executable
 test lists that are disjoint and complete, and then enforces the 95% workspace

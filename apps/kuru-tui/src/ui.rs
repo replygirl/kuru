@@ -7574,6 +7574,55 @@ mod tests {
     }
 
     #[test]
+    fn tool_previews_advance_one_card_and_ignore_stale_or_duplicate_snapshots() {
+        use kuru_connectors::{ShellPreview, ShellStream, ToolPreviewSnapshot};
+        let mut view = fixture();
+        view.refresh_tool_cards((
+            vec![card_fixture("pending", 1), card_fixture("other", 2)],
+            0,
+        ));
+        let preview = ToolPreviewSnapshot {
+            sequence: 5,
+            stdout: Some(ShellPreview {
+                stream: ShellStream::Stdout,
+                text: "a\0b\n".into(),
+                truncated: false,
+            }),
+            stderr: Some(ShellPreview {
+                stream: ShellStream::Stderr,
+                text: "\x1bwarning".into(),
+                truncated: true,
+            }),
+            ..Default::default()
+        };
+        assert!(view.tool_preview("pending", preview));
+        let epoch = view.tool_card_epoch;
+        for sequence in [4, 5] {
+            assert!(!view.tool_preview(
+                "pending",
+                ToolPreviewSnapshot {
+                    sequence,
+                    ..Default::default()
+                }
+            ));
+        }
+        assert_eq!(view.tool_card_epoch, epoch);
+        let card = &view.tool_cards[0];
+        assert_eq!((&*card.stdout, &*card.stderr), ("ab\n", "warning"));
+        assert!(card.gap);
+        assert_eq!(view.tool_cards[1].sequence, 0);
+        assert!(view.tool_preview(
+            "pending",
+            ToolPreviewSnapshot {
+                sequence: 6,
+                ..Default::default()
+            }
+        ));
+        let card = &view.tool_cards[0];
+        assert!(card.stdout.is_empty() && card.stderr.is_empty() && !card.gap);
+    }
+
+    #[test]
     fn tool_cards_keep_exact_bindings_and_reject_late_preview_after_settlement_or_session_change() {
         let mut view = fixture();
         view.transcript.push(("user".into(), "first".into()));
@@ -8404,17 +8453,85 @@ mod tests {
     }
 
     #[test]
-    fn native_search_grants_name_the_exact_candidate() {
+    fn native_file_grants_name_the_operation_and_exact_candidate() {
         for (name, expected) in [
-            (NativeTool::Grep, "native grep · project file notes.txt"),
-            (NativeTool::Glob, "native glob · project file notes.txt"),
+            (NativeTool::Grep, "grep"),
+            (NativeTool::Glob, "glob"),
+            (NativeTool::FileRead, "file read"),
+            (
+                NativeTool::ImageRead,
+                "image read (pixels are not redacted)",
+            ),
+            (NativeTool::Lsp, "language server file query"),
+            (NativeTool::FileList, "file list"),
+            (NativeTool::FileWrite, "file write"),
+            (NativeTool::FileDelete, "file delete"),
         ] {
             let scope = GrantScope::ExactFile {
                 selector: PermissionSelector::native(name),
                 target: kuru_core::ProjectRelativeTarget::parse("notes.txt").unwrap(),
             };
-            assert_eq!(grant_scope_label(&scope), expected);
+            scope.validate().unwrap();
+            assert_eq!(
+                grant_scope_label(&scope),
+                format!("native {expected} · project file notes.txt")
+            );
         }
+    }
+
+    #[test]
+    fn inspector_distinguishes_whole_tool_grants_and_bounds_resource_labels() -> Result<()> {
+        use PermissionSelector as Selector;
+        let label = |selector| -> Result<String> {
+            let scope = GrantScope::WholeTool { selector };
+            scope.validate()?;
+            Ok(grant_scope_label(&scope))
+        };
+        for (tool, operation) in [
+            (NativeTool::Shell, "native shell"),
+            (NativeTool::ShellStart, "native shell_start"),
+            (NativeTool::ShellPoll, "native shell_poll"),
+            (NativeTool::ShellKill, "native shell_kill"),
+            (NativeTool::WebFetch, "native web fetch"),
+            (NativeTool::WebSearch, "ChatGPT web search"),
+            (NativeTool::AskUser, "native question"),
+            (NativeTool::Delegate, "delegate to a worker"),
+        ] {
+            assert_eq!(
+                label(Selector::native(tool))?,
+                format!("{operation} (whole tool)")
+            );
+        }
+        assert_eq!(
+            label(Selector::mcp("book", "remember")?)?,
+            "MCP book/remember (whole tool)"
+        );
+        assert_eq!(
+            label(Selector::McpServer {
+                name: kuru_core::ServedTool::Remember
+            })?,
+            "served MCP remember (whole tool)"
+        );
+        assert_eq!(
+            label(Selector::McpPrompt {
+                alias: "book".into(),
+                prompt: "remember".into()
+            })?,
+            "MCP prompt book/remember (all arguments)"
+        );
+        assert_eq!(
+            label(Selector::a2a("book")?)?,
+            "external agent book (whole tool)"
+        );
+        assert_eq!(label(Selector::Checkin {})?, "scheduled check-in");
+        let long = label(Selector::McpResource {
+            alias: "book".into(),
+            uri: format!("file:///{}", "字".repeat(2000)),
+        })?;
+        assert!(long.starts_with("MCP resource book/file:///字"));
+        let clipped = long.strip_suffix('…').unwrap();
+        assert!(clipped.len() <= 4608 && clipped.len() + '字'.len_utf8() > 4608);
+        Ok(())
     }
 
     #[test]
@@ -9979,6 +10096,84 @@ mod tests {
         assert!(view.relationships.is_empty());
         assert!(view.routes.is_empty());
         assert!(!view.parts.iter().any(|(id, _)| id == &from));
+    }
+
+    #[test]
+    fn connector_diagnostics_stay_out_of_the_transcript_and_guidance_is_announced_once() {
+        let mut view = fixture();
+        let actor = String::from("worker");
+        view.event(Event::InputAdded {
+            actor: actor.clone(),
+            detail: "private".into(),
+        });
+        assert!(view.activity.is_empty());
+        for (event, expected) in [
+            (
+                Event::Mcp {
+                    actor: actor.clone(),
+                    detail: "connected".into(),
+                },
+                "connected",
+            ),
+            (
+                Event::LanguageServer {
+                    actor: actor.clone(),
+                    detail: "ready".into(),
+                },
+                "ready",
+            ),
+            (
+                Event::Dream {
+                    actor: actor.clone(),
+                    detail: "paused".into(),
+                },
+                "paused",
+            ),
+            (
+                Event::Budget {
+                    actor: actor.clone(),
+                    reason: TurnLimitReason::WorkerDepth,
+                    detail: None,
+                },
+                "WorkerDepth",
+            ),
+            (
+                Event::Error {
+                    actor: actor.clone(),
+                    detail: "lost\nconnection".into(),
+                },
+                "lostconnection",
+            ),
+        ] {
+            view.event(event);
+            assert!(view.activity.last().unwrap().ends_with(expected));
+        }
+        assert_eq!(view.part_activity[&actor], "error");
+        assert!(view.transcript.is_empty());
+        view.event(Event::Mcp {
+            actor: "kuru-auth".into(),
+            detail: "Check code 123".into(),
+        });
+        assert_eq!(view.transcript.last().unwrap().1, "Check code 123");
+        assert!(
+            view.activity
+                .last()
+                .unwrap()
+                .contains("authorization guidance shown")
+        );
+        assert!(!view.activity.join(" ").contains("123"));
+        view.event(Event::ProviderMoved {
+            actor,
+            detail: "Account changed".into(),
+        });
+        assert_eq!(view.transcript.last().unwrap().1, "Account changed");
+        view.event(Event::ContinuityReset);
+        assert_eq!(
+            view.transcript.last().unwrap().1,
+            Event::ContinuityReset.detail()
+        );
+        assert_eq!(view.transcript.len(), 3);
+        assert!(!view.show_scene);
     }
 
     #[test]

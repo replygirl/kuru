@@ -7397,6 +7397,91 @@ mod tests {
         (data, scope, owner)
     }
 
+    #[test]
+    fn a_starter_or_oversized_endpoint_cannot_replace_the_live_binding() -> Result<()> {
+        let _gate = crate::spawn_gate::locking();
+        let (data, scope, owner) = published_endpoint();
+        let start = ServiceLock::try_acquire(data.path(), &scope, ServiceLockKind::Start)?.unwrap();
+        let mut endpoint = EndpointRecord::read(data.path(), &scope)?.unwrap();
+        let original = endpoint.address.clone();
+        endpoint.address = "foreign".into();
+        assert!(
+            endpoint
+                .publish(data.path(), &start)
+                .unwrap_err()
+                .to_string()
+                .contains("owner authority")
+        );
+        assert!(
+            endpoint
+                .retire(data.path(), &start)
+                .unwrap_err()
+                .to_string()
+                .contains("owner authority")
+        );
+        endpoint.address = "x".repeat(HANDSHAKE_LIMIT);
+        assert!(
+            endpoint
+                .publish(data.path(), &owner)
+                .unwrap_err()
+                .to_string()
+                .contains("exceeds limit")
+        );
+        let live = EndpointRecord::read(data.path(), &scope)?.unwrap();
+        assert_eq!(live.address, original);
+        live.retire(data.path(), &owner)?;
+        assert!(EndpointRecord::read(data.path(), &scope)?.is_none());
+        start.release()?;
+        owner.release()
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn startup_diagnostics_distinguish_a_busy_owner_from_a_missing_endpoint() -> Result<()> {
+        let _gate = crate::spawn_gate::locking();
+        let (data, scope, owner) = published_endpoint();
+        let options = crate::store::OpenOptions::new(data.path().to_owned(), scope.clone());
+        let mut diagnostic = tempfile::tempfile()?;
+        writeln!(diagnostic, "memory startup stage: PreparingDatabase")?;
+        writeln!(diagnostic, "memory startup stage: OpeningDatabase")?;
+        writeln!(diagnostic, "memory startup stage: untrusted stage")?;
+        let busy = fixture_startup_observations(&options, &mut diagnostic);
+        assert!(
+            busy.contains("stage=OpeningDatabase; owner=held; endpoint=present"),
+            "{busy}"
+        );
+        EndpointRecord::read(data.path(), &scope)?
+            .unwrap()
+            .retire(data.path(), &owner)?;
+        owner.release()?;
+        let retired = fixture_startup_observations(&options, &mut diagnostic);
+        assert!(retired.contains("owner=free; endpoint=absent"), "{retired}");
+        let observations = FixtureAttachObservations {
+            missing_endpoint: 3,
+            published_transport_unavailable: 1,
+            pipe_connect_timeout: 2,
+        };
+        let error = fixture_readiness_error(
+            &options,
+            &mut diagnostic,
+            "waiting for owner",
+            "fixture service exited before ready".into(),
+            &observations,
+        )?;
+        let report = format!("{error:#}");
+        for expected in [
+            "waiting for owner",
+            "missing endpoint: 3",
+            "published transport unavailable: 1",
+            "private pipe connect timeout: 2",
+            "OpeningDatabase",
+            "exited before ready",
+        ] {
+            assert!(report.contains(expected), "{report}");
+        }
+        Ok(())
+    }
+
     /// Move the held record off its discovery name to the retirement stage,
     /// as a retiring owner does, keeping its object linked there.
     fn stage_held_record(data: &Path, scope: &str) -> Result<()> {
@@ -11871,6 +11956,43 @@ mod tests {
             .context("a released lock stayed held by a duplicate descriptor")?;
         drop(duplicate);
         reacquired.release()
+    }
+
+    #[test]
+    fn service_launch_rejects_noncanonical_identity_and_ambiguous_arguments_before_open()
+    -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let project = root.path().join("project");
+        let mut options = crate::store::OpenOptions::new(
+            root.path().join("private"),
+            format!("project/{}", "a".repeat(64)),
+        );
+        let instance = "01234567-89ab-cdef-0123-456789abcdef";
+        options.expected_instance = Some(instance.into());
+        options.config.offline = true;
+        let args = service_arguments(&options, &project, None)[1..].to_vec();
+        let (_, parsed) = parse_service_arguments(args.clone())?;
+        assert_eq!(parsed.expected_instance.as_deref(), Some(instance));
+        assert!(parsed.config.offline);
+        for (index, value) in [
+            (5, "relative"),
+            (6, "yes"),
+            (7, "-1"),
+            (8, "bad-token"),
+            (9, "0123456789abcdef0123456789abcdef"),
+        ] {
+            let mut invalid = args.clone();
+            invalid[index] = value.into();
+            assert!(parse_service_arguments(invalid).is_err(), "{index}");
+        }
+        for length in 0..8 {
+            assert!(
+                parse_service_arguments(args[..length].to_vec()).is_err(),
+                "{length}"
+            );
+        }
+        assert!(!options.data_dir.exists());
+        Ok(())
     }
 
     // T15

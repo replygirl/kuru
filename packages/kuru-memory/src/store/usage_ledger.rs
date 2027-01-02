@@ -2164,6 +2164,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn refused_usage_sequences_leave_the_last_durable_totals_intact() -> Result<()> {
+        let store = MemoryStore::temporary().await?;
+        let ledger = store.usage_ledger()?;
+        let sample = |sequence, terminal, count| UsageObservation {
+            sequence,
+            terminal,
+            usage: Usage {
+                input_tokens: Some(count),
+                ..Default::default()
+            },
+        };
+        ledger.mark_new_session("session").await?;
+        ledger.admit(start("session", "id")).await?;
+        let different = InvocationStart {
+            model: "other".into(),
+            ..start("session", "id")
+        };
+        let conflict = ledger.admit(different).await.unwrap_err();
+        assert!(
+            format!("{conflict:#}").contains("usage admission conflicts"),
+            "{conflict:#}"
+        );
+        ledger.observe("id", sample(2, false, 42)).await?;
+        for (id, observation, reason) in [
+            ("id", sample(0, false, 1), "sequence must start at one"),
+            ("id", sample(1, false, 2), "sequence is stale"),
+            (
+                "id",
+                sample(2, false, 3),
+                "conflicts with its durable sequence",
+            ),
+            ("unknown", sample(1, false, 4), "no admitted invocation"),
+            ("id\n", sample(1, false, 5), "must not contain controls"),
+        ] {
+            let error = ledger.observe(id, observation).await.unwrap_err();
+            assert!(format!("{error:#}").contains(reason), "{id:?}: {error:#}");
+            assert_eq!(
+                ledger.session("session").await?.known_usage.input_tokens,
+                Some(42)
+            );
+        }
+        ledger.observe("id", sample(3, true, 57)).await?;
+        let duplicate = ledger.observe("id", sample(4, true, 11)).await.unwrap_err();
+        assert!(
+            format!("{duplicate:#}").contains("terminal observation is already recorded"),
+            "{duplicate:#}"
+        );
+        ledger.settle("id", InvocationOutcome::Succeeded).await?;
+        let summary = ledger.session("session").await?;
+        assert_eq!(summary.invocation_count, 1);
+        assert_eq!(summary.known_usage.input_tokens, Some(57));
+        assert!(ledger.session("session\t").await.is_err());
+        drop(ledger);
+        store.close().await
+    }
+
+    #[tokio::test]
     async fn markers_duplicates_and_conflicting_sequences_remain_honest() -> Result<()> {
         let store = MemoryStore::temporary().await?;
         let ledger = store.usage_ledger()?;
@@ -3238,6 +3295,49 @@ mod tests {
         assert_eq!(standard.api_standard.known_usd.as_deref(), Some("0.000140"));
         assert!(!standard.api_standard.incomplete);
         assert!(standard.api_standard.unapplied.is_empty());
+
+        // Cached tokens cross the tier boundary as part of the full input.
+        // A missing or invalid term must never silently use the ordinary rate.
+        let mut tiered = record(
+            "tiered",
+            PriceBasis::ApiStandard {
+                api_model: "model".into(),
+            },
+        );
+        tiered.usage.input_tokens = Some(1_100);
+        tiered.usage.cached_input_tokens = Some(200);
+        tiered.terminal_usage = Some(tiered.usage.clone());
+        let priced = fold_session("fresh", marker.clone(), std::slice::from_ref(&tiered))?;
+        assert_eq!(priced.api_standard.known_usd.as_deref(), Some("0.003300"));
+        assert!(!priced.api_standard.incomplete);
+        for (term, value) in [
+            (UnappliedPriceTerm::InvocationPrice, "-1"),
+            (UnappliedPriceTerm::CachedInputRate, "NaN"),
+            (UnappliedPriceTerm::LongContextTier, "not a number"),
+        ] {
+            let mut malformed = tiered.clone();
+            let price = malformed.start.price_at_invocation.as_mut().unwrap();
+            match term {
+                UnappliedPriceTerm::InvocationPrice => price.output_per_million_usd = value.into(),
+                UnappliedPriceTerm::CachedInputRate => {
+                    price.cached_input_per_million_usd = Some(value.into())
+                }
+                _ => {
+                    price
+                        .long_context_tier
+                        .as_mut()
+                        .unwrap()
+                        .cached_input_multiplier = value.into()
+                }
+            }
+            let subtotal = fold_session("fresh", marker.clone(), &[tiered.clone(), malformed])?;
+            assert_eq!(
+                subtotal.api_standard.known_usd,
+                priced.api_standard.known_usd
+            );
+            assert!(subtotal.api_standard.incomplete);
+            assert_eq!(subtotal.api_standard.unapplied, [term]);
+        }
 
         let equivalent = fold_session(
             "fresh",

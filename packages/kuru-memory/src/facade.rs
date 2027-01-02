@@ -5132,6 +5132,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retained_local_candidates_must_still_match_the_inspected_head() -> Result<()> {
+        crate::test_support::closing(async {
+            let main = MemoryStore::temporary_cold().await?;
+            main.put("witness", &json!("live")).await?;
+            let revision = main.revision().await?;
+            let candidate = main.begin_candidate("check reattachment").await?;
+            let view = candidate.view();
+            let before = view.revision().await?;
+            view.put("witness", &json!("staged")).await?;
+            let after = view.revision().await?;
+            ensure!(before != after);
+            let Err(error) = candidate.reattach_checked(&before).await else {
+                anyhow::bail!("admitted a retained candidate under its previous revision");
+            };
+            ensure!(
+                error
+                    .to_string()
+                    .contains("head changed before reattachment")
+            );
+            let exact = candidate.reattach_checked(&after).await?;
+            ensure!(exact.branch() == candidate.branch());
+            ensure!(exact.view().get("witness").await? == Some(json!("staged")));
+            let error = exact
+                .view()
+                .append_composer_prompt("session", "draft")
+                .await
+                .unwrap_err();
+            ensure!(
+                error
+                    .to_string()
+                    .contains("composer prompts require live memory")
+            );
+            ensure!(view.revision().await? == after);
+            exact.abandon().await?;
+            ensure!(main.revision().await? == revision);
+            ensure!(main.get("witness").await? == Some(json!("live")));
+            main.close().await
+        })
+        .await
+    }
+
+    #[tokio::test]
     async fn managed_public_transcript_pages_preserve_main_and_candidate_views() -> Result<()> {
         crate::test_support::warm_runtime_cache().await?;
         // Real lifecycles: a fresh local seed open, then the owner reopens it.
@@ -5280,6 +5322,17 @@ mod tests {
                             .view()
                             .public_transcript_page("managed-session", None, 16)
                             .await?;
+                        let view = candidate.view();
+                        let cursor = candidate_page.next.as_ref().context("missing candidate continuation")?;
+                        let error = view.public_transcript_page("also-present", Some(cursor), 16).await.unwrap_err();
+                        ensure!(error.to_string().contains("continuation changed session"));
+                        ensure!(view.reopen_after_checked_recovery().await.is_err());
+                        let over = store::MAX_SESSION_SOURCE_ROWS + 1;
+                        ensure!(view.public_transcript_page("managed-session", None, over).await.is_err());
+                        ensure!(view.session_catalog_page(None, None, None, over).await.is_err());
+                        let next = view.public_transcript_page("managed-session", Some(cursor), 16).await?;
+                        ensure!(next.revision == candidate_page.revision && next.view == candidate_page.view);
+                        ensure!(next.records.len() == 16 && next.records != candidate_page.records);
                         ensure!(
                             candidate_page.view == candidate.branch()
                                 && candidate_page.total_rows == 1025

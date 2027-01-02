@@ -276,7 +276,7 @@ fn required_release_checks_precede_the_only_publication_job() {
         "runs-on: ${{ matrix.os }}",
         "timeout-minutes: 45",
         "ref: ${{ needs.bump.outputs.sha }}",
-        "version: 2027.1.0",
+        "version: 2027.1.1",
         "name: ${{ needs.assemble-candidate.outputs.artifact_name }}",
         "path: candidate",
         "KURU_STAGED_WINDOWS_ARCHIVE: ${{ github.workspace }}/candidate/dist/kuru-${{ needs.plan.outputs.version }}-${{ matrix.target }}.zip",
@@ -1470,7 +1470,7 @@ fn workflow_steps(job: &str) -> Vec<String> {
 /// The JSON partition list a workflow matrix names for a partition count.
 fn partition_list(count: u32) -> String {
     let items: Vec<_> = (1..=count).map(|k| k.to_string()).collect();
-    format!("[{}]", items.join(","))
+    format!("[{}]", items.join(", "))
 }
 
 fn table_count(os: &str, mode: Mode) -> u32 {
@@ -1608,16 +1608,15 @@ fn native_workflow_partitions_every_os_and_keeps_the_aggregate_fail_closed() {
     let macos = table_count("macos-latest", Mode::Instrumented);
     let windows = table_count("windows-latest", Mode::Instrumented);
     let windows_arm = table_count("windows-11-arm", Mode::Uninstrumented);
-    assert_eq!(ubuntu, windows, "the non-macOS branch names one count");
-    assert_eq!(ubuntu, windows_arm, "the non-macOS branch names one count");
+    assert_eq!(ubuntu, macos);
+    assert_eq!(ubuntu, windows);
+    assert_eq!(ubuntu, windows_arm);
+    assert!(shards.contains(&format!("        partition: {}\n", partition_list(ubuntu))));
+    // Leave one of the five macOS slots for the independent install job.
     assert!(shards.contains(&format!(
-        "        partition: ${{{{ fromJSON(inputs.os == 'macos-latest' && '{}' || '{}') }}}}\n",
-        partition_list(macos),
-        partition_list(ubuntu)
+        "      max-parallel: ${{{{ inputs.os == 'macos-latest' && 4 || {ubuntu} }}}}\n"
     )));
-    let count = format!(
-        "KURU_COVERAGE_PARTITIONS: ${{{{ inputs.os == 'macos-latest' && '{macos}' || '{ubuntu}' }}}}\n"
-    );
+    let count = format!("KURU_COVERAGE_PARTITIONS: \"{ubuntu}\"\n");
     assert_eq!(shards.matches(count.as_str()).count(), 3);
     assert_eq!(merge.matches(count.as_str()).count(), 1);
     // Every partition and the merge share one helper key per OS; exactly

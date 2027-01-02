@@ -2166,7 +2166,11 @@ async fn bounded_output(
 #[cfg(test)]
 mod native_tests;
 #[cfg(test)]
+pub(crate) use native_tests::pool_reports;
+#[cfg(test)]
 mod sweep_tests;
+#[cfg(test)]
+mod tar_tests;
 #[cfg(test)]
 #[cfg(unix)]
 mod tests;

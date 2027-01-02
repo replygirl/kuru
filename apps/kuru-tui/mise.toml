@@ -66,6 +66,7 @@ run = "CC_x86_64_pc_windows_msvc='{{config_root}}/../../packages/kuru-delivery/s
 run_windows = "cargo clippy -p kuru --target x86_64-pc-windows-msvc --all-targets --all-features --locked -- -D warnings"
 
 [tasks.run]
+interactive = true
 depends = ["//packages/kuru-connectors:speech:prepare", "//packages/kuru-memory:bundle:prepare"]
 run = "cargo run -p kuru --locked --"
 

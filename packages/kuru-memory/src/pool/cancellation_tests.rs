@@ -309,6 +309,7 @@ async fn canceled_explicit_release_discards_its_floating_connection() -> Result<
 
 #[tokio::test(flavor = "current_thread")]
 async fn successful_release_commit_and_rollback_reuse_the_idle_session() -> Result<()> {
+    use sqlx::{Column, Connection, Row, SqlSafeStr, Statement};
     kuru_memory::test_support::closing(async {
         let store = MemoryStore::temporary().await?;
         let main = store.server_for_teardown().pool("main").await?;
@@ -327,6 +328,19 @@ async fn successful_release_commit_and_rollback_reuse_the_idle_session() -> Resu
                 .await?;
             session.release().await;
             ensure!(pool.size() == 1 && pool.num_idle() == 1);
+            let statement = (&pool)
+                .prepare("SELECT CONNECTION_ID() AS session_id".into_sql_str())
+                .await?;
+            ensure!(statement.columns()[0].name() == "session_id");
+            ensure!(
+                pool.num_idle() == 1 && pool.checked_out() == 0 && pool.pending_acquires() == 0
+            );
+            let mut prepared = pool.acquire().await?;
+            let cached = prepared.cached_statements_size();
+            let row = statement.query().fetch_one(&mut *prepared).await?;
+            ensure!(row.try_get::<u64, _>("session_id")? == id);
+            ensure!(prepared.cached_statements_size() == cached);
+            prepared.release().await;
             for commit in [true, false] {
                 let mut transaction = pool.begin().await?;
                 let next: u64 = sqlx::query_scalar("SELECT CONNECTION_ID()")

@@ -201,6 +201,99 @@ fn malformed_catalogs_are_rejected_before_enrichment() {
 }
 
 #[test]
+fn catalog_bounds_precede_enrichment_and_accept_future_capabilities() {
+    use serde_json::json;
+
+    let source = json!({"url":"https://example.test", "checked_on":"2026-09-16"});
+    let record = json!({
+        "route":"open-ai-responses", "model_id":"future", "source":source,
+        "capabilities":{"new-tool":true}, "context_window_tokens":100, "max_output_tokens":30,
+        "prices":{
+            "basis":{"api-standard":{"api_model":"future"}}, "source": source,
+            "input_per_million_usd":"1", "cached_input_per_million_usd":"0.5", "output_per_million_usd":"2",
+            "long_context_tier":{
+                "input_tokens_over":90,"input_multiplier":"1.2","cached_input_multiplier":"1","output_multiplier":"2"
+            }
+        }
+    });
+    let full = json!({"schema_version":1,"records":[record]});
+    let enriched = ModelCatalog::from_json(&full.to_string())
+        .unwrap()
+        .enrich(ModelRoute::OpenAiResponses, model("future"));
+    assert!(enriched.metadata.capabilities["new-tool"].value);
+    assert_eq!(enriched.efforts, ["unfamiliar-effort"]);
+
+    for (path, replacement, reason) in [
+        (
+            "/schema_version",
+            json!(0),
+            "unsupported model catalog schema",
+        ),
+        (
+            "/records",
+            json!(vec![json!({"route":"demo","model_id":"x"}); 129]),
+            "too many records",
+        ),
+        (
+            "/records",
+            json!([record, record]),
+            "duplicate catalog route",
+        ),
+        ("/records/0/model_id", json!(" "), "model ID is invalid"),
+        (
+            "/records/0/model_id",
+            json!("x".repeat(65536)),
+            "exceeds 64 KiB",
+        ),
+        (
+            "/records/0/max_output_tokens",
+            json!(101),
+            "output limit exceeds",
+        ),
+        (
+            "/records/0/capabilities",
+            json!({" ":false}),
+            "capability name is invalid",
+        ),
+        (
+            "/records/0/source/url",
+            json!("http://example.test"),
+            "source URL is invalid",
+        ),
+        (
+            "/records/0/source/checked_on",
+            json!("2026/09/16"),
+            "checked date is invalid",
+        ),
+        (
+            "/records/0/prices/basis/api-standard/api_model",
+            json!(""),
+            "basis lacks model ID",
+        ),
+        (
+            "/records/0/prices/long_context_tier/input_tokens_over",
+            json!(0),
+            "threshold must be positive",
+        ),
+        (
+            "/records/0/prices/long_context_tier/cached_input_multiplier",
+            json!("0"),
+            "positive decimal",
+        ),
+        (
+            "/records/0/prices/cached_input_per_million_usd",
+            json!("1e2"),
+            "nonnegative decimal",
+        ),
+    ] {
+        let mut catalog = full.clone();
+        *catalog.pointer_mut(path).unwrap() = replacement;
+        let error = ModelCatalog::from_json(&catalog.to_string()).unwrap_err();
+        assert!(error.to_string().contains(reason), "{path}: {error:#}");
+    }
+}
+
+#[test]
 fn mixed_source_limits_omit_only_the_conflicting_lower_priority_fact() {
     let catalog = ModelCatalog::embedded().unwrap();
     let mut advertised_context = model("gpt-5.6-sol");

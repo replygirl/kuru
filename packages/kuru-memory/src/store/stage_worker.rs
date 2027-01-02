@@ -1333,20 +1333,24 @@ mod tests {
     #[tokio::test]
     #[ignore = "measurement: run explicitly with --ignored (see doc comment)"]
     async fn measure_cold_open_latency() -> Result<()> {
-        use std::{fmt::Write as _, io::Write as _};
-
         let directory = std::env::var_os("KURU_TEST_COLD_OPEN_MEASURE_DIR")
             .filter(|value| !value.is_empty())
             .map_or_else(
                 || std::env::temp_dir().join("kuru-cold-open-measurements"),
                 PathBuf::from,
             );
-        fs::create_dir_all(&directory)?;
         let iterations: usize = std::env::var("KURU_TEST_COLD_OPEN_MEASURE_ITERATIONS")
             .ok()
             .and_then(|value| value.parse().ok())
             .unwrap_or(10);
         let stamp = crate::test_support::lifecycle_trace::nanos();
+        record_open_samples(&directory, stamp, iterations).await
+    }
+
+    async fn record_open_samples(directory: &Path, stamp: u128, iterations: usize) -> Result<()> {
+        use std::{fmt::Write as _, io::Write as _};
+
+        fs::create_dir_all(directory)?;
         let mut csv = fs::File::create(directory.join(format!("cold-open-{stamp}.csv")))?;
         writeln!(csv, "kind,iteration,elapsed_ms")?;
         let mut summary = String::new();
@@ -1384,6 +1388,31 @@ mod tests {
             directory.join(format!("cold-open-{stamp}-summary.txt")),
             summary,
         )?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cold_and_import_opens_report_separate_samples_after_shutdown() -> Result<()> {
+        let root = crate::test_support::tempdir()?;
+        let directory = root.path().join("samples");
+        record_open_samples(&directory, 71, 1).await?;
+        let csv = fs::read_to_string(directory.join("cold-open-71.csv"))?;
+        let summary = fs::read_to_string(directory.join("cold-open-71-summary.txt"))?;
+        let mut rows = csv.lines();
+        let mut summaries = summary.lines();
+        assert_eq!(rows.next(), Some("kind,iteration,elapsed_ms"));
+        for kind in ["cold", "legacy"] {
+            let row = rows.next().context("missing open sample")?;
+            let elapsed = row
+                .strip_prefix(&format!("{kind},0,"))
+                .context("wrong kind or iteration")?
+                .parse::<u128>()?;
+            assert_eq!(
+                summaries.next().context("missing open summary")?,
+                format!("kind={kind} iterations=1 min={elapsed} p50={elapsed} max={elapsed}")
+            );
+        }
+        assert!(rows.next().is_none() && summaries.next().is_none());
         Ok(())
     }
 }
