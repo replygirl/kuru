@@ -137,6 +137,19 @@ test("all five installers are present in each static entry point and link to ful
   }
 });
 
+test("home shows just the guide installers and their links, without the version checks", () => {
+  const home = built("index.md").split("## ")[0];
+  const walkthrough = built(guide + ".md");
+  const examples = Array.from(
+    walkthrough.matchAll(
+      /```(?:sh|powershell)\n[^`]+\nkuru --version\n```\s+\[Full .+? instructions\]\(.+?\)/g,
+    ),
+    ([example]) => example.replace("\nkuru --version", ""),
+  );
+  assert.equal(examples.length, Object.keys(groups.install.options).length);
+  assert.equal(home.replace(/^---\n[\s\S]*?\n---\n/, "").trim(), examples.join("\n\n"));
+});
+
 test("Markdown downloads and the combined guide contain usable examples without Vue markup", () => {
   for (const file of [guide + ".md", "llms-full.txt"]) {
     const text = built(file);

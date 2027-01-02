@@ -8,7 +8,61 @@ title: A harness for composite agents
 
 <template v-slot:install>
 
-<!-- @include: ./guide/first-conversation.md#quick-install -->
+<ExampleSwitch kind="install">
+
+<template v-slot:mise>
+
+```sh
+mise use -g github:replygirl/kuru
+```
+
+[Full mise instructions](/guide/installation#install-with-mise)
+
+</template>
+
+<template v-slot:brew>
+
+```sh
+brew install replygirl/kuru/kuru
+```
+
+[Full Homebrew instructions](/guide/installation#install-with-homebrew)
+
+</template>
+
+<template v-slot:npm>
+
+```sh
+npm install -g @replygirl/kuru@latest
+```
+
+[Full npm instructions](/guide/installation#installing-a-release-packaged-for-npm)
+
+</template>
+
+<template v-slot:unix>
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/replygirl/kuru/main/packages/kuru-delivery/support/install.sh | bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+[Full shell installer instructions](/guide/installation#install-with-the-shell-bootstrap)
+
+</template>
+
+<template v-slot:windows>
+
+```powershell
+irm https://raw.githubusercontent.com/replygirl/kuru/main/packages/kuru-delivery/support/install.ps1 | iex
+$env:PATH = "$env:LOCALAPPDATA\Programs\kuru\bin;$env:PATH"
+```
+
+[Full PowerShell instructions](/guide/installation#install-with-powershell)
+
+</template>
+
+</ExampleSwitch>
 
 </template>
 

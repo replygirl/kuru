@@ -1720,9 +1720,11 @@ separate from deterministic fixture tests and must be reported accurately.
 ## Editing the public guides
 
 Author the first-use examples in `apps/kuru-docs/guide/first-conversation.md`.
-The landing page, installer and provider guides include its named Markdown
-regions. Keep the complete installer and provider references linkable outside
-the controls. The release notes tool also reads guide sources directly.
+The installer and provider guides include its named Markdown regions.
+Keep the shorter commands and links in `apps/kuru-docs/index.md` in sync.
+The docs checks compare them to the guide without its introductions and
+`kuru --version` lines. Keep the complete installer and provider references
+linkable outside the controls. The release notes tool also reads guide sources directly.
 
 Use `ExampleSwitch` with `kind="install"`, `kind="provider"` or `kind="scope"`
 for instructions that vary. Give each option a `<template v-slot:NAME>`
