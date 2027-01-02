@@ -200,12 +200,6 @@ async fn cleanup_observation_error_keeps_actual_lifecycle_lease_until_child_exit
     };
     let home = root.path().join("home");
     crate::provision::prepare_private_home(&home)?;
-    let script = root.path().join("controlled-child");
-    fs::write(
-        &script,
-        b"#!/bin/sh\nIFS= read -r token < \"$TMPDIR/release\"\n",
-    )?;
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o700))?;
     let fifo = home.join("tmp/release");
     nix::unistd::mkfifo(
         &fifo,
@@ -219,7 +213,20 @@ async fn cleanup_observation_error_keeps_actual_lifecycle_lease_until_child_exit
     let mut child = {
         // Held across the spawn; see `crate::spawn_gate`.
         let _gate = crate::spawn_gate::spawning().await;
-        crate::engine::spawn(&script, &home, root.path(), Vec::new(), Vec::new(), true).await?
+        // A sibling fork can inherit a freshly written script's writable
+        // descriptor until exec, making Linux reject the script with ETXTBSY.
+        crate::engine::spawn(
+            Path::new("/bin/sh"),
+            &home,
+            root.path(),
+            vec![
+                "-c".into(),
+                r#"IFS= read -r token < "$TMPDIR/release""#.into(),
+            ],
+            Vec::new(),
+            true,
+        )
+        .await?
     };
     let (observed, observation) = tokio::sync::oneshot::channel();
     let (continued, continuation) = tokio::sync::oneshot::channel();
