@@ -124,7 +124,7 @@ impl Mode {
 /// until a pinned toolchain carries the fix for rust-lang/rust#150123.
 pub const PARTITIONS: [(&str, Mode, u32); 5] = [
     ("ubuntu-latest", Mode::Instrumented, 8),
-    ("macos-latest", Mode::Instrumented, 4),
+    ("macos-latest", Mode::Instrumented, 8),
     ("windows-latest", Mode::Instrumented, 8),
     ("ubuntu-24.04-arm", Mode::Uninstrumented, 3),
     ("windows-11-arm", Mode::Uninstrumented, 8),
@@ -2860,9 +2860,10 @@ mod tests {
             OS_TARGETS.map(|(label, _)| label).to_vec(),
             PARTITIONS.map(|(label, _, _)| label).to_vec()
         );
-        // macOS fits the five-job cap beside its install job; Windows and
-        // Ubuntu stay inside the account's concurrency.
-        assert_eq!(partition_count("macos-latest", Mode::Instrumented), Some(4));
+        // The workflow runs at most four of the eight macOS partitions
+        // concurrently. A receipt for the old four-way split is incomplete.
+        assert_eq!(partition_count("macos-latest", Mode::Instrumented), Some(8));
+        assert!(check_partitioning("macos-latest", Mode::Instrumented, 4).is_err());
         assert_eq!(
             partition_count("windows-latest", Mode::Instrumented),
             Some(8)

@@ -81,11 +81,11 @@ jobs:
       KURU_DOLT_BUNDLE_OFFLINE: "true"
     strategy:
       fail-fast: false
+      # Leave the fifth macOS slot available for the installation job.
+      max-parallel: ${{ inputs.os == 'macos-latest' && 4 || 8 }}
       matrix:
         # Must equal PARTITIONS in packages/kuru-delivery/src/coverage.rs.
-        # macOS uses four so its partitions and the install job fit the
-        # account's five concurrent macOS jobs without queueing.
-        partition: ${{ fromJSON(inputs.os == 'macos-latest' && '[1,2,3,4]' || '[1,2,3,4,5,6,7,8]') }}
+        partition: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - name: Record the job start for the inner test deadline
         shell: bash
@@ -274,7 +274,7 @@ jobs:
           KURU_COVERAGE_SOURCE: ${{ inputs.ref }}
           KURU_COVERAGE_ATTEMPT: ${{ github.run_attempt }}
           KURU_COVERAGE_PARTITION: ${{ matrix.partition }}
-          KURU_COVERAGE_PARTITIONS: ${{ inputs.os == 'macos-latest' && '4' || '8' }}
+          KURU_COVERAGE_PARTITIONS: "8"
           KURU_COVERAGE_OUTPUT: ${{ runner.temp }}/kuru-coverage-evidence-${{ matrix.partition }}-${{ github.run_attempt }}
           KURU_COVERAGE_DIAGNOSTICS: ${{ runner.temp }}/kuru-coverage-diagnostics-${{ matrix.partition }}-${{ github.run_attempt }}
           KURU_COVERAGE_SEED: ${{ runner.temp }}/kuru-coverage-seed
@@ -296,7 +296,7 @@ jobs:
           KURU_COVERAGE_SOURCE: ${{ inputs.ref }}
           KURU_COVERAGE_ATTEMPT: ${{ github.run_attempt }}
           KURU_COVERAGE_PARTITION: ${{ matrix.partition }}
-          KURU_COVERAGE_PARTITIONS: ${{ inputs.os == 'macos-latest' && '4' || '8' }}
+          KURU_COVERAGE_PARTITIONS: "8"
           KURU_COVERAGE_OUTPUT: ${{ runner.temp }}/kuru-coverage-evidence-${{ matrix.partition }}-${{ github.run_attempt }}
           KURU_COVERAGE_DIAGNOSTICS: ${{ runner.temp }}/kuru-coverage-diagnostics-${{ matrix.partition }}-${{ github.run_attempt }}
           KURU_COVERAGE_SEED: ${{ runner.temp }}/kuru-coverage-seed
@@ -314,7 +314,7 @@ jobs:
           KURU_COVERAGE_SOURCE: ${{ inputs.ref }}
           KURU_COVERAGE_ATTEMPT: ${{ github.run_attempt }}
           KURU_COVERAGE_PARTITION: ${{ matrix.partition }}
-          KURU_COVERAGE_PARTITIONS: ${{ inputs.os == 'macos-latest' && '4' || '8' }}
+          KURU_COVERAGE_PARTITIONS: "8"
           KURU_COVERAGE_OUTPUT: ${{ runner.temp }}/kuru-coverage-evidence-${{ matrix.partition }}-${{ github.run_attempt }}
           KURU_COVERAGE_DIAGNOSTICS: ${{ runner.temp }}/kuru-coverage-diagnostics-${{ matrix.partition }}-${{ github.run_attempt }}
           KURU_COVERAGE_SEED: ${{ runner.temp }}/kuru-coverage-seed
@@ -429,7 +429,7 @@ jobs:
           KURU_COVERAGE_MODE: ${{ inputs.os == 'windows-11-arm' && 'uninstrumented' || 'instrumented' }}
           # Only the uninstrumented scope is named; an instrumented merge requires it unset.
           KURU_COVERAGE_PACKAGES: ${{ inputs.os == 'windows-11-arm' && 'kuru,kuru-archive,kuru-connectors,kuru-core,kuru-delivery,kuru-gateway,kuru-memory,kuru-platform,kuru-runtime' || '' }}
-          KURU_COVERAGE_PARTITIONS: ${{ inputs.os == 'macos-latest' && '4' || '8' }}
+          KURU_COVERAGE_PARTITIONS: "8"
           KURU_COVERAGE_INPUTS: ${{ runner.temp }}/kuru-coverage-inputs
           KURU_COVERAGE_REPORT: ${{ runner.temp }}/kuru-coverage-report-${{ github.run_attempt }}/coverage.lcov
         run: |

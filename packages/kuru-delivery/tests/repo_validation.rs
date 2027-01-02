@@ -989,8 +989,8 @@ fn incident_partition_download_is_rejected() {
     repo.replace(".github/workflows/native-tests.yml", PARTITION_OFFLINE, "");
     repo.replace(
         ".github/workflows/native-tests.yml",
-        "        partition: ${{ fromJSON",
-        "        part: ${{ fromJSON",
+        "        partition: [",
+        "        part: [",
     );
     assert_eq!(
         repo.workflow_errors(),

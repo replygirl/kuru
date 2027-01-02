@@ -325,10 +325,10 @@ pending aggregation jobs. A failed partition on a live run still fails the gate.
 the complete suite. CI runs format, lint, Windows-target lint, typecheck, repository/workflow
 tooling, cospec validation, managed-file checks and documentation as separate
 Ubuntu jobs. Native coverage
-runs the same way on Linux x86_64, macOS arm64 and Windows x86_64: per-test
-partitions in parallel (eight on Ubuntu and Windows, four on macOS, matching
-`PARTITIONS` in `packages/kuru-delivery/src/coverage.rs`) and one merge job per
-OS on Ubuntu. One Rust orchestrator, `kuru-delivery coverage shard` and
+runs eight per-test partitions on each of Linux x86_64, macOS arm64 and
+Windows x86_64, matching `PARTITIONS` in
+`packages/kuru-delivery/src/coverage.rs`. Each OS has its own merge job on
+Ubuntu. One Rust orchestrator, `kuru-delivery coverage shard` and
 `coverage merge`, sequences both through the `coverage:shard` and
 `coverage:merge` tasks. Every partition compiles the same full
 workspace/all-target/all-feature instrumented inventory. Its task-private
@@ -534,13 +534,14 @@ dependency-seed cache results, and how many dependency and workspace units
 Cargo rebuilt. The merge prints these per partition, so a cold or evicted cache
 is visible as a slower run. Ledger contents never fail a run.
 
-Partition counts follow the critical path and hosted concurrency limits, not a
-fixed ratio. Four macOS partitions and the macOS installation job exactly fill
-the account's five concurrent macOS jobs, so nothing in one run queues behind
-them; a fifth partition would queue the installation job. Windows is the
-slowest OS and sets the run's floor. Ubuntu is not on the critical path, so it
-stays at eight and leaves concurrency for other runs. Change a count in
-`PARTITIONS` and the workflow matrix together, and only after measuring slack.
+Each partition may produce up to 4,096 raw profiles totaling at most 4 GiB.
+With Rust 1.101, [one macOS partition](https://github.com/replygirl/kuru/actions/runs/53279770449/job/165000369082)
+exceeded that byte limit on the former four-way split. Eight partitions
+split each former assignment in two using the same test hash. On macOS,
+`max-parallel` limits coverage to four jobs at a time so installation can
+use the fifth slot. When adjusting a count, measure profile totals and
+runner capacity first, then update `PARTITIONS`, the matrix and the
+expected count at both the partition and merge steps together.
 
 On every OS, one installation job runs beside coverage after independently
 preparing its locked inputs: it installs the release build offline, verifies the
