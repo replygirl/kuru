@@ -11,7 +11,7 @@ instead provide `KURU_HOMEBREW_RELEASE_DIR` and `RELEASE_VERSION` for the comple
 real candidate. See [release signing and Homebrew](release.md#native-signing-setup).
 
 For full maintainer setup use mise 2026.12.23 or newer so locked npm tasks
-recognize the checksum option. CI uses 2027.1.0.
+recognize the checksum option. CI uses 2027.1.1.
 Install pinned tooling with `mise install`, then run `mise run setup`. Rust 1.101.0
 is declared in both mise and rust-toolchain.toml. Cargo.lock pins runtime
 transitives. The [dependency audit](dependencies.md) records latest stable
@@ -662,6 +662,10 @@ cleanup snapshot, waits behind it; the remedy is moving those legacy spawns
 behind the platform, not a timeout.
 
 ## Commands
+
+Keep `interactive = true` on both levels of the terminal and docs server
+tasks and on the cospec CLI. Mise's [Unix progress output](https://github.com/jdx/mise/releases/tag/v2027.1.1)
+can disconnect stdin at the forwarding task before the child gets a terminal.
 
 | Command | What it checks or runs |
 | --- | --- |
@@ -2378,7 +2382,7 @@ directly bypasses the wrapper; use `mise exec -- cargo` from editors and agents.
 
 Source builds require mise 2026.9.13 or newer (`min_version.hard`).
 Full maintainer setup requires at least 2026.12.23 for the npm checksum option.
-CI uses the recommended version, 2027.1.0 (`min_version.soft`).
+CI uses the recommended version, 2027.1.1 (`min_version.soft`).
 
 Do not run `mbx setup`, which writes machine-wide Cargo and editor
 configuration.
@@ -3318,7 +3322,7 @@ Run it after refreshing the root lock:
 MISE_LOCKED=1 mise run //packages/kuru-delivery:check:repo
 ```
 
-Use the CI-pinned mise 2027.1.0 without `--upgrade` to preserve lockfile
+Use the CI-pinned mise 2027.1.1 without `--upgrade` to preserve lockfile
 revision 1 for source builds. The root's `[monorepo] lockfile = false` keeps
 locks with their packages. The global `[settings] lockfile = true` still
 enables locking. A platform list leaves unlisted entries alone. Refresh any

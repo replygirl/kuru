@@ -117,7 +117,7 @@ jobs:
       - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2027.1.0
+          version: 2027.1.1
           # Cospec is exercised by delivery's real standalone contract tests.
           # Uninstrumented Windows on Arm partitions never use cargo-llvm-cov.
           install_args: ${{ inputs.os == 'windows-11-arm' && 'rust github:aligned-team/cospec' || 'rust aqua:taiki-e/cargo-llvm-cov github:aligned-team/cospec' }}
@@ -399,7 +399,7 @@ jobs:
       - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2027.1.0
+          version: 2027.1.1
           # The merge builds only the delivery helper; it runs no tests and
           # reads no profiles, so it needs neither llvm-tools nor a bundle.
           install_args: rust
@@ -483,7 +483,7 @@ jobs:
       - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2027.1.0
+          version: 2027.1.1
           install_args: rust
         env:
           GITHUB_TOKEN: ${{ github.token }}

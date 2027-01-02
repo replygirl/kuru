@@ -83,7 +83,7 @@ jobs:
       - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2027.1.0
+          version: 2027.1.1
           # Cospec is exercised by delivery's real standalone contract tests.
           install_args: rust github:aligned-team/cospec
         env:
@@ -175,7 +175,7 @@ jobs:
       - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2027.1.0
+          version: 2027.1.1
           install_args: rust
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -237,7 +237,7 @@ jobs:
       - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2027.1.0
+          version: 2027.1.1
           install_args: rust aqua:jdx/hk
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -312,7 +312,7 @@ jobs:
       - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2027.1.0
+          version: 2027.1.1
           install_args: rust
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -476,7 +476,7 @@ jobs:
       - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2027.1.0
+          version: 2027.1.1
           install_args: rust
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -585,7 +585,7 @@ jobs:
       - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2027.1.0
+          version: 2027.1.1
           install_args: rust aqua:jdx/hk
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -622,7 +622,7 @@ jobs:
       - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2027.1.0
+          version: 2027.1.1
           install_args: rust aqua:jdx/hk
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -738,7 +738,7 @@ jobs:
       - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2027.1.0
+          version: 2027.1.1
           install_args: rust aqua:jdx/hk
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -800,7 +800,7 @@ jobs:
       - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2027.1.0
+          version: 2027.1.1
           install_args: rust
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -921,7 +921,7 @@ jobs:
       - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2027.1.0
+          version: 2027.1.1
           install_args: rust aqua:jdx/hk
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -983,7 +983,7 @@ jobs:
       - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2027.1.0
+          version: 2027.1.1
           install_args: rust aqua:jdx/hk
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -1016,7 +1016,7 @@ jobs:
       - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2027.1.0
+          version: 2027.1.1
           install_args: -C packages/kuru-delivery -E npm --locked node npm
       - name: Require one selected npm artifact
         env:
@@ -1055,7 +1055,7 @@ jobs:
       - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2027.1.0
+          version: 2027.1.1
           install_args: rust
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -1102,7 +1102,7 @@ jobs:
       - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2027.1.0
+          version: 2027.1.1
           install_args: rust
         env:
           GITHUB_TOKEN: ${{ github.token }}

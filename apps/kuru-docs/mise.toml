@@ -24,6 +24,7 @@ run = "node .vitepress/check-toolchain.mjs"
 
 [tasks.dev]
 description = "Run the documentation server on loopback"
+interactive = true
 depends = ["setup"]
 run = "node_modules/.bin/vitepress dev . --host 127.0.0.1"
 run_windows = "node node_modules/vitepress/bin/vitepress.js dev . --host 127.0.0.1"
@@ -36,6 +37,7 @@ run_windows = "node node_modules/vitepress/bin/vitepress.js build ."
 
 [tasks.preview]
 description = "Preview the built documentation site on loopback"
+interactive = true
 run = "node_modules/.bin/vitepress preview . --host 127.0.0.1"
 run_windows = "node node_modules/vitepress/bin/vitepress.js preview . --host 127.0.0.1"
 
