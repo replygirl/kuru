@@ -10,8 +10,8 @@ use std::path::Prefix;
 use std::ptr::{null, null_mut};
 use windows_sys::Wdk::Storage::FileSystem::{FileRenameInformationEx, NtSetInformationFile};
 use windows_sys::Win32::Foundation::{
-    GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, RtlNtStatusToDosError, STATUS_PENDING,
-    WAIT_OBJECT_0,
+    ERROR_SHARING_VIOLATION, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+    RtlNtStatusToDosError, STATUS_PENDING, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Globalization::{
     CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN, CompareStringOrdinal,
@@ -361,10 +361,20 @@ pub(super) fn prepare_file_replacement(staged: &File) -> io::Result<Option<File>
     // Capture DELETE while this exact staged object still carries its private
     // creation DACL. A later copied ordinary DACL may omit file DELETE while
     // the destination parent still authorizes replacement through DELETE_CHILD.
+    reopen_for_rename(staged).map(Some)
+}
+
+/// A native handle denied the requested sharing mode. This says nothing
+/// about whether an attempted filesystem mutation took effect.
+pub fn is_sharing_violation(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32)
+}
+
+pub(super) fn reopen_for_rename(file: &File) -> io::Result<File> {
     // SAFETY: ReOpenFile derives a new handle from the retained exact object.
     let replacement = unsafe {
         ReOpenFile(
-            staged.as_raw_handle(),
+            file.as_raw_handle(),
             DELETE | SYNCHRONIZE,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             FILE_FLAG_OPEN_REPARSE_POINT,
@@ -375,7 +385,7 @@ pub(super) fn prepare_file_replacement(staged: &File) -> io::Result<Option<File>
     }
     // SAFETY: successful ReOpenFile transfers one unique handle owner.
     let replacement = unsafe { OwnedHandle::from_raw_handle(replacement) };
-    Ok(Some(File::from(replacement)))
+    Ok(File::from(replacement))
 }
 
 pub(super) fn file_access_token(source: &File) -> io::Result<Vec<u8>> {
@@ -1930,6 +1940,55 @@ mod tests {
             b"new"
         );
         assert!(!destination.exists());
+    }
+
+    #[test]
+    fn an_unreserved_rename_under_a_reader_reports_the_native_sharing_violation() {
+        let temporary = tempfile::tempdir().unwrap();
+        let parent = Directory::ensure_private(&temporary.path().join("private")).unwrap();
+        let source = OsStr::new("original");
+        let target = OsStr::new("displaced");
+        drop(parent.create_new(source).unwrap());
+        let file = parent.read(source).unwrap();
+        let pinned =
+            Directory::open(parent.path(), Privacy::OwnerOnly, NameRetention::Pinned).unwrap();
+        let _reader = pinned.read(source).unwrap();
+        let error = parent
+            .rename_file(&parent, source, &file, target, Publication::New)
+            .unwrap_err();
+        assert_eq!(error.operation, "native-move");
+        assert_eq!(error.phase, PublicationPhase::Uncertain);
+        assert_eq!(error.error().raw_os_error(), Some(32));
+        parent.verify(source, &file).unwrap();
+        assert!(!error.destination.try_exists().unwrap());
+    }
+
+    #[test]
+    fn rename_reservation_requires_compatible_readers_until_released() {
+        let temporary = tempfile::tempdir().unwrap();
+        let parent = Directory::ensure_private(&temporary.path().join("private")).unwrap();
+        let source = OsStr::new("original");
+        let target = OsStr::new("displaced");
+        let file = parent.create_new(source).unwrap();
+        let pinned =
+            Directory::open(parent.path(), Privacy::OwnerOnly, NameRetention::Pinned).unwrap();
+        let reader = pinned.read(source).unwrap();
+        assert_eq!(
+            reserve_file_rename(&file).unwrap_err().raw_os_error(),
+            Some(32)
+        );
+        drop(reader);
+
+        let reservation = reserve_file_rename(&file).unwrap();
+        assert_eq!(pinned.read(source).unwrap_err().raw_os_error(), Some(32));
+        parent.verify(source, &file).unwrap();
+        parent
+            .rename_file(&parent, source, &file, target, Publication::New)
+            .unwrap();
+        parent.verify(target, &file).unwrap();
+        assert_eq!(pinned.read(target).unwrap_err().raw_os_error(), Some(32));
+        drop(reservation);
+        drop(pinned.read(target).unwrap());
     }
 
     #[test]

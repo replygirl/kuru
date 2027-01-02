@@ -6,8 +6,8 @@ use crate::update_budget::{CLEANUP, PUBLICATION, STARTUP};
 use crate::update_channel::{self, JSON_LIMIT, Reply, receive, receive_publication, send};
 use anyhow::{Context, Result, ensure};
 use kuru_platform::fs::{
-    Directory, NameRetention, Privacy, Publication, PublicationPhase, regular_file_info,
-    seal_private, validate_component,
+    Directory, NameRetention, Privacy, Publication, PublicationPhase, is_sharing_violation,
+    regular_file_info, reserve_file_rename, seal_private, validate_component,
 };
 use kuru_platform::windows::{
     pipe::{self, Pipe, PrivateListener},
@@ -30,6 +30,8 @@ use tokio::io::AsyncReadExt;
 const STATE: &str = ".kuru-update";
 const RECEIPT: &str = "receipt.json";
 const LOCK: &str = "install.lock";
+const SHARING_WINDOW: Duration = Duration::from_secs(2);
+const SHARING_POLL: Duration = Duration::from_millis(20);
 
 // Ordinary callers supply a no-op. Maintainer fixtures observe completed
 // filesystem boundaries without choosing outcomes or changing receipt bytes.
@@ -176,7 +178,16 @@ fn image(file: &mut File) -> Result<Image> {
 
 fn verified(directory: &Directory, name: &str, expected: &Image) -> Result<File> {
     validate_component(OsStr::new(name))?;
-    let mut file = directory.read(OsStr::new(name))?;
+    let file = directory.read(OsStr::new(name))?;
+    verify_held(directory, name, expected, file)
+}
+
+fn verify_held(
+    directory: &Directory,
+    name: &str,
+    expected: &Image,
+    mut file: File,
+) -> Result<File> {
     let actual = image(&mut file)?;
     ensure!(
         actual.identity == expected.identity
@@ -408,7 +419,7 @@ async fn cleanup_with_confirmation(
 // A reader sharing DELETE can outlive the parent. Windows denies new opens
 // until that reader closes. Observe only: a new occupant must never be deleted.
 async fn disappearance_confirmed(parent: &Directory, receipt: &Receipt) -> Result<bool> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let deadline = tokio::time::Instant::now() + SHARING_WINDOW;
     loop {
         match parent.read(OsStr::new(&receipt.displaced)) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -425,7 +436,7 @@ async fn disappearance_confirmed(parent: &Directory, receipt: &Receipt) -> Resul
         if left.is_zero() {
             return Ok(false);
         }
-        tokio::time::sleep(left.min(Duration::from_millis(20))).await;
+        tokio::time::sleep(left.min(SHARING_POLL)).await;
     }
 }
 
@@ -673,8 +684,44 @@ fn move_original(
     receipt: &mut Receipt,
     observer: &mut Observer<'_>,
 ) -> Result<()> {
+    // Both the trusted helper and the interruption fixture run this transaction
+    // on a blocking worker while holding the installation lease.
+    move_original_when_ready(directory, receipt, observer, std::thread::sleep)
+}
+
+fn move_original_when_ready(
+    directory: &Directory,
+    receipt: &mut Receipt,
+    observer: &mut Observer<'_>,
+    mut wait: impl FnMut(Duration),
+) -> Result<()> {
     let parent = checked_parent(receipt)?;
-    let original = verified(&parent, &receipt.installed, &receipt.original)?;
+    let original = parent.read(OsStr::new(&receipt.installed))?;
+    ensure!(
+        regular_file_info(&original)?.identity.to_bytes() == receipt.original.identity,
+        "installed image changed before reserving rename access"
+    );
+    // Only the non-mutating open may wait. A reader arriving after this
+    // succeeds must share DELETE until the single checked move finishes.
+    let deadline = Instant::now() + SHARING_WINDOW;
+    let reservation = loop {
+        match reserve_file_rename(&original) {
+            Ok(held) => break held,
+            Err(error) if is_sharing_violation(&error) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if !left.is_zero() {
+                    wait(left.min(SHARING_POLL));
+                }
+                if Instant::now() >= deadline {
+                    return Err(error).context("installed image is still in use before rename");
+                }
+            }
+            Err(error) => return Err(error).context("reserve installed image for rename"),
+        }
+    };
+    // Sharing is independent of content and name stability. Check both
+    // images after any wait and let rename_file verify the source again.
+    let original = verify_held(&parent, &receipt.installed, &receipt.original, original)?;
     drop(verified(
         directory,
         &receipt.candidate,
@@ -692,7 +739,7 @@ fn move_original(
     {
         return Err(error.into());
     }
-    drop(original);
+    drop((reservation, original));
     observer("old_moved_before_receipt", receipt)?;
     receipt.phase = Phase::OldMoved;
     save(directory, receipt)
@@ -1280,6 +1327,13 @@ pub mod test_support {
     }
 
     pub async fn hold_crash_gap(candidate: &Path, cache_path: &Path) -> Result<()> {
+        let candidate = candidate.to_owned();
+        let cache_path = cache_path.to_owned();
+        tokio::task::spawn_blocking(move || hold_crash_gap_blocking(&candidate, &cache_path))
+            .await?
+    }
+
+    fn hold_crash_gap_blocking(candidate: &Path, cache_path: &Path) -> Result<()> {
         let current = std::env::current_exe()?;
         let parent = open(
             current.parent().context("fixture image has no parent")?,
@@ -1349,6 +1403,8 @@ pub mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod windows_rename;
 
     #[test]
     fn local_image_capacity_never_authorizes_a_larger_replacement() -> Result<()> {
