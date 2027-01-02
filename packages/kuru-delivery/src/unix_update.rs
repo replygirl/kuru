@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::lease::HeldLock;
+
 const STATE: &str = ".kuru-update";
 const RECEIPT: &str = "receipt.json";
 const LOCK: &str = "install.lock";
@@ -322,7 +324,7 @@ struct State {
     parent: Directory,
     private: Directory,
     ordinary: Directory,
-    _lock: File,
+    _lock: HeldLock,
 }
 
 impl State {
@@ -378,11 +380,11 @@ impl State {
             "update state identity changed"
         );
         let lock = private.lock_file(OsStr::new(LOCK))?;
-        match lock.try_lock() {
-            Ok(()) => {}
+        let lock = match lock.try_lock() {
+            Ok(()) => HeldLock::acquired(lock),
             Err(std::fs::TryLockError::WouldBlock) => return Err(Busy.into()),
             Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
-        }
+        };
         private.verify(OsStr::new(LOCK), &lock)?;
         Ok(Some(Self {
             parent,
@@ -1018,6 +1020,23 @@ mod tests {
             .collect::<std::io::Result<Vec<_>>>()?;
         assert_eq!(names, vec![std::ffi::OsString::from(LOCK)]);
         assert!(recover(parent)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn unix_update_releases_its_lock_while_a_duplicate_remains_open() -> Result<()> {
+        let (_fixture, parent) = installation()?;
+        let owner = State::open(&parent, true)?.context("missing initial state")?;
+        // A child between fork and exec shares the same open file description.
+        let inherited = owner._lock.try_clone()?;
+        assert!(matches!(State::open(&parent, true), Err(error) if error.is::<Busy>()));
+
+        drop(owner);
+        let next = State::open(&parent, true)?.context("missing replacement state")?;
+        assert_eq!(
+            regular_file_info(&next._lock)?.identity,
+            regular_file_info(&inherited)?.identity
+        );
         Ok(())
     }
 

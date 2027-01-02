@@ -29,7 +29,7 @@ extern crate self as kuru_delivery;
 #[cfg(all(test, feature = "tooling"))]
 #[path = "../tests/support/launch_budget.rs"]
 mod launch_budget;
-#[cfg(any(feature = "tooling", windows))]
+#[cfg(any(feature = "tooling", unix, windows))]
 mod lease;
 #[cfg(feature = "tooling")]
 pub mod mise_isolation;
