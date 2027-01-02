@@ -9244,6 +9244,16 @@ async fn preserve_unready_stage(
     Ok(())
 }
 
+/// Exclusive end of a VARBINARY prefix range. Compare raw columns against
+/// the bounds so unrelated binary rows never pass through text functions.
+/// Empty and all-0xFF prefixes have no finite upper bound.
+fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
+    let last = prefix.iter().rposition(|byte| *byte != u8::MAX)?;
+    let mut end = prefix[..=last].to_vec();
+    end[last] += 1;
+    Some(end)
+}
+
 pub(crate) fn identifier(label: &str, value: &str, maximum: usize) -> Result<()> {
     ensure!(!value.trim().is_empty(), "{label} must not be empty");
     ensure!(value.len() <= maximum, "{label} exceeds {maximum} bytes");
@@ -13475,6 +13485,14 @@ mod tests {
             .bind("{\"released\":true,\"emoji\":\"🙂\"}")
             .execute(pool.as_ref())
             .await?;
+        // Even inside the file-backed mode range, unrelated binary keys
+        // must remain opaque to the topology migration and mode inventory.
+        for tail in [b"\xff/other".as_slice(), b"x/MEMBERSHIP", b"x/membership "] {
+            sqlx::query("INSERT INTO state (`key`, value) VALUES (?, '{}')")
+                .bind([format!("{scope}/@").as_bytes(), tail].concat())
+                .execute(pool.as_ref())
+                .await?;
+        }
         let operation = Uuid::new_v4().hyphenated().to_string();
         sqlx::query("INSERT INTO operations (id, label) VALUES (?, ?)")
             .bind(&operation)
@@ -13540,6 +13558,7 @@ mod tests {
             migrations::CURRENT_VERSION
         );
         let first = store.revision().await?;
+        assert_eq!(layout::stored_modes(&store, &first).await?, Mode::ALL);
         let legacy = store.revision_record(&base, true).await?;
         assert_eq!(legacy.revision.provenance, RevisionSource::Unrecorded);
         assert_eq!(legacy.revision.message, "released v1 payload");

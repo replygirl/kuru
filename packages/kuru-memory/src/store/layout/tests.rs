@@ -467,6 +467,14 @@ async fn another_driver_pending_candidate_or_orphan_blocks_and_a_dropped_transac
         let mut disconnected = write_session(&store.pool).await?;
         {
             let mut tx = disconnected.0.begin().await?;
+            // A legacy namespace outside this layout can contain arbitrary
+            // bytes. Inventory must leave it outside the move.
+            sqlx::query(
+                "INSERT INTO messages (namespace, role, content) VALUES (?, 'note', 'other')",
+            )
+            .bind(b"\0\xff".as_slice())
+            .execute(&mut *tx)
+            .await?;
             change.clone().apply(&store.pool.values, &mut tx).await?;
             assert_eq!(
                 read_layout(&store.pool.values, &mut tx, SCOPE, Mode::Ifs).await?,

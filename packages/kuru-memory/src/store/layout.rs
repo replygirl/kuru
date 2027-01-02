@@ -22,7 +22,7 @@ pub(super) async fn stored_modes(store: &MemoryStore, at: &str) -> Result<Vec<Mo
     let hash = store.pool.values.physical(migrations::commit_hash(at)?);
     let sql = sqlx::AssertSqlSafe(format!(
         "SELECT `key` FROM state AS OF '{hash}' WHERE `key` >= ? AND `key` < ?
-         AND RIGHT(`key`, 11) = '/membership' LIMIT ?"
+         AND BINARY `key` LIKE _binary '%/membership' LIMIT ?"
     ));
     let rows: Vec<Vec<u8>> = crate::pool::within(
         QUERY_TIMEOUT,
@@ -338,11 +338,13 @@ async fn check_inventory(
     prior: &BTreeSet<String>,
     target: &BTreeSet<String>,
 ) -> Result<()> {
+    let start = prefix.as_bytes();
+    let end = prefix_upper_bound(start).context("layout prefix has no upper bound")?;
     let mut rows = sqlx::query_scalar::<_, Vec<u8>>(
-        "SELECT DISTINCT namespace FROM messages WHERE LEFT(BINARY namespace, ?) = BINARY ?",
+        "SELECT DISTINCT namespace FROM messages WHERE namespace >= ? AND namespace < ?",
     )
-    .bind(i64::try_from(prefix.len())?)
-    .bind(prefix.as_bytes())
+    .bind(start)
+    .bind(&end)
     .fetch(Observed(tx));
     while let Some(raw) = rows.try_next().await? {
         let namespace = std::str::from_utf8(&raw)?;
@@ -365,9 +367,9 @@ async fn check_inventory(
     drop(rows);
     let mut rows = sqlx::query(
         "SELECT DISTINCT actor_namespace, source_namespace, summary_namespace FROM context_summaries
-         WHERE LEFT(BINARY actor_namespace, ?) = BINARY ? OR LEFT(BINARY source_namespace, ?) = BINARY ?")
-        .bind(i64::try_from(prefix.len())?).bind(prefix.as_bytes())
-        .bind(i64::try_from(prefix.len())?).bind(prefix.as_bytes())
+         WHERE (actor_namespace >= ? AND actor_namespace < ?) OR (source_namespace >= ? AND source_namespace < ?)")
+        .bind(start).bind(&end)
+        .bind(start).bind(&end)
         .fetch(Observed(tx));
     while let Some(row) = rows.try_next().await? {
         let actor = String::from_utf8(row.try_get("actor_namespace")?)?;
@@ -389,13 +391,13 @@ async fn check_inventory(
          AND c.source_namespace = s.source_namespace AND c.session_id = s.session_id
          AND c.through_sequence = s.through_sequence AND c.source_view = s.source_view
          AND c.source_revision = s.source_revision
-         WHERE s.summary_id IS NULL AND (LEFT(BINARY c.actor_namespace, ?) = BINARY ?
-         OR LEFT(BINARY c.source_namespace, ?) = BINARY ?) LIMIT 1",
+         WHERE s.summary_id IS NULL AND ((c.actor_namespace >= ? AND c.actor_namespace < ?)
+         OR (c.source_namespace >= ? AND c.source_namespace < ?)) LIMIT 1",
     )
-    .bind(i64::try_from(prefix.len())?)
-    .bind(prefix.as_bytes())
-    .bind(i64::try_from(prefix.len())?)
-    .bind(prefix.as_bytes())
+    .bind(start)
+    .bind(&end)
+    .bind(start)
+    .bind(&end)
     .fetch_optional(Observed(tx))
     .await?;
     if let Some(owner) = orphan {

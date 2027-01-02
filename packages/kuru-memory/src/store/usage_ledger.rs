@@ -1437,16 +1437,6 @@ impl KeyRange {
     }
 }
 
-/// The least byte string above every string that begins with `prefix`: the
-/// prefix up to its last byte below 0xFF, with that byte incremented. None
-/// when no byte can be incremented (empty or all 0xFF).
-fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
-    let last = prefix.iter().rposition(|byte| *byte != u8::MAX)?;
-    let mut end = prefix[..=last].to_vec();
-    end[last] += 1;
-    Some(end)
-}
-
 async fn range_page(
     pool: &MemoryPool,
     range: &KeyRange,
@@ -3368,12 +3358,16 @@ mod tests {
         Ok(())
     }
 
-    // The paging queries before range paging, verbatim. Kept as the baseline
-    // the range queries must match key for key, and as the plan test's
-    // negative control.
+    // Original queries, verbatim, for plan controls and comparison on text keys.
     const OLD_PAGE: &str = "SELECT `key`, value FROM state WHERE LEFT(BINARY `key`, ?) = BINARY ? AND (? IS NULL OR BINARY `key` > BINARY ?) ORDER BY BINARY `key` LIMIT ?";
     const OLD_ANY_FOR_UPDATE: &str =
         "SELECT COUNT(*) FROM state WHERE LEFT(BINARY `key`, ?) = BINARY ? LIMIT 1 FOR UPDATE";
+    // Dolt 2.9 decodes the argument to LEFT as text, even with BINARY.
+    // Compare two hex digits per byte for an independent full scan that
+    // accepts arbitrary keys. Preserve cursor comparison and ordering.
+    const BYTE_PAGE: &str = "SELECT `key`, value FROM state WHERE LEFT(HEX(`key`), 2 * ?) = HEX(?) AND (? IS NULL OR BINARY `key` > BINARY ?) ORDER BY BINARY `key` LIMIT ?";
+    const BYTE_ANY_FOR_UPDATE: &str =
+        "SELECT COUNT(*) FROM state WHERE LEFT(HEX(`key`), 2 * ?) = HEX(?) LIMIT 1 FOR UPDATE";
 
     #[test]
     fn prefix_upper_bound_increments_the_last_byte_below_ff() -> Result<()> {
@@ -3407,14 +3401,16 @@ mod tests {
         Ok(())
     }
 
-    /// Walk `prefix` to exhaustion with the old query. Production bound the
-    /// cursor as UTF-8 text; `BINARY ?` casts the argument to the same bytes
-    /// either way, and binding bytes lets this walk pass non-UTF-8 keys.
-    async fn old_walk(pool: &MemoryPool, prefix: &[u8]) -> Result<Vec<Vec<u8>>> {
+    /// Bind the cursor as bytes so the walk can cross non-UTF-8 keys.
+    async fn full_scan(
+        pool: &MemoryPool,
+        prefix: &[u8],
+        sql: &'static str,
+    ) -> Result<Vec<Vec<u8>>> {
         let mut keys = Vec::new();
         let mut after: Option<Vec<u8>> = None;
         loop {
-            let page: Vec<(Vec<u8>, String)> = sqlx::query_as(OLD_PAGE)
+            let page: Vec<(Vec<u8>, String)> = sqlx::query_as(sql)
                 .bind(prefix.len() as i64)
                 .bind(prefix)
                 .bind(after.as_deref())
@@ -3466,7 +3462,7 @@ mod tests {
         Ok(())
     }
 
-    /// The old and the range walk of `prefix` both equal the stored keys that
+    /// The full scan and range walk both equal the stored keys that
     /// begin with it, in byte order.
     async fn assert_same_walk(
         pool: &MemoryPool,
@@ -3485,15 +3481,15 @@ mod tests {
             "{prefix}: fixture holds {} keys, expected {expected_len}",
             expected.len()
         );
-        let old = old_walk(pool, prefix.as_bytes()).await?;
+        let scan = full_scan(pool, prefix.as_bytes(), BYTE_PAGE).await?;
         let new = range_walk(pool, &KeyRange::prefix(prefix)?, session_index).await?;
         ensure!(
-            old == expected,
-            "{prefix}: the old walk differs from the stored keys"
+            scan == expected,
+            "{prefix}: the full scan differs from the stored keys"
         );
         ensure!(
-            new == old,
-            "{prefix}: the range walk differs from the old walk"
+            new == scan,
+            "{prefix}: the range walk differs from the full scan"
         );
         Ok(())
     }
@@ -3559,8 +3555,26 @@ mod tests {
             fixture.push(format!("{OWNED_PREFIX}filler/{filler:05}").into_bytes());
             filler += 1;
         }
-        put_raw_keys(pool.as_ref(), &fixture).await?;
-        stored.extend(fixture);
+        let (text, binary): (Vec<_>, Vec<_>) = fixture
+            .into_iter()
+            .partition(|key| std::str::from_utf8(key).is_ok());
+        put_raw_keys(pool.as_ref(), &text).await?;
+        let original = full_scan(pool.as_ref(), OWNED_PREFIX.as_bytes(), OLD_PAGE).await?;
+        assert_eq!(
+            full_scan(pool.as_ref(), OWNED_PREFIX.as_bytes(), BYTE_PAGE).await?,
+            original
+        );
+        for sql in [OLD_ANY_FOR_UPDATE, BYTE_ANY_FOR_UPDATE] {
+            let count: i64 = sqlx::query_scalar(sql)
+                .bind(OWNED_PREFIX.len() as i64)
+                .bind(OWNED_PREFIX.as_bytes())
+                .fetch_one(pool.as_ref())
+                .await?;
+            assert_eq!(count, original.len() as i64);
+        }
+        put_raw_keys(pool.as_ref(), &binary).await?;
+        stored.extend(text);
+        stored.extend(binary);
         assert_same_walk(pool.as_ref(), &stored, OWNED_PREFIX, false, 128).await?;
 
         // 129 owned keys: one past the first page.
@@ -3623,24 +3637,24 @@ mod tests {
             .count();
         assert_same_walk(pool.as_ref(), &stored, OWNED_PREFIX, false, owned_total).await?;
 
-        // The existence probe agrees with the old COUNT(*) on each session.
+        // The existence probe agrees with the full count on each session.
         let mut transaction = pool.begin().await?;
         for (session, expected) in [
-            ("ordering-session", true),
-            ("bare-session", true),
-            ("edge-session", false),
-            ("empty-session", false),
+            ("ordering-session", 260),
+            ("bare-session", 1),
+            ("edge-session", 0),
+            ("empty-session", 0),
         ] {
             let prefix = session_index_prefix(session);
-            let old: i64 = sqlx::query_scalar(OLD_ANY_FOR_UPDATE)
+            let count: i64 = sqlx::query_scalar(BYTE_ANY_FOR_UPDATE)
                 .bind(prefix.len() as i64)
                 .bind(prefix.as_bytes())
                 .fetch_one(&mut *transaction)
                 .await?;
-            let new = session_has_records_tx(&mut transaction, session).await?;
+            let present = session_has_records_tx(&mut transaction, session).await?;
             ensure!(
-                (old > 0) == expected && new == expected,
-                "{session}: old count {old}, new probe {new}, expected {expected}"
+                count == expected && present == (expected > 0),
+                "{session}: count {count}, probe {present}, expected {expected} rows"
             );
         }
         transaction.rollback().await?;
