@@ -286,10 +286,15 @@ pub(super) async fn trial(
         receipt.input += input;
         receipt.output += output;
         receipt.cost += cost(input, output);
-        let requests = receipt.decisions.entry(i).or_default().len() + deeper;
+        let count = receipt.decisions.entry(i).or_default().len();
+        let reused = panel
+            .cases
+            .len()
+            .checked_sub(count)
+            .context("extra decisions")?;
         report(
             json!({"suite":"usage-v2","band":panel.band,"model":MODEL,"prompt":PROMPTS[i].name,
-            "requests":requests,"input":input,"output":output,"estimated_nano_usd":cost(input, output),
+            "requests":count+deeper,"reused_control":reused,"input":input,"output":output,"estimated_nano_usd":cost(input, output),
             "deeper":deeper,"unavailable":referrals[i]}),
         );
     }

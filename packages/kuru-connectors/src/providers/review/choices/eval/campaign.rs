@@ -274,18 +274,18 @@ impl Job {
             return self.issue(None, &stage);
         };
         let panel = plan.panel(band)?;
+        let requests = proposals(&panel, &stage.active)?.count();
         let mut services = BTreeMap::new();
         for &name in self.services {
             let r: Receipt = record(self.path(band, name))?;
-            select(name)?
-                .0
-                .check(panel.cases.len() * stage.active.len(), &r)?;
+            select(name)?.0.check(requests, &r)?;
             stage.spent += r.cost;
             ensure!(stage.spent <= MAX_PLAN, "comparison exceeded plan");
-            for (&i, observed) in &r.decisions {
+            let paired = panel.align(&stage.active, r.decisions)?;
+            for (&i, observed) in &paired {
                 panel.summarize(name, i, observed)?;
             }
-            services.insert(name, r.decisions);
+            services.insert(name, paired);
         }
         stage.active = panel.advance(plan, &stage.active, &services)?;
         let next = plan.bands().find(|b| *b > band && !stage.active.is_empty());

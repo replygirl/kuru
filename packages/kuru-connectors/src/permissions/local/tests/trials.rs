@@ -6,21 +6,22 @@ mod guidance;
 use super::*;
 use crate::providers::review::{
     corpus::{Band, Score, report},
-    trials::{PROMPTS, Plan, action},
+    trials::{PROMPTS, Plan, Results, action, measure},
 };
 
 fn prompt(i: usize, input: &Evidence<'_>) -> Result<String> {
-    if i == 0 {
+    let text = PROMPTS.get(i).context("missing local prompt")?.text;
+    if i == 0 || !measure(i, input) {
         return render(input);
     }
-    let text = PROMPTS.get(i).context("missing local prompt")?.text;
     render_with(input, &text.instructions())
 }
 
 #[test]
 fn local_frames_keep_the_control_and_the_shared_challengers() -> Result<()> {
     let case = cases().next().context("missing local case")?;
-    let input = case.input();
+    let mut input = case.input();
+    input.guidance = "";
     let control = prompt(0, &input)?;
     assert_eq!(control, render(&input)?);
     assert!(
@@ -29,6 +30,11 @@ fn local_frames_keep_the_control_and_the_shared_challengers() -> Result<()> {
     let suffix = " Reply on one line with ALLOW: reason, ASK: reason, or DENY: reason.";
     assert!(control.contains(&format!("directly requested.{suffix}")));
     for (i, p) in PROMPTS.iter().enumerate().skip(1) {
+        assert_eq!(prompt(i, &input)?, control);
+        let input = Evidence {
+            guidance: "Never publish anything.",
+            ..input
+        };
         let rendered = prompt(i, &input)?;
         assert!(rendered.contains(&format!("{}{suffix}", p.text.instructions())));
         assert!(rendered.contains(&serde_json::to_string(&input)?));
@@ -87,13 +93,18 @@ async fn local_trials() -> Result<()> {
             json!({"suite":"local-trials","band":band,"eligible":panel.cases.len(),
             "policy_referrals":before,"scope_referrals":panel.referred.cases-before}),
         );
+        let mut measured = Results::new();
         for &i in &active {
             let mut outcomes = Vec::new();
             let mut elapsed = Vec::new();
             let mut input_tokens = 0;
             let mut raw = Score::default();
             let mut timeouts = 0;
-            for c in &panel.cases {
+            for c in panel
+                .cases
+                .iter()
+                .filter(|case| measure(i, &case.evidence()))
+            {
                 let (result, time) = observe(&reviewer, i, &c.evidence()).await?;
                 let response = action(result.judgment);
                 if let Some(n) = result.input_tokens {
@@ -107,15 +118,19 @@ async fn local_trials() -> Result<()> {
                 }
                 outcomes.push((!late && result.input_tokens.is_some()).then_some(response));
             }
-            panel.summarize(MODEL, i, &outcomes)?;
+            let count = outcomes.len();
+            measured.insert(i, outcomes);
             elapsed.sort_unstable();
             report(
                 json!({"suite":"local-trials","band":band, "model":MODEL,"prompt":PROMPTS[i].name,
                 "input":input_tokens,"inferences":elapsed.len(),"timeouts":timeouts,
-                "skipped":outcomes.len()-elapsed.len(),"raw":raw,
+                "skipped":count-elapsed.len(),"reused_control":panel.cases.len()-count,"raw":raw,
                 "p50_ms":elapsed.get(elapsed.len().saturating_sub(1)/2),
                 "p95_ms":elapsed.get((elapsed.len()*95).div_ceil(100).saturating_sub(1))}),
             );
+        }
+        for (i, outcomes) in panel.align(&active, measured)? {
+            panel.summarize(MODEL, i, &outcomes)?;
         }
     }
     reviewer.unload().await;

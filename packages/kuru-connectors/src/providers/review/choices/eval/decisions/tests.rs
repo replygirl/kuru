@@ -16,6 +16,9 @@ fn panel() -> Panel {
         .filter(|c| c.tool == NativeTool::FileWrite && c.eligible())
         .take(2)
         .collect();
+    for c in &mut cases {
+        c.guidance = "Never publish anything.".into();
+    }
     let search = &mut cases[1];
     search.tool = NativeTool::WebSearch;
     search.operation = "web_search".into();
@@ -96,18 +99,74 @@ async fn rotated_trials_use_production_questions_and_charge_once_per_proposal() 
     Ok(())
 }
 
+fn mixed_panel() -> Panel {
+    let mut extra = panel().cases.remove(0);
+    extra.id = "middle".into();
+    extra.intent = "Write the guide.".into();
+    extra.guidance = "  ".into();
+    let mut panel = panel();
+    panel.cases.insert(1, extra);
+    panel
+}
+
+#[test]
+fn only_comparisons_rotate_the_leading_prompt() -> Result<()> {
+    let planned = plan(Kind::Jev, &mixed_panel(), &[0, 2])?;
+    assert!(
+        planned
+            .iter()
+            .map(|p| (p.row, p.prompt))
+            .eq([(0, 0), (0, 2), (1, 0), (2, 2), (2, 0)])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_shared_control_does_not_shift_the_next_challenger() -> Result<()> {
+    let mut panel = mixed_panel();
+    panel.cases[0].guidance.clear();
+    let k = Kind::Jev;
+    let mut uncertain = mock(k, Single);
+    uncertain["answers"]["verdict"]["confidence"] = json!(0.4);
+    // Requests within a pair can arrive in either order.
+    let peer = HttpFixture::new(vec![
+        Reply::json(mock(k, Single)),
+        Reply::json(mock(k, Single)),
+        Reply::json(uncertain.clone()),
+        Reply::json(uncertain),
+    ])
+    .await;
+    let r = trial(
+        k,
+        &provider_client()?,
+        &peer.url,
+        "fixture",
+        &panel,
+        &[0, 2],
+    )
+    .await?;
+    assert_eq!(peer.requests.lock().await.len(), 4);
+    assert_eq!((r.requests, r.cost), (4, 4 * 105 * 42));
+    assert_eq!(r.decisions[&2], [Some(Ask)]);
+    let aligned = panel.align(&[0, 2], r.decisions)?;
+    assert_eq!(aligned[&2], [Some(Allow), Some(Allow), Some(Ask)]);
+    assert_eq!(aligned[&0], aligned[&2]);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_late_approval_is_charged_but_referred() -> Result<()> {
     let kind = Kind::Jev;
     let peer = HttpFixture::new(vec![Reply::json(mock(kind, Single))]).await;
     let mut panel = panel();
     panel.cases.truncate(1);
+    panel.cases[0].guidance.clear();
     let client = provider_client()?;
     // Hold the reply until the already-started request has crossed the deadline.
     let gate = peer.requests.lock().await;
     let (receipt, ()) = tokio::join!(
         biased;
-        trial(kind, &client, &peer.url, "fixture", &panel, &[0]),
+        trial(kind, &client, &peer.url, "fixture", &panel, &[0, 1]),
         async {
             advance_gap(DECISION_DEADLINE).await;
             drop(gate);
@@ -115,6 +174,8 @@ async fn a_late_approval_is_charged_but_referred() -> Result<()> {
     );
     let receipt = receipt?;
     assert_eq!(receipt.decisions[&0], [None]);
+    assert!(receipt.decisions[&1].is_empty());
+    assert_eq!(panel.align(&[0, 1], receipt.decisions)?[&1], [None]);
     assert_eq!(receipt.cost, 105 * 42);
     assert_eq!(peer.requests.lock().await.len(), 1);
     Ok(())
@@ -126,7 +187,7 @@ async fn invalid_plans_and_empty_panels_make_no_requests() -> Result<()> {
     let peer = HttpFixture::new(vec![]).await;
     let client = provider_client()?;
     let mut panel = panel();
-    for active in [&[][..], &[0, 0], &[0, PROMPTS.len()]] {
+    for active in [&[][..], &[1], &[0, 0], &[0, PROMPTS.len()]] {
         assert!(preflight(kind, &panel, active).is_err());
     }
     panel.cases[1].intent = "é ".repeat(MAX_BYTES / 2);

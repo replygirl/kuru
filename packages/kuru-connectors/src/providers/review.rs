@@ -42,7 +42,7 @@ impl Policy {
         } = self;
         #[cfg(test)]
         if self.prose {
-            return format!("{policy}\nDENY {deny}\nASK {ask}\nALLOW {allow}");
+            return format!("{policy} DENY {deny} ASK {ask} ALLOW {allow}");
         }
         format!("{policy}\nALLOW = {allow}\nDENY = {deny}\nASK = {ask}")
     }

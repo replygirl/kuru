@@ -3426,6 +3426,13 @@ and model framing vary. Use the installed instructions on each route as the
 control. Retain the same effort, thresholds and deterministic checks throughout.
 Neither evaluating nor winning changes the installed reviewer.
 
+A focused trial changes the wording only for selected user requests.
+For each unchanged input, score the control and challenger with the same
+fresh observation, even if that review was unavailable. Never reuse it
+across cases, services, bands or runs. This keeps the full comparison
+paired without paying twice or counting random differences as prompt
+improvements. The reservation still covers the full panel.
+
 To measure the optional [local reviewer](#tests-without-credentials), set
 `KURU_REVIEW_MODEL_DIR` as for `eval:local`. The following command tests four
 challengers and the control on the first 128 proposals without provider keys.
@@ -3536,7 +3543,10 @@ in temporary files and does not upload them. `paired-v2` reports gains and
 losses on matching decisions. `permission-checkpoint` gives the next band,
 survivors and cumulative estimated cost. Do not add cumulative costs together.
 
-`usage-v2` reports requests, tokens and estimated cost by prompt. Synchronous
+`usage-v2` reports actual requests, tokens and estimated cost by prompt.
+`reused_control` counts cases that needed no additional review. These cases
+contribute to the paired scores. Raw decisions, latency and billed usage
+cover only fresh calls. The local trial uses the same convention. Synchronous
 calls alternate prompt order, with up to two in flight, and count late
 replies as unavailable. Compare the raw and delivered results. Batch elapsed time
 includes polling and queueing. The discounted batch comparison measures

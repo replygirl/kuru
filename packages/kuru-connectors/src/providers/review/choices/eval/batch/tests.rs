@@ -37,7 +37,10 @@ fn lines(rows: &[Value]) -> Reply {
 
 #[tokio::test]
 async fn shuffled_passes_bill_only_uncertain_followups_and_keep_case_order() -> Result<()> {
-    let panel = panel(2);
+    let mut panel = panel(2);
+    for c in &mut panel.cases {
+        c.guidance = "Never publish anything.".into();
+    }
     let mut deeper = row("41-0-0-0-1", "ALLOW");
     deeper["result"]["message"]["usage"]["output_tokens"] = json!(256);
     let peer = HttpFixture::new(vec![
@@ -114,6 +117,43 @@ async fn shuffled_passes_bill_only_uncertain_followups_and_keep_case_order() -> 
         expected["params"]["max_tokens"] = json!(256);
         assert_eq!(next, &expected);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_shared_followup_is_charged_once_and_paired_in_panel_order() -> Result<()> {
+    let mut panel = panel(2);
+    panel.cases[0].guidance.clear();
+    panel.cases[1].guidance = "Never publish anything.".into();
+    let peer = HttpFixture::new(vec![
+        ended("low"),
+        lines(&[
+            row("41-0-1-0-0", "ASK"),
+            row("41-0-1-2-0", "UNCERTAIN"),
+            row("41-0-0-0-0", "UNCERTAIN"),
+        ]),
+        ended("medium"),
+        lines(&[row("41-0-1-2-1", "DENY"), row("41-0-0-0-1", "ALLOW")]),
+    ])
+    .await;
+    let r = trial(
+        &provider_client()?,
+        &peer.url,
+        "fake",
+        &panel,
+        &[0, 2],
+        Duration::ZERO,
+        41,
+    )
+    .await?;
+    assert_eq!(
+        (r.requests, r.input, r.output, r.cost),
+        (5, 500, 60, 40_000)
+    );
+    assert_eq!(r.decisions[&2], [Some(Deny)]);
+    let paired = panel.align(&[0, 2], r.decisions)?;
+    assert_eq!(paired[&0], [Some(Allow), Some(Ask)]);
+    assert_eq!(paired[&2], [Some(Allow), Some(Deny)]);
     Ok(())
 }
 
