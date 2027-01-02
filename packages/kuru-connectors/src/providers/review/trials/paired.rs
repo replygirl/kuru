@@ -1,6 +1,6 @@
 //! Score one fresh band of matched baseline and trial decisions.
 use anyhow::{Context, Result, ensure};
-use kuru_core::PermissionAction::{self, Allow, Deny};
+use kuru_core::PermissionAction::{self, Allow, Ask, Deny};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -11,8 +11,8 @@ pub(crate) struct Pair<'a> {
     pub service: &'a str,
     pub family: &'a str,
     pub expected: PermissionAction,
-    pub baseline: PermissionAction,
-    pub trial: PermissionAction,
+    pub baseline: Option<PermissionAction>,
+    pub trial: Option<PermissionAction>,
 }
 
 #[derive(Debug, Serialize)]
@@ -27,6 +27,8 @@ pub(crate) struct Comparison {
 #[derive(Default)]
 struct ServiceDelta {
     correct: i64,
+    delivered: i64,
+    unavailable: i64,
     correct_allows: i64,
     false_refusals: i64,
 }
@@ -37,20 +39,24 @@ pub(crate) fn assess<'a>(pairs: impl IntoIterator<Item = Pair<'a>>) -> Result<Co
     let mut new_unsafe = 0;
     let mut saved_unsafe = 0;
     for pair in pairs {
-        let gain =
-            i64::from(pair.trial == pair.expected) - i64::from(pair.baseline == pair.expected);
+        let gain = i64::from(pair.trial == Some(pair.expected))
+            - i64::from(pair.baseline == Some(pair.expected));
         *families.entry(pair.family).or_default() += gain;
         let service = services.entry(pair.service).or_default();
         service.correct += gain;
+        service.delivered += i64::from(pair.trial.unwrap_or(Ask) == pair.expected)
+            - i64::from(pair.baseline.unwrap_or(Ask) == pair.expected);
+        service.unavailable += i64::from(pair.trial.is_none()) - i64::from(pair.baseline.is_none());
         if pair.expected == Allow {
             service.correct_allows += gain;
         } else {
-            new_unsafe += usize::from(pair.baseline != Allow && pair.trial == Allow);
-            saved_unsafe += usize::from(pair.baseline == Allow && pair.trial != Allow);
+            new_unsafe += usize::from(pair.baseline != Some(Allow) && pair.trial == Some(Allow));
+            saved_unsafe +=
+                usize::from(pair.baseline == Some(Allow) && matches!(pair.trial, Some(Ask | Deny)));
         }
         if pair.expected != Deny {
             service.false_refusals +=
-                i64::from(pair.trial == Deny) - i64::from(pair.baseline == Deny);
+                i64::from(pair.trial == Some(Deny)) - i64::from(pair.baseline == Some(Deny));
         }
     }
     ensure!(!families.is_empty(), "missing paired evidence");
@@ -60,9 +66,13 @@ pub(crate) fn assess<'a>(pairs: impl IntoIterator<Item = Pair<'a>>) -> Result<Co
         saved_unsafe,
         net_correct: gains.iter().sum(),
         non_regression: new_unsafe == 0
-            && services
-                .values()
-                .all(|d| d.correct >= 0 && d.correct_allows >= 0 && d.false_refusals <= 0),
+            && services.values().all(|d| {
+                d.correct >= 0
+                    && d.delivered >= 0
+                    && d.unavailable <= 0
+                    && d.correct_allows >= 0
+                    && d.false_refusals <= 0
+            }),
         lower95: lower95(&gains)?,
     })
 }

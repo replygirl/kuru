@@ -42,6 +42,7 @@ pub(super) enum Stop {
     Refusal,
     OutputLimit,
     ContextLimit,
+    InvalidLabel,
 }
 
 pub(super) struct Observation {
@@ -78,7 +79,9 @@ impl Outcome {
         // The live Messages transport discards even a plausible label on
         // these stops. Preserve the paid call and the human referral.
         let verdict = match message.stop_reason.as_str() {
-            "end_turn" => Ok(review::label(&answer.context("missing verdict")?)?),
+            "end_turn" => {
+                review::label(&answer.context("missing verdict")?).map_err(|_| Stop::InvalidLabel)
+            }
             "refusal" => Err(Stop::Refusal),
             "max_tokens" => Err(Stop::OutputLimit),
             "model_context_window_exceeded" => Err(Stop::ContextLimit),

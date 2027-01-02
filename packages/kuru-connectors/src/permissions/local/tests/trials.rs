@@ -86,17 +86,17 @@ async fn local_trials() -> Result<()> {
                 let result =
                     tokio::time::timeout(Duration::from_secs(45), reviewer.score(text)).await??;
                 let time = start.elapsed();
-                let mut response = action(result.judgment);
+                let response = action(result.judgment);
                 if let Some(n) = result.input_tokens {
                     raw.record(c.expected, response);
                     input_tokens += n;
                     elapsed.push(time.as_millis());
                 }
-                if time >= crate::permissions::review::DECISION_DEADLINE {
+                let late = time >= crate::permissions::review::DECISION_DEADLINE;
+                if late {
                     timeouts += 1;
-                    response = PermissionAction::Ask;
                 }
-                outcomes.push(response);
+                outcomes.push((!late && result.input_tokens.is_some()).then_some(response));
             }
             panel.summarize(MODEL, i, &outcomes)?;
             elapsed.sort_unstable();

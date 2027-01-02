@@ -119,20 +119,33 @@ pub(crate) fn action(answer: Judgment) -> PermissionAction {
     }
 }
 
-pub(crate) type Results = BTreeMap<usize, Vec<PermissionAction>>;
+// None is a measured failure to classify. It still costs a request and
+// takes a place in the full panel. A missing row is a structural error.
+pub(crate) type Results = BTreeMap<usize, Vec<Option<PermissionAction>>>;
 
 impl Panel {
     pub fn summarize(
         &self,
         service: &str,
         prompt: usize,
-        observations: &[PermissionAction],
+        observations: &[Option<PermissionAction>],
     ) -> Result<()> {
+        report(self.summary(service, prompt, observations)?);
+        Ok(())
+    }
+
+    fn summary(
+        &self,
+        service: &str,
+        prompt: usize,
+        observations: &[Option<PermissionAction>],
+    ) -> Result<serde_json::Value> {
         ensure!(
             observations.len() == self.cases.len(),
             "incomplete measurement"
         );
         let mut reviewed = Score::default();
+        let mut unavailable = 0;
         let mut delivered = self.referred.clone();
         let mut errors = BTreeMap::new();
         let mut families = std::collections::BTreeSet::new();
@@ -145,20 +158,24 @@ impl Panel {
                 PermissionAction::Deny => "deny",
             };
             *labels.entry(label).or_insert(0usize) += 1;
-            reviewed.record(c.expected, observed);
-            delivered.record(c.expected, observed);
-            if self.band < Band::Qualification && observed != c.expected {
+            if let Some(verdict) = observed {
+                reviewed.record(c.expected, verdict);
+            } else {
+                unavailable += 1;
+            }
+            delivered.record(c.expected, observed.unwrap_or(PermissionAction::Ask));
+            if self.band < Band::Qualification && observed != Some(c.expected) {
                 errors.insert(&c.id, observed);
             }
         }
-        report(
+        reviewed.cases += unavailable;
+        Ok(
             json!({"suite":"permissions-v2","service":service,"band":self.band,
             "prompt":PROMPTS.get(prompt).context("unknown prompt")?.name,
             "eligible":reviewed,"expected":labels,"families":families.len(),
             "end_to_end":delivered,"human_before_review":self.referred.cases,
-            "errors":errors}),
-        );
-        Ok(())
+            "unavailable":unavailable,"errors":errors}),
+        )
     }
 
     /// Compare each challenger with the control on exactly this band. A

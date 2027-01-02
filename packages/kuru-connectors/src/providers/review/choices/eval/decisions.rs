@@ -81,7 +81,7 @@ impl Proposal {
 
 #[derive(Default)]
 struct Metrics {
-    decisions: Vec<PermissionAction>,
+    decisions: Vec<Option<PermissionAction>>,
     raw: Score,
     timeouts: usize,
     times: Vec<u128>,
@@ -95,9 +95,9 @@ impl Metrics {
         self.raw.record(expected, result.choice);
         self.decisions.push(if result.elapsed >= DECISION_DEADLINE {
             self.timeouts += 1;
-            PermissionAction::Ask
+            None
         } else {
-            result.choice
+            Some(result.choice)
         });
         self.times.push(result.elapsed.as_millis());
         self.input += result.usage.input_tokens;
