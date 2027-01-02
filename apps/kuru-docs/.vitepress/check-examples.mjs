@@ -24,6 +24,7 @@ test("choices stay independent and accept only recognized link and tab values", 
   };
   const choices = createChoices(browser);
   assert.equal(choices.state.ready, false);
+  assert.equal(choices.customized.value, false);
   choices.restore(browser.location.search);
   assert.deepEqual(choices.state.selected, {
     install: "brew",
@@ -40,11 +41,17 @@ test("choices stay independent and accept only recognized link and tab values", 
   });
   assert.equal(data.size, 3);
   assert.equal(data.get("kuru.docs.scope"), "local");
-  choices.reset();
+  const nextPage = createChoices(browser);
+  nextPage.restore("");
+  assert.deepEqual(nextPage.state.selected, choices.state.selected);
+  assert.equal(nextPage.customized.value, true);
+  nextPage.reset();
+  assert.equal(nextPage.customized.value, false);
   assert.equal(browser.location.search + browser.location.hash, "?ref=help#install");
   const reloaded = createChoices(browser);
   reloaded.restore(browser.location.search);
   assert.deepEqual(reloaded.state.selected, defaults);
+  assert.equal(reloaded.customized.value, false);
 });
 
 test("denied storage keeps choices inside the current app", () => {

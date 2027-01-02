@@ -5,10 +5,9 @@ import DefaultTheme from "vitepress/theme-without-fonts";
 import type { Mode } from "./draw/modes";
 import PartDrawing from "./PartDrawing.vue";
 import Wordmark from "./Wordmark.vue";
-import ChoiceSummary from "./ChoiceSummary.vue";
 import { provideChoices } from "./choices";
 
-const choices = provideChoices(useRoute());
+const { state, customized, reset } = provideChoices(useRoute());
 const { page } = useData();
 const notes: Partial<Record<string, { mode: Mode; caption: string }>> = {
   "guide/first-conversation.md": {
@@ -32,7 +31,7 @@ const note = computed(() => notes[page.value.relativePath]);
 <template>
   <DefaultTheme.Layout>
     <template #layout-bottom>
-      <div class="visually-hidden" role="status">{{ choices.announcement }}</div>
+      <div class="visually-hidden" role="status">{{ state.announcement }}</div>
     </template>
     <template #nav-bar-title-before><Wordmark /></template>
     <template #sidebar-nav-before>
@@ -40,7 +39,31 @@ const note = computed(() => notes[page.value.relativePath]);
         <PartDrawing :mode="note.mode" />
         <figcaption>{{ note.caption }}</figcaption>
       </figure>
-      <ChoiceSummary v-if="choices.controls" />
+    </template>
+    <template #doc-footer-before>
+      <button
+        v-if="state.controls && customized"
+        type="button"
+        class="reset-examples"
+        @click="reset"
+      >
+        Reset example choices
+      </button>
     </template>
   </DefaultTheme.Layout>
 </template>
+
+<style scoped>
+.reset-examples {
+  padding-block: 10px;
+  margin-bottom: 12px;
+  font-size: 14px;
+  color: var(--vp-c-text-2);
+}
+.reset-examples:hover,
+.reset-examples:focus-visible {
+  color: var(--vp-c-brand-1);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+</style>

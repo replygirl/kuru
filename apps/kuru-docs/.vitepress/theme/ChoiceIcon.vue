@@ -13,22 +13,6 @@ defineProps<{ name: string }>();
     stroke-linecap="round"
     stroke-linejoin="round"
   >
-    <g v-if="name === 'right'"><path d="M4 12h16m-6-6 6 6-6 6" /></g>
-    <g v-if="name === 'reset'"><path d="M3 10a9 9 0 1 1 1.3 7M3 4v6h6" /></g>
-    <g v-if="name === 'download'">
-      <path d="M12 3v12M7 10l5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4" />
-    </g>
-    <g v-if="name === 'link'">
-      <circle cx="12" cy="5" r="3" />
-      <circle cx="5" cy="18" r="3" />
-      <circle cx="19" cy="18" r="3" />
-      <path d="m10.5 7.6-4 7.7m7-7.7 4 7.7M8 18h8" />
-    </g>
-    <g v-if="name === 'setting'">
-      <path d="M3 6h3m5 0h10M3 18h10m5 0h3" />
-      <circle cx="8.5" cy="6" r="2.5" />
-      <circle cx="15.5" cy="18" r="2.5" />
-    </g>
     <g v-if="name === 'user'">
       <circle cx="12" cy="7" r="4" />
       <path d="M4.5 21v-2a6 6 0 0 1 6-5h3a6 6 0 0 1 6 5v2" />

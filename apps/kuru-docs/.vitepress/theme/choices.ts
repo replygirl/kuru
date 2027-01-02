@@ -1,20 +1,25 @@
-import { inject, nextTick, onMounted, provide, reactive, watch, type InjectionKey } from "vue";
+import {
+  computed,
+  inject,
+  nextTick,
+  onMounted,
+  provide,
+  reactive,
+  watch,
+  type InjectionKey,
+} from "vue";
 import type { Route } from "vitepress";
 
 const defaults = { install: "mise", provider: "codex", scope: "user" };
 export type Group = keyof typeof defaults;
 type ChoiceGroup = {
   title: string;
-  icon: string;
-  link: string;
   options: Record<string, string>;
 };
 
 export const groups: Record<Group, ChoiceGroup> = {
   install: {
     title: "Install method",
-    icon: "download",
-    link: "/guide/first-conversation#install-kuru",
     options: {
       mise: "mise",
       brew: "Homebrew",
@@ -25,8 +30,6 @@ export const groups: Record<Group, ChoiceGroup> = {
   },
   provider: {
     title: "Provider",
-    icon: "link",
-    link: "/guide/first-conversation#connect-a-provider",
     options: {
       codex: "ChatGPT",
       responses: "OpenAI API",
@@ -36,8 +39,6 @@ export const groups: Record<Group, ChoiceGroup> = {
   },
   scope: {
     title: "Config scope",
-    icon: "setting",
-    link: "/reference/configuration#save-your-defaults",
     options: { user: "User", project: "Project", local: "Local" },
   },
 };
@@ -52,6 +53,10 @@ export function createChoices(browser?: Pick<Window, "sessionStorage" | "locatio
     controls: 0,
     announcement: "",
   });
+
+  const customized = computed(() =>
+    groupNames.some((name) => state.selected[name] !== defaults[name]),
+  );
 
   function remember(group: Group, value: string) {
     if (!Object.hasOwn(groups[group].options, value)) return false;
@@ -108,7 +113,7 @@ export function createChoices(browser?: Pick<Window, "sessionStorage" | "locatio
     state.ready = true;
   }
 
-  return { state, select, reset, restore };
+  return { state, customized, select, reset, restore };
 }
 
 const key: InjectionKey<ReturnType<typeof createChoices>> = Symbol("documentation choices");
@@ -126,7 +131,7 @@ export function provideChoices(route: Route) {
       nextTick(() => document.getElementById(route.hash.slice(1))?.scrollIntoView());
     }
   });
-  return choices.state;
+  return choices;
 }
 
 export function useChoices() {
