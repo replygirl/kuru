@@ -75,9 +75,12 @@ pub fn checked_token(raw: Option<OsString>) -> Result<Option<String>> {
 /// Public GitHub reads. An optional token authenticates only metadata
 /// requests to the REST API host, which raises its rate limit; asset downloads
 /// are always anonymous. This type deliberately has no `Debug`.
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct PublicGitHub {
     client: Client,
     authorization: Option<HeaderValue>,
+    #[cfg(test)]
+    fixture: Option<std::net::SocketAddr>,
 }
 
 impl PublicGitHub {
@@ -97,6 +100,8 @@ impl PublicGitHub {
         Self {
             client,
             authorization,
+            #[cfg(test)]
+            fixture: None,
         }
     }
 
@@ -117,6 +122,8 @@ impl PublicGitHub {
     /// the fixed release-listing page URL built by [`Self::release_page`].
     fn checked_request(&self, url: Url) -> RequestBuilder {
         let metadata = url.host_str() == Some(METADATA_HOST) && url.port().is_none();
+        #[cfg(test)]
+        let url = fixture::route(self.fixture, url);
         let mut request = self
             .client
             .get(url)
@@ -458,7 +465,15 @@ pub async fn previous_release(
     let candidate = candidate.parse::<release::Version>()?;
     let target = crate::targets::find(target)?.triple;
     let github = PublicGitHub::new(token)?;
-    let (selection, releases) = resolve(&mut GitHubReleases(&github), candidate, target).await?;
+    previous_from(&github, candidate, target).await
+}
+
+async fn previous_from(
+    github: &PublicGitHub,
+    candidate: release::Version,
+    target: &'static str,
+) -> Result<Predecessor> {
+    let (selection, releases) = resolve(&mut GitHubReleases(github), candidate, target).await?;
     let (version, manifest, skipped) = match selection {
         Selection::Release {
             version,
@@ -752,6 +767,9 @@ fn verify_listed_asset(
     );
     Ok(())
 }
+
+#[cfg(test)]
+pub(crate) mod fixture;
 
 #[cfg(test)]
 mod tests {

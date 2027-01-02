@@ -505,6 +505,8 @@ struct MiseInstall {
     engine_cache: PathBuf,
     commands: Vec<CommandEvidence>,
     memory_attempted: bool,
+    #[cfg(test)]
+    replay: Option<replay::Commands>,
 }
 
 impl MiseInstall {
@@ -539,6 +541,8 @@ impl MiseInstall {
             engine_cache,
             commands: Vec::new(),
             memory_attempted: false,
+            #[cfg(test)]
+            replay: None,
         })
     }
 
@@ -556,6 +560,10 @@ impl MiseInstall {
     }
 
     async fn output(&self, phase: &'static str, arguments: &[OsString]) -> Result<Output> {
+        #[cfg(test)]
+        if let Some(replay) = &self.replay {
+            return replay.output(self, phase, arguments);
+        }
         let mut child = self.command();
         child.args(arguments);
         command::bounded_output(&mut child, COMMAND_DEADLINE, OUTPUT_LIMIT)
@@ -796,6 +804,21 @@ pub async fn run(options: Options) -> Result<()> {
         "verify-published-windows requires native Windows"
     );
     let target = checked_target(options.target.as_deref(), archive::host_target()?)?;
+    verify(
+        options,
+        target,
+        || PublicGitHub::new(None),
+        MiseInstall::new,
+    )
+    .await
+}
+
+async fn verify(
+    options: Options,
+    target: &'static targets::Target,
+    github: impl FnOnce() -> Result<PublicGitHub>,
+    install: impl FnOnce(&Path, &Path) -> Result<MiseInstall>,
+) -> Result<()> {
     let windows_target = target.triple;
     let version = options.version.parse::<release::Version>()?.to_string();
     let expected_sha = release::checked_sha(&options.expected_sha)?.to_owned();
@@ -809,7 +832,7 @@ pub async fn run(options: Options) -> Result<()> {
     let evidence_path = absolute(&options.evidence)?;
 
     // The post-publication verifier reads anonymously.
-    let github = PublicGitHub::new(None)?;
+    let github = github()?;
     let published = github.release(&version).await?;
     validate_release(&published, &version)?;
     ensure!(
@@ -874,7 +897,7 @@ pub async fn run(options: Options) -> Result<()> {
         !evidence_path.starts_with(&root),
         "evidence path must be outside the isolated verification root"
     );
-    let mut install = MiseInstall::new(&root, &mise)?;
+    let mut install = install(&root, &mise)?;
     let verified: Result<Receipt> = async {
         let mise_version = install.success("mise-version", &["--version"]).await?;
         ensure!(
@@ -1111,6 +1134,9 @@ pub async fn run(options: Options) -> Result<()> {
 }
 
 #[cfg(test)]
+mod replay;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::published::ReleaseAsset;
@@ -1312,7 +1338,7 @@ mod tests {
         }
     }
 
-    fn pe_image(machine: u16) -> Vec<u8> {
+    pub(super) fn pe_image(machine: u16) -> Vec<u8> {
         let mut image = vec![0; 0x100];
         image[..2].copy_from_slice(b"MZ");
         image[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
