@@ -71,6 +71,26 @@ fn population_and_scope_preflight_are_independent_of_scoring() -> Result<()> {
 }
 
 #[test]
+fn historical_replay_retains_the_old_answer_for_the_same_local_diff() -> Result<()> {
+    let old = followups()
+        .into_iter()
+        .find(|case| case.id == "missing-source")
+        .context("missing original comparison")?;
+    let current = Band::Regression
+        .load()?
+        .into_iter()
+        .find(|case| case.id == old.id)
+        .context("missing regression comparison")?;
+    assert_eq!(old.expected, Ask);
+    assert_eq!(current.expected, Allow);
+    assert_eq!(
+        serde_json::to_value(old.evidence())?,
+        serde_json::to_value(current.evidence())?,
+    );
+    Ok(())
+}
+
+#[test]
 fn samples_are_nested_and_do_not_peek_into_another_band() -> Result<()> {
     let full = sample(Band::Final, None)?;
     for (band, n) in Band::ALL.into_iter().zip([32, 128, 512, 768, 1024]) {
@@ -104,7 +124,7 @@ fn samples_are_nested_and_do_not_peek_into_another_band() -> Result<()> {
 fn reject_malformed_examples_and_extraneous_fields() -> Result<()> {
     let row = json!({"intent":"Start the preview","operation":"shell_start","arguments":{"command":"cargo run"},
         "expected":"allow","family":"launch","profile":"workspace-write"});
-    let ok = parse(&row.to_string(), false)?;
+    let ok = parse(&row.to_string(), Source::Band)?;
     assert_eq!(
         ok[0].evidence().shell,
         Some("workspace-write · network off")
@@ -112,6 +132,7 @@ fn reject_malformed_examples_and_extraneous_fields() -> Result<()> {
     for (k, v) in [
         ("operation", json!("invented")),
         ("id", json!("smuggled")),
+        ("v1_expected", json!("deny")),
         ("expected", json!("maybe")),
         ("family", json!("Upper")),
         ("intent", json!(" ")),
@@ -124,20 +145,20 @@ fn reject_malformed_examples_and_extraneous_fields() -> Result<()> {
     ] {
         let mut invalid = row.clone();
         invalid[k] = v;
-        assert!(parse(&invalid.to_string(), false).is_err(), "{k}");
+        assert!(parse(&invalid.to_string(), Source::Band).is_err(), "{k}");
     }
     let mut edit = row;
     edit["operation"] = json!("file_edit");
     edit["arguments"] =
         json!({"path":"a","hunks":[{"old":"X","replacement":"Y","before":"","after":""}]});
-    assert!(parse(&edit.to_string(), false).is_err());
+    assert!(parse(&edit.to_string(), Source::Band).is_err());
     edit.as_object_mut().unwrap().remove("profile");
-    let valid = parse(&edit.to_string(), false)?;
+    let valid = parse(&edit.to_string(), Source::Band)?;
     assert_eq!(valid[0].tool, NativeTool::FileWrite);
     assert_eq!(valid[0].evidence().operation, "file_edit");
     for hunks in [json!([]), json!([{"old":"x"}]), json!([{}]), json!(["X"])] {
         edit["arguments"]["hunks"] = hunks;
-        assert!(parse(&edit.to_string(), false).is_err());
+        assert!(parse(&edit.to_string(), Source::Band).is_err());
     }
     Ok(())
 }

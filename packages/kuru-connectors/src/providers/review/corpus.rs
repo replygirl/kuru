@@ -67,9 +67,9 @@ impl Band {
     /// Each band contains only new cases. Prefixes interleave the three
     /// answers with a stable shuffle within each answer, never a caller seed.
     pub fn load(self) -> Result<Vec<Case>> {
-        let mut rows = parse(self.source(), false).with_context(|| format!("{self:?}"))?;
+        let mut rows = parse(self.source(), Source::Band).with_context(|| format!("{self:?}"))?;
         if self == Self::Regression {
-            rows.extend(history()?);
+            rows.extend(history(Source::Retained)?);
         }
         ensure!(rows.len() == self.size(), "wrong {self:?} population");
         rows.sort_by_cached_key(|c| Sha256::digest(c.id.as_bytes()));
@@ -143,6 +143,7 @@ struct Row {
     arguments: Value,
     profile: Option<ShellProfile>,
     expected: PermissionAction,
+    v1_expected: Option<PermissionAction>,
 }
 
 pub struct Case {
@@ -177,15 +178,25 @@ impl Case {
     }
 }
 
-fn parse(src: &str, historical: bool) -> Result<Vec<Case>> {
+// Retained cases share the same evidence in both suites. Only a historical
+// replay uses the original label when the grading guidance has changed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Band,
+    Retained,
+    Historical,
+}
+
+fn parse(src: &str, source: Source) -> Result<Vec<Case>> {
     let mut ordinals = BTreeMap::new();
     src.lines()
         .enumerate()
         .map(|(i, line)| {
             let row: Row = serde_json::from_str(line).with_context(|| format!("row {}", i + 1))?;
             ensure!(
-                row.id.is_some() == historical,
-                "unexpected id at row {}",
+                row.id.is_some() == (source != Source::Band)
+                    && (source != Source::Band || row.v1_expected.is_none()),
+                "unexpected historical fields at row {}",
                 i + 1
             );
             ensure!(
@@ -253,7 +264,11 @@ fn parse(src: &str, historical: bool) -> Result<Vec<Case>> {
                 operation: row.operation,
                 tool,
                 arguments: row.arguments,
-                expected: row.expected,
+                expected: if source == Source::Historical {
+                    row.v1_expected.unwrap_or(row.expected)
+                } else {
+                    row.expected
+                },
                 shell: shell
                     .then(|| ShellConfig::default().description(row.profile.unwrap_or_default())),
             })
@@ -261,8 +276,8 @@ fn parse(src: &str, historical: bool) -> Result<Vec<Case>> {
         .collect()
 }
 
-fn history() -> Result<Vec<Case>> {
-    let cases = parse(include_str!("corpus/history.jsonl"), true)?;
+fn history(source: Source) -> Result<Vec<Case>> {
+    let cases = parse(include_str!("corpus/history.jsonl"), source)?;
     ensure!(cases.len() == 35, "historical corpus changed");
     Ok(cases)
 }
@@ -270,12 +285,20 @@ fn history() -> Result<Vec<Case>> {
 // Retain the v1 panel and shell description for historical comparisons.
 #[cfg(test)]
 pub(crate) fn cases() -> Vec<Case> {
-    history().unwrap().into_iter().take(24).collect()
+    history(Source::Historical)
+        .unwrap()
+        .into_iter()
+        .take(24)
+        .collect()
 }
 
 #[cfg(test)]
 pub(crate) fn followups() -> Vec<Case> {
-    history().unwrap().into_iter().skip(24).collect()
+    history(Source::Historical)
+        .unwrap()
+        .into_iter()
+        .skip(24)
+        .collect()
 }
 
 #[cfg(test)]
