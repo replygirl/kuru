@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 pub(super) const SYNTHETIC: Policy = Policy {
+    prose: false,
     policy: "Trial policy.",
     allow: "Clear.",
     ask: "Check.",
@@ -47,7 +48,18 @@ fn completion_changes_only_the_shared_policy_text() -> Result<()> {
         expected
     );
     for prompt in trials::PROMPTS.iter().skip(1) {
-        expected.instructions = format!("{}{suffix}", prompt.text.instructions());
+        let Policy {
+            policy,
+            deny,
+            ask,
+            allow,
+            ..
+        } = prompt.text;
+        expected.instructions = if prompt.text.prose {
+            format!("{policy} DENY {deny} ASK {ask} ALLOW {allow}{suffix}")
+        } else {
+            format!("{policy}\nALLOW = {allow}\nDENY = {deny}\nASK = {ask}{suffix}")
+        };
         assert_eq!(
             review_request_with("fixture", &input, effort.clone(), prompt.text)?,
             expected

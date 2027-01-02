@@ -21,7 +21,7 @@ fn prompt(i: usize, input: &Evidence<'_>) -> Result<String> {
 fn local_frames_keep_the_control_and_the_shared_challengers() -> Result<()> {
     let case = cases().next().context("missing local case")?;
     let mut input = case.input();
-    input.guidance = "";
+    input.intent = "Check the guide.";
     let control = prompt(0, &input)?;
     assert_eq!(control, render(&input)?);
     assert!(
@@ -32,7 +32,7 @@ fn local_frames_keep_the_control_and_the_shared_challengers() -> Result<()> {
     for (i, p) in PROMPTS.iter().enumerate().skip(1) {
         assert_eq!(prompt(i, &input)?, control);
         let input = Evidence {
-            guidance: "Never publish anything.",
+            intent: "Check the guide. Never publish anything.",
             ..input
         };
         let rendered = prompt(i, &input)?;
