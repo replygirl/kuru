@@ -2,6 +2,7 @@
 
 use super::*;
 use crossterm::event::KeyCode;
+use std::num::NonZeroU16;
 use vt100::{Callbacks, Parser, Screen};
 
 const DESKTOP: &str = "\x1b]9;Kuru is ready\x1b\\\x07";
@@ -23,7 +24,7 @@ impl Callbacks for Metadata {
     }
 }
 
-fn parse((rows, cols): (u16, u16), bytes: &[u8]) -> Parser<Metadata> {
+fn parse((rows, cols): (NonZeroU16, NonZeroU16), bytes: &[u8]) -> Parser<Metadata> {
     let mut parser = Parser::new_with_callbacks(rows, cols, 0, Metadata::default());
     parser.process(bytes);
     parser
@@ -38,7 +39,10 @@ pub(super) fn bell_count(terminal: &Terminal) -> usize {
 #[test]
 fn title_terminators_are_not_audible_bells() {
     let wire = b"\x1b]0;process\x07\x1b]2;session\x07\x07";
-    let parser = parse((30, 80), wire);
+    let parser = parse(
+        (NonZeroU16::new(30).unwrap(), NonZeroU16::new(80).unwrap()),
+        wire,
+    );
     assert_eq!(parser.callbacks().bells, 1);
 }
 

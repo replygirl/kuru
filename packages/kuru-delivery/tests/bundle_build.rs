@@ -358,10 +358,12 @@ const MISE_ACTION_INPUTS: &[&str] = &["experimental", "version", "install_args"]
 /// Crates whose code or features decide the deflate and ZIP bytes.
 const COMPRESSION_CRATES: &[&str] = &[
     "adler2",
+    "adler32furious",
     "crc32fast",
     "flate2",
     "miniz_oxide",
     "simd-adler32",
+    "sirocco",
     "zip",
     "zlib-rs",
 ];
@@ -379,12 +381,15 @@ const WORKSPACE_COMPRESSION: &[(&str, bool, &[&str])] = &[
 // separate miniz_oxide release and fdeflate do not change the archive writer.
 // Candle reads ZIP with default features disabled. It adds no compression
 // features and is absent from the bundle helper's dependency graph.
+// flate2 also records the optional sirocco backend and its checksums in
+// Cargo.lock. The helper uses flate2's default miniz_oxide backend.
 const COMPRESSION_DEPENDENTS: &[&str] = &[
     "candle-core",
     "fdeflate",
     "flate2",
     "miniz_oxide",
     "png",
+    "sirocco",
     "tiff",
     "zip",
 ];
@@ -1822,8 +1827,8 @@ fn an_unkeyed_build_input_or_a_non_input_in_the_key_is_rejected() {
             replace(
                 root,
                 "Cargo.toml",
-                "flate2 = \"=1.1.10\"",
-                "flate2 = { version = \"=1.1.10\", features = [\"zlib-rs\"] }",
+                "flate2 = \"=1.2.0\"",
+                "flate2 = { version = \"=1.2.0\", features = [\"zlib-rs\"] }",
             );
         },
         HELP,

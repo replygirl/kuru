@@ -132,11 +132,12 @@ unsafe fn query<T: Default>(file: &File, kind: i32) -> io::Result<T> {
 
 fn check_standard(standard: &FILE_STANDARD_INFO, retained: bool) -> io::Result<()> {
     const MESSAGE: &str = "filesystem object is pending deletion or has an invalid size";
-    if standard.EndOfFile < 0 || (standard.DeletePending && standard.NumberOfLinks != 0) {
+    let pending = standard.DeletePending != 0;
+    if standard.EndOfFile < 0 || (pending && standard.NumberOfLinks != 0) {
         return Err(denied(MESSAGE));
     }
-    if standard.DeletePending && !retained {
-        if standard.Directory {
+    if pending && !retained {
+        if standard.Directory != 0 {
             return Err(denied(MESSAGE));
         }
         return Err(io::Error::new(
@@ -167,7 +168,7 @@ fn inspect_info(file: &File, allow_retained_delete_pending: bool) -> io::Result<
             links: u64::from(standard.NumberOfLinks),
             len: standard.EndOfFile as u64,
         },
-        directory: standard.Directory,
+        directory: standard.Directory != 0,
     })
 }
 
@@ -391,7 +392,7 @@ pub(super) fn retired_access_matches(
     // the kernel's delete-pending bit proves it is the displaced old object.
     // SAFETY: FileStandardInfo returns the plain FILE_STANDARD_INFO record.
     let standard: FILE_STANDARD_INFO = unsafe { query(source, FileStandardInfo)? };
-    Ok(standard.DeletePending
+    Ok(standard.DeletePending != 0
         && standard.NumberOfLinks == 0
         && security::same_retired_file_access(before, after))
 }
@@ -420,7 +421,7 @@ pub(super) fn remove(
         Ok(deletion)
     })()
     .map_err(|error| (PublicationPhase::Rejected, error))?;
-    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: this DELETE-capable handle was checked against the retained full
     // file identity. The class matches this exact live native structure. Use
     // ordinary image-section checks, never POSIX unlink or ignored READONLY.
@@ -680,7 +681,7 @@ fn remove_empty_directory(
             denied("directory name no longer identifies the held object"),
         ));
     }
-    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: the DELETE-capable handle was opened for this checked directory
     // and compared to the retained full identity before deletion is requested.
     let status = unsafe {
@@ -727,7 +728,7 @@ fn remove_regular(
             denied("file name no longer identifies the held object"),
         ));
     }
-    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: the DELETE-capable checked regular-file handle remains live for
     // this synchronous disposition request.
     let status = unsafe {
@@ -948,12 +949,26 @@ mod tests {
     use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
 
     #[test]
+    fn native_boolean_flags_accept_any_nonzero_byte_as_true() {
+        let mut info = FILE_STANDARD_INFO {
+            DeletePending: 0xff,
+            ..Default::default()
+        };
+        let error = check_standard(&info, false).unwrap_err();
+        assert!(is_unlinked_file_denial(&error));
+        assert!(check_standard(&info, true).is_ok());
+        info.Directory = 0xff;
+        let error = check_standard(&info, false).unwrap_err();
+        assert!(!is_unlinked_file_denial(&error));
+    }
+
+    #[test]
     fn pending_deletion_alone_cannot_prove_file_displacement() {
         for (links, directory, size) in [(1, false, 1), (0, true, 1), (0, false, -1)] {
             let info = FILE_STANDARD_INFO {
-                DeletePending: true,
+                DeletePending: 1,
                 NumberOfLinks: links,
-                Directory: directory,
+                Directory: u8::from(directory),
                 EndOfFile: size,
                 ..Default::default()
             };
@@ -1404,7 +1419,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+        let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
         // SAFETY: this DELETE-capable handle on the test's own fixture file
         // stays live for the synchronous disposition request, which follows the
         // same class and layout as the checked removal above.

@@ -20,13 +20,18 @@ license = "MIT"
 repository = "https://github.com/replygirl/kuru"
 
 [workspace.dependencies]
-anyhow = "=1.0.104"
+anyhow = "=1.0.106"
 base64 = "=0.23.1"
 candle-core = "=0.11.1"
 candle-nn = "=0.11.1"
 rayon = "=1.12.0"
-# Reuse Candle's tokenizer ABI and regex engine for the GGUF companion data.
-tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"] }
+# Load the local reviewer's v1 BPE JSON and regex pre-tokenizer offline.
+tokenizers = { version = "=1.0.1", default-features = false, features = [
+  "bpe",
+  "convert",
+  "normalizers",
+  "regex",
+] }
 chacha20poly1305 = { version = "=0.11.0", default-features = false, features = [
   "alloc",
   "zeroize",
@@ -38,23 +43,23 @@ image = { version = "=0.25.10", default-features = false, features = [
   "png",
   "webp",
 ] }
-ignore = "=0.4.33"
-grep-regex = "=0.1.14"
-grep-matcher = "=0.1.9"
-grep-searcher = "=0.1.17"
-regex = "=1.13.1"
-async-trait = "=0.1.92"
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.157"
+ignore = "=0.4.35"
+grep-regex = "=0.1.15"
+grep-matcher = "=0.1.10"
+grep-searcher = "=0.1.18"
+regex = "=1.13.2"
+async-trait = "=0.1.96"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.158"
 serde_yaml_ng = "=0.10.0"
-toml = "=1.1.6"
-rusqlite = { version = "=0.43.0", features = ["bundled", "backup"] }
-sqlx = { version = "=0.9.0", default-features = false, features = ["runtime-tokio", "mysql"] }
-sqlx-core = { version = "=0.9.0", default-features = false }
-uuid = { version = "=1.27.0", features = ["v4", "v5", "serde"] }
-sha2 = "=0.11.0"
-flite-rs = { version = "=0.3.0", default-features = false, features = ["clustergen"] }
-roest-whisper = "=0.1.0"
+toml = "=1.2.3"
+rusqlite = { version = "=0.44.0", features = ["bundled", "backup"] }
+sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "mysql"] }
+sqlx-core = { version = "=0.9.1", default-features = false }
+uuid = { version = "=1.30.1", features = ["v4", "v5", "serde"] }
+sha2 = "=0.11.3"
+flite-rs = { version = "=0.3.1", default-features = false, features = ["clustergen"] }
+roest-whisper = "=0.2.0"
 symphonia = { version = "=0.6.1", default-features = false, features = [
   "aac",
   "isomp4",
@@ -67,28 +72,28 @@ symphonia = { version = "=0.6.1", default-features = false, features = [
 symphonia-opus = "=0.1.3"
 similar = { version = "=3.3.0", default-features = false, features = ["std"] }
 shell-words = "=1.1.1"
-getrandom = "=0.4.3"
-zeroize = "=1.9.0"
-tokio = { version = "=1.53.2", features = ["full"] }
+getrandom = "=0.4.4"
+zeroize = "=1.9.2"
+tokio = { version = "=1.55.1", features = ["full"] }
 time = { version = "=0.3.55", features = ["formatting", "parsing"] }
-tracing = "=0.1.44"
-tiktoken-rs = "=0.12.1"
+tracing = "=0.1.45"
+tiktoken-rs = "=0.12.2"
 # The 0.1.16 device wrappers import engine types even in low-level mode.
 maudio = "=0.1.16"
-mac-stat = "=1.0.0"
-tracing-subscriber = { version = "=0.3.23", default-features = false, features = [
+mac-stat = "=1.1.0"
+tracing-subscriber = { version = "=0.3.24", default-features = false, features = [
   "registry",
   "std",
 ] }
-reqwest = { version = "=0.13.5", default-features = false, features = ["json", "rustls", "stream"] }
-rcgen = "=0.14.10"
-rustls-native-certs = "=0.8.4"
+reqwest = { version = "=0.13.6", default-features = false, features = ["json", "rustls", "stream"] }
+rcgen = "=0.14.12"
+rustls-native-certs = "=0.8.5"
 tokio-rustls = "=0.26.6"
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = [
   "connect",
   "rustls-tls-native-roots",
 ] }
-httpdate = "=1.0.3"
+httpdate = "=1.0.4"
 futures = "=0.3.34"
 axum = "=0.8.9"
 tower = { version = "=0.5.3", features = ["util"] }
@@ -97,36 +102,36 @@ ratatui = { version = "=0.30.2", default-features = false, features = [
   "layout-cache",
 ] }
 crossterm = "=0.29.0"
-clap = { version = "=4.6.7", features = ["derive", "env"] }
-usage-lib = { version = "=6.12.0", features = ["clap"] }
+clap = { version = "=4.6.10", features = ["derive", "env"] }
+usage-lib = { version = "=8.0.0", features = ["clap"] }
 # usage-cli has no optional features (verified against its published Cargo.toml):
 # every dependency it declares — including rmcp's "server" transport, tera, tokio
 # and env_logger — is unconditional, so there is no narrower feature set to select
 # here. Kuru links only its `complete_answer` function; see the process-launching
 # audit above `native_completion_answer_output` in apps/kuru-tui/src/cli.rs for
 # which of its process-spawning code paths are actually reachable from that call.
-usage-cli = "=6.12.0"
-usage-argv = { version = "=6.12.0", features = ["complete"] }
+usage-cli = "=8.0.0"
+usage-argv = { version = "=8.0.0", features = ["complete"] }
 tempfile = "=3.27.0"
 pulldown-cmark = { version = "=0.13.6", default-features = false }
 url = "=2.5.9"
-unicode-width = "=0.2.2"
+unicode-width = "=0.2.3"
 unicode-normalization = "=0.1.26"
-unicode-segmentation = "=1.13.3"
-jsonschema = { version = "=0.58.5", default-features = false }
+unicode-segmentation = "=1.14.0"
+jsonschema = { version = "=0.68.0", default-features = false }
 cap-std = "=4.0.3"
 cap-fs-ext = "=4.0.3"
-nix = { version = "=0.31.3", features = ["signal", "process", "term", "poll", "fs", "user"] }
-rustix = { version = "=1.1.5", features = ["termios"] }
+nix = { version = "=0.32.0", features = ["signal", "process", "term", "poll", "fs", "user"] }
+rustix = { version = "=1.1.7", features = ["termios"] }
 landlock = "=0.4.8"
 seccompy = "=0.1.1"
-vt100 = "=0.16.2"
-tar = "=0.4.46"
+vt100 = "=0.18.1"
+tar = "=0.4.47"
 flatbuffers = "=26.12.11"
-flate2 = "=1.1.10"
-scraper = "=0.27.0"
-roxmltree = "=0.21.1"
-windows-sys = { version = "=0.61.2", default-features = false }
+flate2 = "=1.2.0"
+scraper = "=0.29.0"
+roxmltree = "=0.21.3"
+windows-sys = { version = "=0.101.0", default-features = false }
 objc2 = "=0.6.5"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSPasteboard"] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = [
@@ -142,17 +147,17 @@ apple-native-keyring-store = { version = "=1.0.3", features = ["keychain"] }
 windows-native-keyring-store = "=1.1.0"
 security-framework = "=3.7.0"
 # Share the adapter’s encrypted Secret Service and D-Bus dependencies.
-zbus-secret-service-keyring-store = { version = "=2.0.0", features = ["crypto-rust"] }
+zbus-secret-service-keyring-store = { version = "=2.1.1", features = ["crypto-rust"] }
 secret-service = { version = "=6.0.0", features = ["crypto-rust"] }
 zbus = { version = "=6.12.0", default-features = false, features = ["default-rt", "proxy"] }
-zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }
-crc32fast = "=1.5.2"
+zip = { version = "=9.10.1", default-features = false, features = ["deflate-flate2"] }
+crc32fast = "=1.5.6"
 portable-pty = "=0.9.0"
 # Harness-only process census for the open-time report (kuru-delivery tooling).
-sysinfo = { version = "=0.39.6", default-features = false, features = ["system"] }
+sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
 # Rust syntax and statement locations for the delivery package's source checks.
-syn = { version = "=3.0.6", features = ["full", "visit"] }
-proc-macro2 = { version = "=1.0.107", features = ["span-locations"] }
+syn = { version = "=3.0.15", features = ["full", "visit"] }
+proc-macro2 = { version = "=1.0.113", features = ["span-locations"] }
 kuru-core = { path = "packages/kuru-core" }
 kuru-connectors = { path = "packages/kuru-connectors" }
 kuru-runtime = { path = "packages/kuru-runtime" }
@@ -169,7 +174,7 @@ codegen-units = 1
 
 # Full-image update verification must also remain responsive in development.
 # Tests inherit this dependency optimization.
-[profile.dev.package."sha2:0.11.0"]
+[profile.dev.package."sha2:0.11.3"]
 opt-level = 3
 
 # Keep local dictation responsive even in a development build.

@@ -132,11 +132,15 @@ pub(in crate::store) async fn clear_selected(
     let suffix = format!("/transfer/{name}");
     let mut addresses = vec![home.clone()];
     if !holds(codec, tx, &home, sequence, &stamp).await? {
+        let end =
+            prefix_upper_bound(prefix.as_bytes()).context("transfer prefix has no upper bound")?;
+        // Compare two hex digits per suffix byte. RIGHT on the raw key
+        // would decode unrelated binary state as text.
         let found: Vec<Vec<u8>> = sqlx::query_scalar(
-            "SELECT `key` FROM state WHERE LEFT(`key`, ?) = ? AND RIGHT(`key`, ?) = ?",
+            "SELECT `key` FROM state WHERE `key` >= ? AND `key` < ? AND RIGHT(HEX(`key`), 2 * ?) = HEX(?)",
         )
-        .bind(i64::try_from(prefix.len())?)
         .bind(prefix.as_bytes())
+        .bind(end)
         .bind(i64::try_from(suffix.len())?)
         .bind(suffix.as_bytes())
         .fetch_all(Observed(tx))

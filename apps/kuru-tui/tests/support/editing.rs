@@ -53,8 +53,8 @@ impl Provider {
 fn marked(terminal: &Terminal) -> String {
     let frame = terminal.frame();
     let (height, width) = frame.size();
-    (0..height)
-        .flat_map(|row| (0..width).filter_map(move |column| frame.cell(row, column)))
+    (0..height.get())
+        .flat_map(|row| (0..width.get()).filter_map(move |column| frame.cell(row, column)))
         .filter(|cell| cell.inverse())
         .map(|cell| cell.contents())
         .collect()

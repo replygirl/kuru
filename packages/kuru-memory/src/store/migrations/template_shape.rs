@@ -39,13 +39,13 @@ use std::collections::BTreeMap;
 
 /// Commits a store holds before its first schema step: Dolt's
 /// `Initialize data repository` and Kuru's `Initialize Kuru memory schema 1`.
-/// Measured on the pinned Dolt 2.3.5 (a cold store's `dolt_log` on `main`
+/// Verified with Dolt 2.9.1 (a cold store's `dolt_log` on `main`
 /// and on the usage branch); a template-to-cold parity check pins it once
 /// templates are built.
 const BASE_COMMITS: u64 = 2;
 /// Dolt's own first commit, written by `CREATE DATABASE` under the engine's
 /// fixed system account whatever the host, the user or the private home
-/// hold. Measured on the pinned Dolt 2.3.5 (`dolt_log` of a built template on
+/// hold. Measured on the pinned Dolt 2.9.1 (`dolt_log` of a built template on
 /// `main` and on the usage branch).
 const DOLT_INITIAL_COMMITTER: &str = "Dolt System Account";
 const DOLT_INITIAL_EMAIL: &str = "doltuser@dolthub.com";

@@ -163,7 +163,7 @@ fn dark_composer_before_query(output: &[u8], width: u16) -> bool {
         return false;
     };
     let before = &output[..index];
-    let mut parser = vt100::Parser::new(32, width, 0);
+    let mut parser = vt100::Parser::new(32_u16.try_into().unwrap(), width.try_into().unwrap(), 0);
     parser.process(before);
     let screen = parser.screen();
     let (y, x) = screen.cursor_position();

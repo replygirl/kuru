@@ -1,6 +1,6 @@
 [vars]
-kuru_go_version = "1.27.1"
-kuru_llvm_mingw_version = "20260922"
+kuru_go_version = "1.27.5"
+kuru_llvm_mingw_version = "20261215"
 # Capture the consumer target before the preparation task clears Cargo's target.
 kuru_memory_bundle_target = "{{env.CARGO_BUILD_TARGET | default(value='host')}}"
 
@@ -38,7 +38,7 @@ env.CARGO_ENCODED_RUSTFLAGS = false
 env.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = false
 tools.go = "{{vars.kuru_go_version}}"
 # Only the linux-x64 package is pinned: its target runtimes define the bytes.
-tools."github:mstorsjo/llvm-mingw" = { version = "{{vars.kuru_llvm_mingw_version}}", platforms = { linux-x64 = { asset_pattern = "llvm-mingw-20260922-ucrt-ubuntu-22.04-x86_64.tar.xz" } } }
+tools."github:mstorsjo/llvm-mingw" = { version = "{{vars.kuru_llvm_mingw_version}}", platforms = { linux-x64 = { asset_pattern = "llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64.tar.xz" } } }
 run = "cargo run -p kuru-delivery --features tooling --locked --bin kuru-delivery -- bundle build"
 
 [tasks.build]

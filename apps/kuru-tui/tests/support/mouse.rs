@@ -15,7 +15,7 @@ use super::Terminal;
 fn row(terminal: &Terminal, text: &str) -> Result<u16> {
     let screen = terminal.frame();
     screen
-        .rows(0, screen.size().1)
+        .rows(0, screen.size().1.get())
         .position(|line| line.contains(text))
         .map(|index| index as u16)
         .with_context(|| format!("missing {text:?} in completed frame\n{}", screen.contents()))
@@ -25,7 +25,7 @@ pub(super) fn click_text(terminal: &mut Terminal, text: &str) -> Result<()> {
     let y = row(terminal, text)?;
     let screen = terminal.frame();
     let x = screen
-        .rows(0, screen.size().1)
+        .rows(0, screen.size().1.get())
         .nth(usize::from(y))
         .and_then(|line| {
             line.find(text)

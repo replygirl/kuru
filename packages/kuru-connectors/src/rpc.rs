@@ -385,7 +385,7 @@ async fn worker(
     )
     .await
     {
-        Startup::Ready(session) => session,
+        Startup::Ready(session) => *session,
         Startup::Rejected => {
             drop(hold);
             completion.phase.send_replace(Phase::Confirmed);
@@ -486,17 +486,20 @@ enum Operation<T> {
     CallerLost,
 }
 
-#[cfg_attr(
-    windows,
-    expect(
-        clippy::large_enum_variant,
-        reason = "one startup result per MCP session, moved once into its owner; Windows' larger process handles cross the size threshold"
-    )
-)]
 enum Startup {
-    Ready(Session),
+    Ready(Box<Session>),
     Rejected,
-    Retaining(StartupOwner),
+    Retaining(Box<StartupOwner>),
+}
+
+impl Startup {
+    fn retaining(owner: Owner, completion: Arc<Completion>, root_guard: Arc<Directory>) -> Self {
+        Self::Retaining(Box::new(StartupOwner {
+            owner,
+            completion,
+            _root_guard: root_guard,
+        }))
+    }
 }
 
 struct StartupOwner {
@@ -614,11 +617,7 @@ impl Session {
             admission.after_launch().await;
             #[cfg(test)]
             if admission.fail_setup() {
-                return Startup::Retaining(StartupOwner {
-                    owner,
-                    completion,
-                    _root_guard: root_guard,
-                });
+                return Startup::retaining(owner, completion, root_guard);
             }
             let pipes: Result<_> = (|| {
                 let input = Input::from_std(owner.take_stdin()?)?;
@@ -629,11 +628,7 @@ impl Session {
             let (input, output, error) = match pipes {
                 Ok(pipes) => pipes,
                 Err(_) => {
-                    return Startup::Retaining(StartupOwner {
-                        owner,
-                        completion,
-                        _root_guard: root_guard,
-                    });
+                    return Startup::retaining(owner, completion, root_guard);
                 }
             };
             (owner, input, output, error)
@@ -663,11 +658,7 @@ impl Session {
             admission.after_launch().await;
             #[cfg(test)]
             if admission.fail_setup() {
-                return Startup::Retaining(StartupOwner {
-                    owner,
-                    completion,
-                    _root_guard: root_guard,
-                });
+                return Startup::retaining(owner, completion, root_guard);
             }
             let pipes: Result<_> = (|| {
                 let input = owner.take_stdin().context("missing MCP stdin")?;
@@ -678,16 +669,12 @@ impl Session {
             let (input, output, error) = match pipes {
                 Ok(pipes) => pipes,
                 Err(_) => {
-                    return Startup::Retaining(StartupOwner {
-                        owner,
-                        completion,
-                        _root_guard: root_guard,
-                    });
+                    return Startup::retaining(owner, completion, root_guard);
                 }
             };
             (owner, input, output, error)
         };
-        Startup::Ready(Self {
+        Startup::Ready(Box::new(Self {
             owner,
             input: Some(input),
             output: Some(BufReader::new(output)),
@@ -702,7 +689,7 @@ impl Session {
             partial: Vec::new(),
             abandoned_probe: false,
             language: None,
-        })
+        }))
     }
 
     fn peer(&mut self, idle: Duration) -> Option<lsp::Peer<'_>> {

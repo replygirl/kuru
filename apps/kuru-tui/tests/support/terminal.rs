@@ -92,7 +92,8 @@ pub fn exit_drain_deadline_probe() -> Result<()> {
             Ok(receive)
         };
         let receive = queued()?;
-        let mut parser = vt100::Parser::new(2, 20, 0);
+        let mut parser =
+            vt100::Parser::new(2_u16.try_into().unwrap(), 20_u16.try_into().unwrap(), 0);
         let mut output = Vec::new();
         // The complete queued sequence exists before the already-expired
         // deadline is supplied. No scheduler delay or positive sleep decides
@@ -239,6 +240,7 @@ pub struct Terminal {
 
 impl Terminal {
     pub fn spawn(command: Command, rows: u16, cols: u16) -> Result<Self> {
+        let parser = vt100::Parser::new(rows.try_into()?, cols.try_into()?, 0);
         let pair = portable_pty::native_pty_system().openpty(PtySize {
             rows,
             cols,
@@ -316,7 +318,7 @@ impl Terminal {
             reader: Some(output),
             reader_done: Some(reader_done),
             restored,
-            parser: vt100::Parser::new(rows, cols, 0),
+            parser,
             output: Vec::new(),
         })
     }
@@ -622,7 +624,7 @@ impl Terminal {
                 // up to the visible caret even when the input wraps.
                 let row = usize::from(screen.cursor_position().0);
                 let rows = screen
-                    .rows(0, screen.size().1)
+                    .rows(0, screen.size().1.get())
                     .take(row + 1)
                     .collect::<Vec<_>>();
                 let start = rows
@@ -678,6 +680,7 @@ impl Terminal {
     }
 
     pub fn resize(&mut self, rows: u16, cols: u16) -> Result<()> {
+        let (height, width) = (rows.try_into()?, cols.try_into()?);
         self.master
             .as_ref()
             .context("terminal is closed")?
@@ -687,7 +690,7 @@ impl Terminal {
                 pixel_width: 0,
                 pixel_height: 0,
             })?;
-        self.parser.screen_mut().set_size(rows, cols);
+        self.parser.screen_mut().set_size(height, width);
         Ok(())
     }
 

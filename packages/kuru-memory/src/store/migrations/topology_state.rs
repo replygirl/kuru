@@ -30,9 +30,10 @@ pub(super) async fn materialize(codec: &Values, connection: &mut MySqlConnection
     loop {
         // Scan bounded key pages, releasing each query before writing through
         // this same short migration transaction. There is no graph-size cap.
+        // RIGHT decodes every VARBINARY key as text on Dolt 2.9, including
+        // unrelated legacy bytes. Only decode keys with the literal suffix.
         let keys: Vec<Vec<u8>> = bounded_query(
-            sqlx::query_scalar("SELECT `key` FROM state WHERE RIGHT(`key`, 9) = ? AND `key` > ? ORDER BY `key` LIMIT 256")
-                .bind(b"/topology".as_slice())
+            sqlx::query_scalar("SELECT `key` FROM state WHERE BINARY `key` LIKE _binary '%/topology' AND `key` > ? ORDER BY `key` LIMIT 256")
                 .bind(&after)
                 .fetch_all(&mut *connection),
         )

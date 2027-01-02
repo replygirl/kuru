@@ -104,6 +104,7 @@ impl Drop for Console {
 
 impl Terminal {
     pub fn spawn(directory: &Path, plan: serde_json::Value, rows: u16, cols: u16) -> Result<Self> {
+        let parser = vt100::Parser::new(rows.try_into()?, cols.try_into()?, 0);
         std::fs::create_dir_all(directory)?;
         std::fs::write(directory.join("plan.json"), serde_json::to_vec(&plan)?)?;
         let pair = portable_pty::native_pty_system().openpty(PtySize {
@@ -195,7 +196,7 @@ impl Terminal {
             child,
             console,
             receive,
-            parser: vt100::Parser::new(rows, cols, 0),
+            parser,
             output: Vec::new(),
             directory: directory.into(),
             sequence: 0,
@@ -536,7 +537,7 @@ impl Terminal {
                 return None;
             }
             screen
-                .rows(0, screen.size().1)
+                .rows(0, screen.size().1.get())
                 .enumerate()
                 .find_map(|(row, line)| {
                     let start = line.find(anchor)?;
@@ -620,9 +621,9 @@ impl Terminal {
         let after = self.parser.screen();
         let (rows, columns) = before.size();
         let cells_unchanged = before.size() == after.size()
-            && (0..rows).all(|row| {
+            && (0..rows.get()).all(|row| {
                 before.row_wrapped(row) == after.row_wrapped(row)
-                    && (0..columns)
+                    && (0..columns.get())
                         .all(|column| before.cell(row, column) == after.cell(row, column))
             });
         ensure!(
@@ -656,6 +657,7 @@ impl Terminal {
     }
 
     pub fn resize(&mut self, rows: u16, cols: u16) -> Result<()> {
+        let (height, width) = (rows.try_into()?, cols.try_into()?);
         self.console
             .master
             .as_ref()
@@ -666,7 +668,7 @@ impl Terminal {
                 pixel_width: 0,
                 pixel_height: 0,
             })?;
-        self.parser.screen_mut().set_size(rows, cols);
+        self.parser.screen_mut().set_size(height, width);
         Ok(())
     }
 

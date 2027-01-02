@@ -60,7 +60,7 @@ fn configure(path: &Path, addr: SocketAddr, theme: &str) -> Result<()> {
 }
 
 fn check_frame(output: &[u8], rows: u16, cols: u16, enabled: bool) -> Result<Vec<String>> {
-    let mut parser = vt100::Parser::new(rows, cols, 0);
+    let mut parser = vt100::Parser::new(rows.try_into()?, cols.try_into()?, 0);
     parser.process(output);
     let screen = parser.screen();
     let physical = screen.rows(0, cols).collect::<Vec<_>>();

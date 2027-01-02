@@ -70,13 +70,11 @@ pub(super) fn validate_changes(topology: &Topology) -> Result<()> {
 
 impl Topology {
     pub fn standing(&self, part: &Part) -> Standing {
-        self.changes.get(&part.id).map_or_else(
-            || {
-                if part.active {
-                    Standing::Active
-                } else {
-                    Standing::Archived
-                }
+        self.changes.get(&part.id).map_or(
+            if part.active {
+                Standing::Active
+            } else {
+                Standing::Archived
             },
             |change| change.standing,
         )

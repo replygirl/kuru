@@ -1303,6 +1303,8 @@ async fn real_pty_welcome_resumes_a_visible_conversation_and_rechecks_a_removed_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof() -> Result<()> {
     kuru_memory::test_support::closing(async {
+        const SURVIVING_PROMPT: &str = "SURVIVING_SESSION_STILL_WORKS";
+        const SURVIVING_REPLY: &str = "COUNTED_SURVIVOR_ANSWER";
         let sandbox = Sandbox::warmed().await?;
         let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
         let first_held = Arc::new(AtomicBool::new(false));
@@ -1336,6 +1338,8 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
                         };
                         let output = if instructions.contains("Phase: deliberate:") {
                             format!("LIVE_PRIVATE_{session}_{actor}")
+                        } else if text.contains(SURVIVING_PROMPT) {
+                            SURVIVING_REPLY.into()
                         } else if text.contains("_FOLLOWUP") {
                             "COUNTED_FOLLOWUP_ANSWER".into()
                         } else {
@@ -1631,9 +1635,11 @@ async fn two_fresh_terminals_share_owner_and_keep_private_sessions_through_eof()
         .await
         .context("normal close did not release its exact presence")??;
         ensure!(drivers.iter().any(|driver| driver.proof == remaining[0].proof));
-        second.submit("SURVIVING_SESSION_STILL_WORKS")?;
+        second.submit(SURVIVING_PROMPT)?;
+        // The first reply and idle hint can still be visible while the
+        // last prompt is only a draft. Require this turn's own reply.
         second.wait_composer_frame(
-            &["SURVIVING_SESSION_STILL_WORKS", "COUNTED_SESSION_ANSWER", "↵ send"],
+            &[SURVIVING_PROMPT, SURVIVING_REPLY, "↵ send"],
             READY_TIMEOUT,
         )?;
         // An abrupt process exit exercises socket EOF rather than Close.
@@ -6069,7 +6075,7 @@ fn real_pty_marker_lines_never_share_a_row_with_the_sentence() -> Result<()> {
             "{event} did not precede {sentence:?}"
         );
     }
-    let mut screen = vt100::Parser::new(35, 120, 0);
+    let mut screen = vt100::Parser::new(35_u16.try_into().unwrap(), 120_u16.try_into().unwrap(), 0);
     screen.process(startup);
     let rows: Vec<String> = screen
         .screen()

@@ -41,7 +41,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, Uid, UpdateKind};
 
@@ -369,8 +369,8 @@ pub struct Processes {
 }
 
 impl Processes {
-    pub fn new(root: &Path) -> Self {
-        let mut system = System::new();
+    pub fn new(root: &Path) -> Result<Self> {
+        let mut system = System::new().context("initialize process census")?;
         let me = sysinfo::get_current_pid().ok().and_then(|pid| {
             system.refresh_processes_specifics(
                 ProcessesToUpdate::Some(&[pid]),
@@ -383,11 +383,11 @@ impl Processes {
                 .process(pid)
                 .and_then(|process| process.user_id().cloned())
         });
-        Self {
+        Ok(Self {
             system,
             root: comparable(root),
             me,
-        }
+        })
     }
 
     /// Every Kuru and Dolt process, as the sampler lists them each tick.
@@ -584,7 +584,7 @@ pub fn round(value: f64) -> f64 {
 /// finished.
 pub struct Observer {
     stop: Arc<AtomicBool>,
-    handle: JoinHandle<Observation>,
+    handle: JoinHandle<Result<Observation>>,
 }
 
 impl Observer {
@@ -606,9 +606,11 @@ impl Observer {
         Self { stop, handle }
     }
 
-    pub fn finish(self) -> Observation {
+    pub fn finish(self) -> Result<Observation> {
         self.stop.store(true, Ordering::SeqCst);
-        self.handle.join().unwrap_or_default()
+        self.handle
+            .join()
+            .map_err(|_| anyhow::anyhow!("open-time observer panicked"))?
     }
 }
 
@@ -619,8 +621,8 @@ fn sample(
     epoch: Instant,
     interval: Duration,
     stop: &AtomicBool,
-) -> Observation {
-    let mut processes = Processes::new(root);
+) -> Result<Observation> {
+    let mut processes = Processes::new(root)?;
     let mut open: HashMap<u32, ProcessSpan> = HashMap::new();
     let mut files: HashMap<String, FileSpan> = HashMap::new();
     let mut observation = Observation {
@@ -743,7 +745,7 @@ fn sample(
     } else {
         round(millis(cost) / observation.ticks as f64)
     };
-    observation
+    Ok(observation)
 }
 
 /// List `directory` and record every name under `prefix` by its [`key`],

@@ -222,7 +222,7 @@ async fn a_process_still_running_from_the_root_is_a_bounded_failure() {
     let mut input = child.stdin.take().unwrap();
     input.write_all(b"held").await.unwrap();
     let services = root_path.join("services");
-    let mut processes = Processes::new(&root_path);
+    let mut processes = Processes::new(&root_path).unwrap();
     let error = wait_retired(
         &mut processes,
         &services,

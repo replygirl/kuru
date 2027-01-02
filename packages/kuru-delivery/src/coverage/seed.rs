@@ -3,9 +3,9 @@
 //! A partition still compiles into a fresh target. Before its first build it
 //! may import cached artifacts of non-workspace packages from a restored seed,
 //! so Cargo can reuse dependency units it judges fresh and rebuilds anything
-//! else. Only `debug/{deps,build,.fingerprint}` entries named
-//! `<stem>-<16 hex>` whose stem is not a workspace package or crate are
-//! accepted; links, raw profiles, private state and malformed entries are
+//! else. Cargo 1.100+ groups units under `debug/build/<package>/<16 hex>`.
+//! Older seeds use `<stem>-<16 hex>` under `deps`, `build` or `.fingerprint`.
+//! Workspace outputs, links, raw profiles, private state and malformed entries are
 //! refused and counted. An absent, evicted or unreadable seed only makes the
 //! build slower: an entry that cannot be read or moved is counted as an `io`
 //! refusal, any partial copy is removed, and Cargo rebuilds what is missing.
@@ -27,7 +27,11 @@ const SEEDED: [&str; 3] = [".fingerprint", "build", "deps"];
 const DEPS_EXTENSIONS: [&str; 10] = [
     "a", "d", "dll", "dylib", "exp", "lib", "pdb", "rlib", "rmeta", "so",
 ];
-const PRIVATE: [&str; 2] = ["kuru-shard-state", "kuru-test-supervisors"];
+const PRIVATE: [&str; 3] = [
+    "kuru-shard-state",
+    "kuru-test-supervisors",
+    "kuru-test-templates",
+];
 const PARTIAL: &str = ".kuru-seed-partial";
 
 /// Why a seed entry was not transferred.
@@ -78,6 +82,13 @@ pub fn workspace_names<'a>(names: impl IntoIterator<Item = &'a str>) -> BTreeSet
         .collect()
 }
 
+fn unit_hash(hash: &str) -> bool {
+    hash.len() == 16
+        && hash
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
 /// Split `<stem>-<16 hex>[.ext...]`.
 fn parse_entry(name: &str) -> Option<(&str, Option<&str>)> {
     let (stem, rest) = name.rsplit_once('-')?;
@@ -85,43 +96,54 @@ fn parse_entry(name: &str) -> Option<(&str, Option<&str>)> {
         Some((hash, extension)) => (hash, Some(extension)),
         None => (rest, None),
     };
-    (!stem.is_empty()
-        && hash.len() == 16
-        && hash
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
-    .then_some((stem, extension))
+    (!stem.is_empty() && unit_hash(hash)).then_some((stem, extension))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Entry {
+    File,
+    Directory,
+    Package,
+    Unit,
+    Member,
 }
 
 /// Classify one entry of `debug/<kind>` by its name alone.
-fn classify(kind: &str, name: &str, workspace: &BTreeSet<String>) -> Result<(), Refusal> {
-    let Some((stem, extension)) = parse_entry(name) else {
-        return Err(if name.ends_with(".profraw") {
-            Refusal::Profile
-        } else if PRIVATE.contains(&name) {
-            Refusal::Private
-        } else {
-            Refusal::Shape
-        });
-    };
+fn classify(kind: &str, name: &str, workspace: &BTreeSet<String>) -> Result<Entry, Refusal> {
+    if PRIVATE.contains(&name) {
+        return Err(Refusal::Private);
+    }
+    if name.ends_with(".profraw") {
+        return Err(Refusal::Profile);
+    }
+    let parsed = parse_entry(name);
+    let stem = parsed.map_or(name, |(stem, _)| stem);
     let underscored = stem.replace('-', "_");
     let unprefixed = underscored.strip_prefix("lib");
-    if workspace.contains(stem)
+    if workspace.contains(name)
+        || workspace.contains(stem)
         || workspace.contains(&underscored)
         || unprefixed.is_some_and(|stem| workspace.contains(stem))
     {
         return Err(Refusal::Workspace);
     }
-    match (kind, extension) {
-        ("deps", Some(extension))
+    match (kind, parsed) {
+        ("deps", Some((_, Some(extension))))
             if extension
                 .split('.')
                 .all(|part| DEPS_EXTENSIONS.contains(&part)) =>
         {
-            Ok(())
+            Ok(Entry::File)
         }
-        ("build" | ".fingerprint", None) => Ok(()),
-        (_, Some(extension)) if extension.ends_with("profraw") => Err(Refusal::Profile),
+        ("build" | ".fingerprint", Some((_, None))) => Ok(Entry::Directory),
+        ("build", None)
+            if !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) =>
+        {
+            Ok(Entry::Package)
+        }
         _ => Err(Refusal::Shape),
     }
 }
@@ -129,7 +151,7 @@ fn classify(kind: &str, name: &str, workspace: &BTreeSet<String>) -> Result<(), 
 /// Inspect an accepted entry without following links: every descendant must
 /// be a regular file or directory, with no raw profile or private name.
 /// Returns its total file bytes.
-fn inspect(path: &Path, expect_directory: bool) -> Result<u64, Refusal> {
+fn inspect(path: &Path, expected: Entry) -> Result<u64, Refusal> {
     let metadata = fs::symlink_metadata(path).map_err(|_| Refusal::Shape)?;
     let file_type = metadata.file_type();
     if file_type.is_symlink() || is_reparse_point(&metadata) {
@@ -142,24 +164,44 @@ fn inspect(path: &Path, expect_directory: bool) -> Result<u64, Refusal> {
     if name.ends_with(".profraw") {
         return Err(Refusal::Profile);
     }
-    if !expect_directory {
-        return if file_type.is_file() {
-            Ok(metadata.len())
-        } else {
-            Err(Refusal::Shape)
-        };
+    if file_type.is_file() && matches!(expected, Entry::File | Entry::Member) {
+        return Ok(metadata.len());
     }
-    if !file_type.is_dir() {
+    if !file_type.is_dir() || expected == Entry::File {
         return Err(Refusal::Shape);
     }
     let mut bytes = 0_u64;
+    let mut units = false;
+    let mut fingerprint = false;
+    let mut output = false;
     for entry in fs::read_dir(path).map_err(|_| Refusal::Shape)? {
         let entry = entry.map_err(|_| Refusal::Shape)?;
-        let child = entry.path();
-        let child_type = fs::symlink_metadata(&child)
-            .map_err(|_| Refusal::Shape)?
-            .file_type();
-        bytes = bytes.saturating_add(inspect(&child, child_type.is_dir())?);
+        let name = entry.file_name();
+        let child = match expected {
+            Entry::Package => {
+                if !name.to_str().is_some_and(unit_hash) {
+                    return Err(Refusal::Shape);
+                }
+                units = true;
+                Entry::Unit
+            }
+            Entry::Unit => {
+                match name.to_str() {
+                    Some("fingerprint") => fingerprint = true,
+                    Some("out") => output = true,
+                    Some("run") => {}
+                    _ => return Err(Refusal::Shape),
+                }
+                Entry::Directory
+            }
+            _ => Entry::Member,
+        };
+        bytes = bytes.saturating_add(inspect(&entry.path(), child)?);
+    }
+    if (expected == Entry::Package && !units)
+        || (expected == Entry::Unit && !(fingerprint && output))
+    {
+        return Err(Refusal::Shape);
     }
     Ok(bytes)
 }
@@ -310,7 +352,7 @@ fn transfer(from: &Path, to: &Path, workspace: &BTreeSet<String>) -> SeedReport 
                 continue;
             };
             let accepted =
-                classify(kind, text, workspace).and_then(|()| inspect(&source, kind != "deps"));
+                classify(kind, text, workspace).and_then(|entry| inspect(&source, entry));
             let bytes = match accepted {
                 Ok(bytes) => bytes,
                 Err(reason) => {
@@ -523,6 +565,57 @@ mod tests {
     }
 
     #[test]
+    fn package_units_round_trip_without_workspace_or_private_outputs() {
+        let temp = TempDir::new().unwrap();
+        let target = temp.path().join("target");
+        let seed = temp.path().join("seed");
+        let fresh = temp.path().join("fresh");
+        let build = target.join("debug/build");
+        let accepted = [
+            format!("proc-macro2/{HASH}/fingerprint/lib-proc_macro2"),
+            format!("proc-macro2/{HASH}/out/libproc_macro2-{HASH}.rlib"),
+            "proc-macro2/abcdefabcdef1234/fingerprint/build-script-build".into(),
+            "proc-macro2/abcdefabcdef1234/out/build_script_build.exe".into(),
+            "proc-macro2/abcdefabcdef1234/run/output".into(),
+        ];
+        for path in &accepted {
+            file(&build.join(path), b"dep");
+        }
+        for path in [
+            format!("kuru-memory/{HASH}/out/kuru-memory"),
+            format!("kuru_core/{HASH}/fingerprint/lib-kuru_core"),
+            format!("libkuru_memory/{HASH}/out/libkuru_memory-{HASH}.rlib"),
+            format!("serde/{HASH}/out/hidden.profraw"),
+            format!("cc/{HASH}/run/kuru-test-supervisors/current.json"),
+            format!("zip/{HASH}/out/kuru-test-templates/store"),
+            format!("log/{HASH}/fingerprint/kuru-shard-state/data"),
+            format!("bad.name/{HASH}/out/x"),
+            "wrong/0123456789abcdef0/out/x".into(),
+            format!("extra/{HASH}/other/x"),
+            format!("partial/{HASH}/out/x"),
+            format!("not-a-dir/{HASH}"),
+        ] {
+            file(&build.join(path), b"refuse");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(build.join("proc-macro2"), build.join("linked")).unwrap();
+
+        let saved = export(&target, &seed, &workspace()).unwrap();
+        assert_eq!(saved.transferred.entries, 1);
+        assert_eq!(saved.transferred.bytes, 15);
+        assert_eq!(saved.refused["workspace"], 3);
+        assert_eq!(saved.refused["private"], 3);
+        assert_eq!(saved.refused["profile"], 1);
+        assert_eq!(saved.refused["shape"], 5);
+        #[cfg(unix)]
+        assert_eq!(saved.refused["symlink"], 1);
+        let restored = import(&seed, &fresh, &workspace()).unwrap().unwrap();
+        assert_eq!(restored.transferred, saved.transferred);
+        assert!(restored.refused.is_empty());
+        assert_eq!(names(&fresh.join("debug/build")), BTreeSet::from(accepted));
+    }
+
+    #[test]
     fn absent_seeds_are_misses_and_links_are_refused() {
         let temp = TempDir::new().unwrap();
         let target = temp.path().join("target");
@@ -687,7 +780,7 @@ mod tests {
         // `libc` is a dependency, not the workspace crate `c`.
         assert_eq!(
             classify("deps", &format!("libc-{HASH}.rlib"), &workspace),
-            Ok(())
+            Ok(Entry::File)
         );
         assert_eq!(
             classify("deps", &format!("libkuru_memory-{HASH}.rmeta"), &workspace),

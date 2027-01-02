@@ -63,7 +63,7 @@ static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[test]
 fn composer_coordinates_use_physical_rows_after_conpty_autowrap() {
-    let mut parser = vt100::Parser::new(6, 20, 0);
+    let mut parser = vt100::Parser::new(6_u16.try_into().unwrap(), 20_u16.try_into().unwrap(), 0);
     // A full-width grid causes autowrap rather than explicit row separators.
     parser.process("x".repeat(60).as_bytes());
     parser.process(" › focus draft      footer\x1b[?25l".as_bytes());

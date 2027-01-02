@@ -572,7 +572,7 @@ fn load() -> Option<[f64; 3]> {
     if cfg!(windows) {
         return None;
     }
-    let load = sysinfo::System::load_average();
+    let load = sysinfo::System::load_average().ok()?;
     Some([load.one, load.five, load.fifteen])
 }
 
@@ -654,7 +654,7 @@ impl Series<'_> {
         let observer = Observer::start(&scratch.root, watched, prior, epoch, self.options.interval);
         let finished = launch::run(&launch, epoch, self.options.run_bound).await;
         self.previous_exit = Some(Instant::now());
-        let observation = observer.finish();
+        let observation = observer.finish()?;
         let finished = finished?;
         let census_after = census::take(&mut self.processes, &self.root).await;
         let load_after = load();
@@ -888,7 +888,10 @@ async fn measure(
             arch: std::env::consts::ARCH,
             cpus: std::thread::available_parallelism().map_or(1, usize::from),
         },
-        processes: Processes::new(root),
+        processes: match Processes::new(root) {
+            Ok(processes) => processes,
+            Err(error) => return Measured::stopped(error),
+        },
         previous_exit: None,
         records: Vec::new(),
         sink,

@@ -8,7 +8,7 @@ pub(super) enum PlanArg<'a> {
 }
 
 /// `EXPLAIN PLAN` for `sql` with `args` bound through sqlx as production
-/// binds them. Dolt 2.3.5 prepares `EXPLAIN` with zero parameters and has
+/// binds them. Dolt 2.3.5 prepared `EXPLAIN` with zero parameters and had
 /// no `EXPLAIN` for an executed statement, so the bound values reach the
 /// planner as session variables set by one bound `SET`, in place of each
 /// `?`. A `LIMIT ?` takes its integer literally: Dolt refuses a variable
@@ -188,6 +188,22 @@ async fn session_access_plans() -> Result<()> {
                 &format!("[{node}, {node}]"),
             ],
         )?;
+    }
+    for version in [1, migrations::CURRENT_VERSION] {
+        let plan = explain_bound(pool, MemoryStore::history_query(version), &[NS, Int(12)]).await?;
+        require_plan(
+            &plan,
+            &[
+                "index: [messages.namespace,messages.sequence]",
+                &format!("[{namespace}, {namespace}]"),
+                "reverse: true",
+                "Limit(12)",
+            ],
+        )?;
+        ensure!(
+            !plan.contains("TopN") && !plan.contains("Sort("),
+            "whole-namespace sort\n{plan}"
+        );
     }
     for (sql, args, sequence) in [
         (q::HISTORY_COUNT, &[NS, ID][..], ""),

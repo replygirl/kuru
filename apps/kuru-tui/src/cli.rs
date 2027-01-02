@@ -442,42 +442,15 @@ fn shell_support_output(command: &Command) -> Result<Vec<u8>> {
     Ok(output)
 }
 
-/// Process-launching audit (AGENTS.md: "audit new process-launching
-/// dependencies and consumer call sites instead of claiming isolation across
-/// arbitrary spawn mechanisms"), against `usage-cli` 6.11.1 as published:
-///
-/// - `usage::sh::sh` (tries `sh -c` first on every platform, falling back to
-///   `cmd /c` only on Windows and only when `sh` itself is not found) runs
-///   behind `usage_cli::complete_answer` only when a `SpecComplete.run` is
-///   `Some(_)` (`usage-cli/src/cli/complete_word.rs`, `if let Some(run) =
-///   &complete.run`). `usage-lib`'s `From<&clap::Command> for Spec`
-///   conversion (`usage-lib/src/spec/cmd.rs`, the arg/flag loop building
-///   `spec.complete`) only ever sets `name` and `type_` from
-///   `clap::ValueHint`; `run` is left at its `Default` (`None`) for every
-///   entry. `usage_spec()` below is exactly that conversion, so no
-///   `SpecComplete` it produces can ever carry a `run` script — this path is
-///   statically unreachable here, not merely unexercised.
-/// - `std::process::Command` at `usage-cli/src/cli/exec.rs:92` and
-///   `cli/shell.rs:133` belong to `usage-cli`'s own `exec`/`shell`
-///   subcommands (`Cli::Exec`, `Cli::Shell`), reachable only through
-///   `usage_cli::Cli`'s own arg dispatch (`Cli::run`/`Cli::parse_from`).
-///   Kuru never imports `usage_cli::Cli` and never calls `usage_cli::run`;
-///   the only `usage_cli` symbol referenced anywhere in this crate is
-///   `complete_answer` itself (grepped: `usage_cli::` appears exactly once,
-///   at its call site below).
-/// - The Unix-only `exec` crate (`[target.'cfg(unix)'.dependencies]` in
-///   `usage-cli`'s Cargo.toml) has no call site under its `src/` at all as
-///   published — `exec::` never appears in its source, only the crate's own
-///   local `mod exec` (the module above, an unrelated name collision). It
-///   appears to be a vestigial manifest entry upstream; either way nothing
-///   in `usage-cli`'s compiled surface invokes it.
-/// - `env_logger`'s `Builder::init()` call lives only in `usage-cli`'s
-///   `[[bin]] usage` target (`src/main.rs`), which is never built when
-///   `usage-cli` is consumed as a library dependency, as Kuru does.
-///
-/// Net: the only process this call path can start is Kuru's own re-exec of
-/// itself through the shell-installed completion script, never a subprocess
-/// `usage-cli` spawns on Kuru's behalf.
+/// Process-launching audit for `usage-cli` 8.0.0. Kuru calls only
+/// `complete_answer` (`cli/complete_word.rs`) with its own clap-derived spec.
+/// The library can invoke a shell for a `run` completer or launch an external
+/// delegate via `complete_delegate`. The clap conversion in `usage-lib`
+/// (`spec/cmd.rs`) sets only the name and type of each completer. It also
+/// leaves mounts empty and choices static. The test below checks those
+/// properties at every command, including the root. The upstream CLI's
+/// exec, shell and MCP handlers require its own dispatch, which Kuru never
+/// calls. The installed shell script invokes Kuru itself for each request.
 fn native_completion_answer_output(
     request: &usage_argv::complete::CompletionRequest,
 ) -> Result<Vec<u8>> {
@@ -546,16 +519,54 @@ mod shell_support_tests {
             ])
             .unwrap()
         };
-        for shell in ["bash", "fish", "zsh", "powershell"] {
+        // Bash inserts an escaped word. Zsh separates display from insertion,
+        // while Fish and PowerShell use the literal value in the first field.
+        for (shell, expected) in [
+            ("bash", r"équipe\ d\'amis"),
+            ("fish", "équipe d'amis\tUnicode choice"),
+            ("zsh", "équipe d'amis\tUnicode choice\t'équipe d'\\''amis'"),
+            (
+                "powershell",
+                "équipe d'amis\tUnicode choice\téquipe d'amis\tvalue",
+            ),
+        ] {
             let output = usage_argv::complete::render_request(&candidates(), &request(shell));
-            assert!(output.contains("équipe d'amis"), "{shell}: {output}");
-            if shell != "bash" {
-                assert!(output.contains("Unicode choice"), "{shell}: {output}");
+            assert_eq!(output.lines().nth(1), Some(expected), "{shell}: {output}");
+        }
+    }
+
+    #[test]
+    fn native_completion_has_no_executable_spec_entries() {
+        fn static_completer(entry: &usage::SpecComplete) -> bool {
+            entry.run.is_none() && entry.delegate.is_none()
+        }
+
+        fn check(command: &usage::SpecCommand) {
+            assert!(command.mounts.is_empty(), "{}", command.name);
+            assert!(
+                command.complete.values().all(static_completer),
+                "{}",
+                command.name
+            );
+            let flag_args = command.flags.iter().filter_map(|flag| flag.arg.as_ref());
+            for arg in command.args.iter().chain(flag_args) {
+                assert!(
+                    arg.choices
+                        .as_ref()
+                        .and_then(|choices| choices.run())
+                        .is_none(),
+                    "{}",
+                    arg.name
+                );
             }
-            if shell == "zsh" {
-                assert!(output.contains("'équipe d'\\''amis'"), "{output}");
+            for subcommand in command.subcommands.values() {
+                check(subcommand);
             }
         }
+
+        let spec = usage_spec();
+        assert!(spec.complete.values().all(static_completer));
+        check(&spec.cmd);
     }
 
     #[test]

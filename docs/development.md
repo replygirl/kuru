@@ -12,7 +12,7 @@ real candidate. See [release signing and Homebrew](release.md#native-signing-set
 
 For full maintainer setup use mise 2026.12.23 or newer so locked npm tasks
 recognize the checksum option. CI uses 2027.1.0.
-Install pinned tooling with `mise install`, then run `mise run setup`. Rust 1.99.0
+Install pinned tooling with `mise install`, then run `mise run setup`. Rust 1.101.0
 is declared in both mise and rust-toolchain.toml. Cargo.lock pins runtime
 transitives. The [dependency audit](dependencies.md) records latest stable
 versions and the exact upstream constraints on transitive updates. mise.lock contains platform-specific tool URLs and checksums.
@@ -375,9 +375,10 @@ mapped and the most covered lines of any of its instantiations. Summed profiles
 cannot be recombined from per-file LCOV, so each partition also writes
 `coverage-lines.json`: every instantiation's source file, name, group location
 and mapped and covered lines, derived from its full `llvm-cov export` JSON with
-a port of llvm-cov's line statistics (originally LLVM 22.1.8; the Rust 1.99 toolchain supplies LLVM 23.1.1). Before its receipt is written the partition runs
+a port of llvm-cov's line statistics from LLVM 22.1.8. Rust 1.101 ships
+LLVM 23.1.8. Before writing its receipt, the partition runs
 cargo-llvm-cov's `--json --summary-only` report over the same profiles and
-requires the export to reproduce it exactly, per file and in total; a mismatch
+requires the export to reproduce it exactly, per file and in total. A mismatch
 fails the partition, names the first mismatching files and keeps the summary in
 its diagnostics. The receipt carries the export's digest and self-checked
 totals. Every cargo-llvm-cov report re-merges the target's raw profiles, so the
@@ -1700,7 +1701,7 @@ otherwise it prints and asserts a not-run result. Setting
 `KURU_ENGINE_CONTRACT_REQUIRE_CROSS_OS=1` turns that not-run result into a
 failure, for a job that consumes such a capture.
 
-Development and test builds optimize the pinned SHA-2 0.11.0 dependency to
+Development and test builds optimize the pinned SHA-2 0.11.3 dependency to
 keep full-executable verification responsive. Update the workspace profile
 selector alongside any SHA-2 version change.
 
@@ -1793,13 +1794,13 @@ macro-generated exceptions or flags supplied outside the repository.
 ## Lint configuration and Windows-target lint
 
 The root `clippy.toml` is the workspace's only Clippy configuration. Clippy
-1.99.0 searches `CLIPPY_CONF_DIR`, else the package directory, and walks up to
+1.101.0 searches `CLIPPY_CONF_DIR`, else the package directory, and walks up to
 the first directory holding `clippy.toml` or `.clippy.toml`
-([Clippy 1.99.0 configuration](https://github.com/rust-lang/rust/blob/1.99.0/src/tools/clippy/book/src/configuration.md)).
+([Clippy 1.101.0 configuration](https://github.com/rust-lang/rust/blob/1.101.0/src/tools/clippy/book/src/configuration.md)).
 A package-level file would therefore replace the root file and drop its bans.
 
 The file bans methods through
-[`disallowed-methods`](https://rust-lang.github.io/rust-clippy/rust-1.98.0/index.html#disallowed_methods).
+[`disallowed-methods`](https://rust-lang.github.io/rust-clippy/rust-1.101.0/index.html#disallowed_methods).
 Every entry carries a `reason` that names the safe alternative. The first bans
 cover thread-scoped and ad hoc global tracing subscriber installation:
 
@@ -1850,7 +1851,7 @@ on Unix skips them. Every package with such code owns a `lint:windows` task. It
 runs Clippy for `x86_64-pc-windows-msvc` with warnings as errors, and the root
 `lint:windows` aggregates those tasks. Install the target first with
 `mise run setup`, or with
-`rustup target add x86_64-pc-windows-msvc --toolchain 1.99.0`.
+`rustup target add x86_64-pc-windows-msvc --toolchain 1.101.0`.
 
 Off Windows, the tasks point `CC_x86_64_pc_windows_msvc` and
 `AR_x86_64_pc_windows_msvc` at stand-ins in `packages/kuru-delivery/support`.
@@ -2536,7 +2537,12 @@ configuration and lockfile. The native test workflow also includes the
 shard's test-profile debug setting. Profile or feature edits can publish
 a fresh seed even when Cargo.lock stays unchanged. The OS and mode prefix
 still allows partial reuse. Before the first build the orchestrator imports
-only allow-listed outputs of non-workspace dependencies. It never imports workspace
+only allow-listed outputs of non-workspace dependencies. With Cargo 1.101,
+the seed groups each package's units under `debug/build/<package>/<16 hex>`.
+Each unit needs `fingerprint` and `out` directories and may include `run`.
+One malformed unit excludes the entire package. Older seeds can still supply
+hash-suffixed entries under `deps`, `build` and `.fingerprint`.
+The orchestrator never imports workspace
 crate artifacts, raw profiles, shard state, supervisor snapshots, links or any
 other entry, and Cargo's own fingerprints rebuild anything stale. On `main`,
 partition 1 exports the seed with the same allow-list after its receipt is
@@ -3804,7 +3810,12 @@ enabled by package test tasks and their dev-dependency edges, so ordinary Cargo
 builds do not include it.
 Runtime/TUI test tasks depend on those fixtures. `mise run //packages/kuru-memory:prefetch` extracts and verifies
 the embedded engine into the shared test cache, then builds or verifies this
-build's store template beside it. Its build dependency prepares
+build's store template beside the supervisor snapshot in the Cargo profile.
+Tests resolve that profile from Cargo's `build/<package>/<16 hex>/out`
+directory, the older `deps` layout or a binary directly in the profile.
+The ordinary suites require the prepared snapshot. Coverage clears the
+snapshot setting and uses the supervisor in its own instrumented profile.
+The prefetch task's build dependency prepares
 the archive as described above, downloading it only when needed and permitted.
 Cold-cache tests
 also exercise first offline extraction, so a populated cache is not a runtime

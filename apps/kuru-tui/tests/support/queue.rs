@@ -973,7 +973,7 @@ async fn mode_round_trip(case: ModeCase) -> Result<()> {
     )?;
     let screen = terminal.frame();
     let answer_column = screen
-        .rows(0, screen.size().1)
+        .rows(0, screen.size().1.get())
         .filter_map(|line| {
             let (_, right) = line.split_once('│')?;
             let answer = right.trim_start().split("  ").next()?;

@@ -133,7 +133,7 @@ jobs:
         run: time cospec --version
       - name: Install coverage components
         if: env.KURU_NATIVE_MODE == 'instrumented'
-        run: rustup component add llvm-tools-preview --toolchain 1.99.0
+        run: rustup component add llvm-tools-preview --toolchain 1.101.0
       - name: Install package-owned test tools
         run: mise run //packages/kuru-delivery:setup:test-tools
       - name: Install Ubuntu native secret-store fixture tools
@@ -522,7 +522,7 @@ jobs:
       - name: Lint native macOS Rust
         if: runner.os == 'macOS' && inputs.artifact-prefix == 'ci'
         run: |
-          rustup component add clippy --toolchain 1.99.0
+          rustup component add clippy --toolchain 1.101.0
           mise run lint:rust
       - name: Install package-owned test tools
         run: mise run //packages/kuru-delivery:setup:test-tools

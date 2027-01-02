@@ -3074,6 +3074,17 @@ impl MemoryStore {
                 .context("historical memory reader validation deadline exceeded")?
         }
     }
+    // Dolt 2.9.1 can apply an outer ascending sort before a derived table's
+    // descending LIMIT. Select the newest suffix directly from the namespace
+    // index. All three readers reverse only those bounded rows for display.
+    fn history_query(version: i32) -> &'static str {
+        if version >= 3 {
+            "SELECT sequence, role, content_format, content FROM messages WHERE namespace = ? ORDER BY namespace DESC, sequence DESC LIMIT ?"
+        } else {
+            "SELECT sequence, role, content FROM messages WHERE namespace = ? ORDER BY namespace DESC, sequence DESC LIMIT ?"
+        }
+    }
+
     pub async fn history(&self, namespace: &str, limit: usize) -> Result<Vec<Message>> {
         identifier("namespace", namespace, 1024)?;
         // Candidate branches can intentionally retain an older schema after
@@ -3081,14 +3092,9 @@ impl MemoryStore {
         // need the version-dispatched reader check before their query.
         let version = self.schema_version().await?;
         let limit = i64::try_from(limit).context("history limit exceeds integer range")?;
-        let query = if version >= 3 {
-            "SELECT sequence, role, content_format, content FROM (SELECT sequence, role, content_format, content FROM messages WHERE namespace = ? ORDER BY sequence DESC LIMIT ?) AS recent ORDER BY sequence"
-        } else {
-            "SELECT sequence, role, content FROM (SELECT sequence, role, content FROM messages WHERE namespace = ? ORDER BY sequence DESC LIMIT ?) AS recent ORDER BY sequence"
-        };
         let rows = crate::pool::within(
             QUERY_TIMEOUT,
-            sqlx::query(query)
+            sqlx::query(Self::history_query(version))
                 .bind(namespace.as_bytes())
                 .bind(limit)
                 .fetch_all(self.pool.as_ref()),
@@ -3096,6 +3102,7 @@ impl MemoryStore {
         .await
         .context("memory read deadline exceeded")??;
         rows.into_iter()
+            .rev()
             .map(|row| {
                 let sequence: i64 = row.try_get("sequence")?;
                 let role = String::from_utf8(row.try_get::<Vec<u8>, _>("role")?)?;
@@ -3124,11 +3131,6 @@ impl MemoryStore {
         identifier("namespace", namespace, 1024)?;
         let version = self.schema_version().await?;
         let limit = i64::try_from(limit).context("history limit exceeds integer range")?;
-        let query = if version >= 3 {
-            "SELECT sequence, role, content_format, content FROM (SELECT sequence, role, content_format, content FROM messages WHERE namespace = ? ORDER BY sequence DESC LIMIT ?) AS recent ORDER BY sequence"
-        } else {
-            "SELECT sequence, role, content FROM (SELECT sequence, role, content FROM messages WHERE namespace = ? ORDER BY sequence DESC LIMIT ?) AS recent ORDER BY sequence"
-        };
         // Keep count and suffix in one branch-pinned read transaction. It is a
         // short snapshot query only; provider work never holds it.
         let mut transaction = self.pool.begin().await?;
@@ -3142,7 +3144,7 @@ impl MemoryStore {
         .context("memory history count deadline exceeded")??;
         let rows = crate::pool::within(
             QUERY_TIMEOUT,
-            sqlx::query(query)
+            sqlx::query(Self::history_query(version))
                 .bind(namespace.as_bytes())
                 .bind(limit)
                 .fetch_all(Observed(&mut transaction)),
@@ -3152,6 +3154,7 @@ impl MemoryStore {
         transaction.commit().await?;
         let messages = rows
             .into_iter()
+            .rev()
             .map(|row| {
                 let sequence: i64 = row.try_get("sequence")?;
                 let role = String::from_utf8(row.try_get::<Vec<u8>, _>("role")?)?;
@@ -4021,13 +4024,11 @@ impl MemoryStore {
         let version = self.schema_version().await?;
         let limit = i64::try_from(limit).context("notes limit exceeds integer range")?;
         let query = if version >= migrations::EPISODE_VERSION {
-            "SELECT sequence, session_id, role, content_format, content, item_origin, derived FROM (SELECT sequence, session_id, role, content_format, content, item_origin, derived FROM messages WHERE namespace = ? ORDER BY sequence DESC LIMIT ?) AS recent ORDER BY sequence"
+            "SELECT sequence, session_id, role, content_format, content, item_origin, derived FROM messages WHERE namespace = ? ORDER BY namespace DESC, sequence DESC LIMIT ?"
         } else if version >= migrations::ITEM_VERSION {
-            "SELECT sequence, role, content_format, content, item_origin FROM (SELECT sequence, role, content_format, content, item_origin FROM messages WHERE namespace = ? ORDER BY sequence DESC LIMIT ?) AS recent ORDER BY sequence"
-        } else if version >= 3 {
-            "SELECT sequence, role, content_format, content FROM (SELECT sequence, role, content_format, content FROM messages WHERE namespace = ? ORDER BY sequence DESC LIMIT ?) AS recent ORDER BY sequence"
+            "SELECT sequence, role, content_format, content, item_origin FROM messages WHERE namespace = ? ORDER BY namespace DESC, sequence DESC LIMIT ?"
         } else {
-            "SELECT sequence, role, content FROM (SELECT sequence, role, content FROM messages WHERE namespace = ? ORDER BY sequence DESC LIMIT ?) AS recent ORDER BY sequence"
+            Self::history_query(version)
         };
         let rows = crate::pool::within(
             QUERY_TIMEOUT,
@@ -4039,6 +4040,7 @@ impl MemoryStore {
         .await
         .context("memory read deadline exceeded")??;
         rows.into_iter()
+            .rev()
             .map(|row| items::decode(&self.pool.values, namespace, row, version))
             .collect()
     }
@@ -9242,6 +9244,16 @@ async fn preserve_unready_stage(
     Ok(())
 }
 
+/// Exclusive end of a VARBINARY prefix range. Compare raw columns against
+/// the bounds so unrelated binary rows never pass through text functions.
+/// Empty and all-0xFF prefixes have no finite upper bound.
+fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
+    let last = prefix.iter().rposition(|byte| *byte != u8::MAX)?;
+    let mut end = prefix[..=last].to_vec();
+    end[last] += 1;
+    Some(end)
+}
+
 pub(crate) fn identifier(label: &str, value: &str, maximum: usize) -> Result<()> {
     ensure!(!value.trim().is_empty(), "{label} must not be empty");
     ensure!(value.len() <= maximum, "{label} exceeds {maximum} bytes");
@@ -9467,16 +9479,7 @@ pub(crate) fn test_supervisor() -> Result<PathBuf> {
         return Ok(snapshot);
     }
     let executable = std::env::current_exe()?;
-    let parent = executable
-        .parent()
-        .context("test executable has no parent")?;
-    let directory = if parent.file_name().is_some_and(|name| name == "deps") {
-        parent
-            .parent()
-            .context("test executable has no build directory")?
-    } else {
-        parent
-    };
+    let directory = crate::test_support::profile(&executable)?;
     let helper = directory.join(if cfg!(windows) {
         "kuru-memory.exe"
     } else {
@@ -13482,6 +13485,14 @@ mod tests {
             .bind("{\"released\":true,\"emoji\":\"🙂\"}")
             .execute(pool.as_ref())
             .await?;
+        // Even inside the file-backed mode range, unrelated binary keys
+        // must remain opaque to the topology migration and mode inventory.
+        for tail in [b"\xff/other".as_slice(), b"x/MEMBERSHIP", b"x/membership "] {
+            sqlx::query("INSERT INTO state (`key`, value) VALUES (?, '{}')")
+                .bind([format!("{scope}/@").as_bytes(), tail].concat())
+                .execute(pool.as_ref())
+                .await?;
+        }
         let operation = Uuid::new_v4().hyphenated().to_string();
         sqlx::query("INSERT INTO operations (id, label) VALUES (?, ?)")
             .bind(&operation)
@@ -13547,6 +13558,7 @@ mod tests {
             migrations::CURRENT_VERSION
         );
         let first = store.revision().await?;
+        assert_eq!(layout::stored_modes(&store, &first).await?, Mode::ALL);
         let legacy = store.revision_record(&base, true).await?;
         assert_eq!(legacy.revision.provenance, RevisionSource::Unrecorded);
         assert_eq!(legacy.revision.message, "released v1 payload");

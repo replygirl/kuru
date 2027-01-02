@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
-  "version": "2.3.5",
-  "upstream_commit": "ad65af6cc937d10fa3c88e2041fed4325968b581",
+  "version": "2.9.1",
+  "upstream_commit": "2ed0f350835d77d1091a6da1a8e03649576549d4",
   "assets": [
     {
       "target": "aarch64-apple-darwin",
@@ -9,14 +9,14 @@
       "format": "tar.gz",
       "executable_name": "dolt",
       "provenance": "upstream",
-      "url": "https://github.com/dolthub/dolt/releases/download/v2.3.5/dolt-darwin-arm64.tar.gz",
-      "compressed_bytes": 41170527,
-      "archive_sha256": "ad1e3770accbb7e8a059069228ead22bdf6f2759131212451b44f518661b8e40",
-      "expanded_bytes": 120217600,
-      "executable_bytes": 118995762,
-      "executable_sha256": "c10dde6445c4e0a24335ccdc053640ad6427b2181235df243689c02aadf3c8bc",
-      "license_bytes": 1212811,
-      "license_sha256": "2598089ca4e9c23a7a11b330952a37f51360f2db06dfdb7d699de1bca1371386"
+      "url": "https://github.com/dolthub/dolt/releases/download/v2.9.1/dolt-darwin-arm64.tar.gz",
+      "compressed_bytes": 41782429,
+      "archive_sha256": "9774d944d6a36cafba581b5a34657985da1833e1e85888bee37dee534421c1e0",
+      "expanded_bytes": 120729600,
+      "executable_bytes": 119505202,
+      "executable_sha256": "5fd080dfdf7dd09a025e1c59986f2ea2a6c84c6be7bf6aa19852b48906292466",
+      "license_bytes": 1216684,
+      "license_sha256": "1fb2657825bb1e5090358dad79335eb564add5240f018813a4ab4335e73396f1"
     },
     {
       "target": "aarch64-unknown-linux-gnu",
@@ -24,14 +24,14 @@
       "format": "tar.gz",
       "executable_name": "dolt",
       "provenance": "upstream",
-      "url": "https://github.com/dolthub/dolt/releases/download/v2.3.5/dolt-linux-arm64.tar.gz",
-      "compressed_bytes": 40789338,
-      "archive_sha256": "9ce70fc81e50139e97758ef7f4dc57e9583e4e5ef05ad75d7535c30caa161387",
-      "expanded_bytes": 120176640,
-      "executable_bytes": 118951424,
-      "executable_sha256": "3f3317655fa5178ec19d7c0845163fc6abaa7ee79848d1b3e9d9e77a4ea1be74",
-      "license_bytes": 1212811,
-      "license_sha256": "2598089ca4e9c23a7a11b330952a37f51360f2db06dfdb7d699de1bca1371386"
+      "url": "https://github.com/dolthub/dolt/releases/download/v2.9.1/dolt-linux-arm64.tar.gz",
+      "compressed_bytes": 41383631,
+      "archive_sha256": "47e97a089555bc77241ebd03562b1617d529dc60d8b45dfe1f94fc69b0ec13ef",
+      "expanded_bytes": 120668160,
+      "executable_bytes": 119440024,
+      "executable_sha256": "5659606ba6563f8fde3573a09f9adcacc04b5495bbe4efd812de9e65449880b8",
+      "license_bytes": 1216684,
+      "license_sha256": "1fb2657825bb1e5090358dad79335eb564add5240f018813a4ab4335e73396f1"
     },
     {
       "target": "x86_64-unknown-linux-gnu",
@@ -39,14 +39,14 @@
       "format": "tar.gz",
       "executable_name": "dolt",
       "provenance": "upstream",
-      "url": "https://github.com/dolthub/dolt/releases/download/v2.3.5/dolt-linux-amd64.tar.gz",
-      "compressed_bytes": 44023897,
-      "archive_sha256": "c49d4c3e004cf1581ba0d4a00c5023a26f84eb2ec15d5fe876eed36d5343f463",
-      "expanded_bytes": 128040960,
-      "executable_bytes": 126824296,
-      "executable_sha256": "e80cfb6e5952d67751c70bb15f1f0bf4d028767326aca9fce2fc15a1501b3e53",
-      "license_bytes": 1212811,
-      "license_sha256": "2598089ca4e9c23a7a11b330952a37f51360f2db06dfdb7d699de1bca1371386"
+      "url": "https://github.com/dolthub/dolt/releases/download/v2.9.1/dolt-linux-amd64.tar.gz",
+      "compressed_bytes": 44720407,
+      "archive_sha256": "1fec77161092096c88d5e8cc3be777316041c1c45bd9f12df974829cdd64fe73",
+      "expanded_bytes": 128890880,
+      "executable_bytes": 127665064,
+      "executable_sha256": "77f723457872308f4530b19344be9e6c1a6f2a794946d810d56afa7226482975",
+      "license_bytes": 1216684,
+      "license_sha256": "1fb2657825bb1e5090358dad79335eb564add5240f018813a4ab4335e73396f1"
     },
     {
       "target": "x86_64-pc-windows-msvc",
@@ -54,14 +54,14 @@
       "format": "zip",
       "executable_name": "dolt.exe",
       "provenance": "upstream",
-      "url": "https://github.com/dolthub/dolt/releases/download/v2.3.5/dolt-windows-amd64.zip",
-      "compressed_bytes": 40082076,
-      "archive_sha256": "55e9c2053496d29a1c1b23e6ad689779da41518f8cc257f531c5b20f37621c5d",
-      "expanded_bytes": 130492811,
-      "executable_bytes": 129280000,
-      "executable_sha256": "0c979911ed88228fff36211cd732e2fd25aee231e4cde2e4870be4ed65f2ad37",
-      "license_bytes": 1212811,
-      "license_sha256": "2598089ca4e9c23a7a11b330952a37f51360f2db06dfdb7d699de1bca1371386"
+      "url": "https://github.com/dolthub/dolt/releases/download/v2.9.1/dolt-windows-amd64.zip",
+      "compressed_bytes": 40784251,
+      "archive_sha256": "bd4eda2b2cbef0f07ab1387ebf41f878f1063068613980fa9dc52ccd9eae7f00",
+      "expanded_bytes": 131307180,
+      "executable_bytes": 130090496,
+      "executable_sha256": "deafdb5c65ec60dee7ff1cef3b30a12e20ce87747b201d7d173f8e49db537616",
+      "license_bytes": 1216684,
+      "license_sha256": "1fb2657825bb1e5090358dad79335eb564add5240f018813a4ab4335e73396f1"
     },
     {
       "target": "aarch64-pc-windows-msvc",
@@ -81,45 +81,45 @@
         "sources": {
           "dolt": {
             "module": "github.com/dolthub/dolt/go",
-            "version": "v0.40.5-0.20260916160725-ad65af6cc937",
-            "sum": "h1:Gr3gztfxO/h2IDl3N6rVmzVDbt5wYe2FKF0tWWMIlGU="
+            "version": "v0.40.5-0.20261224014824-2ed0f350835d",
+            "sum": "h1:3dw1NJ7rDhLdmxaI5Wx7LcPzOVZTOi8Q7smlajaIYBY="
           },
           "icu": {
-            "version": "78.3",
-            "url": "https://github.com/unicode-org/icu/releases/download/release-78.3/icu4c-78.3-sources.tgz",
-            "bytes": 27977255,
-            "sha256": "3a2e7a47604ba702f345878308e6fefeca612ee895cf4a5f222e7955fabfe0c0"
+            "version": "79.1",
+            "url": "https://github.com/unicode-org/icu/releases/download/release-79.1/icu4c-79.1-sources.tgz",
+            "bytes": 28162455,
+            "sha256": "06fa63ecb521048f8082f12ad988f6b678d90cbd88aafce24cbc94902b191d99"
           }
         },
         "toolchain": {
           "go": {
-            "version": "go1.27.1",
-            "url": "https://dl.google.com/go/go1.27.1.linux-amd64.tar.gz",
-            "sha256": "63d339f0da5ab53635a56f2490a7984dfe12dfcff22ad749f63edaf590168445"
+            "version": "go1.27.5",
+            "url": "https://dl.google.com/go/go1.27.5.linux-amd64.tar.gz",
+            "sha256": "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91"
           },
           "llvm_mingw": {
-            "version": "20260922",
-            "clang_version": "23.1.2",
-            "url": "https://github.com/mstorsjo/llvm-mingw/releases/download/20260922/llvm-mingw-20260922-ucrt-ubuntu-22.04-x86_64.tar.xz",
-            "bytes": 83924028,
-            "sha256": "bb7bb7654b33d5aa8712acb837c963b2e0c56352560c76105270a3268c665c21"
+            "version": "20261215",
+            "clang_version": "23.1.8",
+            "url": "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64.tar.xz",
+            "bytes": 84086044,
+            "sha256": "7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be"
           }
         }
       },
-      "compressed_bytes": 40535327,
-      "archive_sha256": "079d8f340d320433ed33e103f3884be86aafafe271083607a1f37d429cfc866b",
-      "expanded_bytes": 117576305,
-      "executable_bytes": 116308480,
-      "executable_sha256": "e53a760b9790e9c9a48cad068e3ca48a2ae24fcbf8c43bdfa8559bd9909647e8",
-      "license_bytes": 1212811,
-      "license_sha256": "2598089ca4e9c23a7a11b330952a37f51360f2db06dfdb7d699de1bca1371386",
+      "compressed_bytes": 41389331,
+      "archive_sha256": "6efa8e9900d0f2a6e67159c1b52a1064e93a0677f1d2bbc97070aae51407a1ad",
+      "expanded_bytes": 120013202,
+      "executable_bytes": 118741504,
+      "executable_sha256": "11cb1d9c45841c76d2fbd37966dd484ed64865e9d74407a64d8f6dc04cd0fad3",
+      "license_bytes": 1216684,
+      "license_sha256": "1fb2657825bb1e5090358dad79335eb564add5240f018813a4ab4335e73396f1",
       "notices": [
         {
           "name": "LICENSE-ICU",
           "from": "icu",
           "path": "icu/LICENSE",
           "bytes": 27718,
-          "sha256": "e55522d81edc687a341a4411e0776e54ca654e90147f354a90458aaced4116af"
+          "sha256": "e09827667e0bb3c808b2a463548ba814a5e6249b67353234d70c8dfc2bcc417d"
         },
         {
           "name": "LICENSE-LLVM",
