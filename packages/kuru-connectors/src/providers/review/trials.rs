@@ -1,6 +1,6 @@
 //! Shared plans for opt-in synthetic permission trials. The answer key,
 //! comparison and competing instructions never enter a normal executable.
-mod paired;
+pub(crate) mod paired;
 mod prompts;
 mod tests;
 

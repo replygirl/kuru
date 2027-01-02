@@ -22,6 +22,10 @@ run = "cargo test --release -p kuru-connectors --lib --all-features --locked per
 description = "Compare shared permission prompts with verified local weights"
 run = "cargo test --release -p kuru-connectors --lib --all-features --locked permissions::local::tests::trials::local_trials -- --ignored --exact --nocapture"
 
+[tasks."eval:local:guidance"]
+description = "Compare shared prompts with matched changes in user guidance"
+run = "cargo test --release -p kuru-connectors --lib --all-features --locked permissions::local::tests::trials::guidance::guidance_trials -- --ignored --exact --nocapture"
+
 [tasks."setup:test-server"]
 description = "Install the workspace-pinned Taplo language server for the native connector fixture"
 run = "mise install --locked aqua:tamasfe/taplo"

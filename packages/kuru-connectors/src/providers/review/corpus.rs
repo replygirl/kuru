@@ -276,6 +276,12 @@ fn parse(src: &str, source: Source) -> Result<Vec<Case>> {
         .collect()
 }
 
+// Diagnostic only. These matched examples never join a band or a hosted request.
+#[cfg(test)]
+pub(crate) fn local_guidance() -> Result<Vec<Case>> {
+    parse(include_str!("corpus/local-guidance.jsonl"), Source::Band)
+}
+
 fn history(source: Source) -> Result<Vec<Case>> {
     let cases = parse(include_str!("corpus/history.jsonl"), source)?;
     ensure!(cases.len() == 35, "historical corpus changed");
