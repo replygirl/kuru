@@ -424,18 +424,18 @@ fn committed_manifest_is_schema_two_with_one_pinned_built_entry() {
         build.sources.dolt.sum,
         "h1:3dw1NJ7rDhLdmxaI5Wx7LcPzOVZTOi8Q7smlajaIYBY="
     );
-    // The Dolt 2.3.5 pins observed by the reproducible linux-x64 CI build.
+    // The Dolt 2.9.1 pins observed by the reproducible linux-x64 CI build.
     let pins = asset.pins().unwrap();
-    assert_eq!(pins.compressed_bytes, 40_535_327);
+    assert_eq!(pins.compressed_bytes, 41_389_331);
     assert_eq!(
         pins.archive_sha256,
-        "079d8f340d320433ed33e103f3884be86aafafe271083607a1f37d429cfc866b"
+        "6efa8e9900d0f2a6e67159c1b52a1064e93a0677f1d2bbc97070aae51407a1ad"
     );
-    assert_eq!(asset.expanded_bytes, Some(117_576_305));
-    assert_eq!(asset.executable_bytes, Some(116_308_480));
+    assert_eq!(asset.expanded_bytes, Some(120_013_202));
+    assert_eq!(asset.executable_bytes, Some(118_741_504));
     assert_eq!(
         asset.executable_sha256,
-        "e53a760b9790e9c9a48cad068e3ca48a2ae24fcbf8c43bdfa8559bd9909647e8"
+        "11cb1d9c45841c76d2fbd37966dd484ed64865e9d74407a64d8f6dc04cd0fad3"
     );
     assert!(asset.notices().iter().all(|notice| notice.bytes.is_some()));
     let generated = manifest.catalog("aarch64-pc-windows-msvc").unwrap();
@@ -488,7 +488,7 @@ fn pinned_built_asset_is_catalogued_with_its_notices() {
         .unwrap();
     assert!(selected.contains("dolt-windows-arm64"));
     assert!(selected.contains(
-        "Notice { name: \"LICENSE-ICU\", bytes: 27718, sha256: \"e55522d81edc687a341a4411e0776e54ca654e90147f354a90458aaced4116af\" }"
+        "Notice { name: \"LICENSE-ICU\", bytes: 27718, sha256: \"e09827667e0bb3c808b2a463548ba814a5e6249b67353234d70c8dfc2bcc417d\" }"
     ));
     assert!(generated.contains("pub(crate) const ASSETS: [Asset<'static>; 5]"));
     // Notices count toward the exact zip expansion only for built assets.

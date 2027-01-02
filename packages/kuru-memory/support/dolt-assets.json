@@ -106,11 +106,11 @@
           }
         }
       },
-      "compressed_bytes": null,
-      "archive_sha256": "unpinned",
-      "expanded_bytes": null,
-      "executable_bytes": null,
-      "executable_sha256": "unpinned",
+      "compressed_bytes": 41389331,
+      "archive_sha256": "6efa8e9900d0f2a6e67159c1b52a1064e93a0677f1d2bbc97070aae51407a1ad",
+      "expanded_bytes": 120013202,
+      "executable_bytes": 118741504,
+      "executable_sha256": "11cb1d9c45841c76d2fbd37966dd484ed64865e9d74407a64d8f6dc04cd0fad3",
       "license_bytes": 1216684,
       "license_sha256": "1fb2657825bb1e5090358dad79335eb564add5240f018813a4ab4335e73396f1",
       "notices": [
