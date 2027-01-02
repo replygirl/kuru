@@ -1,6 +1,9 @@
 # Dependency audit
 
-The audit uses the crates.io sparse registry, npm registry and upstream GitHub release metadata. Direct dependencies are exactly pinned; lockfiles resolve their compatible transitive dependencies. Rust dependencies use stable releases. The docs app follows cospec's VitePress 2 preview architecture and pins the latest available alpha explicitly.
+The audit uses the crates.io sparse index, npm registry and upstream GitHub release
+metadata. Manifests pin direct dependencies exactly. Lockfiles resolve compatible
+transitive dependencies. Rust dependencies use stable releases. The docs app
+follows cospec's VitePress 2 preview and pins the latest available alpha.
 
 ## Bundled engine
 
@@ -19,6 +22,12 @@ llvm-mingw 20261215 (Clang 23.1.8) on Linux x64. See the
 Dolt 2.7 changed the format of persisted schema conflict artifacts. Older
 engines cannot read those artifacts. Protect the original store when
 testing upgrades and restores.
+
+For a bounded history or note read, select the newest rows in descending
+sequence order and reverse that result in the reader. With Dolt 2.9.1, an
+outer ascending sort around a descending limited subquery returned the
+oldest rows. The memory tests check the recent suffix on both the live
+branch and a candidate.
 
 ## Application assets
 

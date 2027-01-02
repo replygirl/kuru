@@ -2397,23 +2397,51 @@ mod tests {
 
     #[tokio::test]
     async fn history_window_is_branch_pinned_and_counts_empty_suffixes() -> Result<()> {
+        async fn check_suffixes(view: &MemoryStore, all: &[&str]) -> Result<()> {
+            for limit in 0..=all.len() + 1 {
+                let expected = &all[all.len().saturating_sub(limit)..];
+                let history = view.history("history", limit).await?;
+                assert_eq!(
+                    history
+                        .iter()
+                        .map(|message| message.plain_text().unwrap())
+                        .collect::<Vec<_>>(),
+                    expected,
+                    "history limit {limit}"
+                );
+                let window = view.history_window("history", limit).await?;
+                assert_eq!(window.messages, history);
+                assert_eq!(window.total_rows, all.len() as u64);
+                let notes = view.notes("history", limit).await?;
+                assert_eq!(
+                    notes
+                        .iter()
+                        .map(|note| note.content.as_str())
+                        .collect::<Vec<_>>(),
+                    expected,
+                    "notes limit {limit}"
+                );
+                assert!(
+                    notes
+                        .windows(2)
+                        .all(|pair| pair[0].sequence < pair[1].sequence)
+                );
+            }
+            Ok(())
+        }
+
         let store = MemoryStore::temporary().await?;
         store.append("history", "user", "one").await?;
+        store.append("other", "user", "unrelated").await?;
         store.append("history", "assistant", "two").await?;
-        let empty = store.history_window("history", 0).await?;
-        assert!(empty.messages.is_empty());
-        assert_eq!(empty.total_rows, 2);
 
         let candidate = store.begin_candidate("history window").await?;
         candidate
             .view()
             .append("history", "assistant", "candidate")
             .await?;
-        let candidate_window = candidate.view().history_window("history", 2).await?;
-        assert_eq!(candidate_window.total_rows, 3);
-        assert_eq!(candidate_window.messages.len(), 2);
-        assert_eq!(candidate_window.messages[1].plain_text(), Some("candidate"));
-        assert_eq!(store.history_window("history", 2).await?.total_rows, 2);
+        check_suffixes(&candidate.view(), &["one", "two", "candidate"]).await?;
+        check_suffixes(&store, &["one", "two"]).await?;
         drop(candidate);
         store.close().await
     }
