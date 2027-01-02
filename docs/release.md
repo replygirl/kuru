@@ -446,7 +446,7 @@ The publisher verifies each tarball's package name and version, then checks
 all six public registry records before the first write and after each upload.
 It publishes missing platform packages under their own `latest` tags.
 Before publishing the launcher as `latest`, it downloads all five platform
-tarballs anonymously, checks each size and SHA-512 against the prepared
+tarballs concurrently without credentials, checks each size and SHA-512 against the prepared
 archive and checks the registry records again. The job also verifies the
 launcher download before reporting success. Reruns repeat the download
 checks and skip matching uploads. Older `native-PLATFORM` tags on the
@@ -456,8 +456,12 @@ The publisher requests each current registry document with `?write=true`.
 Each read has a 30-second limit. After each upload the job checks immediately,
 then waits 1, 2, 4 and 8 seconds between reads if the version is still missing.
 When npm reports success, the job allows another 15 seconds and then checks
-every 30 seconds, up to ten minutes of scheduled waits per version. A client
-failure keeps the shorter 15-second window. Each wait is logged. The job
+every 30 seconds, up to ten minutes of scheduled waits per version. While
+that version is missing, retries read only its package record. Once it
+appears, the publisher reads all six records again. The new version and
+every previously confirmed version must match in that full check before
+another upload can start. A client failure keeps the shorter 15-second
+window and all six reads on every attempt. Each wait is logged. The job
 never repeats a write in that run.
 
 npm can list a version before its tarball is available. When a download
