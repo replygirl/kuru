@@ -2368,16 +2368,16 @@ moves the gated medians), re-derive in the same pull request:
 
 Root mise routes Cargo through [mr-boxington](https://mr-boxington.jdx.dev)
 (`mbx`), pinned beside Rust, whenever it runs Cargo for `mise run`, `mise exec`,
-activated shells or mise shims. It needs mise 2026.9.13 or later, the root
-`min_version` hard floor (2027.1.0, which CI runs, is recommended). mbx stores compiled outputs in one content-addressed cache and
+activated shells or mise shims. mbx stores compiled outputs in one content-addressed cache and
 restores matching compilations into each checkout's own `target/`, so a new
 worktree mostly restores its dependencies instead of recompiling them while
 concurrent worktrees keep separate Cargo locks. Calling rustup's `cargo`
 directly bypasses the wrapper; use `mise exec -- cargo` from editors and agents.
 
-The hard floor covers source builds. The soft floor tracks the CI pin so a
-maintainer on the previous Homebrew release can still run tasks and hooks.
-The Node/npm tasks need a newer mise than a source-only build.
+Source builds require mise 2026.9.13 or newer (`min_version.hard`).
+Full maintainer setup requires at least 2026.12.23 for the npm checksum option.
+CI uses the recommended version, 2027.1.0 (`min_version.soft`).
+
 Do not run `mbx setup`, which writes machine-wide Cargo and editor
 configuration.
 
