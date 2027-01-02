@@ -454,25 +454,32 @@ scripts disabled in an empty working directory.
 
 The publisher verifies each tarball's package name and version, then checks
 all six public registry records before the first write and after each upload.
-It publishes missing platform packages under their own `latest` tags.
-Before publishing the launcher as `latest`, it downloads all five platform
-tarballs concurrently without credentials, checks each size and SHA-512 against the prepared
-archive and checks the registry records again. The job also verifies the
-launcher download before reporting success. Reruns repeat the download
-checks and skip matching uploads. Older `native-PLATFORM` tags on the
-launcher remain untouched.
+It uploads missing platform packages one at a time under their own
+`latest` tags. When npm reports success, the next platform can start
+while an earlier upload is still waiting to appear publicly. A mismatch,
+unreadable record or previously confirmed version disappearing stops the
+job. The job never repeats a write within a run.
+
+All five platforms must appear together in a complete registry check
+before the job downloads their tarballs concurrently without credentials.
+It checks each size and SHA-512 against the prepared archive and reads all
+six records again before publishing the launcher as `latest`. The job also
+confirms the launcher record and download before reporting success. Reruns
+repeat the download checks and skip matching uploads. Older
+`native-PLATFORM` tags on the launcher remain untouched.
 
 The publisher requests each current registry document with `?write=true`.
-Each read has a 30-second limit. After each upload the job checks immediately,
-then waits 1, 2, 4 and 8 seconds between reads if the version is still missing.
-When npm reports success, the job allows another 15 seconds and then checks
-every 30 seconds, up to ten minutes of scheduled waits per version. While
-that version is missing, retries read only its package record. Once it
-appears, the publisher reads all six records again. The new version and
-every previously confirmed version must match in that full check before
-another upload can start. A client failure keeps the shorter 15-second
-window and all six reads on every attempt. Each wait is logged. The job
-never repeats a write in that run.
+Each read has a 30-second limit. After the last platform upload, all
+outstanding platform records share up to ten minutes of scheduled waits.
+The job checks immediately, then waits 1, 2, 4, 8 and 15 seconds between
+reads, followed by 30-second intervals. It polls only the missing records
+and reads all six again once the last one appears. The launcher gets its
+own ten-minute window. Each wait is logged.
+
+If the npm client fails, the job suspends uploads. It checks all six
+records immediately and after waits of 1, 2, 4 and 8 seconds. It can
+continue only if the registry confirms that exact version. Earlier
+acknowledged platforms still have to pass the full check.
 
 npm can list a version before its tarball is available. When a download
 fails for an optional dependency, `npm ci` can succeed without the binary.
@@ -488,8 +495,9 @@ If npm goes quiet for longer, the job stops it and checks the registry.
 The job reports startup failures, exit status, signals or inactivity and recognizes common
 npm errors without copying raw client output or issuer URLs into the log.
 
-- On an unconfirmed publish, check the public registry first. Wait until any
-  accepted versions are visible. For an authentication error, check
+- On an unconfirmed publish, check all six public registry records first.
+  Several accepted platforms may still be missing. Wait until those
+  versions appear before retrying. For an authentication error, check
   [publisher setup](#npm-publisher-setup) and package access. For a network
   or server error, check runner connectivity and registry availability.
   Then rerun the failed jobs of the **original** Release.
@@ -512,7 +520,7 @@ For local verification, run `mise run //packages/kuru-delivery:setup:npm`
 then `mise run //packages/kuru-delivery:test:npm:publish` on Unix. The
 fixture uses the pinned client with a synthetic credential scoped to a
 disposable loopback listener. It exercises package-specific OIDC exchanges,
-delayed metadata and tarball availability, partial success, a lost reply,
+overlapping metadata delays, delayed tarballs, partial success, a lost reply,
 rejection of an older rerun, changed bytes and private error reporting
 without sending any package to npm.
 

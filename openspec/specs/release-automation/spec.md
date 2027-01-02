@@ -238,9 +238,22 @@ The publisher SHALL reconcile each package name and release version against its 
 
 #### Scenario: Registry visibility lags publication
 
-- **WHEN** the registry still reports the previous inventory after a publish
-- **THEN** the publisher SHALL retry only the read a bounded number of times and advance only after confirming every earlier version and the newly offered bytes
-- **AND** missing confirmation MUST stop the run without another publish attempt for those bytes
+- **WHEN** the npm client reports success but the public record still shows the previous inventory
+- **THEN** the publisher SHALL check all six records after each upload and MAY submit the next platform in sequence while acknowledged platforms await confirmation
+- **AND** a mismatch, unreadable inventory or lost confirmed version MUST stop further uploads
+- **AND** the publisher SHALL retry only reads within a shared bounded wait for the platforms and require a complete matching inventory of all five before verifying downloads
+- **AND** it SHALL recheck all six records after platform downloads before offering the launcher and require confirmation of the launcher within its own bounded wait
+
+#### Scenario: Unresolved platform acknowledgements
+
+- **WHEN** several platform uploads succeed but any platform remains unconfirmed when the wait expires
+- **THEN** the publisher MUST identify the missing versions and stop without publishing the launcher or repeating any write in that run
+
+#### Scenario: Uncertain response while other platforms are pending
+
+- **WHEN** a platform upload fails or its response is lost while earlier acknowledged platforms await visibility
+- **THEN** the publisher MUST suspend uploads and check the complete inventory in a short bounded window for the exact uncertain version
+- **AND** it MUST stop if that version cannot be confirmed and otherwise still require confirmation of all pending platforms before verifying downloads
 
 #### Scenario: Publisher fails without registry confirmation
 
