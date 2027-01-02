@@ -506,13 +506,15 @@ async fn cancelled_pending_approval_cannot_dispatch_later() {
         let target = harness.topology.parts[0].id.clone();
         let cancellation = CancellationToken::new();
         let (sender, mut receiver) = mpsc::channel::<ApprovalRequest>(1);
+        let (instructions, mut reviews) = mpsc::channel(1);
         let error = {
-            let run = harness.run_local_controlled_with_approval(
+            let run = harness.run_local_controlled_with_reviews(
                 "review once",
                 Some(&target),
                 "cancelled-approval",
                 &cancellation,
                 ApprovalSender::new(sender),
+                InstructionReviewSender::new(instructions),
             );
             tokio::pin!(run);
             // The request follows turn admission's `memory.get` (engine.rs:1499)
@@ -529,6 +531,10 @@ async fn cancelled_pending_approval_cannot_dispatch_later() {
             error
         };
         assert!(error.to_string().contains("turn cancelled"), "{error:#}");
+        // The A2A tool request never prompts for repository trust. Both
+        // authorities must have been released before this turn settles.
+        assert!(matches!(reviews.try_recv(), Err(mpsc::error::TryRecvError::Disconnected)));
+        assert!(matches!(receiver.try_recv(), Err(mpsc::error::TryRecvError::Disconnected)));
         assert_eq!(hits.load(Ordering::SeqCst), 0);
         harness.shutdown(false).await.unwrap();
         harness.memory.close().await.unwrap();

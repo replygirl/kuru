@@ -210,6 +210,66 @@ fn project_commands_keep_priority_when_lower_precedence_files_fill_the_byte_budg
 }
 
 #[test]
+fn invalid_prompt_candidates_stay_out_of_the_catalog_and_overflow_discards_the_whole_directory() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    write(root.join(".agents/skills"), "private marker");
+    let commands = root.join(".kuru/commands");
+    write(commands.join("bad--name.md"), "private marker");
+    fs::create_dir(commands.join("folder.md")).unwrap();
+    write(
+        commands.join("valid.md"),
+        "---\nname: valid\ndescription: local\n---\nlocal command\n",
+    );
+    write(commands.join("other.ext"), "ignored");
+    let snapshot = capture(root, None);
+    let catalog = snapshot.prompt_catalog();
+    assert_eq!(catalog.commands().count(), 1);
+    let notices = catalog.notices().join("\n");
+    for reason in [
+        "not a checked directory",
+        "invalid prompt-source name",
+        "unsafe prompt-source entry",
+    ] {
+        assert!(notices.contains(reason), "{notices}");
+    }
+    assert!(!notices.contains("private marker"));
+    for n in 0..253 {
+        write(commands.join(format!("ignored-{n}.txt")), b"");
+    }
+    let snapshot = capture(root, None);
+    assert_eq!(snapshot.prompt_catalog().commands().count(), 0);
+    assert!(
+        snapshot
+            .prompt_catalog()
+            .notices()
+            .join("\n")
+            .contains("candidate limit")
+    );
+}
+
+#[test]
+fn nested_capture_rejects_invalid_targets_atomically_before_reading_instructions() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    write(root.join("sub/AGENTS.md"), "new instructions");
+    let snapshot = capture(root, None);
+    for batch in [
+        vec!["sub".into(), root.join("sub")],
+        vec!["sub".into(), "../outside".into()],
+        vec!["sub".into(); 10_001],
+    ] {
+        let error = snapshot.with_nested_directories(&batch).unwrap_err();
+        assert!(!error.to_string().contains("new instructions"));
+        assert!(!snapshot.instructions().contains("new instructions"));
+    }
+    let (nested, changed) = snapshot.with_nested_directories(&["./sub".into()]).unwrap();
+    assert!(changed && nested.instructions().contains("new instructions"));
+    fs::rename(root.join("sub"), root.join("moved")).unwrap();
+    assert!(nested.with_nested_directories(&[]).is_err());
+}
+
+#[test]
 fn control_characters_in_metadata_do_not_enter_help_or_actor_catalog() {
     let project = tempfile::tempdir().unwrap();
     write(

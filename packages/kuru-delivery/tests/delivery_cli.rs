@@ -433,6 +433,156 @@ fn package_cli_rejects_input_output_aliases_without_modifying_the_executable() {
 }
 
 #[test]
+fn coverage_dispatch_rejects_wrong_partitions_and_relative_evidence_before_launch() {
+    let fixture = Fixture::new();
+    let root = fixture.root.path();
+    let ledger = root.join("ledger");
+    let inventory = root.join("inventory.json");
+    fs::write(&ledger, "prior").unwrap();
+    for (partition, count, manifest, expected) in [
+        (
+            "9",
+            "8",
+            inventory.as_path(),
+            "partition index 9 is outside 1..=8",
+        ),
+        (
+            "1",
+            "0",
+            inventory.as_path(),
+            "partition count 0 is outside",
+        ),
+        (
+            "8",
+            "8",
+            Path::new("relative"),
+            "coverage manifests must be absolute",
+        ),
+    ] {
+        let output = fixture
+            .command()
+            .args(["coverage", "dispatch", "--root"])
+            .arg(root)
+            .arg("--inventory")
+            .arg(manifest)
+            .args([
+                "--host",
+                TARGETS[0],
+                "--partition",
+                partition,
+                "--partitions",
+                count,
+                "--target-dir",
+            ])
+            .arg(root)
+            .arg("--ledger")
+            .arg(&ledger)
+            .arg("--diagnostics")
+            .arg(root)
+            .args(["--deadline", "0"])
+            .arg(&fixture.binary)
+            .output()
+            .unwrap();
+        failure(&output, expected);
+        assert_eq!(fs::read(&ledger).unwrap(), b"prior");
+        assert!(!inventory.exists());
+    }
+}
+
+#[test]
+fn upstream_cli_refuses_non_github_hosts_and_invalid_pins_before_release_requests() {
+    let fixture = Fixture::new();
+    let archives = fixture.root.path().join("archives");
+    fs::create_dir(&archives).unwrap();
+    let manifest = fixture.root.path().join("manifest.json");
+    fs::write(&manifest, b"{}").unwrap();
+    for (host, reason) in [
+        ("other.invalid", "upstream verification requires github.com"),
+        ("github.com", "parse Dolt asset manifest"),
+    ] {
+        let output = fixture
+            .command()
+            .env("GH_HOST", host)
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .env("PATH", &archives)
+            .args(["bundle", "verify-upstream", "--manifest"])
+            .arg(&manifest)
+            .arg("--archives")
+            .arg(&archives)
+            .output()
+            .unwrap();
+        failure(&output, reason);
+        assert_eq!(fs::read(&manifest).unwrap(), b"{}");
+        assert_eq!(fs::read_dir(&archives).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn local_install_takes_a_snapshot_of_the_source_and_rejects_a_later_empty_build() {
+    let fixture = Fixture::new();
+    let alias = fixture.root.path().join("build alias");
+    fs::hard_link(&fixture.binary, &alias).unwrap();
+    let install = |file: &Path| {
+        fixture
+            .command()
+            .args(["install-local", "--binary"])
+            .arg(file)
+            .env("KURU_INSTALL_DIR", &fixture.destination)
+            .output()
+            .unwrap()
+    };
+    let installed = success(&install(&alias));
+    let path = Path::new(installed.trim());
+    let initial = fs::read(&fixture.binary).unwrap();
+    assert_eq!(fs::read(path).unwrap(), initial);
+    let empty = fixture.root.path().join("empty");
+    files::executable(&empty, b"");
+    failure(&install(&empty), "local executable is empty");
+    assert_eq!(fs::read(path).unwrap(), initial);
+    assert_eq!(fs::read(alias).unwrap(), initial);
+}
+
+#[test]
+fn speech_cli_imports_the_checked_object_once_and_reopens_offline() {
+    let fixture = Fixture::new();
+    let owner = fixture.root.path().join("packages/kuru-connectors/support");
+    fs::create_dir_all(&owner).unwrap();
+    let bytes = b"speech fixture";
+    let input = fixture.root.path().join("source");
+    fs::write(&input, bytes).unwrap();
+    fs::write(
+        owner.join("speech-model.json"),
+        serde_json::json!({
+            "revision":"e".repeat(40),"sha256":digest(bytes),"bytes":bytes.len()
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let command = || {
+        let mut command = fixture.command();
+        command
+            .args(["bundle", "speech"])
+            .env(
+                "KURU_DOLT_BUNDLE_DIR",
+                fixture.root.path().join("private-bundles"),
+            )
+            .env("KURU_DOLT_BUNDLE_OFFLINE", "true")
+            .env_remove("KURU_SPEECH_BUNDLE_ARCHIVE");
+        command
+    };
+    failure(&command().output().unwrap(), "missing in offline mode");
+    let imported = success(
+        &command()
+            .env("KURU_SPEECH_BUNDLE_ARCHIVE", &input)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(fs::read(imported.trim()).unwrap(), bytes);
+    assert_eq!(success(&command().output().unwrap()), imported);
+}
+
+#[test]
 fn published_windows_cli_is_explicit_and_native_only() {
     let fixture = Fixture::new();
     let help = fixture
@@ -453,7 +603,6 @@ fn published_windows_cli_is_explicit_and_native_only() {
         assert!(help.contains(option), "missing {option}: {help}");
     }
 
-    #[cfg(not(windows))]
     {
         let output = fixture
             .command()
@@ -464,7 +613,7 @@ fn published_windows_cli_is_explicit_and_native_only() {
                 "--expected-sha",
                 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "--mise",
-                "/missing/mise",
+                "missing-mise.exe",
                 "--evidence",
                 "receipt.json",
                 "--run-url",
@@ -472,7 +621,15 @@ fn published_windows_cli_is_explicit_and_native_only() {
             ])
             .output()
             .unwrap();
-        failure(&output, "requires native Windows");
+        failure(
+            &output,
+            if cfg!(windows) {
+                "--mise must name the resolved native mise executable"
+            } else {
+                "requires native Windows"
+            },
+        );
+        assert!(!fixture.root.path().join("receipt.json").exists());
     }
 }
 
@@ -515,6 +672,38 @@ fn release_snapshot(directory: &Path) -> std::collections::BTreeMap<String, Vec<
             )
         })
         .collect()
+}
+
+#[tokio::test]
+async fn release_cli_provenance_refuses_abbreviated_revisions_before_reading_proofs() {
+    let root = tempfile::tempdir().unwrap();
+    let full = "a".repeat(40);
+    let evidence = root.path().join("evidence");
+    for (dispatch, compiled, action) in [
+        ("abcd", full.as_str(), "prepare"),
+        (full.as_str(), "abcd", "verify"),
+    ] {
+        let mut command = release_command(root.path());
+        command
+            .args([
+                "provenance",
+                "--version",
+                "0.2.0",
+                "--dispatch",
+                dispatch,
+                "--sha",
+                compiled,
+                "--engine-origin",
+                &full,
+                action,
+            ])
+            .arg(&evidence);
+        failure(
+            &run_release(command).await,
+            "expected a full lowercase commit SHA",
+        );
+        assert!(!evidence.exists());
+    }
 }
 
 #[tokio::test]

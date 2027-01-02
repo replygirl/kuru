@@ -9567,7 +9567,7 @@ mod tests {
         Ok(())
     }
 
-    fn pending_public_turn() -> PublicTurnRecord {
+    pub(super) fn pending_public_turn() -> PublicTurnRecord {
         let origin_session_id = "session-a".to_owned();
         let turn_id = "turn-a".to_owned();
         PublicTurnRecord {

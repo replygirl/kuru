@@ -12,6 +12,32 @@ use uuid::Uuid;
 const CHANNELS: [Channel; 3] = [Channel::Telegram, Channel::Discord, Channel::Slack];
 const NOW: u64 = 1_800_000_000;
 
+#[test]
+fn invalid_accounts_are_rejected_before_connecting_or_sending() {
+    use futures::FutureExt;
+    use kuru_gateway::{ConnectionIssue, Gateway};
+    use zeroize::Zeroizing;
+
+    // Neither route may wait for a socket or require an async runtime to
+    // reject malformed credentials. Poll once without a network driver.
+    for channel in CHANNELS {
+        let invalid = match channel {
+            Channel::Telegram => "17:synthetic?query",
+            Channel::Discord => "synthetic.bot.data\r\nextra",
+            Channel::Slack => "xoxb-synthetic\nxapp-synthetic\nextra",
+        };
+        let token = Zeroizing::new(invalid.to_owned());
+        assert!(matches!(
+            Gateway::connect(channel, token.clone()).now_or_never(),
+            Some(Err(ConnectionIssue::Credentials))
+        ));
+        assert!(matches!(
+            Gateway::sender(channel, token).now_or_never(),
+            Some(Err(ConnectionIssue::Credentials))
+        ));
+    }
+}
+
 fn bot(channel: Channel) -> Result<Adapter> {
     Adapter::identify(
         channel,

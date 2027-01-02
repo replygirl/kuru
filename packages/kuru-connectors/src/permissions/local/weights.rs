@@ -149,11 +149,10 @@ impl Session<'_> {
     }
 }
 
-// Exercise the real CPU forward pass without downloading the optional model.
-// Keep one small attention block. The paired sequences end with the same
-// token, so a broken cache cannot pass by returning only its embedding.
-#[test]
-fn cached_tokens_match_a_fresh_prompt_and_keep_prior_reviews_private() -> Result<()> {
+// Exercise the real CPU forward pass with eight tokens and one attention
+// block without downloading the optional model.
+#[cfg(test)]
+pub(super) fn miniature_model() -> Result<ModelWeights> {
     use candle_core::quantized::{GgmlDType, QTensor, gguf_file};
     use std::io::Cursor;
 
@@ -203,7 +202,14 @@ fn cached_tokens_match_a_fresh_prompt_and_keep_prior_reviews_private() -> Result
     reader.set_position(0);
     let mut model = ModelWeights::load(Content::read(&mut reader)?, &mut reader)?;
     model.layers.truncate(1);
+    Ok(model)
+}
 
+#[test]
+fn cached_tokens_match_a_fresh_prompt_and_keep_prior_reviews_private() -> Result<()> {
+    // The paired sequences end with the same token, so a broken cache
+    // cannot pass by returning only its embedding.
+    let model = miniature_model()?;
     let mut active = model.session();
     active.logits(&[5, 2])?;
     let unrelated = model.session().logits(&[0, 4, 1])?;

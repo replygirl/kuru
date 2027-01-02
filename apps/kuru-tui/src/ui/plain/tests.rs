@@ -28,6 +28,110 @@ fn choose(plain: &mut Plain, view: &mut View, digit: char) -> Option<String> {
 }
 
 #[test]
+fn plain_actions_keep_grant_identity_and_restore_only_the_selected_queued_input() {
+    let (mut v, mut p) = terminal();
+    let grant = |name, persistent, label: &str| PermissionRow {
+        scope: GrantScope::WholeTool {
+            selector: PermissionSelector::Native { name },
+        },
+        persistent,
+        label: label.into(),
+    };
+    v.permission_rows = Some(vec![
+        grant(NativeTool::FileRead, false, "read once"),
+        grant(NativeTool::Shell, true, "shell saved"),
+    ]);
+    let first = paint(&mut p, &mut v);
+    assert!(
+        first.contains("Session grant") && first.contains("read once"),
+        "{first}"
+    );
+    assert!(!first.contains("shell saved"));
+    assert!(choose(&mut p, &mut v, '1').is_none());
+    let next = paint(&mut p, &mut v);
+    assert!(
+        next.contains("Persistent grant") && next.contains("shell saved"),
+        "{next}"
+    );
+    assert_eq!(v.permission_selected, 1);
+    assert_eq!(
+        choose(&mut p, &mut v, '2').as_deref(),
+        Some("/permissions-revoke")
+    );
+    assert_eq!(v.permission_selected, 1);
+    press(&mut p, &mut v, KeyCode::Esc);
+    assert!(v.permission_rows.is_none());
+
+    v.begin_operation();
+    for text in ["first input", "second input"] {
+        v.paste(text);
+        assert!(v.submit_or_queue(false).is_none());
+    }
+    assert_eq!(v.queue.len(), 2);
+    paint(&mut p, &mut v);
+    press(&mut p, &mut v, KeyCode::Enter);
+    let controls = paint(&mut p, &mut v);
+    assert!(
+        controls.contains("Cancel current work") && controls.contains("Stop a read"),
+        "{controls}"
+    );
+    let before = v.queue.selected().unwrap().1.to_string();
+    assert!(controls.contains(&before));
+    choose(&mut p, &mut v, '7');
+    let after = paint(&mut p, &mut v);
+    let selected = v.queue.selected().unwrap().1.to_string();
+    assert_ne!(selected, before);
+    assert!(after.contains(&selected));
+    assert!(choose(&mut p, &mut v, '8').is_none());
+    assert_eq!(v.input, selected);
+    assert_eq!(v.queue.selected(), Some((0, before.as_str())));
+}
+
+#[test]
+fn plain_public_message_navigation_speaks_the_selected_row_and_closes_without_copying() {
+    use kuru_memory::{PublicTranscriptEntry, PublicTranscriptPage};
+    let (mut v, mut p) = terminal();
+    let message = |sequence, role: &str, body: &str| PublicTranscriptEntry::Legacy {
+        sequence,
+        message: kuru_core::Message::text(role, body),
+    };
+    v.transcript.install_newest(
+        PublicTranscriptPage {
+            session_id: "plain-session".into(),
+            view: "main".into(),
+            revision: "captured".into(),
+            head_node_id: None,
+            next: None,
+            pending: None,
+            total_rows: 2,
+            records: vec![
+                message(2, "assistant", "newer text"),
+                message(1, "user", "older text"),
+            ],
+        },
+        &str::to_owned,
+    );
+    paint(&mut p, &mut v);
+    let id = v.transcript.items.last().unwrap().id.clone();
+    v.transcript_navigation.select_message(id, true);
+    let selected = paint(&mut p, &mut v);
+    assert!(
+        selected.contains("Copy selected message") && selected.contains("newer text"),
+        "{selected}"
+    );
+    assert!(!selected.contains("older text"));
+    choose(&mut p, &mut v, '2');
+    let earlier = paint(&mut p, &mut v);
+    assert!(
+        earlier.contains("older text") && !earlier.contains("newer text"),
+        "{earlier}"
+    );
+    press(&mut p, &mut v, KeyCode::Esc);
+    assert!(!v.transcript_navigation.selection.keyboard);
+    assert!(v.transcript_navigation.selection.message.is_none());
+}
+
+#[test]
 fn local_progress_preserves_partially_typed_cancel() -> Result<()> {
     use kuru_connectors::permissions::review::ReviewSession;
     let (mut v, mut p) = terminal();

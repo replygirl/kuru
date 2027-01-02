@@ -11,6 +11,78 @@ use axum::{
 const ID: &str = "https://Client.example.test:443/kuru.json";
 const DEVICE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
+#[tokio::test]
+async fn native_registration_only_posts_when_advertised_and_never_sends_a_configured_secret()
+-> Result<()> {
+    let peer = HttpFixture::new(vec![Reply::json(
+        json!({"client_id":"native-app","client_secret":"fixture-value"}),
+    )])
+    .await;
+    let url = checked_resource_url(&peer.url)?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let redirect = checked_resource_url("http://127.0.0.1:50243/callback")?;
+    let mut metadata = AuthorizationServerMetadata::parse(
+        &serde_json::to_vec(&json!({
+            "issuer":url.as_str(),"authorization_endpoint":url.as_str(),"token_endpoint":url.as_str(),
+            "code_challenge_methods_supported":["S256"],"grant_types_supported":["authorization_code"]
+        }))?,
+        &url,
+        oauth_url_policy(),
+    )?;
+    let dynamic = McpOAuthConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    let rejected = resolve_oauth_registration(&client, &metadata, &dynamic, &redirect)
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        rejected
+            .to_string()
+            .contains("no usable client registration")
+    );
+    metadata.registration_endpoint = Some(url);
+    let configured = McpOAuthConfig {
+        enabled: true,
+        client_id: Some("existing".into()),
+        client_secret_env: Some(format!(
+            "KURU_MISSING_FAKE_SECRET_{}",
+            uuid::Uuid::new_v4().simple()
+        )),
+        ..Default::default()
+    };
+    let rejected = resolve_oauth_registration(&client, &metadata, &configured, &redirect)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        rejected.to_string(),
+        configured_client_secret(&configured)
+            .err()
+            .unwrap()
+            .to_string()
+    );
+    assert!(rejected.to_string().contains("is unavailable"));
+    assert!(peer.requests.lock().await.is_empty());
+    let created = resolve_oauth_registration(&client, &metadata, &dynamic, &redirect).await?;
+    assert_eq!(created.kind, McpRegistrationKind::Dynamic);
+    assert_eq!(created.client_id, "native-app");
+    assert_eq!(created.request_secret.unwrap().expose(), "fixture-value");
+    assert_eq!(created.stored_secret.as_deref(), Some("fixture-value"));
+    let calls = peer.requests.lock().await;
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].method, Method::POST);
+    assert_eq!(calls[0].body["redirect_uris"], json!([redirect.as_str()]));
+    assert_eq!(calls[0].body["application_type"], "native");
+    assert_eq!(calls[0].body["token_endpoint_auth_method"], "none");
+    assert!(calls[0].body.get("client_secret").is_none());
+    Ok(())
+}
+
 #[derive(Clone)]
 struct Issuer {
     origin: String,

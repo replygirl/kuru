@@ -1,6 +1,6 @@
 //! Native command, private project store and real HTTP transports. The
 //! fixtures own synthetic installation and provider endpoints on loopback.
-#[cfg(unix)]
+#[cfg(any(unix, all(windows, feature = "test-support")))]
 #[path = "gateway_session/attached.rs"]
 mod attached;
 #[path = "gateway_session/discord.rs"]

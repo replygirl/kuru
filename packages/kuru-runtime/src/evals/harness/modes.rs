@@ -256,39 +256,54 @@ async fn untouched(project: &Path, task: Task) -> Result<bool> {
     Ok(expected)
 }
 
+/// Emit the reservation before starting any provider. Incomplete accounting
+/// stops the plan immediately, even if the task itself produced a grade.
+async fn run_modes(
+    mut run: impl AsyncFnMut(Mode, Task) -> Result<(Option<Grade>, trial::UsageReport)>,
+    mut report: impl FnMut(Value),
+) -> Result<()> {
+    let trials = (Task::ALL.len() * Mode::ALL.len()) as u64;
+    let plan = trials
+        .checked_mul(trial::TRIAL_NANO_USD)
+        .context("trial reservation overflow")?;
+    ensure!(plan <= 3_000_000_000, "plan exceeds three dollars");
+    report(json!({
+        "suite":"live-modes-v1","model":trial::MODEL, "effort":trial::EFFORT,
+        "tier":"flex","trials":trials,"reserved_nano_usd":plan
+    }));
+    let mut missing = 0;
+    for task in Task::ALL {
+        for mode in Mode::ALL {
+            let (result, usage) = run(mode, task).await?;
+            let grade = result.filter(|_| usage.settled());
+            report(json!({
+                "suite":"live-modes-v1","task":task.id(),"mode":mode,
+                "model":trial::MODEL,"effort":trial::EFFORT,"tier":"flex",
+                "usage":usage,"grade":grade
+            }));
+            ensure!(usage.settled(), "incomplete model or accounting evidence");
+            if grade.is_none() {
+                missing += 1;
+            }
+        }
+    }
+    ensure!(missing == 0, "{missing} incomplete trials");
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "only the manual main-branch workflow supplies a paid model"]
 async fn live_modes() -> Result<()> {
     kuru_memory::test_support::closing(async {
-        let trials = (Task::ALL.len() * Mode::ALL.len()) as u64;
-        let plan = trials
-            .checked_mul(trial::TRIAL_NANO_USD)
-            .context("trial reservation overflow")?;
-        ensure!(plan <= 3_000_000_000, "plan exceeds three dollars");
-        super::super::report(json!({
-            "suite":"live-modes-v1","model":trial::MODEL, "effort":trial::EFFORT,
-            "tier":"flex","trials":trials,"reserved_nano_usd":plan
-        }));
-        let mut missing = 0;
-        for task in Task::ALL {
-            for mode in Mode::ALL {
+        run_modes(
+            async |mode, task| {
                 let (provider, meter) = trial::open()?;
                 let result = Box::pin(evaluate(mode, task, provider)).await;
-                let usage = meter.usage()?;
-                let grade = result.ok().filter(|_| usage.settled());
-                super::super::report(json!({
-                    "suite":"live-modes-v1","task":task.id(),"mode":mode,
-                    "model":trial::MODEL,"effort":trial::EFFORT,"tier":"flex",
-                    "usage":usage,"grade":grade
-                }));
-                ensure!(usage.settled(), "incomplete model or accounting evidence");
-                if grade.is_none() {
-                    missing += 1;
-                }
-            }
-        }
-        ensure!(missing == 0, "{missing} incomplete trials");
-        Ok(())
+                Ok((result.ok(), meter.usage()?))
+            },
+            super::super::report,
+        )
+        .await
     })
     .await
 }

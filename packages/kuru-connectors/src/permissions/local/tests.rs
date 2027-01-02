@@ -147,6 +147,50 @@ async fn stale_expiry_cannot_reserve_the_next_review_slot() -> Result<()> {
 }
 
 #[tokio::test]
+async fn cached_reviewer_bounds_real_tokenization_and_rechecks_the_file() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = Directory::ensure_private(&temp.path().join("model"))?;
+    let files = ModelFiles::open(&root)?;
+    // Supply a private file identity for the cache. The synthetic weights
+    // never go through the production download or admission path.
+    drop(root.create_new(REVISION.as_ref())?);
+    let tokenizer = tokenizers::from_bytes(serde_json::to_vec(&json!({
+        "version": "1.0",
+        "added_tokens": [],
+        "model": {
+            "type": "BPE",
+            "vocab": {"a": 0, "b": 1, "c": 2, "d": 3, "e": 4, "f": 5, "g": 6, "ab": 7},
+            "merges": [["a", "b"]]
+        }
+    }))?)
+    .unwrap();
+    let reviewer = LocalReviewer::new(files.clone());
+    *reviewer.slot.lock().await = Some(Loaded {
+        info: files.present()?.unwrap(),
+        tokenizer,
+        weights: weights::miniature_model()?,
+        pool: rayon::ThreadPoolBuilder::new().num_threads(1).build()?,
+        expires: Instant::now() + IDLE,
+    });
+    for prompt in [String::new(), "a".repeat(MAX_INPUT + 1)] {
+        let result = reviewer.score(prompt).await?;
+        assert_eq!(result.judgment, Judgment::Ask);
+        assert_eq!((result.input_tokens, result.output_tokens), (None, None));
+    }
+    // The BPE merge produces two tokens. No token in the output vocabulary
+    // can spell a verdict, including after the last decoding step.
+    let result = reviewer.score("abc".into()).await?;
+    assert_eq!(result.input_tokens, Some(2));
+    assert!(matches!(result.output_tokens, Some(1..=3)));
+    assert_eq!(result.judgment, Judgment::Uncertain);
+    assert!(reviewer.slot.lock().await.is_some());
+    files.remove()?;
+    assert!(reviewer.score("abc".into()).await.is_err());
+    assert!(reviewer.slot.lock().await.is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn unavailable_or_busy_models_do_not_queue_or_fetch() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = Directory::ensure_private(&temp.path().join("model"))?;

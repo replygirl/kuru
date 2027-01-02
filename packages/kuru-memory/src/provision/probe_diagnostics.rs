@@ -183,4 +183,65 @@ mod tests {
         facts.read(0);
         assert_eq!(facts.to_string(), "bytes=12 eof=true");
     }
+
+    #[tokio::test]
+    async fn rejected_probe_reports_retained_child_facts_without_quoting_the_process()
+    -> anyhow::Result<()> {
+        use super::super::{bounded_output, prepare_private_home};
+        // The real supervisor rejects "version" on every supported target. Use
+        // it as a wrong engine without relying on a platform shell or script.
+        let root = crate::test_support::tempdir()?;
+        prepare_private_home(root.path())?;
+        let extra = std::env::var_os("LLVM_PROFILE_FILE")
+            .map(|path| ("LLVM_PROFILE_FILE".into(), path))
+            .into_iter()
+            .collect();
+        let mut child = crate::engine::spawn(
+            &crate::store::test_supervisor()?,
+            root.path(),
+            root.path(),
+            vec!["version".into()],
+            extra,
+            false,
+        )
+        .await?;
+        let activity = Activity::new(None);
+        let stdout = PipeFacts::default();
+        let stderr = PipeFacts::default();
+        let read = child.stdout().unwrap();
+        let errors = child.stderr().unwrap();
+        let output = activity
+            .observe(super::super::VERSION_TIMEOUT, async {
+                tokio::try_join!(
+                    async { Ok::<_, anyhow::Error>(child.wait_observed(Some(&activity)).await?) },
+                    bounded_output(read, &stdout, &activity),
+                    bounded_output(errors, &stderr, &activity),
+                )
+            })
+            .await;
+        if !matches!(output, Ok(Ok(_))) {
+            let _ = child.kill();
+            child.wait().await?;
+        }
+        let (status, bytes, body) = output??;
+        assert!(!status.success() && bytes.is_empty());
+        assert!(String::from_utf8_lossy(&body).contains("internal service entry"));
+        let observation = ProbeDiagnostics {
+            start: Instant::now(),
+            enabled: true,
+        };
+        observation.refusal(&child, &stdout, &stderr, false);
+        let snapshot = child.probe_diagnostic();
+        assert!(
+            !snapshot.contains("internal service entry")
+                && !snapshot.contains(&root.path().display().to_string())
+        );
+        assert!(snapshot.len() < 512);
+        #[cfg(windows)]
+        assert!(snapshot.contains("root=exited("), "{snapshot}");
+        #[cfg(unix)]
+        assert_eq!(snapshot, "retained-child=false");
+        assert_eq!(child.try_wait()?, Some(status));
+        Ok(())
+    }
 }

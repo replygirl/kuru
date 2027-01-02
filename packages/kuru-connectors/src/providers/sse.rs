@@ -1251,6 +1251,103 @@ mod tests {
     /// either order, and a call whose name is never announced fails the turn
     /// instead of reaching the tool host unnamed.
     #[test]
+    fn streamed_arguments_can_complete_only_their_own_terminal_call() -> Result<()> {
+        let done = json!({"type":"response.function_call_arguments.done","item_id":"one",
+            "output_index":0,"arguments":"{\"path\":\"README.md\"}"});
+        let complete = |id: &str| {
+            json!({"type":"response.completed","response":{"id":"r","output":[{
+                "type":"function_call","id":id,"name":"file_read","call_id":"call"
+            }]}})
+        };
+        let mut decoder = chatgpt_decoder();
+        assert!(decoder.event(done.clone())?.is_none());
+        let response = decoder.event(complete("one"))?.unwrap();
+        assert_eq!(response["output"][0]["arguments"], done["arguments"]);
+
+        let mut decoder = chatgpt_decoder();
+        decoder.event(done.clone())?;
+        let err = decoder.event(complete("other")).unwrap_err();
+        assert_eq!(
+            incompatibility(&err).map(|e| e.code()),
+            Some(CompatibilityCode::MissingCompletionField)
+        );
+        assert!(!err.to_string().contains("README.md"));
+        let mut decoder = chatgpt_decoder();
+        decoder.event(done.clone())?;
+        assert!(
+            decoder
+                .event(done)
+                .unwrap_err()
+                .to_string()
+                .contains("duplicate completed function arguments")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn every_visible_fragment_requires_matching_terminal_content() -> Result<()> {
+        for (kind, field) in [
+            ("response.output_text.delta", "output_text"),
+            ("response.refusal.delta", "refusal"),
+        ] {
+            for output in [
+                json!([]),
+                json!([{"id":"message","type":"message","content":[]}]),
+                json!([{"id":"message","type":"message","content":[{"type":field}]}]),
+            ] {
+                let mut decoder = chatgpt_decoder();
+                decoder.event(json!({"type":kind,"item_id":"message","output_index":0,
+                    "content_index":0,"delta":"private fragment"}))?;
+                let error = decoder
+                    .event(
+                        json!({"type":"response.completed","response":{"id":"r","output":output}}),
+                    )
+                    .unwrap_err();
+                assert_eq!(
+                    incompatibility(&error).map(|e| e.code()),
+                    Some(CompatibilityCode::TerminalOutputContradiction)
+                );
+                assert!(!format!("{error:#}").contains("private fragment"));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn summary_alias_cannot_hide_an_incompatible_type_or_coordinate() -> Result<()> {
+        let response = |kind: &str| {
+            json!({"output":[{"type":"reasoning","id":"reason",
+            "summary":[{"type":kind,"summary_text":"fixture"}]}]})
+        };
+        let mut decoder = chatgpt_decoder();
+        assert!(
+            decoder
+                .settled_reasoning_summaries(&response("output_text"))
+                .is_err()
+        );
+        let terminal = response("summary_text");
+        for index in [3, 7] {
+            decoder.event(json!({"type":"response.reasoning_summary_text.delta",
+                "output_index":index,"item_id":"reason","summary_index":0,"delta":"fixture"}))?;
+            decoder.reconcile_fragments(&terminal)?;
+            let summaries = decoder.settled_reasoning_summaries(&terminal);
+            if index == 3 {
+                let summaries = summaries?;
+                assert_eq!(summaries[0].output_index, Some(3));
+                assert_eq!(summaries[0].text, "fixture");
+            } else {
+                assert!(
+                    summaries
+                        .unwrap_err()
+                        .to_string()
+                        .contains("conflicting output indexes")
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn resolves_function_call_identity_by_item_id_or_fails_the_turn() {
         let arguments = "{\"path\":\"README.md\"}";
         let done = json!({"type":"response.function_call_arguments.done","item_id":"fc_1","output_index":0,"arguments":arguments});

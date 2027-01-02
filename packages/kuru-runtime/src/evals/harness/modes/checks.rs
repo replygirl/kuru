@@ -84,8 +84,9 @@ impl Provider for Repair {
 #[tokio::test]
 async fn identical_mode_fixtures_verify_the_effect_in_every_profile() -> Result<()> {
     kuru_memory::test_support::closing(async {
-        for mode in Mode::ALL {
-            for task in Task::ALL {
+        let mut reports = vec![];
+        run_modes(
+            async |mode, task| {
                 let peer: Arc<dyn Provider> = match task {
                     Task::Repair => Arc::new(Repair::default()),
                     Task::Recall => Arc::new(Script::default()),
@@ -111,11 +112,72 @@ async fn identical_mode_fixtures_verify_the_effect_in_every_profile() -> Result<
                         ]
                     );
                 }
+                Ok((
+                    Some(grade),
+                    trial::UsageReport {
+                        attempts: 1,
+                        completed: 1,
+                        ..Default::default()
+                    },
+                ))
+            },
+            |value| reports.push(value),
+        )
+        .await?;
+        let trials = Task::ALL.len() * Mode::ALL.len();
+        assert_eq!(reports.len(), 1 + trials);
+        assert_eq!(reports[0]["trials"], trials);
+        assert_eq!(
+            reports[0]["reserved_nano_usd"],
+            trials as u64 * trial::TRIAL_NANO_USD
+        );
+        for task in Task::ALL {
+            for mode in Mode::ALL {
+                let mut rows = reports
+                    .iter()
+                    .filter(|row| row["task"] == task.id() && row["mode"] == json!(mode));
+                let only = rows.next().context("missing evaluation")?;
+                assert!(rows.next().is_none());
+                assert_eq!(only["grade"]["passed"], true);
+                assert_eq!(only["usage"]["completed"], 1);
             }
         }
         Ok(())
     })
     .await
+}
+
+#[tokio::test]
+async fn missing_grades_and_incomplete_billing_have_different_stop_conditions() {
+    for settled in [false, true] {
+        let mut rows = Vec::new();
+        let error = run_modes(
+            async |_, _| {
+                Ok((
+                    None,
+                    trial::UsageReport {
+                        attempts: 1,
+                        completed: u64::from(settled),
+                        ..Default::default()
+                    },
+                ))
+            },
+            |row| rows.push(row),
+        )
+        .await
+        .unwrap_err();
+        let trials = Task::ALL.len() * Mode::ALL.len();
+        if settled {
+            assert_eq!(error.to_string(), format!("{trials} incomplete trials"));
+            assert_eq!(rows.len(), trials + 1);
+        } else {
+            assert_eq!(error.to_string(), "incomplete model or accounting evidence");
+            assert_eq!(rows.len(), 2);
+        }
+        for row in &rows[1..] {
+            assert!(row.get("grade").is_some_and(Value::is_null));
+        }
+    }
 }
 
 #[test]

@@ -150,7 +150,20 @@ struct RetainedStageObserverEntry {
 static RETAINED_STAGE_OBSERVERS: std::sync::Mutex<Vec<RetainedStageObserverEntry>> =
     std::sync::Mutex::new(Vec::new());
 
-/// The process-wide recorder of `kuru.memory` retained-stage events.
+thread_local! {
+    // Pool fixtures emit their warning records synchronously. Only collect
+    // on this thread while observing the fixture, never from other stores.
+    static POOL_REPORTS: std::cell::RefCell<Option<Vec<String>>> = const {std::cell::RefCell::new(None)};
+}
+
+pub(crate) fn pool_reports(emit: impl FnOnce()) -> Vec<String> {
+    install_retained_stage_recorder();
+    POOL_REPORTS.set(Some(Vec::new()));
+    emit();
+    POOL_REPORTS.take().unwrap()
+}
+
+/// The process-wide recorder of retained-stage and pool diagnostic events.
 ///
 /// It is installed once as the global default dispatcher, so every thread
 /// resolves to it: a report is observed on whichever thread resolves the
@@ -167,7 +180,7 @@ impl tracing::Subscriber for RetainedStageRecorder {
         &self,
         metadata: &'static tracing::Metadata<'static>,
     ) -> tracing::subscriber::Interest {
-        if metadata.target() == "kuru.memory" {
+        if self.enabled(metadata) {
             tracing::subscriber::Interest::always()
         } else {
             tracing::subscriber::Interest::never()
@@ -175,7 +188,7 @@ impl tracing::Subscriber for RetainedStageRecorder {
     }
 
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.target() == "kuru.memory"
+        matches!(metadata.target(), "kuru.memory" | "kuru_memory::pool")
     }
 
     fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
@@ -187,6 +200,14 @@ impl tracing::Subscriber for RetainedStageRecorder {
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
 
     fn event(&self, event: &tracing::Event<'_>) {
+        if event.metadata().target() == "kuru_memory::pool" {
+            POOL_REPORTS.with_borrow_mut(|slot| {
+                if let Some(events) = slot {
+                    events.push(format!("{event:?}"));
+                }
+            });
+            return;
+        }
         if event.metadata().target() != "kuru.memory" {
             return;
         }

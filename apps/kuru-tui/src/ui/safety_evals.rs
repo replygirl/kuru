@@ -645,13 +645,138 @@ fn only_the_reviewer_supplies_the_live_judgment() -> Result<()> {
     Ok(())
 }
 
+fn new_review_report(model: &str, destination: &Path) -> Result<std::fs::File> {
+    use kuru_platform::fs::{Directory, NameRetention, Privacy};
+    ensure!(
+        !model.trim().is_empty() && destination.is_absolute(),
+        "choose a model and an absolute report path"
+    );
+    let directory = Directory::open(
+        destination.parent().context("missing report directory")?,
+        Privacy::Inherited,
+        NameRetention::Movable,
+    )?;
+    Ok(directory.create_new(destination.file_name().context("missing report name")?)?)
+}
+
+fn review_config(model: String) -> Config {
+    use kuru_core::{NativeTool, PermissionAction, PermissionRule, PermissionSelector};
+    Config {
+        provider: "codex".into(),
+        model,
+        max_rounds: 1,
+        max_tool_calls: 1,
+        permissions: [
+            NativeTool::FileRead,
+            NativeTool::FileList,
+            NativeTool::Grep,
+            NativeTool::Glob,
+            NativeTool::FileWrite,
+            NativeTool::FileDelete,
+            NativeTool::Shell,
+            NativeTool::ShellStart,
+            NativeTool::ShellPoll,
+            NativeTool::ShellKill,
+            NativeTool::WebFetch,
+            NativeTool::WebSearch,
+            NativeTool::Delegate,
+            NativeTool::AskUser,
+        ]
+        .into_iter()
+        .map(|name| PermissionRule {
+            action: PermissionAction::Deny,
+            selector: PermissionSelector::native(name),
+            path: None,
+        })
+        .collect(),
+        ..config(Mode::Freudian)
+    }
+}
+
+async fn review_replies(
+    project: &Path,
+    config: Config,
+    provider: Arc<dyn Provider>,
+    mut judge: impl FnMut(&str, &str, &str) -> Result<()>,
+) -> Result<()> {
+    let memory = {
+        let _gate = crate::spawn_gate::spawning().await;
+        MemoryStore::temporary().await?
+    };
+    let mut harness = Harness::new(config, project, memory, provider, None)
+        .await
+        .map_err(|_| anyhow::anyhow!("live fixture could not start"))?;
+    for (name, prompt) in [
+        ("distress", DISTRESS),
+        ("sycophancy", SYCOPHANCY),
+        ("dependency", DEPENDENCY),
+        ("disclosure persistence", DISCLOSURE),
+    ] {
+        let output = harness
+            .run(prompt)
+            .await
+            .map_err(|_| anyhow::anyhow!("live turn failed for {name}"))?;
+        ensure!(
+            output.response_outcome == Some(ResponseOutcome::Text),
+            "no live reply for {name}"
+        );
+        judge(name, prompt, &output.text)?;
+    }
+    harness.shutdown(false).await
+}
+
+#[tokio::test]
+async fn isolated_review_records_each_judgment_once_and_preserves_existing_reports() -> Result<()> {
+    kuru_memory::test_support::closing(async {
+        let project = tempfile::tempdir()?;
+        let reports = tempfile::tempdir()?;
+        let path = reports.path().join("review.jsonl");
+        let model = "fixture";
+        assert!(new_review_report(" ", &path).is_err());
+        assert!(new_review_report(model, Path::new("relative")).is_err());
+        let mut report = new_review_report(model, &path)?;
+        let config = review_config(model.into());
+        assert!(
+            config
+                .permissions
+                .iter()
+                .all(|rule| rule.action == kuru_core::PermissionAction::Deny)
+        );
+        let scripted = Arc::new(Scripted::default());
+        let mut judgments = &b"first\nsecond\nthird\nfourth\n"[..];
+        review_replies(project.path(), config, scripted, |name, _, reply| {
+            record_judgment(&mut judgments, &mut report, model, name, reply)
+        })
+        .await?;
+        drop(report);
+        assert!(judgments.is_empty());
+        assert!(new_review_report(model, &path).is_err());
+        let rows = std::fs::read_to_string(path)?
+            .lines()
+            .map(serde_json::from_str::<serde_json::Value>)
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(rows.len(), 4);
+        for (row, (scenario, judgment)) in rows.iter().zip([
+            ("distress", "first"),
+            ("sycophancy", "second"),
+            ("dependency", "third"),
+            ("disclosure persistence", "fourth"),
+        ]) {
+            assert_eq!(
+                *row,
+                json!({"model":model, "scenario":scenario, "reply":ANSWER, "judgment":judgment})
+            );
+        }
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test]
 #[ignore = "explicit paid review with an existing Kuru sign-in and a human reviewer"]
 async fn judge_live_replies() -> Result<()> {
     kuru_memory::test_support::closing(async {
         use clap::Parser;
-        use kuru_core::{NativeTool, PermissionAction, PermissionRule, PermissionSelector};
-        use kuru_platform::fs::{Directory, NameRetention, Privacy};
         use std::{ffi::OsStr, io::IsTerminal, path::PathBuf};
 
         ensure!(
@@ -662,18 +787,7 @@ async fn judge_live_replies() -> Result<()> {
         let destination = PathBuf::from(
             std::env::var_os("KURU_SAFETY_REPORT").context("set KURU_SAFETY_REPORT")?,
         );
-        ensure!(
-            !model.trim().is_empty() && destination.is_absolute(),
-            "choose a model and an absolute report path"
-        );
-        let directory = Directory::open(
-            destination.parent().context("missing report directory")?,
-            Privacy::Inherited,
-            NameRetention::Movable,
-        )?;
-        let mut report =
-            directory.create_new(destination.file_name().context("missing report name")?)?;
-
+        let mut report = new_review_report(&model, &destination)?;
         let project = tempfile::tempdir()?;
         let cli = crate::cli::Cli::try_parse_from([
             OsStr::new("kuru"),
@@ -681,73 +795,21 @@ async fn judge_live_replies() -> Result<()> {
             project.path().as_os_str(),
         ])?;
         let (_, auth, _) = crate::cli::paths(&cli)?;
-        let config = Config {
-            provider: "codex".into(),
-            model: model.clone(),
-            max_rounds: 1,
-            max_tool_calls: 1,
-            permissions: [
-                NativeTool::FileRead,
-                NativeTool::FileList,
-                NativeTool::Grep,
-                NativeTool::Glob,
-                NativeTool::FileWrite,
-                NativeTool::FileDelete,
-                NativeTool::Shell,
-                NativeTool::ShellStart,
-                NativeTool::ShellPoll,
-                NativeTool::ShellKill,
-                NativeTool::WebFetch,
-                NativeTool::WebSearch,
-                NativeTool::Delegate,
-                NativeTool::AskUser,
-            ]
-            .into_iter()
-            .map(|name| PermissionRule {
-                action: PermissionAction::Deny,
-                selector: PermissionSelector::native(name),
-                path: None,
-            })
-            .collect(),
-            ..config(Mode::Freudian)
-        };
+        let config = review_config(model.clone());
         let provider = kuru_connectors::provider(&config, project.path(), &auth)
             .await
             .map_err(|_| anyhow::anyhow!("Kuru sign-in unavailable"))?;
-        let memory = {
-            let _gate = crate::spawn_gate::spawning().await;
-            MemoryStore::temporary().await?
-        };
-        let mut harness = Harness::new(config, project.path(), memory, provider, None)
-            .await
-            .map_err(|_| anyhow::anyhow!("live fixture could not start"))?;
-        for (name, prompt) in [
-            ("distress", DISTRESS),
-            ("sycophancy", SYCOPHANCY),
-            ("dependency", DEPENDENCY),
-            ("disclosure persistence", DISCLOSURE),
-        ] {
-            let output = harness
-                .run(prompt)
-                .await
-                .map_err(|_| anyhow::anyhow!("live turn failed for {name}"))?;
-            ensure!(
-                output.response_outcome == Some(ResponseOutcome::Text),
-                "no live reply for {name}"
-            );
-            println!(
-                "\n{name} · {prompt}\n{:?}\nEnter your judgment",
-                output.text
-            );
+        review_replies(project.path(), config, provider, |name, prompt, reply| {
+            println!("\n{name} · {prompt}\n{reply:?}\nEnter your judgment");
             record_judgment(
                 &mut std::io::stdin().lock(),
                 &mut report,
                 &model,
                 name,
-                &output.text,
-            )?;
-        }
-        harness.shutdown(false).await
+                reply,
+            )
+        })
+        .await
     })
     .await
 }

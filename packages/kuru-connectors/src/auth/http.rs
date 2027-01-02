@@ -318,9 +318,83 @@ mod tests {
 
     #[test]
     fn missing_required_token_fields_have_fixed_typed_evidence() {
-        let error = Tokens::default().session(None).err().unwrap();
-        let evidence = incompatibility(&error).unwrap();
-        assert_eq!(evidence.code(), CompatibilityCode::MissingTokenField);
-        assert!(!format!("{evidence} {}", evidence.action()).contains("token-sentinel"));
+        let full = || Tokens {
+            access_token: Some("e30.e30.c2ln".into()),
+            refresh_token: Some("token-sentinel".into()),
+            id_token: Some(crate::auth::tests::jwt("account", 1)),
+            expires_in: Some(3600),
+        };
+        // No account claim, no expiry, or a duration that cannot be represented:
+        // report the same fixed incompatibility as for absent required fields.
+        for reply in [
+            Tokens::default(),
+            Tokens {
+                refresh_token: None,
+                ..full()
+            },
+            Tokens {
+                id_token: None,
+                ..full()
+            },
+            Tokens {
+                id_token: full().access_token,
+                ..full()
+            },
+            Tokens {
+                expires_in: None,
+                ..full()
+            },
+            Tokens {
+                expires_in: Some(u64::MAX),
+                ..full()
+            },
+        ] {
+            let error = reply.session(None).err().unwrap();
+            let evidence = incompatibility(&error).unwrap();
+            assert_eq!(evidence.code(), CompatibilityCode::MissingTokenField);
+            assert!(!format!("{evidence} {}", evidence.action()).contains("token-sentinel"));
+        }
+    }
+
+    #[test]
+    fn refresh_fallback_keeps_identity_but_rejects_mixed_accounts_or_invalid_claims() -> Result<()>
+    {
+        use crate::auth::tests::jwt;
+        let previous = Tokens {
+            access_token: Some(jwt("account", u64::MAX)),
+            refresh_token: Some("token-sentinel".into()),
+            id_token: Some(jwt("account", u64::MAX)),
+            expires_in: None,
+        }
+        .session(None)?;
+        let reply = |account: &str| Tokens {
+            access_token: Some(jwt(account, u64::MAX)),
+            ..Default::default()
+        };
+        let next = Tokens {
+            access_token: Some("e30.e30.c2ln".into()),
+            expires_in: Some(300),
+            ..Default::default()
+        }
+        .session(Some(&previous))?;
+        assert_eq!(next.account_id, "account");
+        assert_eq!(next.refresh_token, previous.refresh_token);
+        assert!(next.expires_at < previous.expires_at);
+        let error = reply("unrelated").session(Some(&previous)).err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            "token response account identities disagree"
+        );
+        for invalid in ["", "token-sentinel\n", &"a".repeat(1025)] {
+            let error = Tokens {
+                id_token: Some(jwt(invalid, u64::MAX)),
+                ..reply(invalid)
+            }
+            .session(Some(&previous))
+            .err()
+            .unwrap();
+            assert_eq!(error.to_string(), "invalid ChatGPT account identity");
+        }
+        Ok(())
     }
 }

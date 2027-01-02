@@ -157,51 +157,7 @@ impl Sandbox {
         let config = memory::configuration_with(&root, cache)?;
         let configuration: Config =
             toml::from_str(&std::fs::read_to_string(config.join("kuru/config.toml"))?)?;
-        let system = kuru_platform::windows::process::system_directory()?;
-        let mut environment = BTreeMap::from([
-            (
-                "SystemRoot".into(),
-                system
-                    .parent()
-                    .context("System32 parent")?
-                    .to_string_lossy()
-                    .into_owned(),
-            ),
-            ("PATH".into(), system.to_string_lossy().into_owned()),
-            (
-                "HOME".into(),
-                root.join("home").to_string_lossy().into_owned(),
-            ),
-            (
-                "USERPROFILE".into(),
-                root.join("home").to_string_lossy().into_owned(),
-            ),
-            (
-                "LOCALAPPDATA".into(),
-                root.join("local").to_string_lossy().into_owned(),
-            ),
-            ("APPDATA".into(), config.to_string_lossy().into_owned()),
-            (
-                "XDG_CONFIG_HOME".into(),
-                config.to_string_lossy().into_owned(),
-            ),
-            (
-                "TEMP".into(),
-                root.join("tmp").to_string_lossy().into_owned(),
-            ),
-            (
-                "TMP".into(),
-                root.join("tmp").to_string_lossy().into_owned(),
-            ),
-            ("TERM".into(), "xterm-256color".into()),
-            ("COLORTERM".into(), "truecolor".into()),
-        ]);
-        // The owner open timeline gate travels with the coverage destination.
-        for key in ["LLVM_PROFILE_FILE", "KURU_OPEN_TIMELINE"] {
-            if let Ok(value) = std::env::var(key) {
-                environment.insert(key.into(), value);
-            }
-        }
+        let mut environment = terminal::app_environment(&root, &config)?;
         let startup =
             Duration::from_secs((configuration.memory.startup_timeout_secs + 5) * 2 + 13) + READY;
         let temporary = memory::ServiceCleanup::new(temporary, &data);
