@@ -4,6 +4,7 @@ mod batch;
 mod campaign;
 mod comparison;
 mod decisions;
+use crate::providers::require_evaluation_dispatch;
 use crate::providers::review::corpus::followups;
 use crate::providers::review::trials::{PROMPTS, Panel, Results, action, measure};
 use serde::Serialize;
@@ -132,28 +133,17 @@ struct Receipt {
     cost: u64,
 }
 
-fn trusted() -> Result<()> {
-    ensure!(
-        std::env::var("GITHUB_REPOSITORY").as_deref() == Ok("replygirl/kuru")
-            && std::env::var("GITHUB_EVENT_NAME").as_deref() == Ok("workflow_dispatch")
-            && std::env::var("GITHUB_REF").as_deref() == Ok("refs/heads/main")
-            && std::env::var("GITHUB_RUN_ATTEMPT").as_deref() == Ok("1"),
-        "requires a fresh main dispatch"
-    );
-    Ok(())
-}
-
 #[test]
 #[ignore = "secret-free checkpoint for the manual permission workflow"]
 fn checkpoint() -> Result<()> {
-    trusted()?;
+    require_evaluation_dispatch()?;
     campaign::Job::from_env()?.checkpoint()
 }
 
 #[tokio::test]
-#[ignore = "only the manual main-branch workflow may supply paid evaluation keys"]
+#[ignore = "only the manual permission workflow may supply paid evaluation keys"]
 async fn live_permissions() -> Result<()> {
-    trusted()?;
+    require_evaluation_dispatch()?;
     let job = campaign::Job::from_env()?;
     let name = std::env::var(SERVICE)?;
     let (service, variable) = select(&name)?;

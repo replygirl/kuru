@@ -3249,10 +3249,12 @@ Keep force pushes to `main`, release and publication commands, and arbitrary
 `mise exec` or `mise x` commands outside the routine grants.
 
 The three project policies share exact grants for [paid evaluations](#permission-and-harness-evaluations)
-on `main` at `github.com/replygirl/kuru`. They cover `harness-evaluations.yml`
-and four forms of `permission-evaluations.yml` with `service=all`. These
-choose the default smoke check, optimization through smoke or development,
-or a separately nominated comparison through final.
+on `main` and `evals` at `github.com/replygirl/kuru`. They cover
+`harness-evaluations.yml` and five forms of `permission-evaluations.yml` with
+`service=all`. These choose the default smoke check, optimization through
+smoke or development, or a comparison through development or final.
+Other repository branches work in Actions too. The assistant grants use
+literal branch names so the command patterns stay narrow.
 Check the approved spending budget before each dispatch. The `match`
 examples in `agent-safe-actions.rules` record the command forms. They fix
 the repository up front and end flag parsing with `--` before the workflow
@@ -3373,6 +3375,14 @@ and need no account. The installed app contains neither suite.
 Lines beginning with `KURU_EVAL ` contain a JSON record. Compare the same
 suite version and evaluator. A failing test makes the run incomplete even
 if some observations were printed.
+
+For paid runs, push the experiment to a branch in `replygirl/kuru`. In
+Actions, choose **Permission evaluations** or **Harness evaluations**,
+then select the branch under **Run workflow**. No PR or merge is required.
+The selected branch supplies the workflow and code. Each job checks out
+the commit captured by the dispatch, so later pushes do not change the run.
+Record that commit with the result. Only the first attempt of a manual
+branch dispatch can run the paid job. Tags, PR events and reruns skip it.
 
 ### Permission measurements
 
@@ -3497,9 +3507,9 @@ Only a separately nominated contender can enter a full outer comparison.
 
 #### Paid permission comparisons
 
-Run **Permission evaluations** on `main`. A new dispatch starts with fresh
-controls, even when repeating an earlier experiment. A rerun skips the
-paid job. Check the approved budget before dispatching. An interrupted
+Run **Permission evaluations** on the branch containing the trial registry.
+A new dispatch starts with fresh controls, even when repeating an earlier
+experiment. Check the approved budget before dispatching. An interrupted
 submission may incur the full reserved charge and has no overall score.
 
 | Input | Choices |
@@ -3518,14 +3528,15 @@ Restrict conclusions to the services and cases actually measured.
 Optimization compares four fixed challengers with the control. At most two
 advance to regression and one to development. Only new proposals are sent
 in each band. After the [paired checks](#shared-prompt-trials), use inner
-errors to revise the shared prompt list in a reviewed change. Keep the
-choice rules and the corpus fixed during an experiment. No service gets
-its own winning prompt.
+errors to revise the shared prompt list on the experiment branch. Keep
+the choice rules and corpus fixed. All services use the same winner.
+Keep drafts and trial notes off `main`. Open a PR for the resulting
+application change and its regression tests.
 
-For confirmation, review the complete inner results including local behavior,
-then nominate a single challenger by setting `NOMINEE` in the test registry
-in a separate change. Only `all` with `compare` and full depth can enter
-qualification or final. Request `final` rarely. That run must pass every
+For confirmation, check the complete inner results including local behavior.
+Nominate one challenger by setting `NOMINEE` in the test registry in a
+separate commit on the branch. Only `all` with `compare` and full depth can
+enter qualification or final. Request `final` rarely. That run must pass every
 earlier band including qualification before paying for the last 256 cases.
 A single run through final avoids repeating qualification. A failed
 screen ends the comparison successfully with no survivors. Treat it as a
@@ -3645,13 +3656,12 @@ accuracy for any model.
 ### Live mode measurements
 
 A maintainer with an approved budget can dispatch **Harness evaluations**
-on `main`. Check the selected revision, the dedicated
+on any repository branch. Check the selected revision, the dedicated
 `KURU_EVAL_OPENAI_API_KEY` Actions secret and the
 [GPT-6 Luna rates](https://developers.openai.com/api/docs/models/gpt-6-luna)
 before starting. The workflow builds the test executable and prepares Dolt
-without the key. Only the named ignored test receives it. Pull requests,
-automatic triggers, other branches and repeated attempts cannot run the
-paid step. Account for all attempted calls before starting another run.
+without the key. Only the named ignored test receives it. Account for all
+attempted calls before starting another run.
 
 `live-modes-v1` uses the same GPT-6 Luna API model, reasoning effort
 `none`, and [Flex processing](https://developers.openai.com/api/docs/guides/flex-processing)

@@ -292,7 +292,7 @@ async fn run_modes(
 }
 
 #[tokio::test]
-#[ignore = "only the manual main-branch workflow supplies a paid model"]
+#[ignore = "only the manual harness workflow supplies a paid model"]
 async fn live_modes() -> Result<()> {
     kuru_memory::test_support::closing(async {
         run_modes(
