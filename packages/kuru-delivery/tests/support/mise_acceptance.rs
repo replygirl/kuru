@@ -963,20 +963,29 @@ async fn run_archive(
                 "mise selected incorrect executable bytes"
             );
             if index == 0 {
-                // Reproduce the isolated-environment failure independently of
-                // archive installation: the pinned resolver has no default
-                // executable extensions when PATHEXT is absent.
+                // Mise supplies defaults when PATHEXT is absent, but honors
+                // an explicit list even when it excludes .EXE.
                 let mut missing_extensions = installed.command();
                 missing_extensions
                     .env_remove("PATHEXT")
                     .args(["exec", "--", "kuru", "--version"]);
-                let rejected = command::output(&mut missing_extensions, *DEADLINE).await?;
+                let activated = command::output(&mut missing_extensions, *DEADLINE).await?;
+                ensure!(
+                    activated.status.success()
+                        && String::from_utf8_lossy(&activated.stdout).trim()
+                            == format!("kuru {VERSION}"),
+                    "mise activation with default PATHEXT failed: {activated:?}"
+                );
+                let mut without_exe = installed.command();
+                without_exe
+                    .env("PATHEXT", ".CMD")
+                    .args(["exec", "--", "kuru", "--version"]);
+                let rejected = command::output(&mut without_exe, *DEADLINE).await?;
                 ensure!(
                     !rejected.status.success()
                         && String::from_utf8_lossy(&rejected.stderr)
                             .contains("cannot find binary path"),
-                    "missing-PATHEXT control did not reproduce native lookup rejection: {}",
-                    String::from_utf8_lossy(&rejected.stderr)
+                    "mise lookup with .EXE excluded from PATHEXT was not rejected: {rejected:?}"
                 );
             }
             ensure!(
