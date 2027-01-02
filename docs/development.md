@@ -3267,9 +3267,11 @@ This tests the command without executing it.
 
 ## Dependency and release updates
 
-When updating mise, set the root `min_version` and every `jdx/mise-action`
-`version` input to the same release. Use a single version string so mise
-enforces the minimum before resolving tools.
+When updating mise, set the root `min_version`, every `jdx/mise-action`
+`version` input and `WORKFLOW_MISE_VERSION` in
+`packages/kuru-delivery/src/published_windows.rs` to the same release.
+Use a single string for `min_version` so mise enforces it before resolving
+tools. Update the delivery test fixtures to match the Windows verifier.
 
 Change workspace dependency pins centrally and regenerate Cargo.lock. Change
 tool pins with the matching five-platform lock refresh:
