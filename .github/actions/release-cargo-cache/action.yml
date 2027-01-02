@@ -1,0 +1,22 @@
+name: Restore native Cargo dependencies
+description: Read the matching main CI dependency cache for native Release work
+inputs:
+  os:
+    description: Exact runner label from the native matrix
+    required: true
+runs:
+  using: composite
+  steps:
+    # native-tests.yml sets both profiles before the cache key is computed.
+    # The Linux arm64 producer is ci.yml's native-build with Cargo defaults.
+    - name: Match the native installation job's debug settings
+      if: inputs.os != 'ubuntu-24.04-arm'
+      shell: bash
+      run: |
+        echo 'CARGO_PROFILE_DEV_DEBUG=line-tables-only' >> "$GITHUB_ENV"
+        echo 'CARGO_PROFILE_TEST_DEBUG=line-tables-only' >> "$GITHUB_ENV"
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        shared-key: ${{ inputs.os == 'ubuntu-24.04-arm' && 'native-build-aarch64-unknown-linux-gnu' || format('native-install-{0}', inputs.os) }}
+        cache-bin: false
+        save-if: "false"

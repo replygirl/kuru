@@ -363,6 +363,15 @@ the commit guard permits only Cargo.toml and Cargo.lock changes. An unexpected
 file is reported by name and must be fixed in source rather than reset or included
 in the version commit.
 
+The native build and staged verification jobs can restore Cargo dependencies
+from main CI. They use the installation job's cache for the same runner label,
+or the native build cache on Linux arm64. The fixed Ubuntu 24.04 x64 builder
+keeps its glibc floor and skips the rolling Ubuntu cache. Release never saves
+to these caches. Each runner prepares its own verified Dolt and speech inputs
+outside Cargo's target directory. A cache miss incurs a cold compile. A hit
+still requires the selected commit, the usual checks on the exact package
+and the same recovery rules for retained signed artifacts.
+
 ## Signed candidate evidence
 
 The assembly job measures the final signed bytes and emits `release-predicate.json` outside `dist/`. It extracts each native executable through the existing archive checks. The exact compressed length, expected gzip or ZIP trailer and full SHA-256 digest identify the embedded archive. Ambiguous matches, excessive collisions or disagreements with the committed manifest stop the job. Native provisioning separately checks the expanded executable pin.
