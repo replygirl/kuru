@@ -461,6 +461,8 @@ function test_source(file) {
 }
 function declaration(line,    child) {
     if (/(\[|, *)path *=|include! *\(/) custom_root[owner] = 1
+    # Crate visibility shares a test helper with other unit tests only.
+    if (test_attr) sub(/^pub\(crate\) /, "", line)
     # Separate cfg(test) and cfg(not(test)) declarations can name the
     # same module. Only a single unambiguous declaration may narrow it.
     if (module_base && match(line, /mod [a-z_][a-z0-9_]*;/)) {

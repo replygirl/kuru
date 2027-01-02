@@ -1702,6 +1702,22 @@ async fn pull_request_plan_uses_the_exact_merge_diff_including_moves_and_deletio
         let shared = tree().await;
         repo.write(helper, &fixture.replace('2', "3"));
         assert_eq!(batches(&plan(&shared, &tree().await).await), both);
+        let restricted = "#[cfg(test)]\npub(crate) mod checks;\n";
+        repo.write(owner, restricted);
+        let test_only = tree().await;
+        repo.write(helper, fixture);
+        assert_eq!(batches(&plan(&test_only, &tree().await).await), ["//packages/kuru-core:test"]);
+        // A second declaration or an absent test gate keeps the broad trace.
+        for declaration in [
+            format!("#[cfg(not(test))]\nmod checks;\n{restricted}"),
+            "pub(crate) mod checks;\n".to_owned(),
+        ] {
+            repo.write(owner, &declaration);
+            let before = tree().await;
+            repo.write(helper, &fixture.replace('2', "3"));
+            assert_eq!(batches(&plan(&before, &tree().await).await), both);
+            repo.write(helper, fixture);
+        }
         for file in [detail, module, parent] {
             fs::remove_file(file).unwrap();
         }

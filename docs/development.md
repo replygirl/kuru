@@ -255,10 +255,11 @@ A second pass follows public names across the workspace dependencies declared
 in the proposed Cargo manifests. A change inside a library can therefore
 select an unchanged test through a chain of callers in other packages.
 For a library with conventional module paths, an unchanged file that
-declares a private child with `#[cfg(test)]` immediately above `mod child;`
-keeps edits in that subtree out of the public caller trace. The package's
-own tests and source readers still see those edits. Multiple declarations,
-custom module paths and edits to the declaring file keep the broader trace.
+declares a child with `#[cfg(test)]` immediately above `mod child;` or
+`pub(crate) mod child;` keeps edits in that test-only subtree out of the
+public caller trace. The package's own tests and source readers still see
+those edits. Multiple declarations, custom module paths and edits to the
+declaring file keep the broader trace.
 An integration test can also compile another package's Rust files directly.
 The selector follows explicit `#[path = "..."]` modules under `tests/`,
 including nested paths, and includes the tests declared in the importing
