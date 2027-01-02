@@ -41,8 +41,8 @@ run_windows = "node node_modules/vitepress/bin/vitepress.js preview . --host 127
 
 [tasks.lint]
 depends = ["setup"]
-run = "node_modules/.bin/oxlint .vitepress/config.mts .vitepress/theme .vitepress/check-toolchain.mjs"
-run_windows = "node node_modules/oxlint/bin/oxlint .vitepress/config.mts .vitepress/theme .vitepress/check-toolchain.mjs"
+run = "node_modules/.bin/oxlint .vitepress/config.mts .vitepress/theme .vitepress/check-toolchain.mjs .vitepress/check-examples.mjs"
+run_windows = "node node_modules/oxlint/bin/oxlint .vitepress/config.mts .vitepress/theme .vitepress/check-toolchain.mjs .vitepress/check-examples.mjs"
 
 [tasks."format:check"]
 depends = ["setup"]
@@ -60,4 +60,7 @@ depends = ["format:check", "lint", "check:content"]
 
 [tasks."check:content"]
 depends = ["build"]
-run = "mise run //packages/kuru-delivery:tool -- docs --root apps/kuru-docs/.vitepress/dist"
+run = [
+  "node --test .vitepress/check-examples.mjs",
+  "mise run //packages/kuru-delivery:tool -- docs --root apps/kuru-docs/.vitepress/dist",
+]

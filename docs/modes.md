@@ -53,15 +53,15 @@ From the project directory, [review what the workspace requests](configuration.m
 kuru trust status
 ```
 
-If you agree, launch the workshop. This approval lasts one invocation.
+If you agree, launch the workshop with your [configured provider](configuration.md#authentication).
+This approval lasts one invocation.
 
 ```sh
-kuru --trust-workspace-once --provider demo --mode @workshop
+kuru --trust-workspace-once --mode @workshop
 ```
 
 Type `/parts` to find Maker and Reader. Use `/modes @workshop` to
-inspect the rules and defaults. The offline demo uses fixed responses.
-For live responses, [connect a provider](configuration.md#authentication).
+inspect the rules and defaults. Ask how the two parts would test a new layout.
 
 ## Adapt the workshop
 

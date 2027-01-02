@@ -4,7 +4,16 @@ Install the current verified native release:
 
 ```sh
 brew install replygirl/kuru/kuru
-kuru --provider demo
+kuru --version
+```
+
+In your project directory, sign in with your ChatGPT subscription and
+launch Kuru. The [first conversation guide](https://replygirl.github.io/kuru/guide/first-conversation)
+also covers API keys and compatible servers.
+
+```sh
+kuru login
+kuru
 ```
 
 Update through Homebrew:

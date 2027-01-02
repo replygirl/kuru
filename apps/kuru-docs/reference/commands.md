@@ -668,8 +668,9 @@ memory service's admission time in UTC milliseconds since the Unix epoch.
 Retries and forks keep the original request time. Older entries without a
 recorded time stay undated.
 
+After a [first conversation](/guide/first-conversation), inspect your sessions and project tools.
+
 ```sh
-kuru --provider demo run hello
 kuru sessions
 kuru sessions export SESSION --format jsonl
 kuru sessions fork SESSION NODE --label Review
@@ -1020,12 +1021,22 @@ counts toward the limit. At least one source must contain nonblank text.
 Bare `kuru` still requires a terminal and does not turn piped input into a
 headless request.
 
+<!-- @include: ../guide/everyday-use.md#launch-options -->
+
+<!-- @include: ../guide/everyday-use.md#script-review -->
+
+These examples send live requests. To include piped input, use a shell with `printf`.
+
+<!-- kuru-provider -->
+
 ```sh
 printf 'literal source text' | kuru run 'Summarize this source' --json
 printf 'Explain this text' | kuru run --output-format stream-json
 ```
 
 To require a JSON answer, pass a local JSON Schema file to `--output-schema`.
+
+<!-- kuru-provider-follow -->
 
 ```sh
 printf '%s\n' '{"type":"integer","minimum":0}' > count.json

@@ -1,4 +1,14 @@
-# Authentication & models
+# Providers & models {#authentication-models}
+
+[Get started](./first-conversation) walks through a complete first conversation. For a quick connection check, choose a provider below.
+
+<!-- @include: ./first-conversation.md#quick-provider -->
+
+To launch an interactive chat after setup, run the matching command in your project.
+
+<!-- @include: ./first-conversation.md#quick-launch -->
+
+## Provider names
 
 Use `--provider NAME` to choose a built-in provider or a
 [named connection](/reference/configuration#named-providers). Kuru manages
@@ -19,13 +29,6 @@ named connection. You can omit the key if the server allows it.
 Kuru handles sign-in and sends model requests directly to OpenAI. Install Kuru,
 then sign in with your ChatGPT account; no Codex CLI, Node or npm installation
 is required.
-
-```sh
-kuru login
-kuru auth
-kuru models
-kuru
-```
 
 `kuru login` opens your browser and waits for the local authorization callback.
 To open the printed URL yourself, use:
@@ -223,9 +226,49 @@ Kuru's own session.
 
 ## Discover models and effort
 
+<ExampleSwitch kind="provider">
+
+<template v-slot:codex>
+
+Use your ChatGPT subscription to list available models and effort levels.
+
 ```sh
 kuru --provider codex models
 ```
+
+</template>
+
+<template v-slot:responses>
+
+With `OPENAI_API_KEY` available, list the models on your API account. Choose a chat model explicitly.
+
+```sh
+kuru --provider responses models
+```
+
+</template>
+
+<template v-slot:anthropic>
+
+With `ANTHROPIC_API_KEY` available, list the models your account can use. Choose one explicitly.
+
+```sh
+kuru --provider anthropic models
+```
+
+</template>
+
+<template v-slot:compatible>
+
+Use the name of the [connection you configured](#use-a-chat-completions-server). If the server has no model list, use the exact ID from the server.
+
+```sh
+kuru --provider local models
+```
+
+</template>
+
+</ExampleSwitch>
 
 Run `kuru --provider NAME models` to see the model IDs and reasoning
 efforts the selected provider advertises for your account.
@@ -246,14 +289,45 @@ selects effort. In plain mode, send an empty line at **You>** and choose
 **Model** or **Effort**. Both pickers accept a typed filter. Selecting
 `default` clears the explicit effort setting.
 
-For one invocation, pass the values on the command line.
+For one invocation, replace `MODEL_ID` with an exact model ID. Add `--effort EFFORT` only when you know the model supports that level.
+
+<ExampleSwitch kind="provider" follow>
+
+<template v-slot:codex>
 
 ```sh
 kuru --provider codex --model MODEL_ID --effort EFFORT
 ```
 
-Replace `MODEL_ID` and `EFFORT` with advertised values. Kuru remembers
-terminal choices for the project. Command-line overrides are temporary.
+</template>
+
+<template v-slot:responses>
+
+```sh
+kuru --provider responses --model MODEL_ID
+```
+
+</template>
+
+<template v-slot:anthropic>
+
+```sh
+kuru --provider anthropic --model MODEL_ID
+```
+
+</template>
+
+<template v-slot:compatible>
+
+```sh
+kuru --provider local --model MODEL_ID
+```
+
+</template>
+
+</ExampleSwitch>
+
+Kuru remembers terminal choices for the project. Command-line overrides are temporary.
 See [configuration precedence](/reference/configuration#precedence).
 
 ## Use the Responses API
@@ -283,14 +357,20 @@ kuru --provider anthropic auth
 kuru --provider anthropic models
 ```
 
-Replace `MODEL_ID` with an ID from that list. This command sends a paid
+Replace `MODEL_ID` with an ID from that list to start an interactive conversation.
+
+```sh
+kuru --provider anthropic --model MODEL_ID
+```
+
+For a single prompt, the following command sends a paid
 request using the [Messages API](https://platform.claude.com/docs/en/api/messages/create).
 
 ```sh
 kuru --provider anthropic --model MODEL_ID run 'Summarize the active project instructions.'
 ```
 
-To start an interactive session, omit `run` and the prompt. You can save
+You can save
 the model choice for this provider. With no explicit or remembered model,
 automatic selection stops before contacting the service.
 
@@ -308,8 +388,11 @@ and connections untouched.
 
 ## Use a Chat Completions server
 
-Add a [named connection](/reference/configuration#named-providers) to your
-user configuration. For example, a local server might use this prefix.
+Choose a file for the [named connection](/reference/configuration#named-providers).
+
+<!-- @include: ../reference/configuration.md#choose-file -->
+
+For example, a server on your computer might use this address.
 
 ```toml
 [providers.local]

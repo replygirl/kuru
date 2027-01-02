@@ -4,6 +4,10 @@ Kuru uses A2A 1.0 JSON-RPC to communicate with configured external agents. Its l
 
 ## Configure an external peer
 
+Choose where to save the connection.
+
+<!-- @include: ./configuration.md#choose-file -->
+
 ```toml
 [external_agents]
 research_peer = "http://127.0.0.1:7437/"
@@ -59,7 +63,7 @@ The mode's sharing rules govern what that part can contribute to other parts.
 
 Supply a bearer token of at least 16 characters through `KURU_A2A_TOKEN`.
 The listener expects only the token, without the sender's `Bearer ` prefix.
-Start the service in the receiving project.
+Start the service in the receiving project. These two loopback tests use the deterministic demo so checking the connection makes no live model request. Omit `--provider demo` to use your configured provider.
 
 ```sh
 kuru --provider demo serve

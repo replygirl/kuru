@@ -36,17 +36,23 @@ instruction = "Trace the user's experience and ask what could go wrong."
 "facing.eligible" = { value = { only = [{ role = "reviewer" }] } }
 ```
 
-Read the file and run `kuru trust status` to review what the project wants
-to use. When you agree, try the mode with the offline demo.
+Read the file and run `kuru trust status` to review what the project wants to use. If you approve it, inspect the resolved mode.
 
 ```sh
 kuru --trust-workspace-once modes @workshop
-kuru --trust-workspace-once --provider demo --mode @workshop run "How could we test this layout?"
 ```
 
-The demo exercises selection and routing. For a substantive reply, use
-your configured provider. One-time approval lasts one invocation. A change
-to a project file requires fresh review even after persistent approval.
+<!-- @include: ../guide/everyday-use.md#launch-options -->
+
+Try a live turn after checking the project is still the one you reviewed. One-time approval covers only the current invocation.
+
+<!-- kuru-provider -->
+
+```sh
+kuru --trust-workspace-once --mode @workshop run "How could we test a mobile navigation menu?"
+```
+
+A change to a project file can require fresh review even after persistent approval.
 
 Use `kuru modes` or `/modes` to list choices, source paths and load errors.
 Pass `@workshop` to either command for the resolved declaration, defaults

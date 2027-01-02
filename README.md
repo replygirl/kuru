@@ -10,7 +10,7 @@ can use tools, ask each other for help and reply alone or together.
 Choose a [mode](docs/modes.md) or [write your own](docs/modes.md#try-the-workshop)
 to decide how the parts interact.
 
-[Install](docs/install.md) · [Terminal controls](docs/interface.md) · [Documentation](https://replygirl.github.io/kuru/) · [Development](docs/development.md)
+[Get started](https://replygirl.github.io/kuru/guide/first-conversation) · [Install](docs/install.md) · [Terminal controls](docs/interface.md) · [Documentation](https://replygirl.github.io/kuru/) · [Development](docs/development.md)
 
 ## Example
 
@@ -23,36 +23,48 @@ Restorer asks Guardian for help. Guardian reads `parts.md` and
 >
 > Yes. In IFS mode, parts in an alliance can send one reply if they agree on the wording.
 
-## Try it offline
+## Get started
 
-With [mise](https://mise.jdx.dev/getting-started.html) active, run these commands from a project directory.
-
-```sh
-mise use -g github:replygirl/kuru
-kuru --provider demo
-```
-
-Type `/parts` to see the parts and their relationships. Send a message.
-Once Kuru is idle, use `/drivers` to [inspect what shaped the reply](docs/usage.md#what-shaped-a-reply).
-
-The example above illustrates a joint reply. The demo uses fixed
-responses. For live requests, [connect a provider](docs/configuration.md#authentication).
-
-File writes and shell commands require approval by default.
-Approved shell commands run [unrestricted by default](docs/configuration.md#shell-profiles).
-
-## Install
-
-### mise
-
-With [mise](https://mise.jdx.dev/getting-started.html):
+[Choose an installer and a provider](https://replygirl.github.io/kuru/guide/first-conversation) or follow the default path
+below. With [mise](https://mise.jdx.dev/getting-started.html) active, install
+Kuru and open a terminal in the directory where you want to work.
 
 ```sh
 mise use -g github:replygirl/kuru
 kuru --version
 ```
 
-This installs and activates the native executable. To select an exact release,
+### Start a conversation
+
+Sign in with your ChatGPT subscription in the browser Kuru opens. Then launch
+Kuru in the same terminal. A fresh install selects a model automatically.
+
+```sh
+kuru login
+kuru
+```
+
+Type a question **inside Kuru** and press Enter. For example, ask
+“What should we check before rolling back a database migration that stopped
+halfway through?” A live turn can make several model requests. Review any
+workspace and provider prompts before sharing project context.
+
+Use `/drivers` to [see what shaped the reply](docs/usage.md#what-shaped-a-reply)
+and `/parts` to inspect the peers. Exit with `/quit`. Run `kuru --continue` in
+the same directory to return to the conversation.
+
+### Try it offline
+
+After installation, `kuru --provider demo` lets you check the interface
+without credentials. It echoes your input and reports the peers. Use a
+[live provider](https://replygirl.github.io/kuru/guide/first-conversation#connect-a-provider) for answers to your questions.
+
+## Install
+
+### mise
+
+The [getting started commands](#get-started) select the native executable
+globally. To select an exact release,
 use `mise use -g github:replygirl/kuru@VERSION`. Replace `VERSION` with a full
 `major.minor.patch` version from [releases](https://github.com/replygirl/kuru/releases)
 that includes an archive for your platform. Exact versions also bypass mise's
@@ -121,40 +133,20 @@ On Windows, pass `-InstallDir C:\Tools\kuru\bin` to the source entrypoint.
 For the repository's pinned maintainer toolchain and mise tasks, see
 [development](docs/development.md).
 
-## Start a conversation
+## Provider options
 
-```sh
-kuru --provider demo run "Help me think through a difficult design decision."
-kuru --provider demo
-```
+The default `codex` provider connects directly to ChatGPT. Use
+`kuru login --no-browser` to open the URL yourself, or `kuru login --device`
+for device authorization. `kuru auth` shows redacted status and `kuru logout`
+signs you out. See [credential storage](docs/configuration.md#authentication).
 
-The demo provider exercises the pool locally without credentials. For ChatGPT
-subscription access, sign in with Kuru and use the default `codex` provider.
-Kuru handles browser or device authorization and sends requests directly to
-OpenAI; no Codex CLI, Node or npm installation is needed. Model and
-reasoning-effort choices are discovered from your provider at runtime.
+For API access, keep `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` in your
+environment. [Choose a provider](https://replygirl.github.io/kuru/guide/first-conversation#connect-a-provider)
+to see model discovery and launch commands, including named Chat Completions
+servers. Repeat the provider and model flags for each launch or
+[save your defaults](https://replygirl.github.io/kuru/reference/configuration#save-your-defaults).
 
-```sh
-kuru login
-kuru auth
-kuru models
-kuru
-```
-
-Use `kuru login --no-browser` to open the printed sign-in URL yourself, or
-`kuru login --device` for device authorization. Credentials stay in Kuru's own
-private data directory; `kuru auth` prints redacted status and `kuru logout`
-clears Kuru's ChatGPT credentials. See [authentication configuration](docs/configuration.md#authentication).
-
-For API-key authentication, set `OPENAI_API_KEY` through your environment or
-secret manager and choose the `responses` provider with an explicit model:
-
-```sh
-kuru --provider responses --model MODEL_ID
-```
-
-Use `kuru --help` for current CLI flags and commands. Configuration can live at
-user, ancestor project-directory, and explicit local scope. In interactive chat,
+Use `kuru --help` for current CLI flags and commands. In interactive chat,
 [Auto](docs/configuration.md#automatic-review) can approve a requested
 write once. Use `/permissions explicit` to handle unresolved actions yourself.
 Unrestricted shell commands ask you by default. Approved commands use the

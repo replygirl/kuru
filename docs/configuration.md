@@ -1,5 +1,13 @@
 # Configuration
 
+For a first conversation, [connect a provider](https://replygirl.github.io/kuru/guide/first-conversation#connect-a-provider).
+No file is required for ChatGPT. To [save your defaults](https://replygirl.github.io/kuru/reference/configuration#save-your-defaults),
+choose a configuration file for the active user (`kuru profiles` shows the
+directory), a shared project (`.kuru/config.toml`), or this checkout only
+(`.kuru/config.local.toml`, untracked). Set `provider` and `model` in TOML.
+`kuru config set` writes mode, model or effort to the local file by default,
+or to the project file with `--project`.
+
 Kuru uses typed TOML. Layers merge in this order: built-in defaults, externally
 provisioned managed defaults, user defaults, ancestor `.kuru/config.toml` files
 from outermost to innermost directory, remembered interactive choices for the

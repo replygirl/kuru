@@ -285,6 +285,10 @@ These are optional rules for mode authors.
 
 ## IFS {#ifs}
 
+<!-- @include: ../guide/everyday-use.md#launch-options -->
+
+<!-- kuru-provider -->
+
 ```sh
 kuru --mode ifs
 ```
@@ -347,6 +351,8 @@ decision and holds the same authority as every other peer. None of the
 roles imply that you have experienced trauma.
 
 ## Polyvagal {#polyvagal}
+
+<!-- kuru-provider-follow -->
 
 ```sh
 kuru --mode polyvagal
@@ -412,6 +418,8 @@ and draws no conclusions about your nervous system from your writing.
 
 ## Freudian {#freudian}
 
+<!-- kuru-provider-follow -->
+
 ```sh
 kuru --mode freudian
 ```
@@ -465,6 +473,8 @@ historical theory. Kuru cannot infer your motives. You decide which
 commitments apply.
 
 ## Jungian {#jungian}
+
+<!-- kuru-provider-follow -->
 
 ```sh
 kuru --mode jungian
@@ -520,6 +530,8 @@ inherited trait or tell you what you've repressed.
 
 ## Transactional Analysis {#transactional}
 
+<!-- kuru-provider-follow -->
+
 ```sh
 kuru --mode transactional
 ```
@@ -556,6 +568,8 @@ age, rank or competence. The mode cannot classify you or infer a hidden
 motive.
 
 ## Dialogical Self {#dialogical}
+
+<!-- kuru-provider-follow -->
 
 ```sh
 kuru --mode dialogical

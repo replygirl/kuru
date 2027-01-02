@@ -6,6 +6,10 @@ server or MSVC redistributable. Run it as `kuru` (`kuru.exe` on Windows).
 ChatGPT sign-in and OpenAI model requests are native to Kuru; no Codex CLI,
 Node or npm installation is needed for them.
 
+[Get started](https://replygirl.github.io/kuru/guide/first-conversation) guides you through installation and your first
+conversation. If you already have Kuru, [sign in](#sign-in-after-installation)
+or [update your installation](#updating).
+
 ## Install with mise
 
 With [mise](https://mise.jdx.dev/getting-started.html) installed and activated:
@@ -102,13 +106,12 @@ On macOS or Linux:
 curl -fsSL https://raw.githubusercontent.com/replygirl/kuru/main/packages/kuru-delivery/support/install.sh | bash
 ```
 
-The default destination is `~/.local/bin`. Add it to your shell's `PATH`, then try
-the offline provider:
+The default destination is `~/.local/bin`. Add it to your shell's `PATH` and
+check the version. Keep that directory on your `PATH` for future terminals.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
 kuru --version
-kuru --provider demo
 ```
 
 The bootstrap requires Bash 3.2 or newer, curl, tar, gzip, and either `sha256sum`
@@ -145,7 +148,8 @@ irm https://raw.githubusercontent.com/replygirl/kuru/main/packages/kuru-delivery
 ```
 
 The default destination is `$env:LOCALAPPDATA\Programs\kuru\bin`. Add that directory to
-your user `PATH`, then run `kuru --version` and `kuru --provider demo`. The script
+your user `PATH` and open a new terminal. Check `kuru --version` and
+[sign in](#sign-in-after-installation). The script
 uses stock Windows PowerShell and .NET Framework. It loads PowerShell's own
 Management and Utility modules directly from `$PSHOME` instead of searching
 every installed module on first use. Its small native API bridge checks file
@@ -195,24 +199,27 @@ installation and stage before trying again.
 
 ## Sign in after installation
 
-For ChatGPT subscription access with the default `codex` provider:
+Open a terminal in your project directory. With the default `codex` provider,
+sign in with your ChatGPT subscription and start Kuru.
 
 ```sh
 kuru login
-kuru auth
-kuru models
 kuru
 ```
 
+[Ask a question and inspect the reply](https://replygirl.github.io/kuru/guide/first-conversation#start-a-conversation).
+For a credential-free interface check, use `kuru --provider demo` after
+installation. Its replies are fixed.
+
 Use `kuru login --no-browser` to open the printed URL yourself, or
-`kuru login --device` for device authorization. Kuru keeps credentials in its
-own private data directory and does not copy another application's auth store.
+`kuru login --device` for device authorization. Kuru manages its own
+[sign-in credentials](configuration.md#authentication).
 `kuru auth` reports redacted local status. `kuru logout` requests revocation
 of Kuru's ChatGPT grant and signs out locally.
 
 For API-key access, supply `OPENAI_API_KEY` through your environment or secret
-manager and run `kuru --provider responses --model MODEL_ID`. Provider selection
-stays explicit. See [authentication configuration](configuration.md#authentication)
+manager. Run `kuru --provider responses models`, then replace `MODEL_ID` in
+`kuru --provider responses --model MODEL_ID` with an exact chat model ID. See [authentication configuration](configuration.md#authentication)
 for storage overrides and migration from the removed `codex_command` setting.
 
 Kuru opens in the current directory, or in the directory selected with `-C`.

@@ -13,7 +13,6 @@ kuru package install apps/kuru-tui/samples/field-notes
 kuru package list
 kuru package inspect field-notes
 kuru modes @field
-kuru --mode @field --provider demo
 ```
 
 Start with the [sample manifest](https://github.com/replygirl/kuru/blob/main/apps/kuru-tui/samples/field-notes/kuru-package.toml).
@@ -23,6 +22,16 @@ enable them or press Return to decline. Outside a terminal, the command
 prints the review and exits without installing. After checking the content,
 repeat with `--approve SHA256`, replacing `SHA256` with the full reviewed
 digest. That digest identifies the bytes. It cannot tell you who wrote them.
+
+<!-- @include: ../guide/everyday-use.md#launch-options -->
+
+Start Kuru with the installed field mode.
+
+<!-- kuru-provider -->
+
+```sh
+kuru --mode @field
+```
 
 In the terminal try `/contrast` followed by two explanations of an event.
 The observation skill can supply a layout from its reference file. Choose

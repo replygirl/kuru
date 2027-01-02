@@ -1,21 +1,16 @@
-<script setup>
-import InstallMethods from "../.vitepress/theme/InstallMethods.vue";
-</script>
-
 # Installation & updates
 
-Kuru ships native executables for macOS, Linux and Windows, with the verified full-Dolt engine and its licenses included. Choose a release installer or [build from source](#build-from-source), then run `kuru`.
+Choose a release installer or [build from source](#build-from-source). Kuru includes its verified full-Dolt engine and licenses. Check [supported platforms](#supported-platforms) if you’re unsure which installer to use.
 
-<InstallMethods />
+<!-- @include: ./first-conversation.md#quick-install -->
+
+Once `kuru --version` prints a version number, [connect your provider](./first-conversation#connect-a-provider). Already installed? [Update Kuru](#update-deliberately).
 
 ## Install with mise
 
 With [mise](https://mise.jdx.dev/getting-started.html) installed and activated:
 
-```sh
-mise use -g github:replygirl/kuru
-kuru --version
-```
+<!-- @include: ./first-conversation.md#command-mise -->
 
 This installs the native executable and selects it globally. Omit `-g` for a project-local selection. To install and activate an exact release, replace `VERSION` in the examples below with a full `major.minor.patch` version from [releases](https://github.com/replygirl/kuru/releases) that includes your platform's archive:
 
@@ -33,24 +28,14 @@ Ordinary Kuru commands start or attach to a private per-project memory service f
 
 On Apple Silicon macOS or Linux ARM64/x86-64:
 
-```sh
-brew install replygirl/kuru/kuru
-kuru --version
-```
+<!-- @include: ./first-conversation.md#command-brew -->
 
 The [dedicated Kuru tap](https://github.com/replygirl/homebrew-kuru) installs the
 native release executable, bundled Dolt, licenses, four shell completions and
 manual page. It requires no Rust compiler or separate database. Linux needs a
 glibc compatible with Ubuntu 24.04; Intel macOS is unsupported.
 
-Use Homebrew for upgrades:
-
-```sh
-brew update
-brew upgrade kuru
-```
-
-`kuru update` refuses Homebrew-owned installations before download or staging.
+Use [Homebrew for upgrades](#update-deliberately). `kuru update` refuses Homebrew-owned installations before download or staging.
 
 ## Installing a release packaged for npm
 
@@ -62,10 +47,7 @@ To check availability, run `npm view @replygirl/kuru@latest version bin`.
 A CLI release lists `kuru` under `bin`. If you see only a registration version,
 use one of the other installation methods below.
 
-```sh
-npm install -g @replygirl/kuru@latest
-kuru --version
-```
+<!-- @include: ./first-conversation.md#command-npm -->
 
 To pin a project dependency, use `npm install --save-exact @replygirl/kuru@VERSION`.
 Replace `VERSION` with the published stable version. Launch the installed `kuru` command
@@ -93,11 +75,7 @@ between different platforms.
 
 On macOS or Linux:
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/replygirl/kuru/main/packages/kuru-delivery/support/install.sh | bash
-export PATH="$HOME/.local/bin:$PATH"
-kuru --version
-```
+<!-- @include: ./first-conversation.md#command-unix -->
 
 The bootstrap installs the latest release into `~/.local/bin`. Add that directory to your shell configuration's `PATH` for future terminals. Installation uses Bash 3.2 or newer, curl, tar, gzip, and either `sha256sum` or `shasum`, plus standard system utilities; no Rust toolchain is required.
 
@@ -110,27 +88,15 @@ curl -fsSL https://raw.githubusercontent.com/replygirl/kuru/main/packages/kuru-d
 bash /tmp/kuru-install.sh --version VERSION --install-dir "$HOME/.local/bin"
 ```
 
-`KURU_INSTALL_DIR` also sets the destination; the CLI option takes precedence. The installer resolves latest once to a specific version, verifies the archive checksum, and extracts only the executable into staging before replacing it atomically. It does not run the candidate during installation. It rejects symlink or directory destinations. Failures and handled interruptions before replacement preserve the existing executable.
+`KURU_INSTALL_DIR` also sets the destination; the CLI option takes precedence. The installer resolves latest once to a specific version, verifies the archive checksum, and stages the executable before replacing it atomically. It does not run the candidate during installation. It rejects symlink or directory destinations. Failures and handled interruptions before replacement preserve the existing executable.
 
 Kuru opens in the current directory or in the directory selected with `-C`. Built-in file tools and automatic configuration and prompt discovery exclude Kuru’s private data directory.
-
-Try a conversation without credentials:
-
-```sh
-kuru --provider demo
-```
-
-Continue with [your first conversation](./first-conversation) or [authentication](./authentication) for live inference.
 
 ## Install with PowerShell
 
 In stock Windows PowerShell 5.1:
 
-```powershell
-irm https://raw.githubusercontent.com/replygirl/kuru/main/packages/kuru-delivery/support/install.ps1 | iex
-$env:PATH = "$env:LOCALAPPDATA\Programs\kuru\bin;$env:PATH"
-kuru --version
-```
+<!-- @include: ./first-conversation.md#command-windows -->
 
 The default destination is `$env:LOCALAPPDATA\Programs\kuru\bin`. Add it to your user `PATH` for future terminals. Installation uses stock PowerShell/.NET facilities and needs no separately installed compiler, Dolt server or MSVC redistributable. It loads PowerShell's own Management and Utility modules directly from `$PSHOME`, so a fresh Windows profile does not search every installed module before the first stage.
 
@@ -143,11 +109,17 @@ irm https://raw.githubusercontent.com/replygirl/kuru/main/packages/kuru-delivery
 & "$env:TEMP\kuru-install.ps1" -Version VERSION -InstallDir C:\Tools\kuru\bin
 ```
 
-Replace `VERSION` with a version from [releases](https://github.com/replygirl/kuru/releases). `-InstallDir` overrides `KURU_INSTALL_DIR`; use an ordinary directory on a local drive. `-ReleaseBase` overrides `KURU_RELEASE_BASE` and accepts an HTTPS version directory or a local directory containing the Windows ZIP and `SHA256SUMS`. A custom base requires `-Version`.
+Replace `VERSION` with a version from [releases](https://github.com/replygirl/kuru/releases). `-InstallDir` overrides `KURU_INSTALL_DIR`; use an ordinary directory on a local drive. `-ReleaseBase` overrides `KURU_RELEASE_BASE` and accepts an HTTPS version directory or a [local release directory](#release-archives-and-mirrors) with the Windows files. A custom base requires `-Version`.
 
 The bootstrap freezes latest to an explicit version, verifies the ZIP checksum and its exact three regular members, then publishes `kuru.exe` from private staging. It refuses reparse points, extra hardlinks and ambiguous names. It does not execute the downloaded candidate for validation. A private `.kuru-update` directory beside the executable coordinates installation and recovery.
 
 The script selects the Windows target from the machine the operating system reports, never from `PROCESSOR_ARCHITECTURE` or `PROCESSOR_ARCHITEW6432`, so it installs `x86_64-pc-windows-msvc` on x64 Windows and `aarch64-pc-windows-msvc` on Windows 11 on Arm. Run it from 64-bit stock Windows PowerShell 5.1. An explicit `-Target` must equal that native target: requesting the x64 build on Arm, or the Arm build on x64, fails with `Requested target ... does not match the native machine target ...`, naming the native target, before anything is downloaded. The downloaded `kuru.exe` must carry the native PE machine. A release that has no archive for the native target fails with `Release vVERSION publishes no TARGET archive; nothing was installed.`; releases before Windows on Arm support publish only the x64 ZIP.
+
+## Shell completions and manual
+
+When the release includes a [shell support archive](#release-archives-and-mirrors), the shell and PowerShell installers verify it alongside the executable archive. They place Bash, Zsh, Fish and PowerShell completions and the manual in `INSTALL_DIR/share/kuru/VERSION/TARGET/`. On Unix the stable manual is `INSTALL_DIR/share/man/man1/kuru.1`.
+
+To activate completions, follow the [instructions for your shell](https://github.com/replygirl/kuru/blob/main/docs/install.md#shell-completions-and-manual-page). The installers leave your profile alone. Reload completions after an update finishes. If an older updater replaced only the executable, rerun the current installer in the same directory to install matching support files.
 
 ## Supported platforms
 
@@ -182,7 +154,7 @@ bash /tmp/kuru-install.sh --version VERSION \
   --release-base https://github.com/replygirl/kuru/releases/download/vVERSION
 ```
 
-For offline installation, place the matching archive and `SHA256SUMS` in one local directory:
+For offline installation, put the matching release archive and `SHA256SUMS` in one local directory. When the release includes shell support, add `kuru-VERSION-TARGET-shell-support.tar.gz` (or `.zip` on Windows) for the same target. Older releases without shell support need only the core archive and checksums.
 
 ```sh
 bash /tmp/kuru-install.sh --version VERSION --release-base /path/to/release-files
@@ -257,22 +229,70 @@ Cargo verifies and embeds both local inputs. Prepare them before a direct Cargo 
 
 ## Updating {#update-deliberately}
 
-For a mise-managed binary selected as latest:
+Choose the method that installed the copy of Kuru you run. Check the result with `kuru --version`.
+
+<ExampleSwitch kind="install">
+
+<template v-slot:mise>
+
+For a global install that tracks the latest release, use mise.
 
 ```sh
 mise upgrade github:replygirl/kuru
 ```
 
-For an exact pin, select the new version with `mise use -g github:replygirl/kuru@VERSION`. Update mise-managed binaries through mise.
+For an exact pin, select the new version with `mise use -g github:replygirl/kuru@VERSION`.
 
-On Unix and Windows, npm installations use
-`npm install -g @replygirl/kuru@latest` to upgrade a global command.
-For a project dependency, select the new version in that project.
-`kuru update` recognizes the native package behind the launcher and refuses
-both source and release updates before any build, download or replacement.
-Update notices include the npm command.
+</template>
 
-On Unix, `kuru update` refuses mise- and Homebrew-owned installations in both release and source modes before downloads or builds. It detects ownership from the resolved installation path, including aliases, and names the owning manager's command: `mise upgrade github:replygirl/kuru` or `brew upgrade kuru`. See [Install with Homebrew](#install-with-homebrew) for the tap.
+<template v-slot:brew>
+
+Update the tap and upgrade the installed formula with Homebrew.
+
+```sh
+brew update
+brew upgrade kuru
+```
+
+</template>
+
+<template v-slot:npm>
+
+Use npm to upgrade a global installation on Unix or Windows.
+
+```sh
+npm install -g @replygirl/kuru@latest
+```
+
+For a project dependency, [pin the new version](#installing-a-release-packaged-for-npm) in that project.
+
+</template>
+
+<template v-slot:unix>
+
+For the latest release, rerun the [shell installer](#install-with-the-shell-bootstrap) in the same installation directory. With the default location, run this command.
+
+<!-- @include: ./first-conversation.md#command-unix -->
+
+To choose a specific version, see [direct updates](#direct-updates).
+
+</template>
+
+<template v-slot:windows>
+
+For the latest release, rerun the [PowerShell installer](#install-with-powershell) in the same installation directory. With the default location, run this command.
+
+<!-- @include: ./first-conversation.md#command-windows -->
+
+To choose a specific version, see [direct updates](#direct-updates).
+
+</template>
+
+</ExampleSwitch>
+
+Use the owning package manager for managed installations. On Unix, `kuru update` recognizes mise and Homebrew by resolved path, including aliases. On Unix and Windows it recognizes the native package behind the npm launcher. It refuses both source and release updates before any build, download or replacement and names the manager's upgrade command.
+
+### Direct updates
 
 **Upgrading a direct installation from v0.13.1 or earlier**
 
@@ -321,6 +341,8 @@ services after its installation pathname is replaced.
 On Windows, a verified copy of the current running executable performs publication and records its result before success is reported. It waits for the original process to exit before deleting the displaced image. The trusted helper stays in a private cache for recovery. Close other old Kuru instances if cleanup remains pending, then rerun the normal PowerShell installer. It reconciles the receipt even if an interrupted update left `kuru.exe` absent, and refuses an unknown occupant at that path. `-Recover` performs recovery alone.
 
 An older release installed over a Windows development build larger than 128 MiB may reject the previous helper on its next update. Close old Kuru processes and run the current PowerShell installer with `-Recover` and the same `-InstallDir`. After it verifies the installed image and clears the completed receipt for the oversized helper, retry the update.
+
+### Source updates
 
 For a source installation, select the desired revision and install again, or run:
 
