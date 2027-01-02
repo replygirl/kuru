@@ -369,12 +369,13 @@ async fn file_recovery_commands_undo_and_prune_only_the_selected_private_checkpo
 
         let project = tempfile::tempdir()?;
         let private = tempfile::tempdir()?;
+        let workspace = project.path().canonicalize()?;
         let root = Arc::new(Directory::open(
-            project.path(),
+            &workspace,
             Privacy::Inherited,
             NameRetention::Pinned,
         )?);
-        let file = project.path().join("note.txt");
+        let file = workspace.join("note.txt");
         std::fs::write(&file, "prior text")?;
         let config = Config {
             provider: "demo".into(),
@@ -383,9 +384,9 @@ async fn file_recovery_commands_undo_and_prune_only_the_selected_private_checkpo
             dream_on_exit: false,
             ..Default::default()
         };
-        let host = ToolHost::new(project.path(), &config)?.with_checkpoint_store(Arc::new(
-            CheckpointStore::new(&private.path().join("store"), root)?,
-        ))?;
+        let checkpoints = CheckpointStore::new(&private.path().join("store"), root.clone())?;
+        let host = ToolHost::with_retained_root(root, &config)?
+            .with_checkpoint_store(Arc::new(checkpoints))?;
         host.execute(
             "file_write",
             serde_json::json!({"path":"note.txt","content":"revised text"}),
@@ -393,7 +394,7 @@ async fn file_recovery_commands_undo_and_prune_only_the_selected_private_checkpo
         .await?;
         let mut harness = Harness::with_tool_host(
             config,
-            project.path(),
+            &workspace,
             temporary_memory().await,
             Arc::new(DemoProvider),
             None,
