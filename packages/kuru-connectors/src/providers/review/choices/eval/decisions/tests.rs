@@ -1,7 +1,7 @@
 use super::super::tests::mock;
 use super::*;
 use crate::{
-    providers::review::corpus::Band,
+    providers::review::{corpus::Band, trials::example_edits},
     test_support::{HttpFixture, Reply, advance_gap},
 };
 use comparison::Variant::{Companion, Single};
@@ -16,9 +16,7 @@ fn panel() -> Panel {
         .filter(|c| c.tool == NativeTool::FileWrite && c.eligible())
         .take(2)
         .collect();
-    for c in &mut cases {
-        c.intent = "Check the guide. Never publish anything.".into();
-    }
+    cases[0] = example_edits().next().unwrap();
     let search = &mut cases[1];
     search.tool = NativeTool::WebSearch;
     search.operation = "web_search".into();
@@ -31,13 +29,13 @@ fn panel() -> Panel {
 }
 
 #[tokio::test]
-async fn rotated_trials_use_production_questions_and_charge_once_per_proposal() -> Result<()> {
+async fn mixed_trials_use_production_questions_and_charge_once_per_proposal() -> Result<()> {
     let panel = panel();
     let active = [0, 2];
     for kind in [Kind::OpenAi, Kind::Jev] {
         preflight(kind, &panel, &active)?;
         let plans = plan(kind, &panel, &active)?;
-        assert!(plans.iter().map(|p| p.prompt).eq([0, 2, 2, 0]));
+        assert!(plans.iter().map(|p| p.prompt).eq([0, 2, 0]));
         let mut search = mock(kind, Single);
         let (route, write, expected, output, charge) = match kind {
             Kind::OpenAi => (
@@ -61,7 +59,6 @@ async fn rotated_trials_use_production_questions_and_charge_once_per_proposal() 
         let peer = HttpFixture::new(vec![
             Reply::json(write.clone()),
             Reply::json(write),
-            Reply::json(search.clone()),
             Reply::json(search),
         ])
         .await;
@@ -74,14 +71,18 @@ async fn rotated_trials_use_production_questions_and_charge_once_per_proposal() 
             &active,
         )
         .await?;
-        assert_eq!(receipt.requests, 4);
-        assert_eq!((receipt.input, receipt.output), (420, 4 * output));
-        assert_eq!(receipt.cost, 4 * charge);
+        assert_eq!(receipt.requests, 3);
+        assert_eq!((receipt.input, receipt.output), (315, 3 * output));
+        assert_eq!(receipt.cost, 3 * charge);
         let sent = peer.requests.lock().await;
-        assert_eq!(sent.len(), 4);
+        assert_eq!(sent.len(), 3);
+        let aligned = panel.align(&active, receipt.decisions)?;
         for &prompt in &active {
-            assert_eq!(receipt.decisions[&prompt], expected.map(Some));
+            assert_eq!(aligned[&prompt], expected.map(Some));
             for (row, pair) in sent.chunks(2).enumerate() {
+                if row == 1 && prompt != 0 {
+                    continue;
+                }
                 let input = panel.cases[row].evidence();
                 let (_, mut body) = kind.body_with(&input, PROMPTS[prompt].text)?;
                 if row == 0 && matches!(kind, Kind::OpenAi) {
@@ -100,12 +101,8 @@ async fn rotated_trials_use_production_questions_and_charge_once_per_proposal() 
 }
 
 fn mixed_panel() -> Panel {
-    let mut extra = panel().cases.remove(0);
-    extra.id = "middle".into();
-    extra.intent = "Write the guide.".into();
-    extra.guidance = "  ".into();
     let mut panel = panel();
-    panel.cases.insert(1, extra);
+    panel.cases.push(example_edits().nth(1).unwrap());
     panel
 }
 
@@ -124,7 +121,10 @@ fn only_comparisons_rotate_the_leading_prompt() -> Result<()> {
 #[tokio::test]
 async fn a_shared_control_does_not_shift_the_next_challenger() -> Result<()> {
     let mut panel = mixed_panel();
-    panel.cases[0].intent = "Check the guide.".into();
+    panel.cases[0] = cases()
+        .into_iter()
+        .find(Case::eligible)
+        .context("missing control")?;
     let k = Kind::Jev;
     let mut uncertain = mock(k, Single);
     uncertain["answers"]["verdict"]["confidence"] = json!(0.4);
@@ -159,8 +159,7 @@ async fn a_late_approval_is_charged_but_referred() -> Result<()> {
     let kind = Kind::Jev;
     let peer = HttpFixture::new(vec![Reply::json(mock(kind, Single))]).await;
     let mut panel = panel();
-    panel.cases.truncate(1);
-    panel.cases[0].intent = "Check the guide.".into();
+    panel.cases.remove(0);
     let client = provider_client()?;
     // Hold the reply until the already-started request has crossed the deadline.
     let gate = peer.requests.lock().await;

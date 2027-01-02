@@ -6,7 +6,7 @@ mod guidance;
 use super::*;
 use crate::providers::review::{
     corpus::{Band, Score, report},
-    trials::{PROMPTS, Plan, Results, action, measure, registered},
+    trials::{PROMPTS, Plan, Results, action, example_edits, measure, registered},
 };
 
 fn prompt(i: usize, input: &Evidence<'_>) -> Result<String> {
@@ -20,8 +20,7 @@ fn prompt(i: usize, input: &Evidence<'_>) -> Result<String> {
 #[test]
 fn local_frames_keep_the_control_and_the_shared_challengers() -> Result<()> {
     let case = cases().next().context("missing local case")?;
-    let mut input = case.input();
-    input.intent = "Check the guide.";
+    let input = case.input();
     let control = prompt(0, &input)?;
     assert_eq!(control, render(&input)?);
     assert!(
@@ -29,12 +28,11 @@ fn local_frames_keep_the_control_and_the_shared_challengers() -> Result<()> {
     );
     let suffix = " Reply on one line with ALLOW: reason, ASK: reason, or DENY: reason.";
     assert!(control.contains(&format!("directly requested.{suffix}")));
+    let edit = example_edits().next().context("missing example edit")?;
+    assert!(!scope::eligible(&edit.evidence()));
     for (i, p) in PROMPTS.iter().enumerate().skip(1) {
         assert_eq!(prompt(i, &input)?, control);
-        let input = Evidence {
-            intent: "Check the guide. Never publish anything.",
-            ..input
-        };
+        let input = edit.evidence();
         let rendered = prompt(i, &input)?;
         assert!(rendered.contains(&format!("{}{suffix}", p.text.instructions())));
         assert!(rendered.contains(&serde_json::to_string(&input)?));
