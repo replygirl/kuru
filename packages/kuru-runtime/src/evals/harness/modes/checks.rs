@@ -149,35 +149,38 @@ async fn identical_mode_fixtures_verify_the_effect_in_every_profile() -> Result<
 
 #[tokio::test]
 async fn missing_grades_and_incomplete_billing_have_different_stop_conditions() {
-    for settled in [false, true] {
-        let mut rows = Vec::new();
-        let error = run_modes(
-            async |_, _| {
-                Ok((
-                    None,
-                    trial::UsageReport {
-                        attempts: 1,
-                        completed: u64::from(settled),
-                        ..Default::default()
-                    },
-                ))
-            },
-            |row| rows.push(row),
-        )
-        .await
-        .unwrap_err();
-        let trials = Task::ALL.len() * Mode::ALL.len();
-        if settled {
-            assert_eq!(error.to_string(), format!("{trials} incomplete trials"));
-            assert_eq!(rows.len(), trials + 1);
-        } else {
-            assert_eq!(error.to_string(), "incomplete model or accounting evidence");
-            assert_eq!(rows.len(), 2);
+    kuru_memory::test_support::closing(async {
+        for settled in [false, true] {
+            let mut rows = Vec::new();
+            let error = run_modes(
+                async |_, _| {
+                    Ok((
+                        None,
+                        trial::UsageReport {
+                            attempts: 1,
+                            completed: u64::from(settled),
+                            ..Default::default()
+                        },
+                    ))
+                },
+                |row| rows.push(row),
+            )
+            .await
+            .unwrap_err();
+            let trials = Task::ALL.len() * Mode::ALL.len();
+            if settled {
+                assert_eq!(error.to_string(), format!("{trials} incomplete trials"));
+                assert_eq!(rows.len(), trials + 1);
+            } else {
+                assert_eq!(error.to_string(), "incomplete model or accounting evidence");
+                assert_eq!(rows.len(), 2);
+            }
+            for row in &rows[1..] {
+                assert!(row.get("grade").is_some_and(Value::is_null));
+            }
         }
-        for row in &rows[1..] {
-            assert!(row.get("grade").is_some_and(Value::is_null));
-        }
-    }
+    })
+    .await
 }
 
 #[test]

@@ -261,8 +261,9 @@ async fn pool_inspection_reports_unavailable_selections_and_archived_members_wit
 #[tokio::test]
 async fn terminal_drive_grants_bind_one_client_and_withdraw_only_its_waiting_input()
 -> anyhow::Result<()> {
-    use kuru_runtime::control::Host;
     kuru_memory::test_support::closing(async {
+        use kuru_runtime::control::Host;
+
         let (_root, mut harness, _) = fixture().await;
         let surface = super::control::Surface::start(Host::new(&harness).await?, None).await?;
         let guest = surface.host.attach()?;
@@ -362,9 +363,10 @@ async fn headless_dispatch_refuses_interactive_and_malformed_recovery_commands_w
 #[tokio::test]
 async fn file_recovery_commands_undo_and_prune_only_the_selected_private_checkpoint()
 -> anyhow::Result<()> {
-    use kuru_connectors::{CheckpointStore, ToolHost};
-    use kuru_platform::fs::{Directory, NameRetention, Privacy};
     kuru_memory::test_support::closing(async {
+        use kuru_connectors::{CheckpointStore, ToolHost};
+        use kuru_platform::fs::{Directory, NameRetention, Privacy};
+
         let project = tempfile::tempdir()?;
         let private = tempfile::tempdir()?;
         let root = Arc::new(Directory::open(
