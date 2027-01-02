@@ -17,8 +17,11 @@ for those digests.
 
 The Windows Arm64 build uses Dolt Go module
 `v0.40.5-0.20261224014824-2ed0f350835d`, Go 1.27.5, ICU 79.1 and
-llvm-mingw 20261215 (Clang 23.1.8) on Linux x64. See the
+llvm-mingw 20261215 (Clang 23.1.8) on Linux x64. The
+[two clean builds](https://github.com/replygirl/kuru/actions/runs/53261945748/job/164942760852)
+produced identical archives and pin records. See the
 [upstream checks and reproducibility procedure](development.md#check-an-upstream-engine-pin-refresh).
+
 Dolt 2.7 changed the format of persisted schema conflict artifacts. Older
 engines cannot read those artifacts. Protect the original store when
 testing upgrades and restores.
@@ -28,6 +31,12 @@ sequence order and reverse that result in the reader. With Dolt 2.9.1, an
 outer ascending sort around a descending limited subquery returned the
 oldest rows. The memory tests check the recent suffix on both the live
 branch and a candidate.
+
+Keep binary keys and namespaces out of text functions. Dolt 2.9.1 tries
+to decode even unrelated VARBINARY rows passed to `LEFT` or `RIGHT`.
+Use byte bounds for prefix scans and binary suffix comparisons for
+legacy topology and mode keys. The v1 upgrade tests verify that the
+original bytes survive migration and reopening.
 
 ## Application assets
 

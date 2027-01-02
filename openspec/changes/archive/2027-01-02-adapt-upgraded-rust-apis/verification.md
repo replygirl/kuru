@@ -2,13 +2,13 @@
 
 ## 1. Consumer contracts [critical]
 
-- [ ] 1.1 @equivalence (agent) Run the existing Rust behavior checks on the new dependency graph -> file checks, observation, CLI and local review retain the expected behavior
+- [x] 1.1 @equivalence (agent) Run the existing Rust behavior checks on the new dependency graph -> the archive, core, platform, connectors, gateway, runtime and delivery suites passed on macOS Arm64, including the process observation, shell completion, TLS and offline review checks.
 - [x] 1.2 @integration (agent) Exercise both tokenizers with the verified vocabulary -> the comparison below matched every token and decoded string, and the offline model evaluation passed.
 - [x] 1.3 @regression (agent) Exercise the completion tree and Windows flag handling -> the three completion tests passed. The Windows tests, including the noncanonical 0xff flag, passed Clippy on x64 and Arm64. Native Windows execution runs in CI.
 
 ## 2. Terminal behavior
 
-- [ ] 2.1 @e2e (agent) Run PTY tests with the updated terminal parser -> rendered frames and resize assertions pass
+- [x] 2.1 @e2e (agent) Run PTY tests with the updated terminal parser -> all 245 enabled terminal tests passed on macOS Arm64, including resize, frame, account, mouse and two-session recovery checks. Six optional cases were ignored. The installed npm launcher case also passed separately with the built Kuru executable.
 
 ## Offline review and startup
 
@@ -40,3 +40,13 @@ the generated Bash, Zsh and Fish scripts returned the expected single
 choice. The Zsh harness captured the arguments to compadd. Bash and Zsh
 parsed the inserted word back to the original value. PowerShell callback
 output was checked on macOS. PowerShell itself was not installed locally.
+
+## Package checks
+
+The package tasks passed 12 archive, 309 core, 193 platform,
+793 connector, 75 gateway, 681 runtime and 550 delivery tests.
+The package tasks left eight connector, two runtime and four delivery
+cases ignored. The local model evaluation and isolated npm checks ran
+separately. The backup tests for request cancellation, inventory work and
+unconfirmed publication all passed. The corrected two-terminal fixture
+passed five consecutive times using the new parser.

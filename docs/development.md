@@ -1800,7 +1800,7 @@ the first directory holding `clippy.toml` or `.clippy.toml`
 A package-level file would therefore replace the root file and drop its bans.
 
 The file bans methods through
-[`disallowed-methods`](https://rust-lang.github.io/rust-clippy/rust-1.98.0/index.html#disallowed_methods).
+[`disallowed-methods`](https://rust-lang.github.io/rust-clippy/rust-1.101.0/index.html#disallowed_methods).
 Every entry carries a `reason` that names the safe alternative. The first bans
 cover thread-scoped and ad hoc global tracing subscriber installation:
 

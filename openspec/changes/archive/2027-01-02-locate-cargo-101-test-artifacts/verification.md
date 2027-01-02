@@ -2,8 +2,8 @@
 
 ## 1. Test supervisor [critical]
 
-- [ ] 1.1 @regression (agent) Run ordinary live runtime tests with the pinned Cargo before and after the lookup fix -> the nested executable can use the snapshot from prefetch
-- [ ] 1.2 @integration (agent) Check direct, legacy and nested profiles and the non-snapshot path -> the instrumented supervisor stays inside its own profile and partial matches do not redirect lookup
+- [x] 1.1 @regression (agent) Run ordinary live runtime tests with the pinned Cargo before and after the lookup fix -> the same ordinary runtime task that reported 559 failures reached 677 passes with all four remaining failures isolated to bounded SQL reads. All four passed with the query correction using the prepared supervisor on Cargo 1.101.0.
+- [x] 1.2 @integration (agent) Check direct, legacy and nested profiles and the non-snapshot path -> three focused tests passed with the prepared snapshot opt-in cleared, including real owner retirement, rejection of corrupt snapshot bytes and profile selection for current, legacy, direct and malformed layouts. The local run used a debug build. CI exercises the instrumented one.
 
 ## 2. Coverage seed
 
@@ -30,3 +30,8 @@ run covered 7,917 of 8,509 lines (93.04%). With Rust 1.99.0 and the prior crate
 graph, the same task covered 7,967 of 8,539 lines (93.30%). Both fell short
 of the 95% standalone threshold applied in CI on Windows x64. The macOS
 workspace gate runs on combined coverage in CI.
+
+The full delivery package passed 550 tests with four ignored. The
+repository tooling, code formatting and generated-file checks passed.
+The memory fixture selected the prepared supervisor, and the complete
+runtime rerun passed 681 tests with two ignored.
