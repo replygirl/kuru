@@ -225,6 +225,12 @@ dependency bans. The package's audit configuration has no ignored advisory IDs:
 an advisory failure needs a dependency correction, or a separate reviewed
 exception with the exact RustSec identifier and rationale.
 
+Quality and the pre-release check share the local RustSec action. Main push
+CI can cache the pinned scanner for later runs. Every invocation still
+refreshes the database in a fresh runner temporary directory, scans the
+checked-out lockfile and checks that dependency locks stayed unchanged.
+The cache contains no advisory database or scan result.
+
 The scanner runs from delivery's owned `.cargo/audit.toml` and replaces any
 inherited Cargo Home with an empty temporary directory. This isolates
 cargo-audit configuration lookup so a user's Cargo Home audit policy cannot

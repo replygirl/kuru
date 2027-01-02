@@ -26,6 +26,8 @@ use tempfile::TempDir;
 
 #[path = "support/launch_budget.rs"]
 mod launch_budget;
+#[path = "support/release_ci.rs"]
+mod release_ci;
 #[path = "support/repository_environment.rs"]
 mod repository_environment;
 
@@ -95,36 +97,11 @@ fn required_release_checks_precede_the_only_publication_job() {
             );
         }
     }
-    // Planning follows static checks and one ordinary native test pass on the
-    // dispatch SHA; coverage is CI's gate, never rerun inside the release.
-    assert!(job("plan").contains("needs: [source-quality, tests]"));
+    // Full native testing and coverage run in CI. Release reuses that evidence.
     assert!(!workflow.contains("native-tests.yml"));
     assert!(!workflow.contains("source-tests"));
     assert!(!workflow.contains("verify-tests"));
     assert!(!workflow.contains("mise run coverage"));
-    let tests = job("tests");
-    let release: Value = serde_yaml_ng::from_str(&workflow).unwrap();
-    let strategy = &release["jobs"]["tests"]["strategy"];
-    assert_eq!(
-        strategy["matrix"],
-        json!({"task": ["//apps/kuru-tui:test", "//packages/...:test"]})
-    );
-    assert_eq!(strategy["fail-fast"], false);
-    for required in [
-        "if: github.ref == 'refs/heads/main'",
-        "runs-on: ubuntu-latest",
-        "timeout-minutes: 60",
-        "CARGO_PROFILE_TEST_DEBUG: \"0\"",
-        "ref: ${{ github.sha }}",
-        "install_args: rust github:aligned-team/cospec",
-        "mise run //packages/kuru-delivery:setup:test-tools",
-        "TEST_TASK: ${{ matrix.task }}",
-        r#"bash packages/kuru-delivery/support/with-secret-service.sh mise run "$TEST_TASK""#,
-    ] {
-        assert!(tests.contains(required), "release tests lost {required}");
-    }
-    assert!(!tests.contains("continue-on-error:"));
-    // The three Ubuntu test paths share one isolated fixture and propagate failure.
     let native = fs::read_to_string(root.join(".github/workflows/native-tests.yml")).unwrap();
     assert!(native.contains("bash packages/kuru-delivery/support/with-secret-service.sh mise run //packages/kuru-delivery:coverage:shard"));
     let pr = fs::read_to_string(root.join(".github/workflows/pull-request.yml")).unwrap();
@@ -135,18 +112,13 @@ fn required_release_checks_precede_the_only_publication_job() {
     assert!(session.contains("dbus-run-session -- bash -euo pipefail -s -- \"$@\""));
     assert!(session.contains("secret-tool clear kuru-ci-fixture probe"));
     assert!(session.ends_with("  \"$@\"\nKURU_NATIVE_STORE\n"));
-    // Keep the installer, fetch bounds and outer deadline in sync across
-    // all three jobs. PRs need it only for selected native fixture owners.
+    // Keep the installer, fetch bounds and outer deadline in sync between
+    // CI and PRs. PRs need it only for selected native fixture owners.
     let apt = "Install Ubuntu native secret-store fixture tools";
     let linux = "\n        if: runner.os == 'Linux'\n";
-    let release_steps = workflow_steps(&tests);
     let shard_steps = workflow_steps(workflow_job(&native, "shard", "merge"));
     let shard_apt = named_step(&shard_steps, apt);
     assert!(shard_apt.contains(linux));
-    assert_eq!(
-        named_step(&release_steps, apt),
-        shard_apt.replacen(linux, "\n", 1)
-    );
     let pr_steps = workflow_steps(workflow_job(&pr, "checks", "ci-gate"));
     let pr_apt = named_step(&pr_steps, apt);
     assert!(pr_apt.contains("\n        id: secrets\n"));
@@ -1316,7 +1288,7 @@ fn release_tool_derivation_rejects_conditional_installs_and_unmodelled_configura
 
     // A working directory, shell or mise environment the derivation does not
     // read would change which configuration and tasks the commands reach.
-    let concurrency = "concurrency:\n  group: release\n";
+    let concurrency = "\nconcurrency:\n";
     assert_eq!(
         findings(
             "notes",

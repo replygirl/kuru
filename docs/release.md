@@ -210,8 +210,9 @@ never replace an immutable public asset with a newly signed rebuild.
 
 ## Choose and release a version
 
-After the change is reviewed, merged, and main's checks are green, open Actions →
-Release → Run workflow, select `main`, and choose:
+After review and merge, wait for the **CI** push run on the current `main`
+commit to succeed, including its final `ci-gate`. Open Actions → Release →
+Run workflow, select `main`, and choose the bump strategy.
 
 | Bump | Behavior |
 | --- | --- |
@@ -251,14 +252,14 @@ runtime is involved.
 
 ## Validation and publication order
 
-1. Run the reusable quality checks and the full ordinary test suite on the
-   selected main revision. Two Ubuntu workers split the work of `mise run test`.
-   One runs `//apps/kuru-tui:test` and the other runs `//packages/...:test`.
-   Each gets its own Secret Service session and checks for dependency lock
-   changes. Both workers and the quality checks must pass before planning or
-   checking publication prerequisites. CI separately enforces 95% line
-   coverage and per-OS installation and update checks. Release keeps the
-   original dispatch SHA on reruns.
+1. Verify the successful `ci.yml` push run for the exact dispatch SHA on
+   `main`. Its current attempt must have a successful `ci-gate`. That gate
+   covers quality, native tests, 95% workspace line coverage, installation
+   and updates. A PR gate, merge group, manual CI run or older attempt cannot
+   substitute for it. In parallel, refresh the RustSec database and scan
+   that commit's `Cargo.lock` again because new advisories can appear between
+   CI and release. Both jobs must pass before the workflow checks release
+   prerequisites, calculates the version and verifies public npm prerequisites.
 2. Stamp the workspace and local lockfile entries, then create the signed API
    commit with an expected-head comparison. If an earlier attempt created that
    commit, recover it by verifying its parent, release message and complete Git
@@ -769,6 +770,13 @@ See [Cocogitto versioning](https://docs.cocogitto.io/guide/bump.html),
 and the [native Anthropic adapter](https://github.com/jdx/communique/blob/v1.19.0/src/providers/anthropic.rs).
 
 ## Recover an interrupted run
+
+If the main CI check stops Release before planning, check the **push** run
+on the dispatch SHA. Missing, ambiguous, in-progress, failed or cancelled
+evidence stops the job immediately. Once CI and its gate have passed, rerun
+the failed Release jobs. If another merge superseded the commit before the
+version was created, wait for the new main push to pass and dispatch Release
+again from `main`.
 
 A failed run never deletes or retargets a tag, force-pushes a commit, or replaces
 a published release. It can leave a checked version commit, an immutable tag,

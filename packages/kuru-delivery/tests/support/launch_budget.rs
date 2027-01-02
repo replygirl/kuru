@@ -56,12 +56,11 @@
 //! unrun. Both follow from having no launch budget to take a shorter bound
 //! from; a recorded wrapper budget would replace them.
 //!
-//! Follow-on: the `install` and `verify-staged` jobs, and the release
-//! workflow's ordinary `tests` job, record no job start. Recording
+//! Follow-on: the `install` and `verify-staged` jobs record no job start. Recording
 //! `KURU_COVERAGE_JOB_STARTED` and `KURU_COVERAGE_JOB_MINUTES` on the steps
 //! that run these binaries would let the previous updater's launches with no
 //! product budget (`--version`, completions, man-page generation and the Unix
-//! update) and the release job's wrapper launches take [`until_job_deadline`]
+//! update) take [`until_job_deadline`]
 //! instead of the handoff budget or the local window.
 
 #![allow(dead_code)] // Each includer uses a subset.
