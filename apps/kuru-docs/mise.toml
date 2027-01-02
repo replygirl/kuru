@@ -1,6 +1,6 @@
 [tools]
-node = "26.10.0"
-npm = { version = "12.2.0", checksum = "sha512:66c2632a94e796649738b2d7894d710c2cc2e1696893823066687f6b0d8a52e5f2b54eeaeaa32ffdc513ecca1e49ff794a5c2ec3f9515d879f1b3182b291cf35" }
+node = "26.15.1"
+npm = { version = "12.2.3", checksum = "sha512:a2f98d4517bbe89bdca7513a88e78f43a1fd66be1730eaea81f69e18d86d46f3f75d29762e8fdaf42d4de7f8d194b2ebb2a09e9bfa268067591e96796baca7d5" }
 
 [tasks.setup]
 description = "Install this app's pinned Node/npm tools and dependencies"

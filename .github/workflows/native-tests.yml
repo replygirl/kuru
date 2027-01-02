@@ -114,10 +114,10 @@ jobs:
             fi
           done
           df -h /
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           # Cospec is exercised by delivery's real standalone contract tests.
           # Uninstrumented Windows on Arm partitions never use cargo-llvm-cov.
           install_args: ${{ inputs.os == 'windows-11-arm' && 'rust github:aligned-team/cospec' || 'rust aqua:taiki-e/cargo-llvm-cov github:aligned-team/cospec' }}
@@ -201,7 +201,7 @@ jobs:
             timeout 187 sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=/dev/null install -y --no-install-recommends xvfb xauth
           fi
       - id: helper-cache
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: false
           # One key per OS for every partition: they build the same helper and
@@ -231,7 +231,7 @@ jobs:
       # directory are verified cache hits against the same committed pin.
       # The caller fetched and verified these archives once for the whole run.
       - name: Download the run's verified bundle inputs
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ inputs.bundle-inputs }}-${{ inputs.os }}
           path: ${{ runner.temp }}/bundle-inputs
@@ -253,7 +253,7 @@ jobs:
           done
       - name: Download the Windows arm64 engine input
         if: runner.os == 'Windows' && runner.arch == 'ARM64'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.dolt-windows-arm64.outputs.artifact }}
           path: ${{ runner.temp }}/bundle-input
@@ -327,14 +327,14 @@ jobs:
       # Only a successful partition publishes receipt evidence under the name
       # the merge downloads; a failed partition publishes its diagnostics under
       # a name that the merge's pattern cannot match.
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.artifact-prefix }}-coverage-${{ inputs.os }}-partition-${{ matrix.partition }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/kuru-coverage-evidence-${{ matrix.partition }}-${{ github.run_attempt }}
           if-no-files-found: error
       - name: Upload failed partition diagnostics
         if: ${{ failure() || cancelled() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.artifact-prefix }}-coverage-diagnostics-${{ inputs.os }}-partition-${{ matrix.partition }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/kuru-coverage-diagnostics-${{ matrix.partition }}-${{ github.run_attempt }}
@@ -396,16 +396,16 @@ jobs:
           ref: ${{ inputs.ref }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           # The merge builds only the delivery helper; it runs no tests and
           # reads no profiles, so it needs neither llvm-tools nor a bundle.
           install_args: rust
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: false
           shared-key: native-coverage-merge
@@ -415,7 +415,7 @@ jobs:
       # several into one directory per artifact name; the merge accepts both
       # layouts and validates each partition's latest uploaded attempt.
       - name: Download every partition's evidence
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: ${{ inputs.artifact-prefix }}-coverage-${{ inputs.os }}-partition-*
           merge-multiple: false
@@ -439,7 +439,7 @@ jobs:
         run: git diff --exit-code -- mise.lock apps/kuru-docs/mise.lock apps/kuru-docs/package-lock.json packages/kuru-delivery/mise.lock Cargo.lock
       # The merged LCOV and merge-summary.json, whose per-partition table
       # records cache hits, phase times and profile counts.
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
           name: ${{ inputs.artifact-prefix }}-coverage-${{ inputs.os }}-attempt-${{ github.run_attempt }}
@@ -480,14 +480,14 @@ jobs:
             fi
           done
           df -h /
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           install_args: rust
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: false
           shared-key: native-install-${{ inputs.os }}
@@ -497,7 +497,7 @@ jobs:
       # a verified cache hit against the same committed pin.
       - name: Download the Windows arm64 engine input
         if: runner.os == 'Windows' && runner.arch == 'ARM64'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.dolt-windows-arm64.outputs.artifact }}
           path: ${{ runner.temp }}/bundle-input
@@ -557,7 +557,7 @@ jobs:
       # caller's label.
       - name: Publish the installed release binary for the open-time gate
         if: runner.os == 'Linux'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.artifact-prefix }}-release-binary-${{ inputs.os }}
           path: ${{ runner.temp }}/kuru-bin/kuru
@@ -599,7 +599,7 @@ jobs:
         run: mise run //packages/kuru-delivery:test:previous-release-update
       - name: Set up native Homebrew acceptance
         if: runner.os != 'Windows'
-        uses: Homebrew/actions/setup-homebrew@e99025eb970cfa124b8284a35463d87426917478 # 2026.09.28.1
+        uses: Homebrew/actions/setup-homebrew@8cb84bb24421587dec8b6428eaff69339e71b29c # 2026.12.28.1
         with:
           stable: true
       - name: Accept source-installed executable through native Homebrew

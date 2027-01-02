@@ -35,7 +35,7 @@ use std::{
 };
 
 /// The pinned cargo-llvm-cov tool request resolved through mise.
-const LLVM_COV_TOOL: &str = "aqua:taiki-e/cargo-llvm-cov@0.9.1";
+const LLVM_COV_TOOL: &str = "aqua:taiki-e/cargo-llvm-cov@0.9.4";
 /// Private state directory created inside the fresh coverage target.
 const STATE: &str = "kuru-shard-state";
 /// State copied beside `failure.txt` when a partition fails after creating it.
@@ -64,7 +64,7 @@ const PROFILE_ENV: [&str; 8] = [
 /// so partitions with different target paths can still agree.
 const TARGET_TOKEN: &str = "${KURU_COVERAGE_TARGET}";
 /// The token that replaces the merge-pool size `N` of a `%<N>m` specifier in
-/// the profile file name. cargo-llvm-cov 0.9.1's `show-env` sets `N` to the
+/// the profile file name. cargo-llvm-cov 0.9.4's `show-env` sets `N` to the
 /// host's available parallelism, so hosted runners of one OS image with
 /// different CPU counts would otherwise never agree.
 const POOL_TOKEN: &str = "${KURU_COVERAGE_POOL}";
@@ -1433,7 +1433,7 @@ fn run_merge(common: &Common, inputs: &MergeInputs) -> Result<()> {
 
 /// Parse `cargo-llvm-cov llvm-cov show-env --pwsh` output exactly.
 ///
-/// cargo-llvm-cov 0.9.1 writes one line per variable,
+/// cargo-llvm-cov 0.9.4 writes one line per variable,
 /// `$env:NAME="<value>"`, where every character of the value is written as
 /// its Rust Unicode escape with `\` replaced by a backtick (`` `u{2f} ``).
 /// That form is identical on every OS, unlike the default output, whose shell
@@ -1537,7 +1537,7 @@ mod tests {
 
     #[test]
     fn show_env_fixtures_parse_on_every_os() {
-        // Captured on macOS arm64 with the pinned 0.9.1 and a throwaway target.
+        // Captured on macOS arm64 with 0.9.1 and a throwaway target.
         let macos = variables(MACOS_CAPTURED);
         let target = "/private/tmp/kuru-coverage-show-env/target";
         assert_eq!(macos["CARGO_LLVM_COV_TARGET_DIR"], target);
@@ -3125,15 +3125,15 @@ mod tests {
         let cases: [(Setup, &str); 7] = [
             (
                 |fake| fake.version = "cargo-llvm-cov 0.9.0".to_owned(),
-                "expected cargo-llvm-cov 0.9.1, got cargo-llvm-cov 0.9.0",
+                "expected cargo-llvm-cov 0.9.4, got cargo-llvm-cov 0.9.0",
             ),
             (
                 |fake| fake.bin_paths = Some(String::new()),
-                "did not name one aqua:taiki-e/cargo-llvm-cov@0.9.1 directory",
+                "did not name one aqua:taiki-e/cargo-llvm-cov@0.9.4 directory",
             ),
             (
                 |fake| fake.bin_paths = Some("/a\n/b".to_owned()),
-                "did not name one aqua:taiki-e/cargo-llvm-cov@0.9.1 directory",
+                "did not name one aqua:taiki-e/cargo-llvm-cov@0.9.4 directory",
             ),
             (
                 |fake| fake.bin_paths = Some("/nonexistent-kuru-bin".to_owned()),
@@ -3334,7 +3334,7 @@ runner = ["/bin/sh", "-c", 'exec "$0" --exact kept']
 
     #[test]
     fn profile_environment_digests_ignore_the_host_merge_pool_size_only() {
-        // cargo-llvm-cov 0.9.1 `show-env` writes the host's available
+        // cargo-llvm-cov 0.9.4 `show-env` writes the host's available
         // parallelism into LLVM_PROFILE_FILE's `%<N>m` merge-pool specifier.
         let digest = |target: &str, name: &str, extra| {
             let coverage = vec![

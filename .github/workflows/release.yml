@@ -80,10 +80,10 @@ jobs:
             fi
           done
           df -h /
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           # Cospec is exercised by delivery's real standalone contract tests.
           install_args: rust github:aligned-team/cospec
         env:
@@ -172,10 +172,10 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           install_args: rust
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -234,10 +234,10 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.base_sha }}
           persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           install_args: rust aqua:jdx/hk
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -247,7 +247,7 @@ jobs:
         env:
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
         run: mise run release:tool -- stamp "$RELEASE_VERSION"
-      - uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         id: app
         with:
           app-id: ${{ vars.RELEASE_APP_ID }}
@@ -309,10 +309,10 @@ jobs:
         with:
           ref: ${{ needs.bump.outputs.sha }}
           persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           install_args: rust
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -331,7 +331,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Retained package lookup failed' }
       - name: Restore retained signed native package
         if: steps.retained.outputs.found == 'true'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ steps.retained.outputs.name }}
           path: dist
@@ -351,7 +351,7 @@ jobs:
         run: Add-Content -LiteralPath $env:GITHUB_ENV "KURU_DOLT_BUNDLE_DIR=$env:RUNNER_TEMP/kuru-bundles-release"
       - name: Download the Windows arm64 engine input
         if: matrix.target == 'aarch64-pc-windows-msvc' && steps.retained.outputs.found != 'true'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.dolt-windows-arm64.outputs.artifact }}
           path: ${{ runner.temp }}/bundle-input
@@ -439,7 +439,7 @@ jobs:
         run: mise run //apps/kuru-tui:verify:windows-imports
       - name: Retain unsigned Windows signing inputs
         if: runner.os == 'Windows' && steps.retained.outputs.found != 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signing-input-${{ needs.plan.outputs.version }}-${{ needs.bump.outputs.sha }}-${{ matrix.target }}
           path: ${{ runner.temp }}/kuru-signing-input/*
@@ -447,7 +447,7 @@ jobs:
           overwrite: true
       - name: Retain signed native package
         if: runner.os != 'Windows' && steps.retained.outputs.found != 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.retained.outputs.name }}
           path: dist/*
@@ -473,10 +473,10 @@ jobs:
         with:
           ref: ${{ needs.bump.outputs.sha }}
           persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           install_args: rust
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -495,13 +495,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Retained package lookup failed' }
       - name: Restore retained signed native package
         if: steps.retained.outputs.found == 'true'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ steps.retained.outputs.name }}
           path: dist
       - name: Download native Windows signing inputs
         if: steps.retained.outputs.found != 'true'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: signing-input-${{ needs.plan.outputs.version }}-${{ needs.bump.outputs.sha }}-${{ matrix.target }}
           path: signing-input
@@ -515,7 +515,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows signing preparation failed' }
       - name: Authenticate to Azure with OIDC
         if: steps.retained.outputs.found != 'true'
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
@@ -565,7 +565,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Signed package validation failed' }
       - name: Retain signed native package
         if: steps.retained.outputs.found != 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.retained.outputs.name }}
           path: dist/*
@@ -582,10 +582,10 @@ jobs:
           ref: ${{ needs.bump.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           install_args: rust aqua:jdx/hk
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -600,7 +600,7 @@ jobs:
           RELEASE_SHA: ${{ needs.bump.outputs.sha }}
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
         run: mise run release:tool -- notes --sha "$RELEASE_SHA" --version "$RELEASE_VERSION" --output RELEASE_NOTES.md
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-notes
           path: RELEASE_NOTES.md
@@ -619,19 +619,19 @@ jobs:
         with:
           ref: ${{ needs.bump.outputs.sha }}
           persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           install_args: rust aqua:jdx/hk
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-package-${{ needs.plan.outputs.version }}-${{ needs.bump.outputs.sha }}-*
           merge-multiple: true
           path: dist
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-notes
       - name: Validate the complete release candidate
@@ -656,7 +656,7 @@ jobs:
           cd npm-packages
           sha512sum -- *.tgz > SHA512SUMS
           printf 'sha256=%s\n' "$(sha256sum SHA512SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: npm-packages
         with:
           name: npm-packages-${{ github.run_attempt }}
@@ -668,7 +668,7 @@ jobs:
         env:
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: printf 'name=release-candidate-%s\n' "$RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.artifact.outputs.name }}
           path: |
@@ -689,7 +689,7 @@ jobs:
       github_bundle: ${{ steps.upload-github.outputs.artifact-id }}
       kuru_bundle: ${{ steps.upload-kuru.outputs.artifact-id }}
     steps:
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.assemble-candidate.outputs.artifact_name }}
       - name: Attest the final archives and manifest
@@ -712,13 +712,13 @@ jobs:
           predicate-type: https://github.com/replygirl/kuru/attestations/release/v1
           predicate-path: release-predicate.json
           create-storage-record: false
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload-github
         with:
           name: github-proof-${{ github.run_attempt }}
           path: ${{ steps.github-proof.outputs.bundle-path }}
           if-no-files-found: error
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload-kuru
         with:
           name: kuru-proof-${{ github.run_attempt }}
@@ -735,22 +735,22 @@ jobs:
         with:
           ref: ${{ needs.bump.outputs.sha }}
           persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           install_args: rust aqua:jdx/hk
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.assemble-candidate.outputs.artifact_name }}
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.attest-candidate.outputs.github_bundle }}
           merge-multiple: true
           path: proofs/github
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.attest-candidate.outputs.kuru_bundle }}
           merge-multiple: true
@@ -797,14 +797,14 @@ jobs:
         shell: pwsh
         # Leave the leaf absent so the preparer creates this runner's private ACLs.
         run: Add-Content -LiteralPath $env:GITHUB_ENV "KURU_DOLT_BUNDLE_DIR=$env:RUNNER_TEMP/kuru-bundles-staged"
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           install_args: rust
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.assemble-candidate.outputs.artifact_name }}
           path: candidate
@@ -854,7 +854,7 @@ jobs:
         run: mise run //apps/kuru-tui:test:embedded-runtime
       - name: Set up native Homebrew
         if: runner.os != 'Windows'
-        uses: Homebrew/actions/setup-homebrew@e99025eb970cfa124b8284a35463d87426917478 # 2026.09.28.1
+        uses: Homebrew/actions/setup-homebrew@8cb84bb24421587dec8b6428eaff69339e71b29c # 2026.12.28.1
         with:
           stable: true
       - name: Accept native Homebrew install and previous-release upgrade
@@ -872,7 +872,7 @@ jobs:
         run: mise run //packages/kuru-delivery:test:previous-release-update
       - name: Download the Windows arm64 engine input
         if: matrix.target == 'aarch64-pc-windows-msvc'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.dolt-windows-arm64.outputs.artifact }}
           path: ${{ runner.temp }}/bundle-input
@@ -918,10 +918,10 @@ jobs:
           ref: ${{ needs.bump.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           install_args: rust aqua:jdx/hk
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -943,7 +943,7 @@ jobs:
         env:
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: printf 'name=github-pages-%s\n' "$RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           name: ${{ steps.artifact.outputs.name }}
           path: apps/kuru-docs/.vitepress/dist
@@ -980,14 +980,14 @@ jobs:
         with:
           ref: ${{ needs.bump.outputs.sha }}
           persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           install_args: rust aqua:jdx/hk
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.assemble-candidate.outputs.artifact_name }}
       - name: Publish the verified complete candidate
@@ -1013,10 +1013,10 @@ jobs:
         with:
           ref: ${{ needs.bump.outputs.sha }}
           persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           install_args: -C packages/kuru-delivery -E npm --locked node npm
       - name: Require one selected npm artifact
         env:
@@ -1027,7 +1027,7 @@ jobs:
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$MANIFEST_SHA" =~ ^[0-9a-f]{64}$ ]]
           test "$(git rev-parse HEAD)" = "$COMPILED_SHA"
           git diff --exit-code -- packages/kuru-delivery/mise.npm.lock
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.assemble-candidate.outputs.npm_artifact }}
           merge-multiple: true
@@ -1052,14 +1052,14 @@ jobs:
         with:
           ref: ${{ needs.bump.outputs.sha }}
           persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           install_args: rust
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      - uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         id: tap
         with:
           app-id: ${{ vars.HOMEBREW_APP_ID }}
@@ -1099,10 +1099,10 @@ jobs:
         with:
           ref: ${{ needs.bump.outputs.sha }}
           persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           install_args: rust
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -1115,7 +1115,7 @@ jobs:
           KURU_PUBLISHED_WINDOWS_RECEIPT: ${{ runner.temp }}/published-windows-${{ matrix.target }}-receipt.json
         run: mise run //packages/kuru-delivery:verify:published-windows
       - name: Retain public-download verification evidence
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: published-windows-${{ matrix.target }}-${{ needs.plan.outputs.version }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/published-windows-${{ matrix.target }}-receipt.json

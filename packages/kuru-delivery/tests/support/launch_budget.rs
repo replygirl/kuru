@@ -113,14 +113,14 @@ pub const fn update_handoff() -> Duration {
 
 /// The mise release whose documented HTTP settings these constants cite; the
 /// pin test requires it to be the release the workflows install.
-pub const MISE_VERSION: &str = "2026.9.18";
-/// mise `http_timeout` default ("30s", `settings.toml` at v2026.9.18): the
+pub const MISE_VERSION: &str = "2027.1.0";
+/// mise `http_timeout` default ("30s", `settings.toml` at v2027.1.0): the
 /// connect and each idle read of one HTTP attempt.
 pub const MISE_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
-/// mise `http_retries` default (3) at v2026.9.18: transient failures, read
+/// mise `http_retries` default (3) at v2027.1.0: transient failures, read
 /// timeouts included, are retried this many times.
 pub const MISE_HTTP_RETRIES: usize = 3;
-/// mise's documented retry backoff at v2026.9.18 ("~200ms / ~1s / ~4s /
+/// mise's documented retry backoff at v2027.1.0 ("~200ms / ~1s / ~4s /
 /// ~15s", with jitter the documentation does not bound).
 pub const MISE_RETRY_BACKOFF: [Duration; 4] = [
     Duration::from_millis(200),

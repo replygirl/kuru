@@ -212,7 +212,7 @@ fn required_release_checks_precede_the_only_publication_job() {
             assert!(step.contains(condition));
         }
         assert!(steps[download].contains(
-            "uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1\n"
+            "uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n"
         ));
         assert!(steps[download].contains("name: ${{ needs.dolt-windows-arm64.outputs.artifact }}"));
         assert!(steps[import].contains(
@@ -276,7 +276,7 @@ fn required_release_checks_precede_the_only_publication_job() {
         "runs-on: ${{ matrix.os }}",
         "timeout-minutes: 45",
         "ref: ${{ needs.bump.outputs.sha }}",
-        "version: 2026.9.18",
+        "version: 2027.1.0",
         "name: ${{ needs.assemble-candidate.outputs.artifact_name }}",
         "path: candidate",
         "KURU_STAGED_WINDOWS_ARCHIVE: ${{ github.workspace }}/candidate/dist/kuru-${{ needs.plan.outputs.version }}-${{ matrix.target }}.zip",
@@ -1421,7 +1421,7 @@ fn release_tool_derivation_rejects_conditional_installs_and_unmodelled_configura
         findings(
             "notes",
             test_tools,
-            "          GITHUB_TOKEN: ${{ github.token }}\n        run: mise install aqua:cocogitto/cocogitto@7.0.0 github:jdx/communique@1.12.0\n"
+            "          GITHUB_TOKEN: ${{ github.token }}\n        run: mise install aqua:cocogitto/cocogitto@7.0.0 github:jdx/communique@1.19.0\n"
         ),
         Vec::<String>::new()
     );
@@ -1429,7 +1429,7 @@ fn release_tool_derivation_rejects_conditional_installs_and_unmodelled_configura
         findings(
             "build-docs",
             docs_tools,
-            "        run: mise install node@24.0.0 npm@12.2.0\n"
+            "        run: mise install node@24.0.0 npm@12.2.3\n"
         ),
         [
             missing(
@@ -1685,7 +1685,7 @@ fn native_workflow_partitions_every_os_and_keeps_the_aggregate_fail_closed() {
     // install job.
     assert_eq!(
         workflow
-            .matches("actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c")
+            .matches("actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333")
             .count(),
         4
     );
@@ -1880,7 +1880,7 @@ fn windows_on_arm_partitions_are_uninstrumented_behavioral_evidence_with_an_impo
 
     // Each Windows on Arm job imports the pinned engine before anything
     // builds; bundle:prepare checks the committed pin again.
-    let download = "        if: runner.os == 'Windows' && runner.arch == 'ARM64'\n        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1\n        with:\n          name: ${{ needs.dolt-windows-arm64.outputs.artifact }}\n          path: ${{ runner.temp }}/bundle-input";
+    let download = "        if: runner.os == 'Windows' && runner.arch == 'ARM64'\n        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n        with:\n          name: ${{ needs.dolt-windows-arm64.outputs.artifact }}\n          path: ${{ runner.temp }}/bundle-input";
     let import = "        if: runner.os == 'Windows' && runner.arch == 'ARM64'\n        shell: pwsh\n        run: |\n          $archive = Join-Path $env:RUNNER_TEMP 'bundle-input/dolt-windows-arm64.zip'\n          mise run //packages/kuru-memory:bundle:prepare -- --target aarch64-pc-windows-msvc --archive $archive --offline\n          if ($LASTEXITCODE -ne 0) { throw 'Windows arm64 engine import failed' }";
     for (job, first_build) in [
         (
@@ -1994,7 +1994,7 @@ fn partitions_import_bundle_inputs_one_job_of_the_run_fetched_and_verified() {
     }
     assert_eq!(
         fetch
-            .matches("actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a")
+            .matches("actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9")
             .count(),
         OS_TARGETS.len()
     );
@@ -2127,7 +2127,7 @@ fn rust_cache_step_without_save_if_has_no_extracted_value() {
     let yaml = "\
   job:
     steps:
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: false
           shared-key: example
@@ -2147,7 +2147,7 @@ fn rust_cache_step_with_main_ref_only_in_a_comment_is_not_restricted() {
     let yaml = "\
   job:
     steps:
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: false
           # Only main saves: github.ref == 'refs/heads/main'
@@ -2171,7 +2171,7 @@ fn rust_cache_step_named_before_uses_still_extracts_its_save_if() {
   job:
     steps:
       - name: Cache platform Rust dependencies
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: false
           shared-key: native-platform-windows
@@ -4559,8 +4559,8 @@ async fn standalone_coverage_tasks_select_the_pinned_tool_before_ambient_cargo()
         ));
         let windows = task["run_windows"].as_str().unwrap();
         assert!(windows.starts_with("$ErrorActionPreference = 'Stop'\n"));
-        assert!(windows.contains("Join-Path ((mise bin-paths 'aqua:taiki-e/cargo-llvm-cov@0.9.1').Trim()) 'cargo-llvm-cov.exe'"));
-        assert!(windows.contains("if ((& $llvmCov llvm-cov --version).Trim() -ne 'cargo-llvm-cov 0.9.1') { throw 'Wrong cargo-llvm-cov version' }"));
+        assert!(windows.contains("Join-Path ((mise bin-paths 'aqua:taiki-e/cargo-llvm-cov@0.9.4').Trim()) 'cargo-llvm-cov.exe'"));
+        assert!(windows.contains("if ((& $llvmCov llvm-cov --version).Trim() -ne 'cargo-llvm-cov 0.9.4') { throw 'Wrong cargo-llvm-cov version' }"));
         assert!(
             windows
                 .trim_end()
@@ -4680,7 +4680,7 @@ async fn standalone_coverage_tasks_select_the_pinned_tool_before_ambient_cargo()
                 ),
                 (
                     ambient.join("mise"),
-                    "#!/bin/sh\n[ \"$*\" = 'bin-paths aqua:taiki-e/cargo-llvm-cov@0.9.1' ] || exit 98\nprintf '%s\\n' \"$KURU_PINNED\"\n",
+                    "#!/bin/sh\n[ \"$*\" = 'bin-paths aqua:taiki-e/cargo-llvm-cov@0.9.4' ] || exit 98\nprintf '%s\\n' \"$KURU_PINNED\"\n",
                 ),
                 (
                     pinned.join("cargo-llvm-cov"),
@@ -4691,7 +4691,7 @@ async fn standalone_coverage_tasks_select_the_pinned_tool_before_ambient_cargo()
                 fs::write(&path, script).unwrap();
                 make_executable(&File::open(path).unwrap()).unwrap();
             }
-            for version in ["0.9.1", "0.8.7"] {
+            for version in ["0.9.4", "0.8.7"] {
                 let mut command = kuru_delivery::command::Command::new("/bin/sh");
                 command
                     .args(["-e", "-c", task["run"].as_str().unwrap()])
@@ -4715,7 +4715,7 @@ async fn standalone_coverage_tasks_select_the_pinned_tool_before_ambient_cargo()
                 .unwrap();
                 assert_eq!(
                     output.status.success(),
-                    version == "0.9.1",
+                    version == "0.9.4",
                     "{package}: {output:?}"
                 );
                 assert!(
@@ -4724,7 +4724,7 @@ async fn standalone_coverage_tasks_select_the_pinned_tool_before_ambient_cargo()
                 );
                 let probes = fs::read_to_string(&probed).unwrap();
                 assert_eq!(probes.lines().next(), Some("llvm-cov --version"));
-                if version == "0.9.1" {
+                if version == "0.9.4" {
                     let recorded = fs::read_to_string(&selected).unwrap();
                     assert_eq!(
                         recorded.lines().collect::<Vec<_>>(),

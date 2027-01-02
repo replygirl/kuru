@@ -68,14 +68,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           install_args: rust
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: false
           shared-key: bundle-build
@@ -144,7 +144,7 @@ jobs:
       - name: Require unchanged dependency locks
         run: git diff --exit-code -- mise.lock packages/kuru-memory/mise.lock Cargo.lock
       - name: Upload the built archive and its pins
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bundle-build-aarch64-pc-windows-msvc
           path: ${{ runner.temp }}/bundle-artifact
@@ -152,7 +152,7 @@ jobs:
           retention-days: 30
       - name: Upload both builds for diagnosis
         if: failure() || cancelled()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bundle-build-diagnostics
           path: |
@@ -198,7 +198,7 @@ jobs:
           manifest=packages/kuru-memory/support/dolt-assets.json
           sha="$(jq -r --arg target "$BUILT_TARGET" '.assets[] | select(.target == $target and .provenance == "built") | .archive_sha256' "$manifest")"
           size="$(jq -r --arg target "$BUILT_TARGET" '.assets[] | select(.target == $target and .provenance == "built") | .compressed_bytes' "$manifest")"
-          if ! printf '%s' "$sha" | grep -Eqx '[0-9a-f]{64}' || ! printf '%s' "$size" | grep -Eqx '[1-9][0-9]*'; then
+          if [[ ! "$sha" =~ ^[0-9a-f]{64}$ || ! "$size" =~ ^[1-9][0-9]*$ ]]; then
             echo "::error::$BUILT_TARGET has no committed archive pin; an import input requires one"
             exit 1
           fi
@@ -274,15 +274,15 @@ jobs:
             echo "::warning::Restored archive or build receipt did not verify; rebuilding"
             rm -rf -- "$RUNNER_TEMP/bundle-input"
           fi
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         if: steps.restored.outputs.verified != 'true'
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           install_args: rust
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.restored.outputs.verified != 'true'
         with:
           cache-bin: false
@@ -346,7 +346,7 @@ jobs:
           printf 'origin=%s\n' "$receipt" >> "$GITHUB_OUTPUT"
           printf 'artifact=bundle-input-%s\n' "$BUILT_TARGET" >> "$GITHUB_OUTPUT"
       - name: Upload the pin-verified archive
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.input.outputs.artifact }}
           path: ${{ runner.temp }}/bundle-input/${{ env.BUILT_ARCHIVE }}

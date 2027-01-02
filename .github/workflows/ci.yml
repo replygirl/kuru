@@ -56,10 +56,10 @@ jobs:
         shell: bash
         # Leave the leaf absent so the preparer creates this runner's private ACLs.
         run: printf 'KURU_DOLT_BUNDLE_DIR=%s/kuru-bundles\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           install_args: rust
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -67,14 +67,14 @@ jobs:
         run: |
           rustup target add x86_64-pc-windows-msvc --toolchain 1.99.0
           rustup component add clippy --toolchain 1.99.0
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: false
           shared-key: windows-lint
           # Restrict saves to main so PR runs never thrash the shared cache.
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Download the run's verified bundle inputs
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-bundle-inputs-ubuntu-latest
           path: ${{ runner.temp }}/bundle-inputs
@@ -120,14 +120,14 @@ jobs:
         shell: bash
         # Leave the leaf absent so the preparer creates this runner's private ACLs.
         run: printf 'KURU_DOLT_BUNDLE_DIR=%s/kuru-bundles\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           install_args: rust
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: false
           shared-key: bundle-inputs
@@ -164,7 +164,7 @@ jobs:
       # One artifact per label, named without the attempt so that rerun
       # partitions import the set this run already verified.
       - name: Publish the ubuntu-latest bundle inputs
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-bundle-inputs-ubuntu-latest
           path: ${{ runner.temp }}/kuru-bundle-inputs/ubuntu-latest
@@ -172,7 +172,7 @@ jobs:
           compression-level: 0
           overwrite: true
       - name: Publish the ubuntu-24.04-arm bundle inputs
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-bundle-inputs-ubuntu-24.04-arm
           path: ${{ runner.temp }}/kuru-bundle-inputs/ubuntu-24.04-arm
@@ -180,7 +180,7 @@ jobs:
           compression-level: 0
           overwrite: true
       - name: Publish the macos-latest bundle inputs
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-bundle-inputs-macos-latest
           path: ${{ runner.temp }}/kuru-bundle-inputs/macos-latest
@@ -188,7 +188,7 @@ jobs:
           compression-level: 0
           overwrite: true
       - name: Publish the windows-latest bundle inputs
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-bundle-inputs-windows-latest
           path: ${{ runner.temp }}/kuru-bundle-inputs/windows-latest
@@ -196,7 +196,7 @@ jobs:
           compression-level: 0
           overwrite: true
       - name: Publish the windows-11-arm bundle inputs
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-bundle-inputs-windows-11-arm
           path: ${{ runner.temp }}/kuru-bundle-inputs/windows-11-arm
@@ -245,17 +245,17 @@ jobs:
         # Leave the leaf absent so the preparer creates this runner's private ACLs.
         # Cargo's restored target/ cache must not supply these directory grants.
         run: printf 'KURU_DOLT_BUNDLE_DIR=%s/kuru-bundles\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           install_args: rust
         env:
           GITHUB_TOKEN: ${{ github.token }}
       # The save-time cleanup keeps only build, .fingerprint and deps in each
       # profile directory, so no private kuru-test-supervisors snapshot under
       # target/<profile> is ever archived.
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: false
           shared-key: native-build-${{ matrix.target }}
@@ -287,7 +287,7 @@ jobs:
       - name: Verify the npm tool lock
         run: git diff --exit-code -- packages/kuru-delivery/mise.npm.lock
       - name: Set up native Homebrew acceptance
-        uses: Homebrew/actions/setup-homebrew@e99025eb970cfa124b8284a35463d87426917478 # 2026.09.28.1
+        uses: Homebrew/actions/setup-homebrew@8cb84bb24421587dec8b6428eaff69339e71b29c # 2026.12.28.1
         with:
           stable: true
       - name: Accept native ARM executable through Homebrew
@@ -330,15 +330,15 @@ jobs:
         # Leave the leaf absent so the preparer creates this runner's private ACLs.
         # Cargo's restored target/ cache must not supply these directory grants.
         run: printf 'KURU_DOLT_BUNDLE_DIR=%s/kuru-bundles-partition-${{ matrix.partition }}-${{ github.run_attempt }}\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           install_args: rust
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - id: helper-cache
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: false
           # The partition targets live in runner.temp and are never cached here.
@@ -363,7 +363,7 @@ jobs:
         # Absent everywhere else, so only this partition exports after its receipt.
         run: printf 'KURU_COVERAGE_SEED_EXPORT=%s/kuru-coverage-seed-export\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Download the run's verified bundle inputs
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-bundle-inputs-ubuntu-24.04-arm
           path: ${{ runner.temp }}/bundle-inputs
@@ -405,14 +405,14 @@ jobs:
         run: mise run //packages/kuru-delivery:test:partition
       - name: Require unchanged dependency locks
         run: git diff --exit-code -- mise.lock Cargo.lock
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-coverage-ubuntu-24.04-arm-partition-${{ matrix.partition }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/kuru-coverage-evidence-${{ matrix.partition }}-${{ github.run_attempt }}
           if-no-files-found: error
       - name: Upload failed partition diagnostics
         if: ${{ failure() || cancelled() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-coverage-diagnostics-ubuntu-24.04-arm-partition-${{ matrix.partition }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/kuru-coverage-diagnostics-${{ matrix.partition }}-${{ github.run_attempt }}
@@ -462,20 +462,20 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           install_args: rust
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: false
           shared-key: native-memory-merge
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Download every memory partition's evidence
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: ci-coverage-ubuntu-24.04-arm-partition-*
           merge-multiple: false
@@ -497,7 +497,7 @@ jobs:
       - name: Require unchanged dependency locks
         run: git diff --exit-code -- mise.lock Cargo.lock
       # merge-summary.json only: an uninstrumented merge writes no LCOV.
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
           name: ci-coverage-ubuntu-24.04-arm-attempt-${{ github.run_attempt }}
@@ -539,10 +539,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           install_args: ${{ matrix.mode == 'coverage' && 'rust aqua:taiki-e/cargo-llvm-cov' || 'rust' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -550,7 +550,7 @@ jobs:
         if: matrix.mode == 'coverage'
         run: mise run //packages/kuru-platform:setup
       - name: Cache platform Rust dependencies
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: false
           shared-key: native-platform-${{ matrix.target }}
@@ -569,7 +569,7 @@ jobs:
         run: git diff --exit-code -- mise.lock Cargo.lock
       - name: Upload native platform coverage
         if: ${{ matrix.mode == 'coverage' && !cancelled() && (success() || hashFiles('target/kuru-platform-coverage.lcov') != '') }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-native-platform-${{ matrix.target }}
           path: target/kuru-platform-coverage.lcov
@@ -634,24 +634,24 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           install_args: rust
         env:
           GITHUB_TOKEN: ${{ github.token }}
       # Only the delivery tool is compiled here; it does not depend on
       # kuru-memory, so no engine bundle input is needed. The measured
       # executable embeds the engine its installation job verified.
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: false
           shared-key: open-time-${{ matrix.os }}
           # Restrict saves to main so PR runs never thrash the shared cache.
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Download this run's installed release binary
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-release-binary-${{ matrix.os }}
           path: ${{ runner.temp }}/kuru-release
@@ -679,7 +679,7 @@ jobs:
       # Uploaded after a failed gate as well, for diagnosis.
       - name: Upload the open-time records
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-open-time-${{ matrix.os }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/kuru-open-time
@@ -733,24 +733,24 @@ jobs:
             fi
           done
           df -h /
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@bc30249b41c81d3b2b854c6d75811b645312ae9f # v5.9.1
         with:
           experimental: true
-          version: 2026.9.18
+          version: 2027.1.0
           install_args: rust
         env:
           GITHUB_TOKEN: ${{ github.token }}
       # The save-time cleanup keeps only build, .fingerprint and deps in each
       # profile directory, so no private kuru-test-supervisors snapshot under
       # target/release is ever archived.
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: false
           shared-key: usage-scan-scaling
           # Restrict saves to main so PR runs never thrash the shared cache.
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Download the run's verified bundle inputs
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-bundle-inputs-ubuntu-latest
           path: ${{ runner.temp }}/bundle-inputs
@@ -826,7 +826,7 @@ jobs:
         run: git diff --exit-code -- mise.lock Cargo.lock
       - name: Upload the usage scan records and timelines
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-usage-scan-attempt-${{ github.run_attempt }}
           path: |

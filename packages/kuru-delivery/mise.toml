@@ -1,7 +1,7 @@
 [vars]
-kuru_cargo_audit_version = "0.22.2"
+kuru_cargo_audit_version = "0.23.0"
 kuru_cocogitto_version = "7.0.0"
-kuru_communique_version = "1.12.0"
+kuru_communique_version = "1.19.0"
 
 [tasks.setup]
 description = "Install package task tools without running release commands"
@@ -44,18 +44,18 @@ depends = [
 ]
 description = "Combine all package coverage with the delivery fixture toolchain"
 dir = "{{config_root}}/../.."
-tools."aqua:taiki-e/cargo-llvm-cov" = "0.9.1"
+tools."aqua:taiki-e/cargo-llvm-cov" = "0.9.4"
 tools."aqua:cocogitto/cocogitto" = "{{vars.kuru_cocogitto_version}}"
 tools."github:jdx/communique" = "{{vars.kuru_communique_version}}"
 run = '''
-llvm_cov="$(mise bin-paths aqua:taiki-e/cargo-llvm-cov@0.9.1)/cargo-llvm-cov"
-test "$("$llvm_cov" llvm-cov --version)" = "cargo-llvm-cov 0.9.1"
+llvm_cov="$(mise bin-paths aqua:taiki-e/cargo-llvm-cov@0.9.4)/cargo-llvm-cov"
+test "$("$llvm_cov" llvm-cov --version)" = "cargo-llvm-cov 0.9.4"
 "$llvm_cov" llvm-cov --workspace --all-targets --all-features --locked --no-fail-fast --fail-under-lines 95 --lcov --output-path target/coverage.lcov
 '''
 run_windows = '''
 $ErrorActionPreference = 'Stop'
-$llvmCov = Join-Path ((mise bin-paths 'aqua:taiki-e/cargo-llvm-cov@0.9.1').Trim()) 'cargo-llvm-cov.exe'
-if ((& $llvmCov llvm-cov --version).Trim() -ne 'cargo-llvm-cov 0.9.1') { throw 'Wrong cargo-llvm-cov version' }
+$llvmCov = Join-Path ((mise bin-paths 'aqua:taiki-e/cargo-llvm-cov@0.9.4').Trim()) 'cargo-llvm-cov.exe'
+if ((& $llvmCov llvm-cov --version).Trim() -ne 'cargo-llvm-cov 0.9.4') { throw 'Wrong cargo-llvm-cov version' }
 & $llvmCov llvm-cov --workspace --all-targets --all-features --locked --no-fail-fast --fail-under-lines 95 --lcov --output-path target/coverage.lcov
 exit $LASTEXITCODE
 '''
@@ -75,7 +75,7 @@ depends = [
 ]
 description = "Run one fail-closed instrumented workspace coverage partition from KURU_COVERAGE_* inputs (CI)"
 dir = "{{config_root}}/../.."
-tools."aqua:taiki-e/cargo-llvm-cov" = "0.9.1"
+tools."aqua:taiki-e/cargo-llvm-cov" = "0.9.4"
 tools."aqua:cocogitto/cocogitto" = "{{vars.kuru_cocogitto_version}}"
 tools."github:jdx/communique" = "{{vars.kuru_communique_version}}"
 run = "cargo run -p kuru-delivery --features tooling --locked --bin kuru-delivery -- coverage shard"

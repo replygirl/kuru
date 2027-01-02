@@ -10,13 +10,15 @@ not establish architecture or publisher-signing support. Release staged jobs
 instead provide `KURU_HOMEBREW_RELEASE_DIR` and `RELEASE_VERSION` for the complete
 real candidate. See [release signing and Homebrew](release.md#native-signing-setup).
 
+For full maintainer setup use mise 2026.12.23 or newer so locked npm tasks
+recognize the checksum option. CI uses 2027.1.0.
 Install pinned tooling with `mise install`, then run `mise run setup`. Rust 1.99.0
 is declared in both mise and rust-toolchain.toml. Cargo.lock pins runtime
 transitives. The [dependency audit](dependencies.md) records latest stable
 versions and the exact upstream constraints on transitive updates. mise.lock contains platform-specific tool URLs and checksums.
 Cospec is a standalone executable with embedded OpenSpec. Its validate/apply
 JSON and managed-file checks run without a project OpenSpec dependency. The
-pinned 1.0.0 release embeds OpenSpec 1.17.0. The delivery package's standalone
+pinned 1.0.2 release embeds OpenSpec 1.17.0. The delivery package's standalone
 contract test checks the clear, hard-blocked, soft-blocked and missing-artifact
 cases on the installed binary.
 
@@ -46,7 +48,7 @@ repair only that cache with `mise -C apps/kuru-docs install --force npm`.
 The delivery package activates Cocogitto and Communiqué only for its tests,
 combined coverage and release tasks. Its `setup` task preinstalls those tools
 with mise's `--include-task-tools` option; lean CI jobs use `setup:test-tools`
-to install only those two exact package-owned pins. Communiqué 1.12.0 provides Linux x86_64
+to install only those two exact package-owned pins. Communiqué 1.19.0 provides Linux x86_64
 and arm64, macOS arm64 and Windows x86_64 and arm64 binaries, which cover every supported
 platform for the full maintainer gate.
 
@@ -2367,18 +2369,15 @@ moves the gated medians), re-derive in the same pull request:
 Root mise routes Cargo through [mr-boxington](https://mr-boxington.jdx.dev)
 (`mbx`), pinned beside Rust, whenever it runs Cargo for `mise run`, `mise exec`,
 activated shells or mise shims. It needs mise 2026.9.13 or later, the root
-`min_version` hard floor (2026.9.18, which CI runs, is recommended). mbx stores compiled outputs in one content-addressed cache and
+`min_version` hard floor (2027.1.0, which CI runs, is recommended). mbx stores compiled outputs in one content-addressed cache and
 restores matching compilations into each checkout's own `target/`, so a new
 worktree mostly restores its dependencies instead of recompiling them while
 concurrent worktrees keep separate Cargo locks. Calling rustup's `cargo`
 directly bypasses the wrapper; use `mise exec -- cargo` from editors and agents.
 
-The root `min_version` is a table because the two floors answer different
-questions. The hard floor stays at 2026.9.13: a hard floor at the latest
-release would make a developer machine on the previous Homebrew stable refuse
-every mise task, including the git hooks. The soft floor tracks the latest
-release (currently 2026.9.18, the CI pin), so an older local mise gets a
-recommendation to upgrade rather than a refusal.
+The hard floor covers source builds. The soft floor tracks the CI pin so a
+maintainer on the previous Homebrew release can still run tasks and hooks.
+The Node/npm tasks need a newer mise than a source-only build.
 Do not run `mbx setup`, which writes machine-wide Cargo and editor
 configuration.
 
@@ -3269,10 +3268,11 @@ tool pins with the matching five-platform lock refresh:
 mise lock --platform linux-x64,linux-arm64,macos-arm64,windows-x64,windows-arm64
 mise -C apps/kuru-docs lock --platform linux-x64,linux-arm64,macos-arm64,windows-x64,windows-arm64
 mise -C packages/kuru-delivery lock --platform linux-x64,linux-arm64,macos-arm64,windows-x64,windows-arm64
+mise -C packages/kuru-delivery -E npm lock --platform linux-x64,linux-arm64,macos-arm64,windows-x64,windows-arm64
 ```
 
 The root `github:aligned-team/cospec` pin resolves a native
-`cospec-1.0.0-windows-arm64.zip` archive. Check the URL, checksum and
+`cospec-1.0.2-windows-arm64.zip` archive. Check the URL, checksum and
 provenance for each of the five hosts after refreshing the lock.
 Three other Windows Arm64 entries are x64
 executables run under emulation. `aqua:cocogitto/cocogitto` and
@@ -3284,11 +3284,11 @@ archives: the aqua backend offers no per-platform asset option (only
 [aqua backend](https://mise.jdx.dev/dev-tools/backends/aqua.html)), so the root
 and delivery locks record `cargo-llvm-cov-x86_64-pc-windows-msvc.tar.gz` for
 `windows-arm64`. `aqua:koalaman/shellcheck` publishes a single Windows archive,
-so its `windows-arm64` entry is the same x64 `shellcheck-v0.11.0.zip` as its
+so its `windows-arm64` entry is the same x64 `shellcheck-v0.12.0.zip` as its
 `windows-x64` entry. The rest resolve native Arm64 Windows assets, each under
 its project's own naming (for example `hk-aarch64-pc-windows-msvc.zip`,
 `actionlint_1.7.12_windows_arm64.zip`, `taplo-windows-aarch64.zip` and
-`node-v26.10.0-win-arm64.zip`).
+`node-v26.15.1-win-arm64.zip`).
 
 If a tool needs platform-specific options, check each corresponding
 [lockfile element](https://mise.jdx.dev/dev-tools/mise-lock.html). An asset
@@ -3311,28 +3311,23 @@ Run it after refreshing the root lock:
 MISE_LOCKED=1 mise run //packages/kuru-delivery:check:repo
 ```
 
-Mise records available provenance for every platform, but normally verifies
-only the current platform's artifact. Before committing an updated Communiqué
-lock entry, verify the other supported archives as well. These commands download
-and verify artifact bytes; they neither install nor execute foreign binaries:
+Use the CI-pinned mise 2027.1.0 without `--upgrade` to preserve lockfile
+revision 1 for source builds. The root's `[monorepo] lockfile = false` keeps
+locks with their packages. The global `[settings] lockfile = true` still
+enables locking. A platform list leaves unlisted entries alone. Refresh any
+additional platforms already recorded for a changed tool to retire stale pins.
+
+This mise release verifies new provenance against each platform's artifact
+before recording it. Review the URLs, checksums, `provenance` and packslip
+signers. A second lock pass can reuse those results. For example, check one
+Communiqué platform at a time without executing its binary.
 
 ```sh
-MISE_OS=linux MISE_ARCH=x86_64 mise -C packages/kuru-delivery lock github:jdx/communique --platform linux-x64
-MISE_OS=linux MISE_ARCH=aarch64 mise -C packages/kuru-delivery lock github:jdx/communique --platform linux-arm64
-MISE_OS=macos MISE_ARCH=aarch64 mise -C packages/kuru-delivery lock github:jdx/communique --platform macos-arm64
-MISE_OS=windows MISE_ARCH=x86_64 mise -C packages/kuru-delivery lock github:jdx/communique --platform windows-x64
-MISE_OS=windows MISE_ARCH=aarch64 mise -C packages/kuru-delivery lock github:jdx/communique --platform windows-arm64
+for host in linux-x64 linux-arm64 macos-arm64 windows-x64 windows-arm64; do
+  mise -C packages/kuru-delivery lock github:jdx/communique --platform "$host"
+done
 ```
 
-Review the resulting `provenance_verified` metadata alongside URLs and checksums.
-This also keeps CI installation from creating uncommitted verification metadata.
-Run these lock refreshes with the CI-pinned mise version (2026.9.18) without
-`--upgrade`: per the 2026.9.7 and 2026.9.16 release notes, lockfile revisions 2
-and 3 are unreadable by older mise, including the root `min_version` hard floor. mise 2026.9.18 keeps
-existing `provenance_verified` lines but did not add one to a cospec entry
-from which they were removed, where 2026.9.4 did. CI installs with
-`MISE_LOCKED=1` and never rewrites the lock, and `check:repo` reads no
-provenance field, so that difference does not fail CI.
 See mise's [lockfile provenance contract](https://mise.jdx.dev/dev-tools/mise-lock.html#provenance-and-security)
 and [task tool configuration](https://mise.jdx.dev/tasks/task-configuration.html#tools).
 

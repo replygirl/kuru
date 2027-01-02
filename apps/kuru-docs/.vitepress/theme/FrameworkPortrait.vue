@@ -64,9 +64,7 @@ const current = computed(() => frameworks[selected.value]);
     :data-framework="current.id"
     aria-label="Explore Kuru frameworks"
   >
-    <div class="portrait-topline">
-      <span>Meet the parts</span><span>{{ count }} modes</span>
-    </div>
+    <div class="portrait-topline"><span>Meet the parts</span><span>{{ count }} modes</span></div>
     <div class="portrait-options" role="group" aria-label="Choose a framework preview">
       <button
         v-for="(framework, index) in frameworks"

@@ -1,4 +1,4 @@
-min_version = { hard = "2026.9.13", soft = "2026.9.18" }
+min_version = { hard = "2026.9.13", soft = "2027.1.0" }
 monorepo_root = true
 
 [settings]
@@ -20,15 +20,16 @@ npm = "npm:npm"
 # Cargo runs through mr-boxington's shared build cache unless KURU_MBX=0 (CI and
 # source installation).
 rust = { version = "1.99.0", mr_boxington = "{{ get_env(name='KURU_MBX', default='1') != '0' }}" }
-mr-boxington = { version = "1.22.0", os = ["linux", "macos/arm64", "windows"] }
-"aqua:jdx/hk" = "2.5.0"
+mr-boxington = { version = "2.7.2", os = ["linux", "macos/arm64", "windows"] }
+"aqua:jdx/hk" = "2.20.0"
 "aqua:tamasfe/taplo" = "0.10.0"
-"aqua:koalaman/shellcheck" = "0.11.0"
+"aqua:koalaman/shellcheck" = "0.12.0"
 "aqua:rhysd/actionlint" = "1.7.12"
-"aqua:taiki-e/cargo-llvm-cov" = "0.9.1"
-"github:aligned-team/cospec" = "1.0.0"
+"aqua:taiki-e/cargo-llvm-cov" = "0.9.4"
+"github:aligned-team/cospec" = "1.0.2"
 
 [monorepo]
+lockfile = false
 config_roots = ["apps/*", "packages/*"]
 
 [hooks]
