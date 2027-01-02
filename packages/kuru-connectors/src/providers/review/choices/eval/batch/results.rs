@@ -37,8 +37,15 @@ struct Block {
     text: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stop {
+    Refusal,
+    OutputLimit,
+    ContextLimit,
+}
+
 pub(super) struct Observation {
-    pub judgment: Judgment,
+    pub verdict: Result<Judgment, Stop>,
     pub input: u64,
     pub output: u64,
 }
@@ -46,14 +53,10 @@ pub(super) struct Observation {
 impl Outcome {
     fn validate(self, limit: u64) -> Result<Observation> {
         let Object(message) = self.message;
-        ensure!(
-            self.r#type == "succeeded"
-                && message.model == MODEL
-                && message.role == "assistant"
-                && message.r#type == "message"
-                && message.stop_reason == "end_turn",
-            "incomplete or unexpected batch result"
-        );
+        ensure!(self.r#type == "succeeded", "unsuccessful batch member");
+        ensure!(message.model == MODEL, "unexpected batch model");
+        ensure!(message.role == "assistant", "unexpected batch role");
+        ensure!(message.r#type == "message", "unexpected batch message type");
         let Object(usage) = message.usage;
         ensure!(
             (1..=INPUT).contains(&usage.input_tokens)
@@ -67,13 +70,22 @@ impl Outcome {
             match block.r#type.as_str() {
                 "thinking" | "redacted_thinking" if block.text.is_none() => (),
                 "text" if answer.is_none() => {
-                    answer = Some(review::label(&block.text.context("missing verdict")?)?);
+                    answer = Some(block.text.context("missing review text")?);
                 }
                 _ => anyhow::bail!("unexpected review block"),
             }
         }
+        // The live Messages transport discards even a plausible label on
+        // these stops. Preserve the paid call and the human referral.
+        let verdict = match message.stop_reason.as_str() {
+            "end_turn" => Ok(review::label(&answer.context("missing verdict")?)?),
+            "refusal" => Err(Stop::Refusal),
+            "max_tokens" => Err(Stop::OutputLimit),
+            "model_context_window_exceeded" => Err(Stop::ContextLimit),
+            _ => anyhow::bail!("unexpected batch stop reason"),
+        };
         Ok(Observation {
-            judgment: answer.context("missing verdict")?,
+            verdict,
             input: usage.input_tokens,
             output: usage.output_tokens,
         })

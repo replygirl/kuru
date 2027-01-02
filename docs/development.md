@@ -3479,6 +3479,14 @@ replies as asks. Compare the raw and delivered results. Batch elapsed time
 includes polling and queueing. The discounted batch comparison measures
 classification, without simulating the interactive wall-clock deadline.
 
+For staged Anthropic runs, `usage-v2.unavailable` counts refusals,
+output limits and context limits separately. A complete, metered batch
+response with one of these stops costs a request and sends the decision
+to the user. Kuru ignores any partial answer and skips further review.
+Check those counts before nomination. A gain that depends on missing
+answers does not qualify. Malformed results still fail the run, and the
+historical experiment requires a verdict for every request.
+
 Before the first request the runner checks the possible inputs and reserves
 a conservative ceiling including every possible follow-up. All three
 services together reserve at most $0.106 for default smoke, $0.53 for
