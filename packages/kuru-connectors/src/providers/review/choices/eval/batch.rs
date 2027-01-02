@@ -178,16 +178,17 @@ struct Referrals {
     refusal: usize,
     max_tokens: usize,
     model_context_window_exceeded: usize,
+    invalid_label: usize,
 }
 
 impl Referrals {
-    fn ask(&mut self, stop: results::Stop) -> Judgment {
+    fn record(&mut self, stop: results::Stop) {
         match stop {
             results::Stop::Refusal => self.refusal += 1,
             results::Stop::OutputLimit => self.max_tokens += 1,
             results::Stop::ContextLimit => self.model_context_window_exceeded += 1,
+            results::Stop::InvalidLabel => self.invalid_label += 1,
         }
-        Judgment::Ask
     }
 }
 
@@ -270,12 +271,15 @@ pub(super) async fn trial(
         } else {
             first.verdict
         };
-        let judgment = verdict.unwrap_or_else(|stop| referrals[pair.prompt].ask(stop));
+        let observation = verdict
+            .inspect_err(|&stop| referrals[pair.prompt].record(stop))
+            .ok()
+            .map(action);
         receipt
             .decisions
             .entry(pair.prompt)
             .or_default()
-            .push(action(judgment));
+            .push(observation);
     }
     for &i in active {
         let (input, output, deeper) = usage[i];

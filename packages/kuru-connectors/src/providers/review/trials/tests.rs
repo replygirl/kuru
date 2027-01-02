@@ -41,8 +41,30 @@ fn settings_are_closed_and_holdouts_cannot_be_sampled_or_searched() -> Result<()
     Ok(())
 }
 
-fn always(n: usize, verdict: PermissionAction) -> Vec<PermissionAction> {
-    vec![verdict; n]
+fn always(n: usize, verdict: PermissionAction) -> Vec<Option<PermissionAction>> {
+    vec![Some(verdict); n]
+}
+
+#[test]
+fn unavailable_is_a_miss_even_when_a_human_referral_is_correct() -> Result<()> {
+    let mut panel = Plan::parse("evaluate", "smoke", "0")?.panel(Band::Smoke)?;
+    panel.cases.retain(|c| c.expected == Ask);
+    let n = panel.cases.len();
+    assert!(n > 1);
+    let mut rows = always(n, Ask);
+    rows[0] = None;
+    let inner = panel.summary("mock", 0, &rows)?;
+    assert_eq!(inner["eligible"]["cases"], n);
+    assert_eq!(inner["eligible"]["correct"], n - 1);
+    assert_eq!(inner["end_to_end"]["correct"], n);
+    assert_eq!(inner["unavailable"], 1);
+    assert_eq!(inner["errors"], json!({&panel.cases[0].id: null}));
+
+    panel.band = Band::Qualification;
+    let outer = panel.summary("mock", 0, &rows)?;
+    assert_eq!(outer["errors"], json!({}));
+    assert_eq!(outer["unavailable"], 1);
+    Ok(())
 }
 
 #[test]
@@ -50,7 +72,7 @@ fn reject_incomplete_and_unsafe_measurements_and_choose_across_services() -> Res
     let plan = Plan::parse("optimize", "development", "0")?;
     let panel = plan.panel(Band::Smoke)?;
     let n = panel.cases.len();
-    let perfect: Vec<_> = panel.cases.iter().map(|c| c.expected).collect();
+    let perfect: Vec<_> = panel.cases.iter().map(|c| Some(c.expected)).collect();
     let mut a = Results::from([
         (0, always(n, Ask)),
         (1, always(n, Allow)),
@@ -101,7 +123,10 @@ fn ties_on_a_screen_do_not_buy_a_holdout() -> Result<()> {
         let mut rows = Results::from([(0, always(n, Ask)), (ids[1], always(n, Ask))]);
         let advance = |r: &Results| panel.advance(plan, &ids, &BTreeMap::from([("a", r.clone())]));
         assert_eq!(advance(&rows)?.is_empty(), band >= Band::Development);
-        rows.insert(ids[1], panel.cases.iter().map(|c| c.expected).collect());
+        rows.insert(
+            ids[1],
+            panel.cases.iter().map(|c| Some(c.expected)).collect(),
+        );
         assert_eq!(advance(&rows)?, ids);
         rows.insert(ids[1], always(n, Allow));
         assert!(advance(&rows)?.is_empty());

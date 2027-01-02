@@ -64,7 +64,7 @@ async fn shuffled_passes_bill_only_uncertain_followups_and_keep_case_order() -> 
     .await?;
     assert_eq!(
         receipt.decisions,
-        Results::from([(0, vec![Allow, Deny]), (2, vec![Ask, Ask])])
+        Results::from([(0, vec![Some(Allow), Some(Deny)]), (2, vec![Some(Ask); 2])])
     );
     assert_eq!(
         (
@@ -163,7 +163,7 @@ async fn no_requests_for_empty_or_invalid_plans_and_no_followup_for_ask() -> Res
         41,
     )
     .await?;
-    assert_eq!(answer.decisions[&0], [Ask]);
+    assert_eq!(answer.decisions[&0], [Some(Ask)]);
     assert_eq!(answer.requests, 1);
     assert_eq!(peer.requests.lock().await.len(), 2);
     Ok(())
@@ -206,7 +206,7 @@ async fn terminal_reviews_charge_the_call_and_never_use_partial_answers() -> Res
         41,
     )
     .await?;
-    assert_eq!(receipt.decisions[&0], [Ask, Ask, Ask, Allow]);
+    assert_eq!(receipt.decisions[&0], [None, None, None, Some(Allow)]);
     assert_eq!(
         (receipt.requests, receipt.input, receipt.output),
         (5, 500, 176)
@@ -221,16 +221,59 @@ async fn terminal_reviews_charge_the_call_and_never_use_partial_answers() -> Res
 }
 
 #[tokio::test]
+async fn invalid_label_is_metered_without_grant_credit_or_followup() -> Result<()> {
+    let peer = HttpFixture::new(vec![
+        ended("low"),
+        lines(&[
+            row("41-0-0-0-0", "ALLOW because private-text"),
+            row("41-0-1-0-0", "UNCERTAIN?"),
+            row("41-0-2-0-0", "UNCERTAIN"),
+            row("41-0-3-0-0", "ASK"),
+        ]),
+        ended("medium"),
+        lines(&[row("41-0-2-0-1", "deny")]),
+    ])
+    .await;
+    let receipt = trial(
+        &provider_client()?,
+        &peer.url,
+        "fake",
+        &panel(4),
+        &[0],
+        Duration::ZERO,
+        41,
+    )
+    .await?;
+    assert_eq!(
+        json!(receipt.decisions[&0]),
+        json!([null, null, null, "ask"])
+    );
+    assert_eq!((receipt.requests, receipt.cost), (5, 40_000));
+    let calls = peer.requests.lock().await;
+    assert_eq!(calls.len(), 4);
+    let deeper = calls[2].body["requests"].as_array().unwrap();
+    assert_eq!(deeper.len(), 1);
+    assert_eq!(deeper[0]["custom_id"], "41-0-2-0-1");
+    let selected = &cases()[..1];
+    let record = row(&selected[0].id, "ALLOW because private-text");
+    let bytes = serde_json::to_vec(&record)?;
+    let error = parse(&bytes, selected)
+        .err()
+        .context("invalid historical label accepted")?;
+    assert!(!format!("{error:?}").contains("private-text"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn bad_low_batch_stops_before_followup_and_bad_medium_fails_closed() -> Result<()> {
     let client = provider_client()?;
     let panel = panel(2);
     let low = row("41-0-0-0-0", "UNCERTAIN");
     let ask = row("41-0-1-0-0", "ASK");
+    let mut malformed = row("41-0-1-0-0", "ALLOW");
+    malformed["result"]["message"]["content"][1]["text"] = json!({"untrusted":"private-text"});
     for replies in [
-        vec![
-            ended("low"),
-            lines(&[low.clone(), row("41-0-1-0-0", "private-invalid-label")]),
-        ],
+        vec![ended("low"), lines(&[low.clone(), malformed])],
         vec![
             ended("low"),
             lines(&[low.clone(), ask]),
@@ -271,7 +314,7 @@ fn terminal_messages_need_complete_evidence_and_cannot_supply_historical_labels(
         let bytes = serde_json::to_vec(&record)?;
         assert!(parse(&bytes, selected).is_err());
         let observed = results::ordered(&bytes, [id].into_iter(), OUTPUT)?;
-        assert_eq!(counts.ask(observed[0].verdict.unwrap_err()), Judgment::Ask);
+        counts.record(observed[0].verdict.unwrap_err());
         let mut empty = record.clone();
         empty["result"]["message"]["content"] = json!([]);
         let bytes = serde_json::to_vec(&empty)?;
@@ -298,7 +341,7 @@ fn terminal_messages_need_complete_evidence_and_cannot_supply_historical_labels(
     }
     assert_eq!(
         json!(counts),
-        json!({"refusal":1,"max_tokens":1,"model_context_window_exceeded":1})
+        json!({"refusal":1,"max_tokens":1,"model_context_window_exceeded":1,"invalid_label":0})
     );
     Ok(())
 }

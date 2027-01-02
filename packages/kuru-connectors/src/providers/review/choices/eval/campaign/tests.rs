@@ -88,6 +88,7 @@ fn complete(job: &Job, name: &str, perfect: bool) -> Result<()> {
                         Allow
                     }
                 })
+                .map(Some)
                 .collect();
             (i, verdicts)
         })

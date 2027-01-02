@@ -77,7 +77,7 @@ async fn rotated_trials_use_production_questions_and_charge_once_per_proposal() 
         let sent = peer.requests.lock().await;
         assert_eq!(sent.len(), 4);
         for &prompt in &active {
-            assert_eq!(receipt.decisions[&prompt], expected);
+            assert_eq!(receipt.decisions[&prompt], expected.map(Some));
             for (row, pair) in sent.chunks(2).enumerate() {
                 let input = panel.cases[row].evidence();
                 let (_, mut body) = kind.body_with(&input, PROMPTS[prompt].text)?;
@@ -114,7 +114,7 @@ async fn a_late_approval_is_charged_but_referred() -> Result<()> {
         }
     );
     let receipt = receipt?;
-    assert_eq!(receipt.decisions[&0], [Ask]);
+    assert_eq!(receipt.decisions[&0], [None]);
     assert_eq!(receipt.cost, 105 * 42);
     assert_eq!(peer.requests.lock().await.len(), 1);
     Ok(())
